@@ -11,6 +11,14 @@ The slice may become the foundation of a full engine (owner's intent, decided af
 - Keep usage low: small steps, one subsystem per session, no extra process.
 - Append a short entry to `docs/JOURNAL.md` after every work session (template inside).
 
+## Delegation (owner's standing instruction)
+- Implementation work (writing or changing engine code) goes to separate Sonnet coder agents (`standard-worker`), not into the main session, to save main-session context. Follow the `model-router` skill for the brief and for escalation.
+- Briefs to coder agents are written in English, self-contained (spec section, files, crate versions, acceptance checks, the rules in this file), and ask for an English report.
+- Coder agents write everything in the repository in English (code, comments, docs, journal entries).
+- The main session talks to the owner in Ukrainian, plans, reviews, and verifies the result (fmt, clippy, run, resize/close smoke test) before reporting it. Do not report "done" on an agent's word alone.
+- Tiny edits (a few lines) stay in the main session; spawning an agent costs more than it saves there.
+- Journal: note which steps were delegated, since it affects time and mistake metrics. Agent mistakes still count under metric 9.
+
 ## Rust workflow
 - Loop: `cargo check` -> `cargo clippy` -> `cargo test`. Fix warnings, do not silence them.
 - Crate APIs move fast (wgpu, winit). Do not rely on memory: read the exact version's source in `~/.cargo/registry/src/` or its docs (`cargo doc`, docs.rs) before writing calls. Versions are pinned in `Cargo.lock`.
