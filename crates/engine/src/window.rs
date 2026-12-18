@@ -1,6 +1,8 @@
 //! Window and event loop (slice spec section 3.1): drives the fixed-step simulation
-//! and the renderer, and records frame times for `--frames <n>`.
+//! and the renderer, polls the asset watcher for hot reload, and records frame times
+//! for `--frames <n>`.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -11,6 +13,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+use crate::assets;
+use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::renderer::{RenderOptions, Renderer};
 use crate::sim::{Accumulator, Simulation};
 
@@ -35,9 +39,49 @@ struct App {
     /// Wall-clock time between consecutive rendered frames, in milliseconds.
     frame_ms: Vec<f64>,
     frames_rendered: u32,
+    assets_dir: Option<PathBuf>,
+    /// `None` when hot reload is unavailable (no assets directory, watcher failed).
+    watcher: Option<AssetWatcher>,
 }
 
 impl App {
+    /// Reloads what a debounced batch of file changes touched. GPU work happens here,
+    /// on the main thread. Each reload logs one line: `info:` with the latency from the
+    /// first detected change to the resource being ready, or `error:`.
+    fn hot_reload(&mut self, ready: ReadyChanges) {
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        if ready.changes.shader {
+            match renderer.reload_shader() {
+                Ok(()) => eprintln!(
+                    "info: shader reloaded ({} ms after change detected)",
+                    ready.first_change.elapsed().as_millis()
+                ),
+                Err(err) => {
+                    eprintln!(
+                        "error: shader reload failed, keeping the last good shader: {}",
+                        one_line(&err)
+                    )
+                }
+            }
+        }
+        if ready.changes.mesh {
+            match renderer.reload_mesh() {
+                Ok(()) => eprintln!(
+                    "info: mesh reloaded ({} ms after change detected)",
+                    ready.first_change.elapsed().as_millis()
+                ),
+                Err(err) => {
+                    eprintln!(
+                        "error: mesh reload failed, keeping the last good mesh: {}",
+                        one_line(&err)
+                    )
+                }
+            }
+        }
+    }
+
     /// Advances the simulation by the wall-clock time since the last frame, renders,
     /// and records the frame time. Wall-clock time only feeds the accumulator; the
     /// simulation itself sees only fixed steps.
@@ -83,6 +127,7 @@ impl ApplicationHandler for App {
                     Arc::clone(&window),
                     self.config.render,
                     self.sim.entity_count() as usize,
+                    self.assets_dir.clone(),
                 ) {
                     Ok(renderer) => {
                         self.renderer = Some(renderer);
@@ -124,11 +169,24 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        let ready = self
+            .watcher
+            .as_mut()
+            .and_then(|watcher| watcher.poll(Instant::now()));
+        if let Some(ready) = ready {
+            self.hot_reload(ready);
+        }
         // Continuous rendering; pacing comes from vsync (Fifo) unless `--no-vsync`.
         if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
+}
+
+/// Collapses a possibly multi-line error into one line, so every failed reload logs
+/// exactly one stderr line.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Opens the window and runs the event loop with `sim` until it is closed (or the
@@ -137,6 +195,22 @@ impl ApplicationHandler for App {
 pub fn run(config: WindowConfig, sim: Simulation) -> Result<Vec<f64>, String> {
     let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Wait);
+    let assets_dir = assets::find_assets_dir();
+    let watcher = match &assets_dir {
+        Some(dir) => match AssetWatcher::start(dir) {
+            Ok(watcher) => Some(watcher),
+            Err(err) => {
+                eprintln!("error: {err}; running without hot reload");
+                None
+            }
+        },
+        None => {
+            eprintln!(
+                "error: could not find an `assets` directory; nothing will be drawn and hot reload is off"
+            );
+            None
+        }
+    };
     let mut app = App {
         config,
         window: None,
@@ -147,6 +221,8 @@ pub fn run(config: WindowConfig, sim: Simulation) -> Result<Vec<f64>, String> {
         last_frame: None,
         frame_ms: Vec::new(),
         frames_rendered: 0,
+        assets_dir,
+        watcher,
     };
     event_loop
         .run_app(&mut app)

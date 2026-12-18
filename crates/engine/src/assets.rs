@@ -9,7 +9,26 @@ use std::path::{Path, PathBuf};
 /// then walk upward from the current directory (covers `cargo run` from the workspace
 /// root or any sub-directory, and executables copied elsewhere but run inside the
 /// repository). The first ancestor containing an `assets` directory wins.
+///
+/// If nothing is found, the search is repeated up to `SEARCH_RETRIES` more times after
+/// a short pause: a directory check on a network-mounted folder has been seen to fail
+/// once transiently and then succeed.
 pub fn find_assets_dir() -> Option<PathBuf> {
+    for attempt in 0..=SEARCH_RETRIES {
+        if attempt > 0 {
+            std::thread::sleep(SEARCH_RETRY_DELAY);
+        }
+        if let Some(dir) = find_assets_dir_once() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+const SEARCH_RETRIES: u32 = 2;
+const SEARCH_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
+
+fn find_assets_dir_once() -> Option<PathBuf> {
     let from_exe = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().and_then(search_upward));

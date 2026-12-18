@@ -79,6 +79,10 @@ pub struct Renderer {
     instance_capacity: usize,
     /// CPU staging for instance data, reused every frame to avoid allocation.
     instance_data: Vec<f32>,
+    /// Kept so the pipeline can be rebuilt when the shader is hot reloaded.
+    bind_group_layout: wgpu::BindGroupLayout,
+    /// `None` when no `assets` directory was found; reloads then fail with an error.
+    assets_dir: Option<PathBuf>,
 }
 
 impl Renderer {
@@ -88,6 +92,7 @@ impl Renderer {
         window: Arc<Window>,
         options: RenderOptions,
         instance_capacity: usize,
+        assets_dir: Option<PathBuf>,
     ) -> Result<Self, String> {
         let size = window.inner_size();
         let instance = wgpu::Instance::default();
@@ -144,10 +149,6 @@ impl Renderer {
         let instance_capacity = instance_capacity.max(1);
         let instance_buffer = create_instance_buffer(&device, instance_capacity);
 
-        let assets_dir = assets::find_assets_dir();
-        if assets_dir.is_none() {
-            eprintln!("error: could not find an `assets` directory; nothing will be drawn");
-        }
         let mesh = assets_dir
             .as_deref()
             .and_then(|dir| match load_mesh(&device, &queue, dir) {
@@ -186,6 +187,8 @@ impl Renderer {
             instance_buffer,
             instance_capacity,
             instance_data: Vec::with_capacity(instance_capacity * FLOATS_PER_INSTANCE),
+            bind_group_layout,
+            assets_dir,
         })
     }
 
@@ -232,6 +235,35 @@ impl Renderer {
         data[24] = AMBIENT;
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&data));
+    }
+
+    /// Rebuilds the render pipeline from the shader file on disk (hot reload). On any
+    /// error the previous pipeline stays in use and the error is returned.
+    pub fn reload_shader(&mut self) -> Result<(), String> {
+        let dir = self
+            .assets_dir
+            .as_deref()
+            .ok_or("no `assets` directory; cannot reload the shader")?;
+        let pipeline = build_pipeline(
+            &self.device,
+            &self.bind_group_layout,
+            self.config.format,
+            &shader_path(dir),
+        )?;
+        self.pipeline = Some(pipeline);
+        Ok(())
+    }
+
+    /// Reloads the glTF mesh and recreates its vertex and index buffers (hot reload).
+    /// The instance buffer is untouched. On any error the previous mesh stays in use.
+    pub fn reload_mesh(&mut self) -> Result<(), String> {
+        let dir = self
+            .assets_dir
+            .as_deref()
+            .ok_or("no `assets` directory; cannot reload the mesh")?;
+        let mesh = load_mesh(&self.device, &self.queue, dir)?;
+        self.mesh = Some(mesh);
+        Ok(())
     }
 
     /// Copies position, scale and tint of every entity into the instance buffer.
@@ -487,8 +519,39 @@ fn build_pipeline(
         cache: None,
     });
     if let Some(err) = pollster::block_on(scope.pop()) {
+        // The validation error only says "parsing error"; the details (message and
+        // position) come from the module's compilation info.
+        let info = pollster::block_on(module.get_compilation_info());
+        let detail = info
+            .messages
+            .iter()
+            .find(|m| m.message_type == wgpu::CompilationMessageType::Error)
+            .map(|m| {
+                // The first non-empty line is the summary; the rest is a source excerpt.
+                let first = m
+                    .message
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or_default();
+                match &m.location {
+                    Some(loc) => {
+                        format!(
+                            "line {}, column {}: {first}",
+                            loc.line_number, loc.line_position
+                        )
+                    }
+                    None => first.to_string(),
+                }
+            });
+        let summary = match detail {
+            Some(detail) => detail,
+            None => err.to_string(),
+        };
+        // One line, so a broken file logs exactly one error line.
+        let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
         return Err(format!(
-            "shader {} is invalid: {err}",
+            "shader {} is invalid: {summary}",
             shader_file.display()
         ));
     }
