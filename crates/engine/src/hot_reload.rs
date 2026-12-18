@@ -24,16 +24,19 @@ pub const DEBOUNCE: Duration = Duration::from_millis(120);
 pub struct Changes {
     pub shader: bool,
     pub mesh: bool,
+    /// An image file next to the meshes (a texture the glTF references).
+    pub texture: bool,
 }
 
 impl Changes {
     pub fn any(self) -> bool {
-        self.shader || self.mesh
+        self.shader || self.mesh || self.texture
     }
 
     fn merge(&mut self, other: Changes) {
         self.shader |= other.shader;
         self.mesh |= other.mesh;
+        self.texture |= other.texture;
     }
 }
 
@@ -54,20 +57,24 @@ impl WatchedFiles {
 
     /// Classifies one changed path. The shader is the exact shader file; the mesh is
     /// any glTF, binary buffer or GLB file directly in the meshes directory (a mesh
-    /// edit may touch the `.gltf`, its `.bin`, or both). Other files, such as editor
-    /// temporary files, are ignored.
+    /// edit may touch the `.gltf`, its `.bin`, or both). A texture is any PNG or JPEG
+    /// file directly in the meshes directory (the images a glTF there references).
+    /// Other files, such as editor temporary files, are ignored.
     pub fn classify_path(&self, path: &Path) -> Changes {
         let shader = path == self.shader_file;
-        let mesh = path.parent() == Some(self.meshes_dir.as_path())
-            && path
-                .extension()
+        let in_meshes_dir = path.parent() == Some(self.meshes_dir.as_path());
+        let has_extension = |names: &[&str]| {
+            path.extension()
                 .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    ext.eq_ignore_ascii_case("gltf")
-                        || ext.eq_ignore_ascii_case("bin")
-                        || ext.eq_ignore_ascii_case("glb")
-                });
-        Changes { shader, mesh }
+                .is_some_and(|ext| names.iter().any(|name| ext.eq_ignore_ascii_case(name)))
+        };
+        let mesh = in_meshes_dir && has_extension(&["gltf", "bin", "glb"]);
+        let texture = in_meshes_dir && has_extension(&["png", "jpg", "jpeg"]);
+        Changes {
+            shader,
+            mesh,
+            texture,
+        }
     }
 
     /// Classifies a whole event. Plain access events (open, read) are ignored, because
@@ -206,10 +213,12 @@ mod tests {
     const SHADER: Changes = Changes {
         shader: true,
         mesh: false,
+        texture: false,
     };
     const MESH: Changes = Changes {
         shader: false,
         mesh: true,
+        texture: false,
     };
 
     #[test]
@@ -227,6 +236,66 @@ mod tests {
                 .any()
         );
         assert!(!f.classify_path(&path(&["shaders"])).any());
+    }
+
+    const TEXTURE: Changes = Changes {
+        shader: false,
+        mesh: false,
+        texture: true,
+    };
+
+    #[test]
+    fn classify_texture_paths() {
+        let f = files();
+        assert_eq!(
+            f.classify_path(&path(&["meshes", "slice_basecolor.png"])),
+            TEXTURE
+        );
+        assert_eq!(f.classify_path(&path(&["meshes", "photo.JPG"])), TEXTURE);
+        assert_eq!(f.classify_path(&path(&["meshes", "photo.jpeg"])), TEXTURE);
+        assert!(
+            !f.classify_path(&path(&["meshes", "slice_basecolor.png.tmp"]))
+                .any()
+        );
+        assert!(!f.classify_path(&path(&["meshes", "sub", "a.png"])).any());
+        assert!(!f.classify_path(&path(&["shaders", "a.png"])).any());
+        assert!(!f.classify_path(&path(&["a.png"])).any());
+    }
+
+    #[test]
+    fn texture_events_merge_with_mesh_events() {
+        let f = files();
+        let kind = EventKind::Modify(ModifyKind::Name(RenameMode::Both));
+        let paths = vec![
+            path(&["meshes", ".slice_basecolor.png.tmp"]),
+            path(&["meshes", "slice_basecolor.png"]),
+        ];
+        assert_eq!(f.classify_event(&kind, &paths), TEXTURE);
+        let remove = EventKind::Remove(RemoveKind::File);
+        assert_eq!(
+            f.classify_event(&remove, &[path(&["meshes", "slice_basecolor.png"])]),
+            TEXTURE
+        );
+        let open = EventKind::Access(AccessKind::Open(AccessMode::Any));
+        assert!(
+            !f.classify_event(&open, &[path(&["meshes", "slice_basecolor.png"])])
+                .any()
+        );
+        let mut debouncer = Debouncer::default();
+        let t0 = Instant::now();
+        debouncer.record(TEXTURE, t0);
+        debouncer.record(MESH, t0 + Duration::from_millis(10));
+        let ready = debouncer
+            .poll(t0 + Duration::from_millis(200))
+            .expect("released");
+        assert_eq!(
+            ready.changes,
+            Changes {
+                shader: false,
+                mesh: true,
+                texture: true
+            }
+        );
     }
 
     #[test]
@@ -264,7 +333,8 @@ mod tests {
             f.classify_event(&kind, &both),
             Changes {
                 shader: true,
-                mesh: true
+                mesh: true,
+                texture: false
             }
         );
     }
@@ -285,7 +355,8 @@ mod tests {
             ready.changes,
             Changes {
                 shader: true,
-                mesh: true
+                mesh: true,
+                texture: false
             }
         );
         // Latency is measured from the first change, not the last.

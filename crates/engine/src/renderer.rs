@@ -8,9 +8,10 @@ use std::sync::Arc;
 use glam::{Vec3, camera};
 use winit::window::Window;
 
-use crate::assets::{self, MeshData};
+use crate::assets::{self, MeshData, TextureLoad};
 use crate::shadow::{self, DEFAULT_SHADOW_MAP_SIZE};
 use crate::sim::{Position, Scale, Simulation, Tint};
+use crate::texture::{self, ImageRgba8};
 
 /// Background clear colour from the spec: dark grey (0.05, 0.05, 0.08).
 const CLEAR_COLOR: wgpu::Color = wgpu::Color {
@@ -39,8 +40,10 @@ const LIGHT_DIRECTION: [f32; 3] = [0.5, 0.8, 0.4];
 /// Constant ambient light intensity.
 const AMBIENT: f32 = 0.12;
 
-/// Floats per vertex: position (3) + normal (3).
-const FLOATS_PER_VERTEX: usize = 6;
+/// Floats per vertex: position (3) + normal (3) + texture coordinates (2).
+const FLOATS_PER_VERTEX: usize = 8;
+/// Format of the base-colour texture: 8-bit RGBA, colour channels sRGB-encoded.
+const BASE_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Floats per instance: position (3) + scale (1) + tint (3).
 const FLOATS_PER_INSTANCE: usize = 7;
 /// Floats in the uniform block: view_proj (16) + light_dir (4) + base_color (4)
@@ -60,6 +63,8 @@ pub struct RenderOptions {
     pub no_shadows: bool,
     /// Side length of the square shadow map, in texels.
     pub shadow_size: u32,
+    /// Use the 1 x 1 white texture instead of the mesh's base-colour texture.
+    pub no_textures: bool,
 }
 
 impl Default for RenderOptions {
@@ -68,6 +73,7 @@ impl Default for RenderOptions {
             no_vsync: false,
             no_shadows: false,
             shadow_size: DEFAULT_SHADOW_MAP_SIZE,
+            no_textures: false,
         }
     }
 }
@@ -82,8 +88,9 @@ struct Pipelines {
 struct Layouts {
     /// Group 0: the uniform block (both passes).
     uniforms: wgpu::BindGroupLayout,
-    /// Group 1: shadow map and comparison sampler (main pass only).
-    shadow_map: wgpu::BindGroupLayout,
+    /// Group 1 (main pass only): shadow map, comparison sampler, base-colour texture
+    /// and its sampler.
+    material: wgpu::BindGroupLayout,
 }
 
 /// Vertex/index buffers of the loaded mesh.
@@ -105,8 +112,14 @@ pub struct Renderer {
     bind_group: wgpu::BindGroup,
     /// Shadow map depth target; its size never depends on the window.
     shadow_view: wgpu::TextureView,
-    /// Group 1 of the main pass: the shadow map and its comparison sampler.
-    shadow_bind_group: wgpu::BindGroup,
+    shadow_sampler: wgpu::Sampler,
+    /// Current base-colour texture (or the 1 x 1 white texture).
+    base_color_view: wgpu::TextureView,
+    /// Trilinear, repeating sampler for the base-colour texture; created once.
+    base_color_sampler: wgpu::Sampler,
+    /// Group 1 of the main pass; recreated whenever the base-colour texture changes.
+    material_bind_group: wgpu::BindGroup,
+    no_textures: bool,
     shadows_enabled: bool,
     /// Normal offset of the shadow lookup, in world units.
     shadow_normal_offset: f32,
@@ -198,8 +211,8 @@ impl Renderer {
                 resource: uniform_buffer.as_entire_binding(),
             }],
         });
-        let shadow_map_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shadow map layout"),
+        let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("material layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -217,6 +230,22 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         // Nearest filtering: each of the 3x3 taps is one texel compare, so the nine
@@ -231,37 +260,58 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow map bind group"),
-            layout: &shadow_map_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&shadow_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-            ],
+        let base_color_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("base colour sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
         });
         let layouts = Layouts {
             uniforms: uniform_layout,
-            shadow_map: shadow_map_layout,
+            material: material_layout,
         };
 
         let instance_capacity = instance_capacity.max(1);
         let instance_buffer = create_instance_buffer(&device, instance_capacity);
 
+        let no_textures = options.no_textures;
+        let mut texture = None;
         let mesh = assets_dir
             .as_deref()
             .and_then(|dir| match load_mesh(&device, &queue, dir) {
-                Ok(mesh) => Some(mesh),
+                Ok((mesh, texture_load)) => {
+                    texture = image_to_use(texture_load, no_textures);
+                    Some(mesh)
+                }
                 Err(err) => {
                     eprintln!("error: {err}");
                     None
                 }
             });
+        // A failed texture falls back to white at startup.
+        let base_color_view = match texture
+            .as_ref()
+            .map(|image| create_base_color_view(&device, &queue, image))
+        {
+            Some(Ok(view)) => view,
+            Some(Err(err)) => {
+                eprintln!("error: {err}");
+                white_view(&device, &queue)?
+            }
+            None => white_view(&device, &queue)?,
+        };
+        let material_bind_group = create_material_bind_group(
+            &device,
+            &layouts.material,
+            &shadow_view,
+            &shadow_sampler,
+            &base_color_view,
+            &base_color_sampler,
+        );
         let pipelines = assets_dir.as_deref().and_then(|dir| {
             match build_pipelines(&device, &layouts, config.format, &shader_path(dir)) {
                 Ok(pipelines) => Some(pipelines),
@@ -282,7 +332,11 @@ impl Renderer {
             uniform_buffer,
             bind_group,
             shadow_view,
-            shadow_bind_group,
+            shadow_sampler,
+            base_color_view,
+            base_color_sampler,
+            material_bind_group,
+            no_textures,
             shadows_enabled,
             shadow_normal_offset: shadow::NORMAL_OFFSET_TEXELS
                 * shadow::texel_world_size(shadow_size),
@@ -364,15 +418,57 @@ impl Renderer {
         Ok(())
     }
 
-    /// Reloads the glTF mesh and recreates its vertex and index buffers (hot reload).
-    /// The instance buffer is untouched. On any error the previous mesh stays in use.
-    pub fn reload_mesh(&mut self) -> Result<(), String> {
+    /// Reloads the glTF mesh and recreates its vertex and index buffers (hot reload),
+    /// together with the base-colour texture its material references. The instance
+    /// buffer is untouched. On a mesh error the previous mesh and texture stay in use
+    /// and the error is returned. When only the texture fails, the new mesh is used,
+    /// the previous texture stays, and the texture error is returned as `Ok(Some(..))`.
+    pub fn reload_mesh(&mut self) -> Result<Option<String>, String> {
         let dir = self
             .assets_dir
             .as_deref()
             .ok_or("no `assets` directory; cannot reload the mesh")?;
-        let mesh = load_mesh(&self.device, &self.queue, dir)?;
+        let (mesh, texture_load) = load_mesh(&self.device, &self.queue, dir)?;
         self.mesh = Some(mesh);
+        let texture_error = match texture_load {
+            TextureLoad::Failed(err) if !self.no_textures => Some(err),
+            other => {
+                let image = image_to_use(other, self.no_textures).unwrap_or_else(ImageRgba8::white);
+                self.set_base_color(&image).err()
+            }
+        };
+        Ok(texture_error)
+    }
+
+    /// Reloads only the base-colour texture of the glTF mesh (hot reload of an image
+    /// file). On any error the previous texture stays in use and the error is
+    /// returned. Returns `Ok(false)` without loading anything when textures are
+    /// disabled.
+    pub fn reload_texture(&mut self) -> Result<bool, String> {
+        if self.no_textures {
+            return Ok(false);
+        }
+        let dir = self
+            .assets_dir
+            .as_deref()
+            .ok_or("no `assets` directory; cannot reload the texture")?;
+        let image = assets::load_base_color_texture(&mesh_path(dir))?;
+        self.set_base_color(&image.unwrap_or_else(ImageRgba8::white))?;
+        Ok(true)
+    }
+
+    /// Uploads `image` with its mip chain and rebinds it. On error nothing changes.
+    fn set_base_color(&mut self, image: &ImageRgba8) -> Result<(), String> {
+        let view = create_base_color_view(&self.device, &self.queue, image)?;
+        self.material_bind_group = create_material_bind_group(
+            &self.device,
+            &self.layouts.material,
+            &self.shadow_view,
+            &self.shadow_sampler,
+            &view,
+            &self.base_color_sampler,
+        );
+        self.base_color_view = view;
         Ok(())
     }
 
@@ -485,7 +581,7 @@ impl Renderer {
             if let (Some(pipelines), Some(mesh)) = (&self.pipelines, &self.mesh) {
                 pass.set_pipeline(&pipelines.main);
                 pass.set_bind_group(0, &self.bind_group, &[]);
-                pass.set_bind_group(1, &self.shadow_bind_group, &[]);
+                pass.set_bind_group(1, &self.material_bind_group, &[]);
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -567,23 +663,138 @@ fn shader_path(assets_dir: &Path) -> PathBuf {
     assets_dir.join("shaders").join("mesh.wgsl")
 }
 
-/// Loads `meshes/slice.gltf` and uploads it to GPU buffers.
+fn mesh_path(assets_dir: &Path) -> PathBuf {
+    assets_dir.join("meshes").join("slice.gltf")
+}
+
+/// The image the renderer should show for a loaded mesh: `None` means white.
+/// A failed texture is logged here (startup path) and also means white.
+fn image_to_use(texture_load: TextureLoad, no_textures: bool) -> Option<ImageRgba8> {
+    if no_textures {
+        return None;
+    }
+    match texture_load {
+        TextureLoad::Loaded(image) => Some(image),
+        TextureLoad::None => None,
+        TextureLoad::Failed(err) => {
+            eprintln!("error: {err}; using a white texture");
+            None
+        }
+    }
+}
+
+fn white_view(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<wgpu::TextureView, String> {
+    create_base_color_view(device, queue, &ImageRgba8::white())
+}
+
+/// Creates the base-colour texture (`Rgba8UnormSrgb`) with its full mip chain,
+/// generated on the CPU, and uploads every level.
+fn create_base_color_view(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &ImageRgba8,
+) -> Result<wgpu::TextureView, String> {
+    let max = device.limits().max_texture_dimension_2d;
+    if image.width == 0 || image.height == 0 || image.width > max || image.height > max {
+        return Err(format!(
+            "texture size {}x{} is outside the supported range 1..={max}",
+            image.width, image.height
+        ));
+    }
+    let chain = texture::mip_chain(image);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("base colour"),
+        size: wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: chain.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: BASE_COLOR_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    for (level, mip) in chain.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &mip.pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * mip.width),
+                rows_per_image: Some(mip.height),
+            },
+            wgpu::Extent3d {
+                width: mip.width,
+                height: mip.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    Ok(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+}
+
+fn create_material_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    shadow_view: &wgpu::TextureView,
+    shadow_sampler: &wgpu::Sampler,
+    base_color_view: &wgpu::TextureView,
+    base_color_sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("material bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(shadow_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(shadow_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(base_color_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(base_color_sampler),
+            },
+        ],
+    })
+}
+
+/// Loads `meshes/slice.gltf` and uploads its geometry to GPU buffers. The material's
+/// base-colour texture is returned as loaded (CPU side); uploading it is up to the
+/// caller.
 fn load_mesh(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     assets_dir: &Path,
-) -> Result<MeshGpu, String> {
+) -> Result<(MeshGpu, TextureLoad), String> {
     let MeshData {
         positions,
         normals,
+        uvs,
         indices,
         base_color,
-    } = assets::load_gltf(&assets_dir.join("meshes").join("slice.gltf"))?;
+        base_color_texture,
+    } = assets::load_gltf(&mesh_path(assets_dir))?;
 
     let mut vertices = Vec::with_capacity(positions.len() * FLOATS_PER_VERTEX);
-    for (position, normal) in positions.iter().zip(&normals) {
+    for ((position, normal), uv) in positions.iter().zip(&normals).zip(&uvs) {
         vertices.extend_from_slice(position);
         vertices.extend_from_slice(normal);
+        vertices.extend_from_slice(uv);
     }
     let vertex_bytes: &[u8] = bytemuck::cast_slice(&vertices);
     let index_bytes: &[u8] = bytemuck::cast_slice(&indices);
@@ -602,12 +813,13 @@ fn load_mesh(
     });
     queue.write_buffer(&vertex_buffer, 0, vertex_bytes);
     queue.write_buffer(&index_buffer, 0, index_bytes);
-    Ok(MeshGpu {
+    let mesh = MeshGpu {
         vertex_buffer,
         index_buffer,
         index_count: indices.len() as u32,
         base_color,
-    })
+    };
+    Ok((mesh, base_color_texture))
 }
 
 /// Reads the shader from disk and builds both render pipelines: the main pipeline
@@ -630,7 +842,7 @@ fn build_pipelines(
     });
     let main_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("mesh pipeline layout"),
-        bind_group_layouts: &[Some(&layouts.uniforms), Some(&layouts.shadow_map)],
+        bind_group_layouts: &[Some(&layouts.uniforms), Some(&layouts.material)],
         immediate_size: 0,
     });
     // The shadow pass renders into the shadow map, so it must not bind it.
@@ -643,7 +855,7 @@ fn build_pipelines(
         Some(wgpu::VertexBufferLayout {
             array_stride: (FLOATS_PER_VERTEX * size_of::<f32>()) as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 5 => Float32x2],
         }),
         Some(wgpu::VertexBufferLayout {
             array_stride: (FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,

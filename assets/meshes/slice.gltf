@@ -22,7 +22,8 @@
         {
           "attributes": {
             "POSITION": 0,
-            "NORMAL": 1
+            "NORMAL": 1,
+            "TEXCOORD_0": 3
           },
           "indices": 2,
           "material": 0,
@@ -41,7 +42,11 @@
           1.0
         ],
         "metallicFactor": 0.0,
-        "roughnessFactor": 1.0
+        "roughnessFactor": 1.0,
+        "baseColorTexture": {
+          "index": 0,
+          "texCoord": 0
+        }
       }
     }
   ],
@@ -73,6 +78,20 @@
       "componentType": 5123,
       "count": 8928,
       "type": "SCALAR"
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5126,
+      "count": 1617,
+      "type": "VEC2",
+      "min": [
+        0.0,
+        0.0
+      ],
+      "max": [
+        1.0,
+        1.0
+      ]
     }
   ],
   "bufferViews": [
@@ -93,12 +112,37 @@
       "byteOffset": 38808,
       "byteLength": 17856,
       "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 56664,
+      "byteLength": 12936,
+      "target": 34962
     }
   ],
   "buffers": [
     {
       "uri": "slice.bin",
-      "byteLength": 56664
+      "byteLength": 69600
+    }
+  ],
+  "images": [
+    {
+      "uri": "slice_basecolor.png"
+    }
+  ],
+  "samplers": [
+    {
+      "magFilter": 9729,
+      "minFilter": 9987,
+      "wrapS": 10497,
+      "wrapT": 10497
+    }
+  ],
+  "textures": [
+    {
+      "source": 0,
+      "sampler": 0
     }
   ]
 }

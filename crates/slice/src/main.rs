@@ -15,6 +15,7 @@ usage: slice [options]
   --no-vsync                  prefer a non-vsync present mode
   --no-shadows                disable the shadow pass and the shadow lookup
   --shadow-size <n>           shadow map side length in texels (default 2048)
+  --no-textures               use a white texture instead of the mesh's base-colour texture
   --frames <n>                render n frames, print frame-time stats, exit
   --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
   --help                      print this message";
@@ -25,6 +26,7 @@ struct Args {
     no_vsync: bool,
     no_shadows: bool,
     shadow_size: Option<u32>,
+    no_textures: bool,
     frames: Option<u32>,
     ticks: Option<u64>,
     headless_hash: bool,
@@ -48,6 +50,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             "--ticks" => parsed.ticks = Some(parse_value(&arg, iter.next())?),
             "--no-vsync" => parsed.no_vsync = true,
             "--no-shadows" => parsed.no_shadows = true,
+            "--no-textures" => parsed.no_textures = true,
             "--shadow-size" => {
                 let size: u32 = parse_value(&arg, iter.next())?;
                 if size == 0 {
@@ -70,10 +73,11 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
         && (parsed.frames.is_some()
             || parsed.no_vsync
             || parsed.no_shadows
-            || parsed.shadow_size.is_some())
+            || parsed.shadow_size.is_some()
+            || parsed.no_textures)
     {
         return Err(
-            "--headless-hash cannot be combined with --frames, --no-vsync, --no-shadows or --shadow-size"
+            "--headless-hash cannot be combined with --frames, --no-vsync, --no-shadows, --shadow-size or --no-textures"
                 .to_string(),
         );
     }
@@ -118,6 +122,7 @@ fn main() -> ExitCode {
             no_vsync: args.no_vsync,
             no_shadows: args.no_shadows,
             shadow_size: args.shadow_size.unwrap_or(DEFAULT_SHADOW_MAP_SIZE),
+            no_textures: args.no_textures,
         },
         frame_limit: args.frames,
     };
@@ -180,6 +185,8 @@ mod tests {
         assert!(parse(&["--shadow-size", "-4"]).is_err());
         assert!(parse(&["--no-shadows", "--ticks", "5", "--headless-hash"]).is_err());
         assert!(parse(&["--shadow-size", "512", "--ticks", "5", "--headless-hash"]).is_err());
+        assert!(parse(&["--no-textures", "--ticks", "5", "--headless-hash"]).is_err());
+        assert!(parse(&["--no-texture"]).is_err());
     }
 
     #[test]
@@ -190,5 +197,11 @@ mod tests {
         let defaults = parse(&[]).expect("valid");
         assert!(!defaults.no_shadows);
         assert_eq!(defaults.shadow_size, None);
+    }
+
+    #[test]
+    fn texture_option() {
+        assert!(parse(&["--no-textures"]).expect("valid").no_textures);
+        assert!(!parse(&[]).expect("valid").no_textures);
     }
 }

@@ -66,15 +66,41 @@ impl App {
                 }
             }
         }
+        let latency = || ready.first_change.elapsed().as_millis();
         if ready.changes.mesh {
+            // A mesh reload also reloads the texture its material references.
             match renderer.reload_mesh() {
-                Ok(()) => eprintln!(
-                    "info: mesh reloaded ({} ms after change detected)",
-                    ready.first_change.elapsed().as_millis()
-                ),
+                Ok(texture_error) => {
+                    eprintln!(
+                        "info: mesh reloaded ({} ms after change detected)",
+                        latency()
+                    );
+                    if let Some(err) = texture_error {
+                        eprintln!(
+                            "error: texture reload failed, keeping the last good texture: {}",
+                            one_line(&err)
+                        );
+                    }
+                }
                 Err(err) => {
                     eprintln!(
                         "error: mesh reload failed, keeping the last good mesh: {}",
+                        one_line(&err)
+                    )
+                }
+            }
+        } else if ready.changes.texture {
+            match renderer.reload_texture() {
+                Ok(true) => {
+                    eprintln!(
+                        "info: texture reloaded ({} ms after change detected)",
+                        latency()
+                    )
+                }
+                Ok(false) => eprintln!("info: texture change ignored (--no-textures)"),
+                Err(err) => {
+                    eprintln!(
+                        "error: texture reload failed, keeping the last good texture: {}",
                         one_line(&err)
                     )
                 }

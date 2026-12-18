@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::texture::{ImageRgba8, PixelFormat, to_rgba8};
+
 /// Finds the `assets` directory.
 ///
 /// Strategy: walk upward from the executable's directory (so `target/debug/slice.exe`
@@ -50,27 +52,32 @@ fn search_upward(start: &Path) -> Option<PathBuf> {
 pub struct MeshData {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// `TEXCOORD_0`, one per position; all zero when the primitive has none.
+    pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     /// Linear RGBA base colour factor of the primitive's material.
     pub base_color: [f32; 4],
+    /// The material's base-colour texture, converted to RGBA8.
+    pub base_color_texture: TextureLoad,
 }
 
-/// Loads the first triangle primitive of the first mesh in a glTF 2.0 file.
-/// Never panics: every problem is returned as an error message.
+/// Outcome of loading a base-colour texture. A missing or broken texture never
+/// makes the mesh fail to load.
+#[derive(Debug, PartialEq)]
+pub enum TextureLoad {
+    /// The material has no base-colour texture.
+    None,
+    Loaded(ImageRgba8),
+    /// The material names a texture, but it could not be read or decoded.
+    Failed(String),
+}
+
+/// Loads the first triangle primitive of the first mesh in a glTF 2.0 file, with its
+/// base-colour texture. Never panics: every problem with the geometry is returned as
+/// an error message; a problem with the texture is reported in `base_color_texture`.
 pub fn load_gltf(path: &Path) -> Result<MeshData, String> {
-    let (document, buffers, _images) =
-        gltf::import(path).map_err(|e| format!("cannot load {}: {e}", path.display()))?;
-    let mesh = document
-        .meshes()
-        .next()
-        .ok_or("glTF file contains no mesh")?;
-    let primitive = mesh
-        .primitives()
-        .next()
-        .ok_or("glTF mesh contains no primitive")?;
-    if primitive.mode() != gltf::mesh::Mode::Triangles {
-        return Err("glTF primitive is not a triangle list".to_string());
-    }
+    let (document, buffers, base) = open_gltf(path)?;
+    let primitive = first_primitive(&document)?;
     let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(|data| &data.0[..]));
     let positions: Vec<[f32; 3]> = reader
         .read_positions()
@@ -80,6 +87,10 @@ pub fn load_gltf(path: &Path) -> Result<MeshData, String> {
         .read_normals()
         .ok_or("glTF primitive has no normals")?
         .collect();
+    let uvs: Vec<[f32; 2]> = match reader.read_tex_coords(0) {
+        Some(coords) => coords.into_f32().collect(),
+        None => vec![[0.0; 2]; positions.len()],
+    };
     let indices: Vec<u32> = reader
         .read_indices()
         .ok_or("glTF primitive has no indices")?
@@ -87,6 +98,9 @@ pub fn load_gltf(path: &Path) -> Result<MeshData, String> {
         .collect();
     if normals.len() != positions.len() {
         return Err("glTF normal count differs from position count".to_string());
+    }
+    if uvs.len() != positions.len() {
+        return Err("glTF texture coordinate count differs from position count".to_string());
     }
     if indices.is_empty() || !indices.len().is_multiple_of(3) {
         return Err("glTF index count is not a positive multiple of 3".to_string());
@@ -98,10 +112,163 @@ pub fn load_gltf(path: &Path) -> Result<MeshData, String> {
         .material()
         .pbr_metallic_roughness()
         .base_color_factor();
+    let base_color_texture = match base_color_image(&primitive, &base, &buffers) {
+        Ok(Some(image)) => TextureLoad::Loaded(image),
+        Ok(None) => TextureLoad::None,
+        Err(err) => TextureLoad::Failed(err),
+    };
     Ok(MeshData {
         positions,
         normals,
+        uvs,
         indices,
         base_color,
+        base_color_texture,
     })
+}
+
+/// Loads only the base-colour texture of the mesh that `load_gltf` would load
+/// (texture hot reload). `Ok(None)` when the material has no texture.
+pub fn load_base_color_texture(path: &Path) -> Result<Option<ImageRgba8>, String> {
+    let (document, buffers, base) = open_gltf(path)?;
+    let primitive = first_primitive(&document)?;
+    base_color_image(&primitive, &base, &buffers)
+}
+
+/// Reads the glTF document and its buffers, but not its images: a broken image must
+/// not stop the geometry from loading (`gltf::import` would fail as a whole).
+fn open_gltf(path: &Path) -> Result<(gltf::Document, Vec<gltf::buffer::Data>, PathBuf), String> {
+    let cannot_load = |e: gltf::Error| format!("cannot load {}: {e}", path.display());
+    let gltf::Gltf { document, blob } = gltf::Gltf::open(path).map_err(cannot_load)?;
+    let base = path.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let buffers = gltf::import_buffers(&document, Some(&base), blob).map_err(cannot_load)?;
+    Ok((document, buffers, base))
+}
+
+fn first_primitive(document: &gltf::Document) -> Result<gltf::Primitive<'_>, String> {
+    let mesh = document
+        .meshes()
+        .next()
+        .ok_or("glTF file contains no mesh")?;
+    let primitive = mesh
+        .primitives()
+        .next()
+        .ok_or("glTF mesh contains no primitive")?;
+    if primitive.mode() != gltf::mesh::Mode::Triangles {
+        return Err("glTF primitive is not a triangle list".to_string());
+    }
+    Ok(primitive)
+}
+
+/// Decodes the image of the primitive material's base-colour texture (through the
+/// `image` support built into `gltf`) and converts it to RGBA8.
+fn base_color_image(
+    primitive: &gltf::Primitive<'_>,
+    base: &Path,
+    buffers: &[gltf::buffer::Data],
+) -> Result<Option<ImageRgba8>, String> {
+    let Some(info) = primitive
+        .material()
+        .pbr_metallic_roughness()
+        .base_color_texture()
+    else {
+        return Ok(None);
+    };
+    if info.tex_coord() != 0 {
+        return Err(format!(
+            "base-colour texture uses TEXCOORD_{}, only TEXCOORD_0 is supported",
+            info.tex_coord()
+        ));
+    }
+    let image = info.texture().source();
+    let name = match image.source() {
+        gltf::image::Source::Uri { uri, .. } => uri.to_string(),
+        gltf::image::Source::View { .. } => format!("embedded image {}", image.index()),
+    };
+    let data = gltf::image::Data::from_source(image.source(), Some(base), buffers)
+        .map_err(|e| format!("cannot decode base-colour texture {name}: {e}"))?;
+    let format = match data.format {
+        gltf::image::Format::R8 => PixelFormat::R8,
+        gltf::image::Format::R8G8 => PixelFormat::R8G8,
+        gltf::image::Format::R8G8B8 => PixelFormat::R8G8B8,
+        gltf::image::Format::R8G8B8A8 => PixelFormat::R8G8B8A8,
+        gltf::image::Format::R16 => PixelFormat::R16,
+        gltf::image::Format::R16G16 => PixelFormat::R16G16,
+        gltf::image::Format::R16G16B16 => PixelFormat::R16G16B16,
+        gltf::image::Format::R16G16B16A16 => PixelFormat::R16G16B16A16,
+        gltf::image::Format::R32G32B32FLOAT => PixelFormat::R32G32B32Float,
+        gltf::image::Format::R32G32B32A32FLOAT => PixelFormat::R32G32B32A32Float,
+    };
+    to_rgba8(format, data.width, data.height, &data.pixels)
+        .map(Some)
+        .map_err(|e| format!("base-colour texture {name}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shipped(file: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/meshes")
+            .join(file)
+    }
+
+    #[test]
+    fn loads_the_shipped_mesh_with_uvs_and_texture() {
+        let mesh = load_gltf(&shipped("slice.gltf")).expect("shipped glTF loads");
+        assert_eq!(mesh.positions.len(), 1617);
+        assert_eq!(mesh.uvs.len(), 1617);
+        assert_eq!(mesh.indices.len(), 8928);
+        assert!(
+            mesh.uvs
+                .iter()
+                .all(|uv| (0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]))
+        );
+        // The pole at +Y has v = 0, the seam duplicates u = 0 and u = 1.
+        assert_eq!(mesh.uvs[0][1], 0.0);
+        assert!(mesh.uvs.iter().any(|uv| uv[0] == 0.0));
+        assert!(mesh.uvs.iter().any(|uv| uv[0] == 1.0));
+        assert_eq!(mesh.base_color, [0.85, 0.45, 0.2, 1.0]);
+        match &mesh.base_color_texture {
+            TextureLoad::Loaded(image) => {
+                assert_eq!((image.width, image.height), (512, 512));
+                assert_eq!(image.pixels.len(), 512 * 512 * 4);
+                // Centre texel: the dark marker circle.
+                let i = (256 * 512 + 256) * 4;
+                assert!(image.pixels[i..i + 3].iter().all(|&c| c < 40));
+            }
+            other => panic!("texture not loaded: {other:?}"),
+        }
+        let texture = load_base_color_texture(&shipped("slice.gltf")).expect("loads");
+        assert_eq!(texture.map(|t| t.width), Some(512));
+    }
+
+    #[test]
+    fn broken_or_missing_texture_keeps_the_mesh() {
+        let dir = std::env::temp_dir().join(format!("arngine-assets-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        for file in ["slice.gltf", "slice.bin"] {
+            std::fs::copy(shipped(file), dir.join(file)).expect("copy");
+        }
+        // Missing image file.
+        let mesh = load_gltf(&dir.join("slice.gltf")).expect("mesh still loads");
+        assert!(matches!(mesh.base_color_texture, TextureLoad::Failed(_)));
+        // Broken image file.
+        std::fs::write(dir.join("slice_basecolor.png"), b"not a png").expect("write");
+        let mesh = load_gltf(&dir.join("slice.gltf")).expect("mesh still loads");
+        assert!(matches!(mesh.base_color_texture, TextureLoad::Failed(_)));
+        assert!(load_base_color_texture(&dir.join("slice.gltf")).is_err());
+        // No base-colour texture and no TEXCOORD_0 (the UVs moved to set 1).
+        let gltf = std::fs::read_to_string(dir.join("slice.gltf")).expect("read");
+        let stripped = gltf
+            .replace("\"TEXCOORD_0\": 3", "\"TEXCOORD_1\": 3")
+            .replace("\"baseColorTexture\"", "\"_unusedTexture\"");
+        assert_ne!(stripped, gltf);
+        std::fs::write(dir.join("plain.gltf"), stripped).expect("write");
+        let mesh = load_gltf(&dir.join("plain.gltf")).expect("plain mesh loads");
+        assert_eq!(mesh.base_color_texture, TextureLoad::None);
+        assert!(mesh.uvs.iter().all(|uv| *uv == [0.0, 0.0]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

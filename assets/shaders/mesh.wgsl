@@ -1,8 +1,9 @@
-// Mesh shader (slice spec sections 3.2 and 3.3, milestone 2 shadows): one mesh drawn
-// instanced for every entity. Model transform from per-instance position and uniform
-// scale, then view/projection; Lambert lighting with one directional light plus
-// constant ambient; flat material colour multiplied by the per-instance tint. The
-// directional light casts shadows through a shadow map rendered by `vs_shadow`.
+// Mesh shader (slice spec sections 3.2 and 3.3, milestone 2 shadows and textures):
+// one mesh drawn instanced for every entity. Model transform from per-instance
+// position and uniform scale, then view/projection; Lambert lighting with one
+// directional light plus constant ambient; material colour factor times the
+// base-colour texture times the per-instance tint. The directional light casts
+// shadows through a shadow map rendered by `vs_shadow`.
 
 struct Uniforms {
     view_proj: mat4x4<f32>,
@@ -23,10 +24,15 @@ struct Uniforms {
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
+// Base-colour texture (sRGB format, so samples are linear) and its trilinear sampler.
+@group(1) @binding(2) var base_color_texture: texture_2d<f32>;
+@group(1) @binding(3) var base_color_sampler: sampler;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
+    // TEXCOORD_0; the shadow pass ignores it.
+    @location(5) uv: vec2<f32>,
 }
 
 struct InstanceInput {
@@ -40,6 +46,7 @@ struct VertexOutput {
     @location(0) world_normal: vec3<f32>,
     @location(1) tint: vec3<f32>,
     @location(2) world_position: vec3<f32>,
+    @location(3) uv: vec2<f32>,
 }
 
 // Model matrix = translate(offset) * scale(scale), applied directly.
@@ -56,6 +63,7 @@ fn vs_main(in: VertexInput, inst: InstanceInput) -> VertexOutput {
     out.world_normal = in.normal;
     out.tint = inst.tint;
     out.world_position = world.xyz;
+    out.uv = in.uv;
     return out;
 }
 
@@ -95,5 +103,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let diffuse = max(dot(n, normalize(u.light_dir.xyz)), 0.0);
     let shadow = shadow_factor(in.world_position, n);
     let lighting = u.ambient.x + diffuse * shadow;
-    return vec4<f32>(u.base_color.rgb * in.tint * lighting, 1.0);
+    let albedo = textureSample(base_color_texture, base_color_sampler, in.uv).rgb;
+    return vec4<f32>(u.base_color.rgb * albedo * in.tint * lighting, 1.0);
 }

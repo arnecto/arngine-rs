@@ -84,6 +84,22 @@ The first step of milestone 2: the directional light of 3.2 casts shadows. Every
 - Unchanged: the headless hashes of 3.7, and resize, minimize, close and Esc behaviour.
 - Not in this step: cascades, soft shadows beyond the 3 x 3 filter, slope-scaled bias, light-space texel snapping, other lights.
 
+### 3.10 Milestone 2 spec: textures
+The second step of milestone 2: the mesh carries a base-colour texture. Everything in 3.1-3.9 stays as it is.
+- Asset format: the glTF file of 3.3 gains a `TEXCOORD_0` attribute (two 32-bit floats per vertex) and a base-colour texture: one image (PNG in the shipped asset, referenced by a relative `uri`), one sampler and one texture, referenced from the material's `pbrMetallicRoughness.baseColorTexture` with `texCoord` 0. The material's `baseColorFactor` stays. A `baseColorTexture` with any other `texCoord` is an error (see fallbacks). Embedded and buffer-view images are accepted the same way.
+- Shipped texture: `assets/meshes/slice_basecolor.png`, 512 x 512 RGBA: an 8 x 8 checker of 64-texel squares whose light squares run through the hues along x and dark squares along y, with a dark disc at the centre (u = 0.5, v = 0.5) and a small white square above and to the right of it, so a mirrored or upside-down mapping is visible.
+- Texture-coordinate convention: u runs left to right and v top to bottom of the image (v = 0 is the first row), as in glTF. The sphere uses an equirectangular mapping: with phi = atan2(z, x) measured from +X towards +Z, u = 1 - phi / (2 pi), so the image reads unmirrored from outside the sphere; v = theta / pi with theta measured from the +Y pole, so v = 0 at +Y and v = 1 at -Y. The seam at u = 0 / 1 has duplicated vertices (u = 0 and u = 1 at the same position); the pole rings have one vertex per longitude, so the image converges to wedges at the poles.
+- Pixel conversion: every decoded image becomes RGBA with 8 bits per channel. Grey becomes R = G = B; a missing alpha is 255; 16-bit channels are scaled with rounding (v * 255 / 65535); float channels are clamped to [0, 1], scaled by 255 and rounded. An image whose data size does not match its width, height and format, or whose width or height is 0, is an error.
+- GPU texture: format RGBA8 with sRGB encoding (the shader reads linear values), sampled from fragment stage only. Its width and height must not exceed the device's maximum 2D texture size.
+- Mip chain: generated on the CPU at load time, all levels down to 1 x 1 (level count = floor(log2(max(width, height))) + 1, each level half the previous size rounded down, at least 1). Each texel of level n + 1 is the average of the 2 x 2 block at (2x, 2y) in level n; colour is averaged in linear space (sRGB decoded, averaged, re-encoded) and alpha linearly. On an odd side the last row or column is not sampled; a side that is already 1 uses the same texel twice.
+- Sampler: created once at startup. Magnification and minification linear, mip filter linear, address mode repeat in u and v, no anisotropy. The sampler fields in the glTF file are not used.
+- Colour: base_color_factor * texture_sample * instance_tint * (ambient + diffuse * shadow_factor), using only RGB; the output alpha is 1. The shadow pass does not read texture coordinates or the texture.
+- Fallbacks: no `TEXCOORD_0` means all texture coordinates are (0, 0). No base-colour texture means a 1 x 1 white texture. An image that cannot be read or decoded logs one error line; at startup the mesh still loads and the texture is 1 x 1 white; on a hot reload the previous texture stays. None of these cases stops the program.
+- Hot reload: a created, changed, removed or renamed `.png`, `.jpg` or `.jpeg` file (case-insensitive) directly in `assets/meshes/` reloads the base-colour texture of the current glTF file within 1 s, with the same debounce and keep-last-good rule as 3.6; the texture object is recreated, the sampler is kept. A change to the glTF or its buffer reloads the mesh and its texture together; if only the texture then fails, the new mesh is used with the previous texture. Shader and mesh reload behave as in 3.6 and 3.9; a shader reload rebuilds every pipeline or keeps all previous ones.
+- `--no-textures`: the texture is 1 x 1 white and texture file changes are ignored (logged once per change), so the image equals the image without this feature. Unknown arguments still print the usage and exit with code 2.
+- Unchanged: the headless hashes of 3.7, and resize, minimize, close and Esc behaviour.
+- Not in this step: normal, metallic-roughness, occlusion and emissive textures, alpha blending or alpha cutoff, texture coordinate sets other than 0, the glTF sampler settings, anisotropic filtering, texture compression, GPU mip generation.
+
 ## 4. Measurements
 
 Record every item in the journal and summarize it in the table at the end of this file.
@@ -152,6 +168,7 @@ Set A. It matches the experiment's question best and keeps comparison with a fut
 | 2026-12-18 | notify 9.0.0 | File watching for hot reload | De facto standard | polling mtimes |
 | 2026-12-18 | pollster 1.0.3 | Block on async wgpu setup | Tiny, avoids an async runtime | tokio |
 | 2026-12-18 | bytemuck 1.25.2 | Safe byte casting of GPU data | Keeps `unsafe` count low | manual `unsafe` casts |
+| 2026-12-18 | (no new crate) image 0.25.10, transitive through gltf | PNG/JPEG decoding of base-colour textures | Already in the tree via gltf's default `import`/`image` features; decoded through `gltf::image::Data::from_source` | a direct `image` or `png` dependency |
 
 ## 7. Results summary
 
