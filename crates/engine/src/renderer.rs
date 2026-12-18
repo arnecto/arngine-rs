@@ -1,13 +1,14 @@
-//! GPU renderer (slice spec section 3.2): surface, depth buffer, one lit mesh, orbiting camera.
+//! GPU renderer (slice spec section 3.2): surface, depth buffer, one lit mesh drawn
+//! instanced for every entity, camera orbiting by simulation time.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
 
-use glam::{Mat4, Vec3, camera};
+use glam::{Vec3, camera};
 use winit::window::Window;
 
 use crate::assets::{self, MeshData};
+use crate::sim::{Position, Scale, Simulation, Tint};
 
 /// Background clear colour from the spec: dark grey (0.05, 0.05, 0.08).
 const CLEAR_COLOR: wgpu::Color = wgpu::Color {
@@ -21,11 +22,15 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Vertical field of view of the camera, in degrees.
 const FOV_Y_DEGREES: f32 = 60.0;
-/// Camera distance from the origin; frames a radius-1 sphere with some margin.
-const CAMERA_DISTANCE: f32 = 3.2;
+/// Camera distance from the origin (spec 3.5: orbit radius 150).
+const CAMERA_DISTANCE: f32 = 150.0;
+/// Near and far clip planes. The far plane covers the camera distance plus the cube's
+/// half diagonal (about 87) plus the largest sphere radius, with margin.
+const NEAR_PLANE: f32 = 0.5;
+const FAR_PLANE: f32 = 400.0;
 /// Camera height angle above the horizon, in degrees.
 const CAMERA_ELEVATION_DEGREES: f32 = 20.0;
-/// Camera orbit speed around the Y axis, in degrees per second.
+/// Camera orbit speed around the Y axis, in degrees per second of simulation time.
 const ORBIT_DEGREES_PER_SECOND: f32 = 10.0;
 /// Direction from the surface towards the light (normalised in the shader).
 const LIGHT_DIRECTION: [f32; 3] = [0.5, 0.8, 0.4];
@@ -34,10 +39,19 @@ const AMBIENT: f32 = 0.12;
 
 /// Floats per vertex: position (3) + normal (3).
 const FLOATS_PER_VERTEX: usize = 6;
-/// Floats in the uniform block: view_proj (16) + model (16) + light_dir (4)
-/// + base_color (4) + ambient (4). Mirrors `Uniforms` in `mesh.wgsl`; every member
-///   is 16-byte aligned there, so the layout has no padding.
-const UNIFORM_FLOATS: usize = 44;
+/// Floats per instance: position (3) + scale (1) + tint (3).
+const FLOATS_PER_INSTANCE: usize = 7;
+/// Floats in the uniform block: view_proj (16) + light_dir (4) + base_color (4)
+/// + ambient (4). Mirrors `Uniforms` in `mesh.wgsl`; every member is 16-byte aligned
+///   there, so the layout has no padding.
+const UNIFORM_FLOATS: usize = 28;
+
+/// Renderer settings from the command line.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderOptions {
+    /// Prefer a non-vsync present mode (Immediate, then Mailbox, else Fifo).
+    pub no_vsync: bool,
+}
 
 /// Vertex/index buffers of the loaded mesh.
 struct MeshGpu {
@@ -60,13 +74,21 @@ pub struct Renderer {
     pipeline: Option<wgpu::RenderPipeline>,
     /// `None` when the mesh could not be loaded; nothing is drawn then.
     mesh: Option<MeshGpu>,
-    start: Instant,
+    /// Per-instance vertex buffer, `instance_capacity` instances large.
+    instance_buffer: wgpu::Buffer,
+    instance_capacity: usize,
+    /// CPU staging for instance data, reused every frame to avoid allocation.
+    instance_data: Vec<f32>,
 }
 
 impl Renderer {
     /// Creates the GPU device, configures the window surface and loads the assets.
     /// Asset problems are logged to stderr and never fail construction.
-    pub fn new(window: Arc<Window>) -> Result<Self, String> {
+    pub fn new(
+        window: Arc<Window>,
+        options: RenderOptions,
+        instance_capacity: usize,
+    ) -> Result<Self, String> {
         let size = window.inner_size();
         let instance = wgpu::Instance::default();
         let surface = instance
@@ -83,8 +105,11 @@ impl Renderer {
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or("surface is not supported by the adapter")?;
-        // Fifo (vsync) is always supported and is the spec default.
-        config.present_mode = wgpu::PresentMode::Fifo;
+        config.present_mode = choose_present_mode(
+            options.no_vsync,
+            &surface.get_capabilities(&adapter).present_modes,
+        );
+        eprintln!("info: present mode {:?}", config.present_mode);
         surface.configure(&device, &config);
 
         let depth_view = create_depth_view(&device, config.width, config.height);
@@ -115,6 +140,9 @@ impl Renderer {
                 resource: uniform_buffer.as_entire_binding(),
             }],
         });
+
+        let instance_capacity = instance_capacity.max(1);
+        let instance_buffer = create_instance_buffer(&device, instance_capacity);
 
         let assets_dir = assets::find_assets_dir();
         if assets_dir.is_none() {
@@ -155,7 +183,9 @@ impl Renderer {
             bind_group,
             pipeline,
             mesh,
-            start: Instant::now(),
+            instance_buffer,
+            instance_capacity,
+            instance_data: Vec::with_capacity(instance_capacity * FLOATS_PER_INSTANCE),
         })
     }
 
@@ -176,9 +206,9 @@ impl Renderer {
         self.depth_size = (width, height);
     }
 
-    /// Writes the camera, light and material uniforms for the current time.
-    fn update_uniforms(&self, width: u32, height: u32, base_color: [f32; 4]) {
-        let angle = (self.start.elapsed().as_secs_f32() * ORBIT_DEGREES_PER_SECOND).to_radians();
+    /// Writes the camera, light and material uniforms for simulation time `sim_time`.
+    fn update_uniforms(&self, width: u32, height: u32, base_color: [f32; 4], sim_time: f32) {
+        let angle = (sim_time * ORBIT_DEGREES_PER_SECOND).to_radians();
         let elevation = CAMERA_ELEVATION_DEGREES.to_radians();
         let eye = Vec3::new(
             CAMERA_DISTANCE * elevation.cos() * angle.cos(),
@@ -187,23 +217,51 @@ impl Renderer {
         );
         let view = camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
         let aspect = width as f32 / height.max(1) as f32;
-        let projection =
-            camera::rh::proj::directx::perspective(FOV_Y_DEGREES.to_radians(), aspect, 0.1, 100.0);
+        let projection = camera::rh::proj::directx::perspective(
+            FOV_Y_DEGREES.to_radians(),
+            aspect,
+            NEAR_PLANE,
+            FAR_PLANE,
+        );
         let view_proj = projection * view;
-        let model = Mat4::IDENTITY;
 
         let mut data = [0.0_f32; UNIFORM_FLOATS];
         data[0..16].copy_from_slice(&view_proj.to_cols_array());
-        data[16..32].copy_from_slice(&model.to_cols_array());
-        data[32..35].copy_from_slice(&LIGHT_DIRECTION);
-        data[36..40].copy_from_slice(&base_color);
-        data[40] = AMBIENT;
+        data[16..19].copy_from_slice(&LIGHT_DIRECTION);
+        data[20..24].copy_from_slice(&base_color);
+        data[24] = AMBIENT;
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&data));
     }
 
-    /// Renders one frame. Skips the frame when the surface is temporarily unavailable.
-    pub fn render(&mut self) {
+    /// Copies position, scale and tint of every entity into the instance buffer.
+    /// Returns the number of instances written. No interpolation between ticks.
+    fn update_instances(&mut self, sim: &Simulation) -> u32 {
+        self.instance_data.clear();
+        for (position, scale, tint) in sim.world.query::<(&Position, &Scale, &Tint)>().iter() {
+            self.instance_data.extend_from_slice(&position.0.to_array());
+            self.instance_data.push(scale.0);
+            self.instance_data.extend_from_slice(&tint.0.to_array());
+        }
+        let count = self.instance_data.len() / FLOATS_PER_INSTANCE;
+        if count > self.instance_capacity {
+            // Grow only when the entity count rises; not expected in the slice.
+            self.instance_capacity = count;
+            self.instance_buffer = create_instance_buffer(&self.device, count);
+        }
+        if count > 0 {
+            self.queue.write_buffer(
+                &self.instance_buffer,
+                0,
+                bytemuck::cast_slice(&self.instance_data),
+            );
+        }
+        count as u32
+    }
+
+    /// Renders one frame of `sim`. Skips the frame when the surface is temporarily
+    /// unavailable.
+    pub fn render(&mut self, sim: &Simulation) {
         use wgpu::CurrentSurfaceTexture as Cst;
         let (frame, reconfigure_after) = match self.surface.get_current_texture() {
             Cst::Success(frame) => (frame, false),
@@ -223,8 +281,9 @@ impl Renderer {
             self.recreate_depth(frame_size.0, frame_size.1);
         }
         if let Some(mesh) = &self.mesh {
-            self.update_uniforms(frame_size.0, frame_size.1, mesh.base_color);
+            self.update_uniforms(frame_size.0, frame_size.1, mesh.base_color, sim.time());
         }
+        let instance_count = self.update_instances(sim);
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -259,8 +318,10 @@ impl Renderer {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &self.bind_group, &[]);
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+                pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                // One draw call for all entities (spec 3.2).
+                pass.draw_indexed(0..mesh.index_count, 0, 0..instance_count);
             }
         }
         self.queue.submit([encoder.finish()]);
@@ -269,6 +330,28 @@ impl Renderer {
             self.surface.configure(&self.device, &self.config);
         }
     }
+}
+
+/// Picks the present mode: Fifo (vsync) by default; with `no_vsync`, Immediate if
+/// supported, else Mailbox, else Fifo (always supported).
+fn choose_present_mode(no_vsync: bool, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    if no_vsync {
+        for mode in [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox] {
+            if supported.contains(&mode) {
+                return mode;
+            }
+        }
+    }
+    wgpu::PresentMode::Fifo
+}
+
+fn create_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("instances"),
+        size: (capacity * FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
@@ -365,11 +448,22 @@ fn build_pipeline(
             module: &module,
             entry_point: Some("vs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: (FLOATS_PER_VERTEX * size_of::<f32>()) as wgpu::BufferAddress,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-            })],
+            buffers: &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: (FLOATS_PER_VERTEX * size_of::<f32>()) as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                }),
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: (FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &wgpu::vertex_attr_array![
+                        2 => Float32x3,
+                        3 => Float32,
+                        4 => Float32x3
+                    ],
+                }),
+            ],
         },
         primitive: wgpu::PrimitiveState {
             cull_mode: Some(wgpu::Face::Back),

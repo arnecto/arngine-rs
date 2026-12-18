@@ -1,13 +1,156 @@
+//! Vertical-slice binary: parses the command line and runs either the windowed
+//! slice or the headless determinism check (spec sections 3.5 and 3.7).
+
+use std::process::ExitCode;
+
+use engine::renderer::RenderOptions;
+use engine::sim::{DEFAULT_ENTITIES, Simulation};
+use engine::stats::frame_stats;
 use engine::window::{self, WindowConfig};
 
-fn main() {
+const USAGE: &str = "\
+usage: slice [options]
+  --entities <n>              number of entities (default 10000)
+  --no-vsync                  prefer a non-vsync present mode
+  --frames <n>                render n frames, print frame-time stats, exit
+  --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
+  --help                      print this message";
+
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    entities: Option<u32>,
+    no_vsync: bool,
+    frames: Option<u32>,
+    ticks: Option<u64>,
+    headless_hash: bool,
+    help: bool,
+}
+
+/// Parses arguments (without the program name). Errors are short messages.
+fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
+    let mut parsed = Args::default();
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--entities" => parsed.entities = Some(parse_value(&arg, iter.next())?),
+            "--frames" => {
+                let frames: u32 = parse_value(&arg, iter.next())?;
+                if frames == 0 {
+                    return Err("--frames must be at least 1".to_string());
+                }
+                parsed.frames = Some(frames);
+            }
+            "--ticks" => parsed.ticks = Some(parse_value(&arg, iter.next())?),
+            "--no-vsync" => parsed.no_vsync = true,
+            "--headless-hash" => parsed.headless_hash = true,
+            "--help" | "-h" => parsed.help = true,
+            other => return Err(format!("unknown argument: {other}")),
+        }
+    }
+    if parsed.headless_hash && parsed.ticks.is_none() {
+        return Err("--headless-hash needs --ticks <n>".to_string());
+    }
+    if parsed.ticks.is_some() && !parsed.headless_hash {
+        return Err("--ticks is only used with --headless-hash".to_string());
+    }
+    if parsed.headless_hash && (parsed.frames.is_some() || parsed.no_vsync) {
+        return Err("--headless-hash cannot be combined with --frames or --no-vsync".to_string());
+    }
+    Ok(parsed)
+}
+
+fn parse_value<T: std::str::FromStr>(flag: &str, value: Option<String>) -> Result<T, String> {
+    let value = value.ok_or_else(|| format!("{flag} needs a value"))?;
+    value
+        .parse()
+        .map_err(|_| format!("invalid value for {flag}: {value}"))
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(err) => {
+            eprintln!("error: {err}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    if args.help {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let mut sim = Simulation::new(args.entities.unwrap_or(DEFAULT_ENTITIES));
+
+    if args.headless_hash {
+        // No window and no GPU: only the simulation runs.
+        for _ in 0..args.ticks.unwrap_or(0) {
+            sim.step();
+        }
+        println!("hash: {:016x}", sim.state_hash());
+        return ExitCode::SUCCESS;
+    }
+
     let config = WindowConfig {
         title: "slice".to_string(),
         width: 1280,
         height: 720,
+        render: RenderOptions {
+            no_vsync: args.no_vsync,
+        },
+        frame_limit: args.frames,
     };
-    if let Err(err) = window::run(config) {
-        eprintln!("error: {err}");
-        std::process::exit(1);
+    match window::run(config, sim) {
+        Ok(frame_ms) => {
+            if args.frames.is_some() {
+                match frame_stats(&frame_ms) {
+                    Some(stats) => println!(
+                        "frames: {} intervals, frame time ms: average {:.3}, median {:.3}, p95 {:.3}, p99 {:.3}",
+                        frame_ms.len(),
+                        stats.average,
+                        stats.median,
+                        stats.p95,
+                        stats.p99
+                    ),
+                    None => println!("frames: no frame intervals recorded"),
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Args, String> {
+        parse_args(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn defaults() {
+        assert_eq!(parse(&[]), Ok(Args::default()));
+    }
+
+    #[test]
+    fn headless_hash() {
+        let args =
+            parse(&["--ticks", "1000", "--headless-hash", "--entities", "100"]).expect("valid");
+        assert_eq!(args.ticks, Some(1000));
+        assert_eq!(args.entities, Some(100));
+        assert!(args.headless_hash);
+    }
+
+    #[test]
+    fn errors() {
+        assert!(parse(&["--bogus"]).is_err());
+        assert!(parse(&["--entities"]).is_err());
+        assert!(parse(&["--entities", "x"]).is_err());
+        assert!(parse(&["--headless-hash"]).is_err());
+        assert!(parse(&["--ticks", "5"]).is_err());
+        assert!(parse(&["--frames", "0"]).is_err());
     }
 }
