@@ -15,6 +15,8 @@ Sub-questions:
 - What do build times and runtime performance look like?
 - What mistakes does the AI agent make, and are they different in Rust than in C++?
 
+Hypothesis to check (not a result): an ECS-style design (plain data in components, logic in systems, no shared object graph) fits the borrow checker well, so it should cause fewer design-level borrow-checker problems (metric 7) than an object-hierarchy design would. It may also be easier for an AI agent to read and change. Epic is reportedly moving Unreal Engine 6 from Actors toward Entities and components (Scene Graph), which points the same way. Record evidence for or against in the journal.
+
 ## 2. Rules
 
 - Proven crates are allowed (windowing, GPU, math, ECS, physics, asset loading). Every chosen crate is recorded in section 6 with the reason.
