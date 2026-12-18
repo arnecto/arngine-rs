@@ -1,0 +1,154 @@
+# arngine-rs experiment
+
+Working name. This is an experiment first. The owner may later continue it as a full engine project, so the slice should be built as a possible foundation, not a throwaway: clear crate boundaries, tidy structure, determinism kept testable. This does not widen the scope of the slice; whether to continue is decided after the slice is done.
+
+## 1. Question
+
+How well does Rust fit game-engine development done with AI coding ("vibe coding"), compared with the usual choice, C++?
+
+The future C++ engine (ARNgine, built on ARNSF) is a separate project and has not started. This project must not depend on ARNSF or ARNgine and must not read their repositories. The comparison is made only through the vertical slice in section 3, which is written precisely enough to be rebuilt in C++ from this text alone.
+
+Sub-questions:
+- How fast does an AI agent reach a working slice in each language?
+- How much does the compiler (borrow checker, types) help the agent, and how much does it block it?
+- How much `unsafe` is needed in an engine-style codebase?
+- What do build times and runtime performance look like?
+- What mistakes does the AI agent make, and are they different in Rust than in C++?
+
+## 2. Rules
+
+- Proven crates are allowed (windowing, GPU, math, ECS, physics, asset loading). Every chosen crate is recorded in section 6 with the reason.
+- Lightweight process: no mandatory review gates, no ADRs. Keep token/limit cost low.
+- No git commit, push, or remote repository without an explicit request from the owner.
+- All repository files are written in English. Chat with the owner is in Ukrainian.
+
+## 3. Vertical slice (language-neutral spec)
+
+Goal: a small program that exercises the core engine loop. Any implementation (Rust now, C++ later) must satisfy every item below.
+
+### 3.1 Window
+- One window, 1280x720 client area, title "slice", resizable.
+- Closes on window close button or Esc.
+- Resize must not crash; the viewport follows the new size.
+
+### 3.2 Rendering
+- GPU renderer using a modern API (Vulkan, Metal, D3D12, or a portable layer over them).
+- Depth-tested, perspective camera, one directional light, simple lit shading (Lambert plus constant ambient is enough).
+- Background clear colour: dark grey (0.05, 0.05, 0.08).
+- Render the same mesh for every entity using instancing or an equivalent batching technique (one draw call per mesh is the target; per-entity draws are allowed but must be noted in the journal).
+- VSync on by default; a command-line flag `--no-vsync` (or equivalent) turns it off for measurements.
+
+### 3.3 Assets
+- Meshes are loaded at runtime from a glTF 2.0 file (`assets/meshes/slice.gltf` plus its binary buffer): positions, normals, indices. One mesh, one material colour from the file.
+- Shader source lives in a text file in `assets/shaders/` and is loaded at runtime (not compiled into the executable). Language is the implementation's choice, but the logic must match: transform by model/view/projection, Lambert lighting, flat material colour.
+- The asset set is small and checked into the repo. A test model with a few thousand triangles is enough.
+
+### 3.4 Simulation (fixed step)
+- Fixed timestep of 1/60 s, decoupled from rendering (accumulator pattern, max 5 steps per frame, excess time is dropped).
+- Rendering may interpolate between the last two states, or not; either is allowed but must be noted.
+- Simulation is deterministic: seeded PRNG (seed = 12345; a simple, documented algorithm such as xorshift64* so both languages can match it), no wall-clock input inside a step.
+
+### 3.5 Scene
+- N entities, N = 10,000 by default; `--entities <n>` overrides it.
+- Each entity has: position (vec3), velocity (vec3), scale (float), colour tint (vec3).
+- Initial state comes from the seeded PRNG: positions uniformly in a cube of side 100 centred at the origin, velocities uniformly in [-5, 5] per axis, scale in [0.5, 1.5].
+- Each step: `position += velocity * dt`; entities bounce elastically off the faces of the cube (flip the velocity component and clamp the position). No entity-entity collision in the slice.
+- The camera orbits the origin at a fixed radius (150) and angular speed (10 degrees per second of simulation time).
+- Entities are stored in whatever structure the implementation prefers (ECS, arrays, etc.); the choice and its effect are recorded in the journal.
+
+### 3.6 Hot reload
+- While the program runs, editing the shader file changes the rendered result within 1 second, with no restart. A shader compile error must not crash the program: it logs the error and keeps the last good shader.
+- Replacing/editing the mesh file reloads the mesh within 1 second with no restart. A broken file must not crash the program.
+
+### 3.7 Verification hooks
+- `--ticks <n> --headless-hash`: run n simulation steps without a window and print a 64-bit hash of all entity state (positions and velocities as raw float bits, in entity order). This lets two implementations be compared for determinism (exact match is a stretch goal; the hash must at least be stable between runs of the same build).
+- `--frames <n>`: render n frames, then exit (used for frame-time measurement).
+- On exit with `--frames`, print: average, median, p95, and p99 frame time in milliseconds.
+
+### 3.8 Definition of done
+All of 3.1-3.7 work on the reference machine and the measurements in section 4 have been recorded.
+
+## 4. Measurements
+
+Record every item in the journal and summarize it in the table at the end of this file.
+
+| # | Metric | How measured |
+|---|--------|--------------|
+| 1 | Time to a working slice | Wall-clock hours from first line of code to section 3.8 done, plus number of work sessions. Also record agent "active" time vs. owner waiting time if known. |
+| 2 | Lines of code | Own code only, excluding vendored/generated code and blank/comment lines (`tokei` or `cloc`). Report code, shaders, and tests separately. |
+| 3 | Full build time | Clean build of the release profile, with dependencies, cold cache: `cargo clean` then `cargo build --release`, timed. |
+| 4 | Incremental build time | Release and debug: touch one source file in the main crate, rebuild, timed. Also report a change in a deep dependency crate of the workspace. |
+| 5 | Frame time | `--frames 3000 --no-vsync` at default N, then at N = 100,000. Report avg/median/p95/p99 and the machine spec. |
+| 6 | `unsafe` blocks | Count of `unsafe` blocks/fns/impls in own code (not dependencies), each with a one-line reason. |
+| 7 | Borrow-checker redesigns | Count of times the borrow checker (or lifetimes/`Send`/`Sync`) forced a change of design, not just a local fix. One line per case: what the agent wanted, what the compiler said, what changed. |
+| 8 | Failures and panics | Runtime panics, crashes, GPU validation errors, deadlocks, with cause and fix. |
+| 9 | AI-agent mistakes | What the agent got wrong: invented APIs, outdated crate versions or APIs, wrong assumptions, wasted loops. Category plus one line each. |
+| 10 | Compile-error loops | Number of consecutive build-fix iterations that took more than 3 rounds on a single problem. |
+
+Reference machine: fill in at the start (CPU, GPU, RAM, OS, Rust version, toolchain, linker). All timings must come from this machine with nothing heavy running in parallel.
+
+## 5. Out of scope
+
+- Editor or any tooling UI.
+- Networking.
+- Audio.
+- Ports to other platforms (the slice targets the reference machine's OS only).
+- Physics beyond the bounce in 3.5 (a physics crate is optional and would only be a stretch goal).
+- Animation, skinning, textures, PBR, shadows, post-processing, UI, scripting.
+- Saving/loading scenes.
+- Any dependency on ARNSF or ARNgine.
+
+## 6. Crate options and decisions
+
+The owner picks the set. Nothing below is decided until the Decision log has an entry.
+
+### Set A: lean and modular (recommended)
+`winit` (window/events), `wgpu` (GPU), `glam` (math), `hecs` (ECS), `gltf` (glTF loading), `notify` (file watching for hot reload), `pollster` (block on async wgpu setup), `bytemuck` (safe casting of vertex/instance data to bytes).
+- Pro: closest in spirit to "assemble an engine from parts", which is what a C++ engine would also do; small, well-known crates; the agent has seen much of this code; low `unsafe` count expected.
+- Con: you wire everything yourself, so more code and more places for the agent to err; wgpu and winit APIs change often, so the agent may produce outdated code.
+- Shaders in WGSL; hot reload by recreating the pipeline.
+
+### Set B: Set A plus heavier subsystems
+Set A with `bevy_ecs` instead of `hecs`, and `rapier3d` for physics (stretch goal), `egui` for a debug overlay (optional).
+- Pro: tests how Rust handles larger, more advanced crates; schedules and queries are a good stress test for the borrow checker with an agent.
+- Con: larger compile times, more API surface, harder to compare with C++ (physics and UI are out of the spec); risks scope creep.
+
+### Set C: Bevy as a whole (control group)
+`bevy` with its default rendering, ECS, asset, and hot-reload features.
+- Pro: fastest path to a working slice; shows the ceiling of "just use a Rust engine".
+- Con: it measures Bevy, not "Rust for building an engine"; most of the spec is configuration, so results about borrow checker, `unsafe`, and architecture would say little. Useful only as a baseline for time-to-slice.
+
+### Recommendation
+Set A. It matches the experiment's question best and keeps comparison with a future C++ build fair. Set C can be run later as a short baseline if the owner wants one (needs separate approval).
+
+### Decision log
+| Date | Crate | Role | Why | Alternatives considered |
+|------|-------|------|-----|-------------------------|
+| 2026-12-18 | Set A chosen by the owner | | Matches the experiment question; fair C++ comparison | Set B, Set C |
+| 2026-12-18 | winit 0.30.13 | Window and events | Standard Rust windowing | SDL3 |
+| 2026-12-18 | wgpu 31.0.1 | GPU rendering | Portable over Vulkan/D3D12/Metal | raw Vulkan (ash) |
+| 2026-12-18 | glam 0.34.3 | Math | Small, fast, game-oriented | nalgebra |
+| 2026-12-18 | hecs 0.11.4 | ECS | Minimal, little API surface | bevy_ecs |
+| 2026-12-18 | gltf 1.4.1 | glTF 2.0 loading | Spec asks for glTF | custom parser |
+| 2026-12-18 | notify 9.0.0 | File watching for hot reload | De facto standard | polling mtimes |
+| 2026-12-18 | pollster 1.0.3 | Block on async wgpu setup | Tiny, avoids an async runtime | tokio |
+| 2026-12-18 | bytemuck 1.25.2 | Safe byte casting of GPU data | Keeps `unsafe` count low | manual `unsafe` casts |
+
+## 7. Results summary
+
+Filled in at the end.
+
+| Metric | Rust result | C++ result (later) |
+|--------|-------------|--------------------|
+| Time to slice | | |
+| Lines of code | | |
+| Full build | | |
+| Incremental build (debug / release) | | |
+| Frame time (N=10k / 100k) | | |
+| `unsafe` blocks | | |
+| Borrow-checker redesigns | | |
+| Failures and panics | | |
+| AI-agent mistakes | | |
+
+### Conclusions
+Written after the results are in: what Rust helped with, what it cost, and what to carry into the C++ project.

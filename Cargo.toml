@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["crates/engine", "crates/slice"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+publish = false

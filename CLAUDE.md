@@ -1,0 +1,30 @@
+# arngine-rs
+
+Experiment: how well does Rust fit game-engine development with AI coding, compared with C++. Read `docs/EXPERIMENT.md` (spec, metrics, scope) and `docs/JOURNAL.md` (history) at the start of a session. Do not read or depend on ARNSF/ARNgine.
+
+The slice may become the foundation of a full engine (owner's intent, decided after the slice is done). Treat early structure decisions as long-lived, but do not add scope beyond the slice spec.
+
+## Rules
+- All repository files in English (code, comments, docs, journal, commit messages). Chat with the owner in Ukrainian.
+- Never commit, push, or create a remote without an explicit request.
+- Ask before expanding scope (new crates beyond the decision log, features outside the slice spec).
+- Keep usage low: small steps, one subsystem per session, no extra process.
+- Append a short entry to `docs/JOURNAL.md` after every work session (template inside).
+
+## Rust workflow
+- Loop: `cargo check` -> `cargo clippy` -> `cargo test`. Fix warnings, do not silence them.
+- Crate APIs move fast (wgpu, winit). Do not rely on memory: read the exact version's source in `~/.cargo/registry/src/` or its docs (`cargo doc`, docs.rs) before writing calls. Versions are pinned in `Cargo.lock`.
+- Also run `cargo fmt --check` before finishing a step.
+- No `unwrap()` in non-test code: use `?` with a typed error, or `expect("reason")` for true invariants. A broken asset or shader must never panic (see hot reload in the spec).
+- Avoid needless `clone()` and `String` allocations in per-frame and per-tick code; borrow instead.
+- No async runtime. Use `pollster` only to block on wgpu setup; do not mix blocking and async code.
+- Prefer safe code. Every `unsafe` block needs a `// SAFETY:` comment and an entry in the journal.
+- If the same compile problem fails 3 rounds in a row, stop, describe it in the journal (metric 10), and ask the owner.
+- When the borrow checker forces a design change (not a local fix), record it in the journal (metric 7).
+- Record every AI mistake worth noting (invented API, outdated usage, wrong assumption) in the journal (metric 9).
+- New crate: add a row to the decision log in `docs/EXPERIMENT.md` with the reason.
+
+## Layout
+- `crates/engine`: library (window, renderer, assets, simulation, scene).
+- `crates/slice`: binary (arguments, main loop).
+- `assets/`: meshes and shaders loaded at runtime (hot reload).
