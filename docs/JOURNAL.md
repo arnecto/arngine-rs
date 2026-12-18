@@ -67,3 +67,15 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: none. Read the winit 0.30.13 sources first (ApplicationHandler, default_attributes) as the project rules say; code compiled on the first attempt.
 - Surprises: window creation moved into `resumed` (winit 0.30 style), unlike older winit versions.
 - Metrics recorded: none formal.
+
+### 2026-12-18 - renderer: surface + clear (spec 3.2, partial)
+- Done: `engine::renderer` (wgpu 31 instance, adapter, device, surface, Fifo/vsync, resize, clear to (0.05, 0.05, 0.08)); window drives continuous redraw. fmt and clippy clean. Verified by scripted resize (4 sizes), minimize/restore/maximize, and close: no crash, empty stderr.
+- Time spent: about 40 minutes wall-clock including the crash hunt (most of it reading wgpu 31 sources and reproducing the crash).
+- Blockers: first run crashed on window resize.
+- Crates used: wgpu 31.0.1, pollster (to block on adapter/device requests), winit.
+- Borrow-checker redesigns: none.
+- `unsafe` added: none.
+- Panics, crashes, failures: panic on resize (exit code 0xC0000409 because the panic crossed the winit callback boundary). Cause: on `CurrentSurfaceTexture::Suboptimal` I called `surface.configure` while still holding the acquired frame; configuring destroys that texture, so `create_view` failed validation. Fix: reconfigure after `present`.
+- AI-agent mistakes: (1) wrong ordering of surface reconfigure vs. frame lifetime, a GPU-API lifecycle error the compiler cannot catch; the borrow checker did not flag it because the frame is a plain owned value. (2) Reported "clippy clean, ready" without having run the program under resize; the smoke test I first ran did not resize, so it missed the bug. The owner's manual run found it. (3) Test harness: reading a child's stderr via a pipe deadlocked once the backtrace exceeded the pipe buffer; redirected to a file instead.
+- Surprises: wgpu 31 API differs from older versions (`CurrentSurfaceTexture` enum, `queue.present`, `multiview_mask`). A panic inside a winit window callback aborts the process rather than unwinding.
+- Metrics recorded: none formal.
