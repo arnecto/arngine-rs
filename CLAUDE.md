@@ -1,14 +1,12 @@
 # arngine-rs
 
-Experiment: how well does Rust fit game-engine development with AI coding, compared with C++. Read `docs/EXPERIMENT.md` (spec, metrics, scope) and `docs/JOURNAL.md` (history) at the start of a session. Do not read or depend on ARNSF/ARNgine.
-
-The slice may become the foundation of a full engine (owner's intent, decided after the slice is done). Treat early structure decisions as long-lived, but do not add scope beyond the slice spec.
+A full game-engine project in Rust that is also an experiment: how well does Rust fit game-engine development with AI coding, compared with C++. Read `docs/EXPERIMENT.md` (slice spec = first milestone, metrics, crate decisions) and `docs/JOURNAL.md` (history) at the start of a session. Do not read or depend on ARNSF/ARNgine (separate C++ projects). Treat structure decisions as long-lived.
 
 ## Rules
 - All repository files in English (code, comments, docs, journal, commit messages). Chat with the owner in Ukrainian.
-- Never commit, push, or create a remote without an explicit request.
-- Ask before expanding scope (new crates beyond the decision log, features outside the slice spec).
-- Keep usage low: small steps, one subsystem per session, no extra process.
+- Commit per agreed step. The private GitHub remote `arngine-rs` exists; push only when the owner asks.
+- Work beyond the slice spec is allowed once planned with the owner. Ask before big or hard-to-reverse choices (new crates not in the decision log, architecture changes).
+- Keep usage in mind: small steps, one subsystem per session, light process.
 - Append a short entry to `docs/JOURNAL.md` after every work session (template inside).
 
 ## Delegation (owner's standing instruction)

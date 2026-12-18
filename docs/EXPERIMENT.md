@@ -1,6 +1,6 @@
 # arngine-rs experiment
 
-Working name. This is an experiment first. The owner may later continue it as a full engine project, so the slice should be built as a possible foundation, not a throwaway: clear crate boundaries, tidy structure, determinism kept testable. This does not widen the scope of the slice; whether to continue is decided after the slice is done.
+Working name. This is a full engine project that also serves as an experiment: how well Rust fits game-engine development with AI coding, compared with C++. The vertical slice below is the first milestone and the basis of the comparison; it is built as a foundation (clear crate boundaries, tidy structure, determinism kept testable), not a throwaway. Work beyond the slice is allowed once planned with the owner; this document remains the record of the comparison.
 
 ## 1. Question
 
@@ -20,8 +20,8 @@ Hypothesis to check (not a result): an ECS-style design (plain data in component
 ## 2. Rules
 
 - Proven crates are allowed (windowing, GPU, math, ECS, physics, asset loading). Every chosen crate is recorded in section 6 with the reason.
-- Lightweight process: no mandatory review gates, no ADRs. Keep token/limit cost low.
-- No git commit, push, or remote repository without an explicit request from the owner.
+- Lightweight process: no mandatory review gates, no ADRs unless a decision is costly to reverse. Keep token/limit cost in mind.
+- The repository has a private GitHub remote (`arngine-rs`). Commits are made per agreed step; push only when the owner asks.
 - All repository files are written in English. Chat with the owner is in Ukrainian.
 
 ## 3. Vertical slice (language-neutral spec)
@@ -89,16 +89,19 @@ Record every item in the journal and summarize it in the table at the end of thi
 
 Reference machine: fill in at the start (CPU, GPU, RAM, OS, Rust version, toolchain, linker). All timings must come from this machine with nothing heavy running in parallel.
 
-## 5. Out of scope
+## 5. Not in the first milestone (the slice)
+
+These are deferred, not forbidden. Each needs a plan agreed with the owner before work starts, and a new entry in the decision log if it adds crates.
+
 
 - Editor or any tooling UI.
 - Networking.
 - Audio.
-- Ports to other platforms (the slice targets the reference machine's OS only).
+- Ports to other platforms (the code must build and run on Windows and Linux with no platform-specific branches; macOS and others later).
 - Physics beyond the bounce in 3.5 (a physics crate is optional and would only be a stretch goal).
 - Animation, skinning, textures, PBR, shadows, post-processing, UI, scripting.
 - Saving/loading scenes.
-- Any dependency on ARNSF or ARNgine.
+- Any dependency on ARNSF or ARNgine (this project stays independent of them).
 
 ## 6. Crate options and decisions
 
