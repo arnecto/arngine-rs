@@ -2,6 +2,7 @@
 pub mod assets;
 pub mod hot_reload;
 pub mod renderer;
+pub mod shadow;
 pub mod sim;
 pub mod stats;
 pub mod window;

@@ -1,5 +1,6 @@
-//! GPU renderer (slice spec section 3.2): surface, depth buffer, one lit mesh drawn
-//! instanced for every entity, camera orbiting by simulation time.
+//! GPU renderer (slice spec section 3.2, milestone 2 shadows): surface, depth buffer,
+//! one lit mesh drawn instanced for every entity, camera orbiting by simulation time,
+//! and a depth-only shadow pass for the directional light.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,6 +9,7 @@ use glam::{Vec3, camera};
 use winit::window::Window;
 
 use crate::assets::{self, MeshData};
+use crate::shadow::{self, DEFAULT_SHADOW_MAP_SIZE};
 use crate::sim::{Position, Scale, Simulation, Tint};
 
 /// Background clear colour from the spec: dark grey (0.05, 0.05, 0.08).
@@ -42,15 +44,46 @@ const FLOATS_PER_VERTEX: usize = 6;
 /// Floats per instance: position (3) + scale (1) + tint (3).
 const FLOATS_PER_INSTANCE: usize = 7;
 /// Floats in the uniform block: view_proj (16) + light_dir (4) + base_color (4)
-/// + ambient (4). Mirrors `Uniforms` in `mesh.wgsl`; every member is 16-byte aligned
-///   there, so the layout has no padding.
-const UNIFORM_FLOATS: usize = 28;
+/// + ambient (4) + light_view_proj (16) + shadow parameters (4). Mirrors `Uniforms`
+///   in `mesh.wgsl`; every member is 16-byte aligned there, so the layout has no
+///   padding.
+const UNIFORM_FLOATS: usize = 48;
+/// Side length of the placeholder shadow map bound when shadows are disabled.
+const DISABLED_SHADOW_MAP_SIZE: u32 = 1;
 
 /// Renderer settings from the command line.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct RenderOptions {
     /// Prefer a non-vsync present mode (Immediate, then Mailbox, else Fifo).
     pub no_vsync: bool,
+    /// Skip the shadow pass and the shadow lookup (every fragment fully lit).
+    pub no_shadows: bool,
+    /// Side length of the square shadow map, in texels.
+    pub shadow_size: u32,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            no_vsync: false,
+            no_shadows: false,
+            shadow_size: DEFAULT_SHADOW_MAP_SIZE,
+        }
+    }
+}
+
+/// The two pipelines built from `mesh.wgsl`; always replaced together.
+struct Pipelines {
+    main: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+}
+
+/// Bind group layouts the pipelines are built against.
+struct Layouts {
+    /// Group 0: the uniform block (both passes).
+    uniforms: wgpu::BindGroupLayout,
+    /// Group 1: shadow map and comparison sampler (main pass only).
+    shadow_map: wgpu::BindGroupLayout,
 }
 
 /// Vertex/index buffers of the loaded mesh.
@@ -70,8 +103,15 @@ pub struct Renderer {
     depth_size: (u32, u32),
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// Shadow map depth target; its size never depends on the window.
+    shadow_view: wgpu::TextureView,
+    /// Group 1 of the main pass: the shadow map and its comparison sampler.
+    shadow_bind_group: wgpu::BindGroup,
+    shadows_enabled: bool,
+    /// Normal offset of the shadow lookup, in world units.
+    shadow_normal_offset: f32,
     /// `None` when the shader is missing or invalid; the mesh is then not drawn.
-    pipeline: Option<wgpu::RenderPipeline>,
+    pipelines: Option<Pipelines>,
     /// `None` when the mesh could not be loaded; nothing is drawn then.
     mesh: Option<MeshGpu>,
     /// Per-instance vertex buffer, `instance_capacity` instances large.
@@ -79,8 +119,8 @@ pub struct Renderer {
     instance_capacity: usize,
     /// CPU staging for instance data, reused every frame to avoid allocation.
     instance_data: Vec<f32>,
-    /// Kept so the pipeline can be rebuilt when the shader is hot reloaded.
-    bind_group_layout: wgpu::BindGroupLayout,
+    /// Kept so the pipelines can be rebuilt when the shader is hot reloaded.
+    layouts: Layouts,
     /// `None` when no `assets` directory was found; reloads then fail with an error.
     assets_dir: Option<PathBuf>,
 }
@@ -118,13 +158,26 @@ impl Renderer {
         surface.configure(&device, &config);
 
         let depth_view = create_depth_view(&device, config.width, config.height);
+        let shadows_enabled = !options.no_shadows;
+        let shadow_size = if shadows_enabled {
+            options.shadow_size
+        } else {
+            DISABLED_SHADOW_MAP_SIZE
+        };
+        let max_size = device.limits().max_texture_dimension_2d;
+        if shadow_size == 0 || shadow_size > max_size {
+            return Err(format!(
+                "shadow map size {shadow_size} is outside the supported range 1..={max_size}"
+            ));
+        }
+        let shadow_view = create_shadow_view(&device, shadow_size);
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("uniforms"),
             size: (UNIFORM_FLOATS * size_of::<f32>()) as wgpu::BufferAddress,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("uniform layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -139,12 +192,63 @@ impl Renderer {
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("uniform bind group"),
-            layout: &bind_group_layout,
+            layout: &uniform_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: uniform_buffer.as_entire_binding(),
             }],
         });
+        let shadow_map_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow map layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
+        // Nearest filtering: each of the 3x3 taps is one texel compare, so the nine
+        // taps carry equal weight. Clamp to edge keeps border taps inside the map.
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow map bind group"),
+            layout: &shadow_map_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ],
+        });
+        let layouts = Layouts {
+            uniforms: uniform_layout,
+            shadow_map: shadow_map_layout,
+        };
 
         let instance_capacity = instance_capacity.max(1);
         let instance_buffer = create_instance_buffer(&device, instance_capacity);
@@ -158,14 +262,9 @@ impl Renderer {
                     None
                 }
             });
-        let pipeline = assets_dir.as_deref().and_then(|dir| {
-            match build_pipeline(
-                &device,
-                &bind_group_layout,
-                config.format,
-                &shader_path(dir),
-            ) {
-                Ok(pipeline) => Some(pipeline),
+        let pipelines = assets_dir.as_deref().and_then(|dir| {
+            match build_pipelines(&device, &layouts, config.format, &shader_path(dir)) {
+                Ok(pipelines) => Some(pipelines),
                 Err(err) => {
                     eprintln!("error: {err}");
                     None
@@ -182,12 +281,17 @@ impl Renderer {
             depth_size: (size.width.max(1), size.height.max(1)),
             uniform_buffer,
             bind_group,
-            pipeline,
+            shadow_view,
+            shadow_bind_group,
+            shadows_enabled,
+            shadow_normal_offset: shadow::NORMAL_OFFSET_TEXELS
+                * shadow::texel_world_size(shadow_size),
+            pipelines,
             mesh,
             instance_buffer,
             instance_capacity,
             instance_data: Vec::with_capacity(instance_capacity * FLOATS_PER_INSTANCE),
-            bind_group_layout,
+            layouts,
             assets_dir,
         })
     }
@@ -233,24 +337,30 @@ impl Renderer {
         data[16..19].copy_from_slice(&LIGHT_DIRECTION);
         data[20..24].copy_from_slice(&base_color);
         data[24] = AMBIENT;
+        let light_view_proj = shadow::light_view_proj(Vec3::from(LIGHT_DIRECTION));
+        data[28..44].copy_from_slice(&light_view_proj.to_cols_array());
+        data[44] = if self.shadows_enabled { 1.0 } else { 0.0 };
+        data[45] = self.shadow_normal_offset;
+        data[46] = shadow::DEPTH_BIAS;
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&data));
     }
 
-    /// Rebuilds the render pipeline from the shader file on disk (hot reload). On any
-    /// error the previous pipeline stays in use and the error is returned.
+    /// Rebuilds both render pipelines (main and shadow) from the shader file on disk
+    /// (hot reload). On any error the previous pipelines stay in use and the error is
+    /// returned.
     pub fn reload_shader(&mut self) -> Result<(), String> {
         let dir = self
             .assets_dir
             .as_deref()
             .ok_or("no `assets` directory; cannot reload the shader")?;
-        let pipeline = build_pipeline(
+        let pipelines = build_pipelines(
             &self.device,
-            &self.bind_group_layout,
+            &self.layouts,
             self.config.format,
             &shader_path(dir),
         )?;
-        self.pipeline = Some(pipeline);
+        self.pipelines = Some(pipelines);
         Ok(())
     }
 
@@ -322,6 +432,32 @@ impl Renderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        if self.shadows_enabled
+            && let (Some(pipelines), Some(mesh)) = (&self.pipelines, &self.mesh)
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shadow"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipelines.shadow);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+            pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+            pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            // One draw call for all entities, as in the main pass.
+            pass.draw_indexed(0..mesh.index_count, 0, 0..instance_count);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("main"),
@@ -346,9 +482,10 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let (Some(pipeline), Some(mesh)) = (&self.pipeline, &self.mesh) {
-                pass.set_pipeline(pipeline);
+            if let (Some(pipelines), Some(mesh)) = (&self.pipelines, &self.mesh) {
+                pass.set_pipeline(&pipelines.main);
                 pass.set_bind_group(0, &self.bind_group, &[]);
+                pass.set_bind_group(1, &self.shadow_bind_group, &[]);
                 pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -405,6 +542,27 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
     texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
+/// Creates the square shadow map. It is a render target for the shadow pass and a
+/// sampled depth texture for the main pass.
+fn create_shadow_view(device: &wgpu::Device, size: u32) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shadow map"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
 fn shader_path(assets_dir: &Path) -> PathBuf {
     assets_dir.join("shaders").join("mesh.wgsl")
 }
@@ -452,14 +610,16 @@ fn load_mesh(
     })
 }
 
-/// Reads the shader from disk and builds the render pipeline. Shader or pipeline
-/// validation errors are captured in an error scope and returned, never panicked on.
-fn build_pipeline(
+/// Reads the shader from disk and builds both render pipelines: the main pipeline
+/// (`vs_main` + `fs_main`) and the depth-only shadow pipeline (`vs_shadow`). Shader
+/// or pipeline validation errors are captured in an error scope and returned, never
+/// panicked on; either both pipelines are returned or neither.
+fn build_pipelines(
     device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
+    layouts: &Layouts,
     surface_format: wgpu::TextureFormat,
     shader_file: &Path,
-) -> Result<wgpu::RenderPipeline, String> {
+) -> Result<Pipelines, String> {
     let source = std::fs::read_to_string(shader_file)
         .map_err(|e| format!("cannot read shader {}: {e}", shader_file.display()))?;
 
@@ -468,46 +628,55 @@ fn build_pipeline(
         label: Some("mesh shader"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+    let main_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("mesh pipeline layout"),
-        bind_group_layouts: &[Some(bind_group_layout)],
+        bind_group_layouts: &[Some(&layouts.uniforms), Some(&layouts.shadow_map)],
         immediate_size: 0,
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    // The shadow pass renders into the shadow map, so it must not bind it.
+    let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("shadow pipeline layout"),
+        bind_group_layouts: &[Some(&layouts.uniforms)],
+        immediate_size: 0,
+    });
+    let buffers = [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: (FLOATS_PER_VERTEX * size_of::<f32>()) as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: (FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                2 => Float32x3,
+                3 => Float32,
+                4 => Float32x3
+            ],
+        }),
+    ];
+    let primitive = wgpu::PrimitiveState {
+        cull_mode: Some(wgpu::Face::Back),
+        ..Default::default()
+    };
+    let depth_stencil = wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::Less),
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    };
+    let main = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("mesh pipeline"),
-        layout: Some(&layout),
+        layout: Some(&main_layout),
         vertex: wgpu::VertexState {
             module: &module,
             entry_point: Some("vs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: (FLOATS_PER_VERTEX * size_of::<f32>()) as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-                }),
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: (FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        2 => Float32x3,
-                        3 => Float32,
-                        4 => Float32x3
-                    ],
-                }),
-            ],
+            buffers: &buffers,
         },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
+        primitive,
+        depth_stencil: Some(depth_stencil.clone()),
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &module,
@@ -515,6 +684,23 @@ fn build_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(surface_format.into())],
         }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("shadow pipeline"),
+        layout: Some(&shadow_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_shadow"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &buffers,
+        },
+        primitive,
+        depth_stencil: Some(depth_stencil),
+        multisample: wgpu::MultisampleState::default(),
+        // Depth only: no colour targets, no fragment stage.
+        fragment: None,
         multiview_mask: None,
         cache: None,
     });
@@ -555,5 +741,5 @@ fn build_pipeline(
             shader_file.display()
         ));
     }
-    Ok(pipeline)
+    Ok(Pipelines { main, shadow })
 }

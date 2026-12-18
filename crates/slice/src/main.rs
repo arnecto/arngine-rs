@@ -4,6 +4,7 @@
 use std::process::ExitCode;
 
 use engine::renderer::RenderOptions;
+use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::sim::{DEFAULT_ENTITIES, Simulation};
 use engine::stats::frame_stats;
 use engine::window::{self, WindowConfig};
@@ -12,6 +13,8 @@ const USAGE: &str = "\
 usage: slice [options]
   --entities <n>              number of entities (default 10000)
   --no-vsync                  prefer a non-vsync present mode
+  --no-shadows                disable the shadow pass and the shadow lookup
+  --shadow-size <n>           shadow map side length in texels (default 2048)
   --frames <n>                render n frames, print frame-time stats, exit
   --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
   --help                      print this message";
@@ -20,6 +23,8 @@ usage: slice [options]
 struct Args {
     entities: Option<u32>,
     no_vsync: bool,
+    no_shadows: bool,
+    shadow_size: Option<u32>,
     frames: Option<u32>,
     ticks: Option<u64>,
     headless_hash: bool,
@@ -42,6 +47,14 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             }
             "--ticks" => parsed.ticks = Some(parse_value(&arg, iter.next())?),
             "--no-vsync" => parsed.no_vsync = true,
+            "--no-shadows" => parsed.no_shadows = true,
+            "--shadow-size" => {
+                let size: u32 = parse_value(&arg, iter.next())?;
+                if size == 0 {
+                    return Err("--shadow-size must be at least 1".to_string());
+                }
+                parsed.shadow_size = Some(size);
+            }
             "--headless-hash" => parsed.headless_hash = true,
             "--help" | "-h" => parsed.help = true,
             other => return Err(format!("unknown argument: {other}")),
@@ -53,8 +66,16 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     if parsed.ticks.is_some() && !parsed.headless_hash {
         return Err("--ticks is only used with --headless-hash".to_string());
     }
-    if parsed.headless_hash && (parsed.frames.is_some() || parsed.no_vsync) {
-        return Err("--headless-hash cannot be combined with --frames or --no-vsync".to_string());
+    if parsed.headless_hash
+        && (parsed.frames.is_some()
+            || parsed.no_vsync
+            || parsed.no_shadows
+            || parsed.shadow_size.is_some())
+    {
+        return Err(
+            "--headless-hash cannot be combined with --frames, --no-vsync, --no-shadows or --shadow-size"
+                .to_string(),
+        );
     }
     Ok(parsed)
 }
@@ -95,6 +116,8 @@ fn main() -> ExitCode {
         height: 720,
         render: RenderOptions {
             no_vsync: args.no_vsync,
+            no_shadows: args.no_shadows,
+            shadow_size: args.shadow_size.unwrap_or(DEFAULT_SHADOW_MAP_SIZE),
         },
         frame_limit: args.frames,
     };
@@ -152,5 +175,20 @@ mod tests {
         assert!(parse(&["--headless-hash"]).is_err());
         assert!(parse(&["--ticks", "5"]).is_err());
         assert!(parse(&["--frames", "0"]).is_err());
+        assert!(parse(&["--shadow-size"]).is_err());
+        assert!(parse(&["--shadow-size", "0"]).is_err());
+        assert!(parse(&["--shadow-size", "-4"]).is_err());
+        assert!(parse(&["--no-shadows", "--ticks", "5", "--headless-hash"]).is_err());
+        assert!(parse(&["--shadow-size", "512", "--ticks", "5", "--headless-hash"]).is_err());
+    }
+
+    #[test]
+    fn shadow_options() {
+        let args = parse(&["--no-shadows", "--shadow-size", "1024"]).expect("valid");
+        assert!(args.no_shadows);
+        assert_eq!(args.shadow_size, Some(1024));
+        let defaults = parse(&[]).expect("valid");
+        assert!(!defaults.no_shadows);
+        assert_eq!(defaults.shadow_size, None);
     }
 }

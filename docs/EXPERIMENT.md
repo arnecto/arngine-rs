@@ -71,6 +71,19 @@ Goal: a small program that exercises the core engine loop. Any implementation (R
 ### 3.8 Definition of done
 All of 3.1-3.7 work on the reference machine and the measurements in section 4 have been recorded.
 
+### 3.9 Milestone 2 spec: shadows
+The first step of milestone 2: the directional light of 3.2 casts shadows. Everything in 3.1-3.8 stays as it is.
+- Light: the existing directional light, direction (0.5, 0.8, 0.4) normalised, pointing from the surface towards the light. Lambert diffuse and the constant ambient of 0.12 are unchanged.
+- Shadow map: one square depth texture, 32-bit float depth, 2048 x 2048 texels by default (a named constant), overridable with `--shadow-size <n>` (n >= 1 and at most the device's maximum 2D texture size; otherwise the program reports an error and exits). Its size never depends on the window size.
+- Light projection: orthographic, covering a bounding sphere of radius r = 50 * sqrt(3) + 2 (about 88.6) centred at the origin, which contains the whole simulation cube plus the largest sphere. The light looks at the origin from a distance of r + 2 along the light direction; x and y cover [-r, r]; depth covers [0, 2 (r + 2)] from the light, mapped to [0, 1] (0 nearest to the light). The up vector is +Y, or +Z when the light is within about 8 degrees of vertical. This is a pure function of the light direction with unit tests: for several light directions (including straight down and straight up) every cube corner (+-50, +-50, +-50), also pushed 1.5 units further out, projects into [-1, 1] in x and y and [0, 1] in depth.
+- Shadow pass: a depth-only render pass before the main pass, every frame, drawing the same instanced mesh with the same instance data in one draw call, back faces culled, depth test "less", depth cleared to 1.
+- Lookup: in the main fragment stage the world position is first moved along the surface normal by one shadow-map texel in world units (2r / size), then transformed by the light projection. Texture coordinates are u = x * 0.5 + 0.5, v = 0.5 - y * 0.5. The reference depth is the light-space depth minus a constant bias of 0.0005. The shadow factor is the average of 3 x 3 depth comparisons at the centre texel and its eight neighbours (one texel apart), each comparison nearest-filtered, clamped to the edge, passing when reference <= stored depth; all nine have equal weight. A fragment whose lookup position is outside the light's frustum (u or v outside [0, 1], or depth outside [0, 1]) has shadow factor 1.
+- Colour: base_color * tint * (ambient + diffuse * shadow_factor).
+- Shader: the shadow entry point and the main entry points live in the single file `assets/shaders/mesh.wgsl`. A shader hot reload rebuilds both pipelines; if either fails, both previous pipelines stay in use. Mesh hot reload works as in 3.6 and the shadow pass uses the new mesh.
+- `--no-shadows`: no shadow pass and shadow factor 1 everywhere, so the image equals the image without this feature. Unknown arguments still print the usage and exit with code 2.
+- Unchanged: the headless hashes of 3.7, and resize, minimize, close and Esc behaviour.
+- Not in this step: cascades, soft shadows beyond the 3 x 3 filter, slope-scaled bias, light-space texel snapping, other lights.
+
 ## 4. Measurements
 
 Record every item in the journal and summarize it in the table at the end of this file.
