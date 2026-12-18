@@ -55,3 +55,15 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: none
 - Surprises: skill ecosystem offers little engine-specific help.
 - Metrics recorded: none.
+
+### 2026-12-18 - window (spec 3.1)
+- Done: `engine::window` (winit ApplicationHandler, 1280x720 "slice", resizable, close button and Esc exit, resize handled as no-op until a renderer exists). `slice` calls it. fmt, clippy clean. Smoke test: window opened with title "slice", closed cleanly via close request (exit code 0). Esc and resize not tested by hand.
+- Time spent: about 10 minutes wall-clock, one session; first clippy run about 1m05s (dependency check).
+- Blockers: none.
+- Crates used: winit 0.30.13 only.
+- Borrow-checker redesigns: none.
+- `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes: none. Read the winit 0.30.13 sources first (ApplicationHandler, default_attributes) as the project rules say; code compiled on the first attempt.
+- Surprises: window creation moved into `resumed` (winit 0.30 style), unlike older winit versions.
+- Metrics recorded: none formal.
