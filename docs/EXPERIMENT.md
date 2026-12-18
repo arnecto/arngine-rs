@@ -88,7 +88,7 @@ Record every item in the journal and summarize it in the table at the end of thi
 | 9 | AI-agent mistakes | What the agent got wrong: invented APIs, outdated crate versions or APIs, wrong assumptions, wasted loops. Category plus one line each. |
 | 10 | Compile-error loops | Number of consecutive build-fix iterations that took more than 3 rounds on a single problem. |
 
-Reference machine: Intel Core i3-N305, Intel UHD Graphics (integrated), Windows 11 Pro, Rust 1.98.1 (MSVC toolchain). RAM not recorded yet. All timings must come from this machine with nothing heavy running in parallel.
+Reference machine: Intel Core i3-N305, Intel UHD Graphics (integrated), Windows 11 Pro, Rust 1.98.1 (MSVC toolchain). RAM 8 GB (7.6 GiB usable). All timings must come from this machine with nothing heavy running in parallel.
 
 ## 5. Not in the first milestone (the slice)
 
@@ -146,15 +146,15 @@ Filled in at the end.
 
 | Metric | Rust result | C++ result (later) |
 |--------|-------------|--------------------|
-| Time to slice | | |
-| Lines of code | | |
-| Full build | | |
-| Incremental build (debug / release) | | |
-| Frame time (N=10k / 100k) | | |
-| `unsafe` blocks | | |
-| Borrow-checker redesigns | | |
-| Failures and panics | | |
-| AI-agent mistakes | | |
+| Time to slice | about 3.5 h wall-clock (first code about 14:25, spec 3.1-3.7 verified about 18:05 on 2026-12-18), 4 coding steps: window (main session), renderer + mesh (main session / Sonnet agent), simulation + instancing (Claude Duet, about 20 min), hot reload (Claude Duet). Includes owner waiting time and discussion. | |
+| Lines of code | Rust 1,198 (non-test) + 292 (tests) = 1,490; WGSL 37; blank lines and comment lines excluded, counted by a small script (no `tokei`). | |
+| Full build | release, cold (dependencies included): 3m31s. Debug cold dependency build: about 3m53s (first build, not re-timed). | |
+| Incremental build (debug / release) | touch `slice/main.rs`: 8.2-12.6 s / 12.1 s; touch `engine/sim.rs`: 10.6 s / 8.7 s (mtime touch only, no content change). | |
+| Frame time (N=10k / 100k) | release, `--no-vsync`, Intel UHD (integrated): 10k avg 35.4 ms (p95 36.9, p99 38.5); 100k avg 319.6 ms (p95 325.6, p99 329.1). Mesh is 2,976 triangles per instance, so the load is heavy for an integrated GPU. | |
+| `unsafe` blocks | 0 in own code (checked by grep after each patch). | |
+| Borrow-checker redesigns | 0. ECS-style design (World owned by the app, renderer takes `&Simulation`) compiled first try; supports the hypothesis in section 1 so far, with a small sample. | |
+| Failures and panics | 1: surface reconfigured while a frame was held (panic on resize). Found by the owner's manual run, fixed. No other crashes in smoke tests. | |
+| AI-agent mistakes | Outdated glam API from memory (compiler caught it); reported 'ready' before a resize smoke test; Duet: event timestamp taken in the wrong thread (fixed before delivery); test-harness slips (stderr pipe deadlock, synthetic Esc ignored by winit). No invented crates. Most mistakes were API-version or lifecycle issues, not compile-level borrow errors. | |
 
 ### Conclusions
 Written after the results are in: what Rust helped with, what it cost, and what to carry into the C++ project.
