@@ -88,7 +88,7 @@ Record every item in the journal and summarize it in the table at the end of thi
 | 9 | AI-agent mistakes | What the agent got wrong: invented APIs, outdated crate versions or APIs, wrong assumptions, wasted loops. Category plus one line each. |
 | 10 | Compile-error loops | Number of consecutive build-fix iterations that took more than 3 rounds on a single problem. |
 
-Reference machine: fill in at the start (CPU, GPU, RAM, OS, Rust version, toolchain, linker). All timings must come from this machine with nothing heavy running in parallel.
+Reference machine: Intel Core i3-N305, Intel UHD Graphics (integrated), Windows 11 Pro, Rust 1.98.1 (MSVC toolchain). RAM not recorded yet. All timings must come from this machine with nothing heavy running in parallel.
 
 ## 5. Not in the first milestone (the slice)
 
