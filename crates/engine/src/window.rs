@@ -2,7 +2,7 @@
 //! and the renderer, polls the asset watcher for hot reload, and records frame times
 //! for `--frames <n>`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -23,14 +23,16 @@ use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::orbit_camera::MouseDrag;
 use crate::parts::PartState;
 use crate::renderer::{RenderOptions, Renderer};
+use crate::scene_file::{self, SceneData, SceneFiles};
 use crate::sim::{Accumulator, Simulation};
+use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
 use crate::vehicle::CarInput;
 
 /// Touchpad pixels that zoom as much as one wheel notch.
 const PIXELS_PER_SCROLL_LINE: f64 = 40.0;
-/// Ctrl has to be held this long (s) before it flies the camera down, so that Ctrl+Z and
-/// Ctrl+Y do not move it.
+/// Ctrl has to be held this long (s) before it flies the camera down, so that Ctrl+Z,
+/// Ctrl+Y and Ctrl+S do not move it.
 const CTRL_FLY_DELAY: f32 = 0.35;
 
 /// Window creation settings.
@@ -164,6 +166,8 @@ enum Scene {
         sim: Box<CarSim>,
         renderer: Option<Box<CarRenderer>>,
         editor: Editor,
+        /// The file panel; also holds the sun the scene starts with.
+        files: Box<SceneFiles>,
     },
 }
 
@@ -188,8 +192,14 @@ impl Scene {
                 let new = Renderer::new(window, options, capacity, assets_dir)?;
                 *renderer = Some(Box::new(new));
             }
-            Scene::Car { sim, renderer, .. } => {
-                let new = CarRenderer::new(window, options, assets_dir, sim)?;
+            Scene::Car {
+                sim,
+                renderer,
+                files,
+                ..
+            } => {
+                let mut new = CarRenderer::new(window, options, assets_dir, sim)?;
+                *new.sun_mut() = files.baseline_sun();
                 *renderer = Some(Box::new(new));
             }
         }
@@ -227,6 +237,7 @@ impl Scene {
                 sim,
                 renderer: Some(renderer),
                 editor,
+                ..
             } => {
                 renderer.set_edit_view(editor.active(), editor.highlight());
                 renderer.render(sim, ui);
@@ -246,6 +257,7 @@ impl Scene {
             sim,
             renderer: Some(renderer),
             editor,
+            files,
         } = self
         else {
             return false;
@@ -255,7 +267,7 @@ impl Scene {
         let mut sun = *renderer.sun_mut();
         let spawn = renderer.look_point();
         layer.run(window, renderer.gpu(), |ui| {
-            editor_ui::show(ui, editor, sim, &mut sun, spawn);
+            editor_ui::show(ui, editor, sim, &mut sun, files, spawn);
         });
         *renderer.sun_mut() = sun;
         editor.summary() != before
@@ -293,22 +305,34 @@ impl Scene {
         }
     }
 
-    /// Handles a key of the car scene's editor. Returns the new status line if the key
-    /// was one.
-    fn editor_key(&mut self, key: KeyCode, repeat: bool, keys: HeldKeys) -> Option<String> {
+    /// Handles a key of the car scene's editor; `shortcut` is what it means with the
+    /// modifiers held. Returns the new status line if the key was one.
+    fn editor_key(
+        &mut self,
+        key: KeyCode,
+        repeat: bool,
+        shortcut: Option<Shortcut>,
+    ) -> Option<String> {
         let Scene::Car {
             sim,
             renderer,
             editor,
+            files,
         } = self
         else {
             return None;
         };
-        if let Some(redo) = history_key(key, keys.ctrl(), keys.shift()) {
-            if redo {
-                editor.redo(sim);
-            } else {
-                editor.undo(sim);
+        if let Some(shortcut) = shortcut {
+            // Without a renderer (never, once the window exists) there is no sun to keep.
+            let renderer = renderer.as_mut()?;
+            match shortcut {
+                Shortcut::Undo => editor.undo(sim, renderer.sun_mut()),
+                Shortcut::Redo => editor.redo(sim, renderer.sun_mut()),
+                // Like the panel's Save button, which only edit mode shows.
+                Shortcut::Save if editor.active() && !repeat => {
+                    files.save(sim, editor, *renderer.sun_mut());
+                }
+                Shortcut::Save => return None,
             }
             return Some(editor.status(sim));
         }
@@ -346,6 +370,7 @@ impl Scene {
             sim,
             renderer: Some(renderer),
             editor,
+            ..
         } = self
         else {
             return false;
@@ -365,6 +390,7 @@ impl Scene {
             sim,
             renderer: Some(renderer),
             editor,
+            ..
         } = self
         {
             editor.drag(sim, &renderer.cursor_ray(cursor));
@@ -398,11 +424,24 @@ fn edit_command(key: KeyCode) -> Option<Command> {
     })
 }
 
-/// Ctrl+Z is undo, Ctrl+Y and Ctrl+Shift+Z are redo. Returns whether it is a redo.
-fn history_key(key: KeyCode, ctrl: bool, shift: bool) -> Option<bool> {
+/// A Ctrl shortcut of the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shortcut {
+    Undo,
+    Redo,
+    Save,
+}
+
+/// Ctrl+Z is undo, Ctrl+Y and Ctrl+Shift+Z are redo, Ctrl+S saves the scene file.
+fn shortcut(key: KeyCode, ctrl: bool, shift: bool) -> Option<Shortcut> {
+    if !ctrl {
+        return None;
+    }
     match key {
-        KeyCode::KeyZ if ctrl => Some(shift),
-        KeyCode::KeyY if ctrl => Some(true),
+        KeyCode::KeyZ if shift => Some(Shortcut::Redo),
+        KeyCode::KeyZ => Some(Shortcut::Undo),
+        KeyCode::KeyY => Some(Shortcut::Redo),
+        KeyCode::KeyS => Some(Shortcut::Save),
         _ => None,
     }
 }
@@ -635,12 +674,17 @@ impl ApplicationHandler for App {
                 if pressed && consumed {
                     return;
                 }
-                // Held driving keys are tracked in every mode, so that releases count.
-                self.keys.set(key, pressed);
-                if pressed && history_key(key, self.keys.ctrl(), self.keys.shift()).is_some() {
+                let shortcut =
+                    shortcut(key, self.keys.ctrl(), self.keys.shift()).filter(|_| pressed);
+                // Held driving keys are tracked in every mode, so that releases count; but
+                // the S of Ctrl+S in edit mode must not fly the camera back.
+                if !(shortcut == Some(Shortcut::Save) && self.scene.editing()) {
+                    self.keys.set(key, pressed);
+                }
+                if shortcut.is_some() {
                     self.keys.ctrl_chord = true;
                 }
-                if pressed && let Some(status) = self.scene.editor_key(key, repeat, self.keys) {
+                if pressed && let Some(status) = self.scene.editor_key(key, repeat, shortcut) {
                     self.show_status(&status);
                 }
             }
@@ -733,14 +777,35 @@ pub fn run(config: WindowConfig, sim: Simulation) -> Result<Vec<f64>, String> {
     )
 }
 
-/// Like `run`, for the car scene; R resets it.
-pub fn run_car(config: WindowConfig, sim: CarSim) -> Result<Vec<f64>, String> {
+/// Like `run`, for the car scene; R resets it. `scene` is the scene file given at start
+/// (`--scene`) and where it came from; `sim` must already be started with it
+/// (`SceneData::start`). Its launch setting and sun are taken over here.
+pub fn run_car(
+    config: WindowConfig,
+    sim: CarSim,
+    scene: Option<(&Path, &SceneData)>,
+) -> Result<Vec<f64>, String> {
+    let (editor, sun) = match scene {
+        Some((_, data)) => (
+            Editor::with_launch(data.launch_speed_kmh, data.launch_direction),
+            data.sun,
+        ),
+        None => (Editor::default(), Sun::default()),
+    };
+    let files = SceneFiles::new(
+        scene_file::scenes_dir(),
+        scene.map(|(path, _)| path),
+        &sim,
+        &editor,
+        sun,
+    );
     run_scene(
         config,
         Scene::Car {
             sim: Box::new(sim),
             renderer: None,
-            editor: Editor::default(),
+            editor,
+            files: Box::new(files),
         },
     )
 }
@@ -805,10 +870,12 @@ mod tests {
         keys.set(KeyCode::ControlLeft, true);
         keys.advance(CTRL_FLY_DELAY);
         assert!(keys.fly_input().down);
-        assert_eq!(history_key(KeyCode::KeyZ, true, false), Some(false));
-        assert_eq!(history_key(KeyCode::KeyZ, true, true), Some(true));
-        assert_eq!(history_key(KeyCode::KeyY, true, false), Some(true));
-        assert_eq!(history_key(KeyCode::KeyZ, false, false), None);
+        assert_eq!(shortcut(KeyCode::KeyZ, true, false), Some(Shortcut::Undo));
+        assert_eq!(shortcut(KeyCode::KeyZ, true, true), Some(Shortcut::Redo));
+        assert_eq!(shortcut(KeyCode::KeyY, true, false), Some(Shortcut::Redo));
+        assert_eq!(shortcut(KeyCode::KeyS, true, false), Some(Shortcut::Save));
+        assert_eq!(shortcut(KeyCode::KeyZ, false, false), None);
+        assert_eq!(shortcut(KeyCode::KeyS, false, false), None);
     }
 
     #[test]

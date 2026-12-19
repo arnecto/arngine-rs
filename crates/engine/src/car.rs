@@ -401,6 +401,36 @@ impl CarSim {
         self.reset();
     }
 
+    /// Replaces the whole scene (loading a scene file): an undamaged car at rest at `car`
+    /// and the obstacles given as kind, number and pose, in this order and with new ids
+    /// (never ones used before, so undo and redo can tell them apart). At most
+    /// `MAX_OBSTACLES` are taken. The world is built as `reset` builds it.
+    pub fn load(
+        &mut self,
+        car: Pose,
+        obstacles: impl IntoIterator<Item = (ObstacleKind, u32, Pose)>,
+    ) {
+        let mut next_id = self.next_id;
+        let obstacles = obstacles
+            .into_iter()
+            .take(MAX_OBSTACLES)
+            .map(|(kind, number, pose)| {
+                let id = ObstacleId(next_id);
+                next_id += 1;
+                Obstacle {
+                    id,
+                    kind,
+                    number,
+                    pose,
+                }
+            })
+            .collect();
+        self.layout = Layout { car, obstacles };
+        self.next_id = next_id;
+        self.start_velocity = Vec3::ZERO;
+        self.reset();
+    }
+
     /// Where `reset` puts everything; the obstacles always stand there.
     pub fn layout(&self) -> &Layout {
         &self.layout

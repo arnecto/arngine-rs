@@ -1,12 +1,14 @@
 //! Vertical-slice binary: parses the command line and runs either the windowed
 //! slice or the headless determinism check (spec sections 3.5 and 3.7).
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use engine::assets;
 use engine::car::{self, CarSim};
 use engine::car_model;
 use engine::renderer::RenderOptions;
+use engine::scene_file::{self, SceneData};
 use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::sim::{DEFAULT_ENTITIES, Simulation};
 use engine::stats::frame_stats;
@@ -31,7 +33,11 @@ usage: slice [options]
                               forward/back, C centres on the selection. Up/Down height,
                               Left/Right yaw, Z/X roll and F/V pitch (car). +/- launch
                               speed, T launch direction, Enter start, R restore edited
-                              layout, Backspace default
+                              layout, Backspace default, Ctrl+Z/Ctrl+Y undo/redo, Ctrl+S
+                              save the scene file named in the panel (scenes/<name>.json)
+  --scene <path>              start the car scene from a scene file (needs --car; also
+                              with --ticks/--headless-hash); a launch speed in the file
+                              is applied at the start, as Enter would
   --frames <n>                render n frames, print frame-time stats, exit
   --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
   --help                      print this message";
@@ -45,6 +51,7 @@ struct Args {
     no_textures: bool,
     physics: bool,
     car: bool,
+    scene: Option<PathBuf>,
     frames: Option<u32>,
     ticks: Option<u64>,
     headless_hash: bool,
@@ -71,6 +78,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             "--no-textures" => parsed.no_textures = true,
             "--physics" => parsed.physics = true,
             "--car" => parsed.car = true,
+            "--scene" => parsed.scene = Some(parse_value(&arg, iter.next())?),
             "--shadow-size" => {
                 let size: u32 = parse_value(&arg, iter.next())?;
                 if size == 0 {
@@ -103,6 +111,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     }
     if parsed.car && (parsed.entities.is_some() || parsed.physics || parsed.no_textures) {
         return Err("--car cannot be combined with --entities, --physics or --no-textures".into());
+    }
+    if parsed.scene.is_some() && !parsed.car {
+        return Err("--scene needs --car".to_string());
     }
     Ok(parsed)
 }
@@ -147,11 +158,25 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
+    // Read before anything else starts, so that a bad file stops the program at once.
+    let scene: Option<SceneData> = match &args.scene {
+        Some(path) => match scene_file::load_file(path) {
+            Ok(scene) => Some(scene),
+            Err(err) => {
+                eprintln!("error: cannot load scene {}: {err}", path.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
     if args.headless_hash {
         // No window and no GPU: only the simulation runs.
         let ticks = args.ticks.unwrap_or(0);
         let hash = if args.car {
             let mut sim = car_simulation();
+            if let Some(scene) = &scene {
+                scene.start(&mut sim);
+            }
             for tick in 0..ticks {
                 sim.step(car::scripted_input(tick));
             }
@@ -180,7 +205,12 @@ fn main() -> ExitCode {
         frame_limit: args.frames,
     };
     let result = if args.car {
-        window::run_car(config, car_simulation())
+        let mut sim = car_simulation();
+        if let Some(scene) = &scene {
+            scene.start(&mut sim);
+        }
+        let started = args.scene.as_deref().zip(scene.as_ref());
+        window::run_car(config, sim, started)
     } else {
         window::run(config, simulation(&args))
     };
@@ -276,6 +306,24 @@ mod tests {
         assert!(parse(&["--car", "--physics"]).is_err());
         assert!(parse(&["--car", "--entities", "5"]).is_err());
         assert!(parse(&["--car", "--no-textures"]).is_err());
+    }
+
+    #[test]
+    fn scene_option() {
+        let args = parse(&["--car", "--scene", "scenes/a.json"]).expect("valid");
+        assert_eq!(args.scene, Some(PathBuf::from("scenes/a.json")));
+        let headless = parse(&[
+            "--scene",
+            "a.json",
+            "--car",
+            "--ticks",
+            "9",
+            "--headless-hash",
+        ]);
+        assert!(headless.is_ok());
+        assert!(parse(&["--scene", "a.json"]).is_err());
+        assert!(parse(&["--car", "--scene"]).is_err());
+        assert!(parse(&["--scene", "a.json", "--physics"]).is_err());
     }
 
     #[test]

@@ -1,14 +1,15 @@
 //! The panels of the editor (spec section 3.12): object list, properties of the
-//! selection, sun and buttons. It only reads and calls `Editor`, `CarSim` and `Sun`; the
-//! rules (limits, what moves) stay in those.
+//! selection, sun, scene file and buttons. It only reads and calls `Editor`, `CarSim`,
+//! `Sun` and `SceneFiles`; the rules (limits, what moves, file checks) stay in those.
 
 use std::ops::RangeInclusive;
 
-use egui::{Align, DragValue, Layout, Panel, ScrollArea, Slider, Ui};
+use egui::{Align, DragValue, Layout, Panel, ScrollArea, Slider, TextEdit, Ui};
 use glam::Vec3;
 
 use crate::car::{CarSim, MAX_OBSTACLES, ObstacleKind};
 use crate::editor::{self, Direction, Editor, Object};
+use crate::scene_file::{self, SceneFiles};
 use crate::sun::{self, Sun};
 
 /// Width of each side panel, in points.
@@ -16,7 +17,14 @@ const PANEL_WIDTH: f32 = 190.0;
 
 /// Draws the panels of one frame; nothing outside edit mode. New objects are placed at
 /// `spawn`.
-pub fn show(root: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun, spawn: Vec3) {
+pub fn show(
+    root: &mut Ui,
+    editor: &mut Editor,
+    sim: &mut CarSim,
+    sun: &mut Sun,
+    files: &mut SceneFiles,
+    spawn: Vec3,
+) {
     if !editor.active() {
         return;
     }
@@ -24,7 +32,11 @@ pub fn show(root: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun,
         .resizable(false)
         .exact_size(PANEL_WIDTH)
         .show(root, |ui| {
-            ScrollArea::vertical().show(ui, |ui| scene(ui, editor, sim, spawn));
+            ScrollArea::vertical().show(ui, |ui| {
+                scene(ui, editor, sim, sun, spawn);
+                ui.separator();
+                file_controls(ui, editor, sim, sun, files);
+            });
         });
     Panel::right("editor properties")
         .resizable(false)
@@ -43,7 +55,7 @@ pub fn show(root: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun,
 }
 
 /// The buttons and the object list.
-fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, spawn: Vec3) {
+fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun, spawn: Vec3) {
     if ui.button("Play (Enter)").clicked() {
         editor.start(sim);
         eprintln!("info: {}", editor.status(sim));
@@ -59,11 +71,11 @@ fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, spawn: Vec3) {
     ui.horizontal(|ui| {
         let undo = ui.add_enabled(editor.can_undo(), egui::Button::new("Undo"));
         if undo.on_hover_text("Ctrl+Z").clicked() {
-            editor.undo(sim);
+            editor.undo(sim, sun);
         }
         let redo = ui.add_enabled(editor.can_redo(), egui::Button::new("Redo"));
         if redo.on_hover_text("Ctrl+Y or Ctrl+Shift+Z").clicked() {
-            editor.redo(sim);
+            editor.redo(sim, sun);
         }
     });
     let room = sim.layout().obstacles.len() < MAX_OBSTACLES;
@@ -93,6 +105,46 @@ fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, spawn: Vec3) {
             }
         }
     });
+}
+
+/// Name field, Save and Load, unsaved changes and the result of the last action.
+fn file_controls(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    sim: &mut CarSim,
+    sun: &mut Sun,
+    files: &mut SceneFiles,
+) {
+    ui.heading("Scene file");
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        ui.add(
+            TextEdit::singleline(&mut files.name)
+                .char_limit(scene_file::MAX_NAME_LEN)
+                .desired_width(f32::INFINITY),
+        );
+    });
+    ui.label(format!("Stored as {}/<name>.json", scene_file::DIR_NAME));
+    ui.horizontal(|ui| {
+        if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
+            files.save(sim, editor, *sun);
+        }
+        let load = ui.button("Load");
+        if load.on_hover_text("Ctrl+Z takes it back").clicked() {
+            files.load(sim, editor, sun);
+        }
+    });
+    if files.unsaved(sim, editor, *sun) {
+        ui.label("Unsaved changes.");
+    }
+    if let Some(message) = files.message() {
+        let color = if message.error {
+            ui.visuals().error_fg_color
+        } else {
+            ui.visuals().text_color()
+        };
+        ui.colored_label(color, message.text.as_str());
+    }
 }
 
 /// A labelled number in a two-column grid. Returns the new value only when the user
@@ -236,6 +288,7 @@ mod tests {
         let mut editor = Editor::default();
         editor.toggle();
         let mut sun = Sun::default();
+        let mut files = SceneFiles::new(None, None, &sim, &editor, sun);
         let objects: Vec<Object> = Object::all(&sim).collect();
         for object in objects {
             // Values with more decimals than are shown, and outside the fields' ranges.
@@ -255,13 +308,14 @@ mod tests {
                 };
                 context
                     .run_ui(input, |ui| {
-                        show(ui, &mut editor, &mut sim, &mut sun, Vec3::ZERO)
+                        show(ui, &mut editor, &mut sim, &mut sun, &mut files, Vec3::ZERO)
                     })
                     .drop_without_applying_deltas();
             }
             assert_eq!(sim.state_hash(), hash, "{}", object.name(&sim));
             assert_eq!(sim.layout().obstacles.len(), 2);
             assert_eq!(sun, Sun::default());
+            assert_eq!(files.message(), None);
         }
     }
 }

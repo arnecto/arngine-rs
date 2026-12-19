@@ -42,6 +42,11 @@ impl Sun {
             .unwrap_or_else(|| angles_of(Vec3::from(LIGHT_DIRECTION)))
     }
 
+    /// Azimuth and elevation in degrees as set, or `None` for the default light.
+    pub fn custom_angles(&self) -> Option<(f32, f32)> {
+        self.angles
+    }
+
     /// Moves the sun; the elevation is kept within its limits.
     pub fn set_angles(&mut self, azimuth: f32, elevation: f32) {
         self.angles = Some((

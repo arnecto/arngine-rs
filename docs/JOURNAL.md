@@ -304,3 +304,13 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Not verified: Ctrl+Shift+Z and Delete during typing in the real window, the cap message, detached parts against added obstacles, physical keyboard.
 - AI-agent mistakes (agent): undo step first ended on every mouse release (found in its own review); one over-long shell command.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - editor stage 3, part 2: JSON scene file - delegated to an Opus coder agent
+- Done: new `engine::scene_file` (versioned format, validation, atomic save), Save/Load and Ctrl+S in the panel, `--car --scene <path>`, `scenes/default.json`. Load is one undo step. A launch speed in a file is applied at start. New direct dependencies `serde` and `serde_json` (approved by the owner).
+- Delegation: Sonnet was requested first; the model-router guard hook classified the brief as critical and blocked it, so the same brief went to Opus.
+- Time spent: about 23 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 141 tests pass; headless hashes unchanged at 1,000 ticks, and `--car --scene scenes/default.json` gives the car hash; a missing scene file exits with code 1 and one error line; resize, minimize/restore and close clean. Save, Load and undo in the window were checked by the agent only.
+- Metrics (release, `--car --no-vsync --frames 300`, Intel UHD): average 3.6 ms, p95 7.5, p99 9.2.
+- Not verified: a real keyboard, typing letters into the name field, a 32-obstacle file in the window, a save blocked by another program.
+- AI-agent mistakes (agent): assumed serde_json turns too large numbers into infinity; a limits message lost a minus sign (found by its own live check); a few wrong test expectations fixed before running.
+- Borrow-checker redesigns: none.

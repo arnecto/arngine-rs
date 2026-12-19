@@ -521,6 +521,8 @@ dependencies = [
  "notify",
  "pollster",
  "rapier3d",
+ "serde",
+ "serde_json",
  "wgpu",
  "winit",
 ]
