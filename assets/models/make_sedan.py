@@ -977,9 +977,9 @@ def floor():
     faces = tube([[(x, h, z) for z, h in outline] for x in (-.86, .99)], lambda r, s: "Floor")
     faces += box((.97, 1.0), (.29, .90), (-.72, .72), "Floor")
     faces += box((-.88, -.56), (.31, .43), (-.53, .53), "Floor")
-    faces += box((-1.23, -1.19), (.31, .71), (-.52, .52), "Floor")  # between the wheel wells
-    faces += box((-1.23, -1.19), (.70, .99), (-.62, .62), "Floor")
-    faces += box((-1.46, -1.19), (.975, 1.0), (-.66, .66), "Dash")
+    faces += box((-1.23, -1.19), (.31, .70), (-.52, .52), "Floor")  # between the wheel wells
+    faces += box((-1.23, -1.19), (.70, .975), (-.62, .62), "Floor")
+    faces += box((-1.46, -1.17), (.975, 1.0), (-.66, .66), "Dash")
     return faces
 
 
@@ -1005,7 +1005,7 @@ def seats():
         faces += pad((-.70, .53, z), (.20, .045, .055), "Seat", segments=12)
         faces += pad((-1.035, .75, z), (.045, .24, .055), "Seat", .24, segments=12)
     for z in (-.38, .38):
-        faces += pad((-1.19, 1.045, z), (.04, .055, .11), "Seat", .2, segments=12)
+        faces += pad((-1.19, 1.068, z), (.04, .055, .11), "Seat", .2, segments=12)
     return faces
 
 

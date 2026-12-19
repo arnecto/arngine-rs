@@ -367,3 +367,8 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Known limits: the interior is rigid, so deep side dents can show floor, firewall or dashboard ends through the body (estimated from the dimensions, not tested); no headliner; a deep roof dent reaches the front headrests.
 - AI-agent mistakes: two steering wheel spokes shared an end cap (invalid mesh); the first rear bench, bulkhead and floor reached into the rear wheel wells (found by a ray test); a temporary screenshot probe shifted the instance data and garbled one screenshot.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - cabin: overlapping faces at the parcel shelf - main session
+- Done: the owner saw faces fighting at the parcel shelf. The shelf front shared a plane with the bulkhead, and the rear headrests sank into the shelf; both are separated now.
+- Verification: a script found no coplanar overlapping faces of different materials in the `Interior` node; release tests pass; car hash unchanged (`137d8d74d96687af`). Looked at in Blender, not in the game.
+- AI-agent mistakes: the interior was delivered and reviewed with these overlaps.
