@@ -26,7 +26,7 @@ use crate::vehicle::WHEEL_COUNT;
 /// Path of the file below the assets directory.
 pub const FILE: &str = "cars/sedan.json";
 /// The only version that can be read.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 /// Larger files are not read.
 const MAX_FILE_BYTES: u64 = 1 << 16;
 
@@ -167,6 +167,9 @@ pub struct PartsParams {
     pub bumpers: PartParams,
     pub hood: PartParams,
     pub doors: PartParams,
+    pub rear_doors: PartParams,
+    /// The boot lid.
+    pub trunk: PartParams,
     /// A hinge whose two sides are pulled further apart than this tears off.
     pub hinge_break_stretch_m: f32,
 }
@@ -272,6 +275,18 @@ impl Default for CarParams {
                     mass_kg: 28.0,
                     loosen_m: 0.08,
                     break_off_m: 0.2,
+                },
+                // They reach into the rear crumple zone, so they need more than the
+                // front doors, or a moderate rear hit would open them.
+                rear_doors: PartParams {
+                    mass_kg: 24.0,
+                    loosen_m: 0.14,
+                    break_off_m: 0.3,
+                },
+                trunk: PartParams {
+                    mass_kg: 20.0,
+                    loosen_m: 0.16,
+                    break_off_m: 0.5,
                 },
                 hinge_break_stretch_m: 0.3,
             },
@@ -494,7 +509,7 @@ impl CarParams {
         check("full_strength_width_m", z.full_strength_width_m, 0.1, 5.0)?;
 
         let p = &self.parts;
-        for part in [&p.bumpers, &p.hood, &p.doors] {
+        for part in [&p.bumpers, &p.hood, &p.doors, &p.rear_doors, &p.trunk] {
             check("parts mass_kg", part.mass_kg, 0.5, 200.0)?;
             check("loosen_m", part.loosen_m, 0.005, 3.0)?;
             check("break_off_m", part.break_off_m, 0.005, 3.0)?;
@@ -656,8 +671,8 @@ mod tests {
         assert!(matches!(error(""), ParamsError::Json(_)));
         assert!(matches!(error("{}"), ParamsError::Json(_)));
         assert!(matches!(
-            error(&edited("\"version\": 1", "\"version\": 2")),
-            ParamsError::UnsupportedVersion(2)
+            error(&edited("\"version\": 2", "\"version\": 3")),
+            ParamsError::UnsupportedVersion(3)
         ));
         assert!(matches!(
             error(&edited("\"mass_kg\": 1500.0", "\"mass\": 1500.0")),
@@ -834,6 +849,8 @@ mod tests {
             &mut low.parts.bumpers,
             &mut low.parts.hood,
             &mut low.parts.doors,
+            &mut low.parts.rear_doors,
+            &mut low.parts.trunk,
         ] {
             part.mass_kg = 200.0;
         }

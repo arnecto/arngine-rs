@@ -36,7 +36,7 @@ const SPAWN_DISTANCE: f32 = 20.0;
 /// corner in the car frame: the body and its wheels as they stand at rest.
 pub(crate) const CAR_BOUNDS: [Vec3; 2] = [
     Vec3::new(-2.25, -CAR_REST_HEIGHT, -0.93),
-    Vec3::new(2.25, 0.56, 0.93),
+    Vec3::new(2.25, 0.65, 0.93),
 ];
 
 /// What can be selected.
@@ -909,7 +909,7 @@ mod tests {
         press(&mut editor, &mut sim, Command::RollRight, 12);
         assert!((sim.car_pose().rotation * Vec3::Y).y < -0.999);
         press(&mut editor, &mut sim, Command::Lower, 40);
-        assert!((sim.car_pose().position.y - 0.56).abs() < 1e-4);
+        assert!((sim.car_pose().position.y - 0.65).abs() < 1e-4);
         // Turning only ever pushes it up, so it is lowered onto its side again.
         press(&mut editor, &mut sim, Command::RollRight, 6);
         press(&mut editor, &mut sim, Command::Lower, 4);

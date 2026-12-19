@@ -27,11 +27,13 @@ pub struct CarInput {
 
 /// Front left, front right, rear left, rear right.
 pub const WHEEL_COUNT: usize = 4;
-pub const WHEEL_RADIUS: f32 = 0.35;
-pub const WHEEL_WIDTH: f32 = 0.26;
-/// Distance of each axle from the car centre, and of each wheel from the centre line.
-const AXLE_X: f32 = 1.4;
-const WHEEL_Z: f32 = 0.8;
+// The wheels of the sedan model; a test of `car_model` keeps them equal.
+pub const WHEEL_RADIUS: f32 = 0.32;
+pub const WHEEL_WIDTH: f32 = 0.22;
+/// Where the axles are along the car, and how far each wheel is from the centre line.
+pub const FRONT_AXLE_X: f32 = 1.397;
+pub const REAR_AXLE_X: f32 = -1.308;
+pub const WHEEL_Z: f32 = 0.775;
 
 /// The library hard-codes this share of the rolling moment of the side forces, which hides
 /// the roll; `apply_body_roll` adds the rest up to `tyres.roll_influence`.
@@ -51,7 +53,11 @@ fn connection_height(suspension: &SuspensionParams) -> f32 {
 
 /// Upper end of a wheel's suspension in the car frame, at height `y`.
 fn connection(wheel: usize, y: f32) -> Vec3 {
-    let x = if is_front(wheel) { AXLE_X } else { -AXLE_X };
+    let x = if is_front(wheel) {
+        FRONT_AXLE_X
+    } else {
+        REAR_AXLE_X
+    };
     let z = if wheel.is_multiple_of(2) {
         -WHEEL_Z
     } else {

@@ -1,4 +1,5 @@
-//! Detachable parts of the car (spec section 3.12, step 4): bumpers, hood and front doors.
+//! Detachable parts of the car (spec section 3.12, step 4): bumpers, hood, four doors and
+//! the boot lid (the generated body has the first five only).
 //! An attached part is nothing but its triangles of the body surface. When the body is
 //! dented enough near it, it becomes a rigid body hanging on a hinge; dented or strained
 //! further, the hinge is removed and it is a free body. A hanging part collides with
@@ -16,7 +17,7 @@ use rapier3d::prelude::{
 };
 
 use crate::car::{Pose, from_rapier, to_rapier, to_rapier_rotation};
-use crate::car_body::{PartKind, Surface};
+use crate::car_body::{PART_COUNT, PartKind, Surface};
 use crate::car_params::{PartParams, PartsParams};
 
 /// Collision membership of the static scene boxes, besides the default group.
@@ -27,12 +28,16 @@ const PART_GROUP: Group = Group::GROUP_2;
 /// Speed given to a part as it breaks off: away from the car and upwards, in m/s.
 const KICK_OUT: f32 = 1.0;
 const KICK_UP: f32 = 0.8;
+/// A part with more points than this gets its collision shape from the outermost ones.
+const MAX_HULL_MEMBERS: usize = 128;
 
 fn spec_of(params: &PartsParams, kind: PartKind) -> PartParams {
     match kind {
         PartKind::FrontBumper | PartKind::RearBumper => params.bumpers,
         PartKind::Hood => params.hood,
         PartKind::LeftDoor | PartKind::RightDoor => params.doors,
+        PartKind::LeftRearDoor | PartKind::RightRearDoor => params.rear_doors,
+        PartKind::Trunk => params.trunk,
     }
 }
 
@@ -88,9 +93,9 @@ impl Part {
 
 /// The parts of one car, in `PartKind::ALL` order.
 pub struct Parts {
-    parts: [Part; 5],
+    parts: [Part; PART_COUNT],
     /// Surface point indices of each part.
-    members: [Vec<usize>; 5],
+    members: [Vec<usize>; PART_COUNT],
 }
 
 impl Parts {
@@ -118,7 +123,7 @@ impl Parts {
         }
     }
 
-    pub fn all(&self) -> &[Part; 5] {
+    pub fn all(&self) -> &[Part; PART_COUNT] {
         &self.parts
     }
 
@@ -231,6 +236,30 @@ fn centre_of(members: &[usize], surface: &Surface) -> Vec3 {
     members.iter().map(|&i| surface.points[i]).sum::<Vec3>() / members.len().max(1) as f32
 }
 
+/// The points of `members` that a collision shape needs: all of a coarse part, else the
+/// outermost one in each of 26 directions, so a finely divided part stays cheap to collide.
+fn outline(members: &[usize], points: &[Vec3]) -> Vec<usize> {
+    if members.len() <= MAX_HULL_MEMBERS {
+        return members.to_vec();
+    }
+    let mut kept = Vec::with_capacity(26);
+    for direction in 0..27 {
+        let axis = |power: i32| (direction / power % 3) as f32 - 1.0;
+        let direction = Vec3::new(axis(1), axis(3), axis(9));
+        if direction == Vec3::ZERO {
+            continue;
+        }
+        let reach = |i: usize| points[i].dot(direction);
+        let far = members.iter().copied();
+        if let Some(far) = far.max_by(|&a, &b| reach(a).total_cmp(&reach(b))) {
+            kept.push(far);
+        }
+    }
+    kept.sort_unstable();
+    kept.dedup();
+    kept
+}
+
 /// Turns an attached part into a rigid body where it is, moving with the car.
 fn create_body(
     part: &mut Part,
@@ -243,9 +272,9 @@ fn create_body(
     let centre = centre_of(members, surface);
     part.points = surface.points.iter().map(|&p| p - centre).collect();
     // The outer points and the same ones sunk in: a slab that is never flat.
-    let hull: Vec<_> = members
-        .iter()
-        .flat_map(|&i| {
+    let hull: Vec<_> = outline(members, &part.points)
+        .into_iter()
+        .flat_map(|i| {
             let p = part.points[i];
             [to_rapier(p), to_rapier(p + part.kind.inward())]
         })
@@ -279,8 +308,8 @@ fn create_body(
     part.state = PartState::Loose;
 }
 
-/// Hinges a new part body to the car: the hood at its rear edge, a door at its front edge,
-/// a bumper at the end away from the hit.
+/// Hinges a new part body to the car: the hood at its rear edge, a door and the boot lid at
+/// their front edge, a bumper at the end away from the hit.
 fn attach_hinge(
     part: &mut Part,
     members: &[usize],
@@ -302,6 +331,8 @@ fn attach_hinge(
         PartKind::FrontBumper | PartKind::RearBumper => p.z * side > 0.7,
         PartKind::Hood => p.x < 0.8,
         PartKind::LeftDoor | PartKind::RightDoor => p.x > 0.7,
+        // Only a body with hinge points has these.
+        PartKind::LeftRearDoor | PartKind::RightRearDoor | PartKind::Trunk => false,
     };
     let (sum, count) = members
         .iter()
@@ -309,7 +340,10 @@ fn attach_hinge(
         .fold((Vec3::ZERO, 0_u16), |(sum, count), &i| {
             (sum + surface.points[i], count + 1)
         });
-    let on_car = sum / f32::from(count.max(1));
+    let on_car = match surface.hinges[part.kind as usize] {
+        Some(hinge) => surface.points[hinge as usize],
+        None => sum / f32::from(count.max(1)),
+    };
     let on_part = on_car - centre_of(members, surface);
 
     // Hinge axis, angle limits, and the spring (target, stiffness, damping) that keeps the
@@ -321,8 +355,14 @@ fn attach_hinge(
             (Vec3::X, [drop.min(0.0), drop.max(0.0)], None)
         }
         PartKind::Hood => (Vec3::Z, [0.08, 0.9], Some([0.8, 150.0, 8.0])),
-        PartKind::LeftDoor => (Vec3::Y, [-1.1, -0.06], Some([-0.5, 25.0, 4.0])),
-        PartKind::RightDoor => (Vec3::Y, [0.06, 1.1], Some([0.5, 25.0, 4.0])),
+        PartKind::LeftDoor | PartKind::LeftRearDoor => {
+            (Vec3::Y, [-1.1, -0.06], Some([-0.5, 25.0, 4.0]))
+        }
+        PartKind::RightDoor | PartKind::RightRearDoor => {
+            (Vec3::Y, [0.06, 1.1], Some([0.5, 25.0, 4.0]))
+        }
+        // Hinged ahead of its weight, so it opens the other way round from the hood.
+        PartKind::Trunk => (Vec3::Z, [-0.9, -0.08], Some([-0.8, 150.0, 8.0])),
     };
     let mut joint = RevoluteJointBuilder::new(to_rapier(axis))
         .local_anchor1(to_rapier(on_car))

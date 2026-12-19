@@ -1,7 +1,7 @@
-//! Geometry of the car body (spec section 3.12, step 3), generated in code: a simple
-//! car-like silhouette (nose, bonnet, cabin, boot) as the closed surface of a deformed box
-//! grid, and the convex collision parts that cover it. No window, GPU or physics library.
-//! Car frame: +x forward, +y up, +z right.
+//! Geometry of the car body (spec section 3.12, step 3): the surface type, a simple
+//! car-like silhouette (nose, bonnet, cabin, boot) generated in code as the fallback, and
+//! the convex collision parts that cover it or the loaded sedan model. No window, GPU or
+//! physics library. Car frame: +x forward, +y up, +z right.
 
 use glam::Vec3;
 
@@ -74,7 +74,24 @@ pub enum PartKind {
     Hood,
     LeftDoor,
     RightDoor,
+    LeftRearDoor,
+    RightRearDoor,
+    Trunk,
 }
+
+/// The number of detachable parts.
+pub const PART_COUNT: usize = 8;
+
+/// The looks of the visible surface, as indices into `Surface::looks`.
+pub const PAINT: usize = 0;
+pub const GLASS: usize = 1;
+pub const TRIM: usize = 2;
+pub const CHROME: usize = 3;
+pub const HEADLIGHT: usize = 4;
+pub const TAILLIGHT: usize = 5;
+/// Dark surfaces that belong to the look of the car (bars of an intake).
+pub const DARK: usize = 6;
+pub const LOOK_COUNT: usize = 7;
 
 /// How far the dark surface under a missing part is sunk into the body, and the thickness
 /// of a part's collision shape, in metres.
@@ -82,12 +99,16 @@ const RECESS: f32 = 0.07;
 
 impl PartKind {
     /// All parts, in the fixed order in which they are updated, created and hashed.
-    pub const ALL: [Self; 5] = [
+    /// New parts go at the end: the index of a part is `kind as usize`.
+    pub const ALL: [Self; PART_COUNT] = [
         Self::FrontBumper,
         Self::RearBumper,
         Self::Hood,
         Self::LeftDoor,
         Self::RightDoor,
+        Self::LeftRearDoor,
+        Self::RightRearDoor,
+        Self::Trunk,
     ];
 
     pub fn name(self) -> &'static str {
@@ -97,6 +118,9 @@ impl PartKind {
             Self::Hood => "hood",
             Self::LeftDoor => "left door",
             Self::RightDoor => "right door",
+            Self::LeftRearDoor => "left rear door",
+            Self::RightRearDoor => "right rear door",
+            Self::Trunk => "boot lid",
         }
     }
 
@@ -106,9 +130,9 @@ impl PartKind {
             * match self {
                 Self::FrontBumper => Vec3::NEG_X,
                 Self::RearBumper => Vec3::X,
-                Self::Hood => Vec3::NEG_Y,
-                Self::LeftDoor => Vec3::Z,
-                Self::RightDoor => Vec3::NEG_Z,
+                Self::Hood | Self::Trunk => Vec3::NEG_Y,
+                Self::LeftDoor | Self::LeftRearDoor => Vec3::Z,
+                Self::RightDoor | Self::RightRearDoor => Vec3::NEG_Z,
             }
     }
 }
@@ -133,32 +157,50 @@ fn part_of(axis: usize, max_side: bool, cell: [usize; 3]) -> Option<PartKind> {
     }
 }
 
-/// The surface of the undamaged body: welded points and counter-clockwise triangles,
-/// painted panels and windows separately.
+/// The triangles of one look and the detachable part of each.
+#[derive(Clone, Default)]
+pub struct Faces {
+    pub triangles: Vec<[u32; 3]>,
+    pub parts: Vec<Option<PartKind>>,
+}
+
+/// A point that is not dented by itself but moves with the body surface next to it: it is
+/// displaced by the weighted mean of the displacements of three surface points (a point of
+/// the triangle it lies on), so it stays on its side of that triangle.
+#[derive(Clone, Copy, Debug)]
+pub struct Follower {
+    pub point: u32,
+    pub anchors: [u32; 3],
+    pub weights: [f32; 3],
+}
+
+/// The surface of the undamaged body: welded points and counter-clockwise triangles, one
+/// list per look.
 #[derive(Clone)]
 pub struct Surface {
     pub points: Vec<Vec3>,
-    pub paint: Vec<[u32; 3]>,
-    pub glass: Vec<[u32; 3]>,
-    /// The detachable part of each triangle of `paint` and of `glass`.
-    pub paint_part: Vec<Option<PartKind>>,
-    pub glass_part: Vec<Option<PartKind>>,
+    pub looks: [Faces; LOOK_COUNT],
     /// The dark faces under the removable parts. Empty for the generated body, whose
     /// renderer makes them when a part is missing.
     pub inner: Vec<[u32; 3]>,
-    /// (point of `inner`, point of a part): the first moves exactly as the second, so the
-    /// inner faces stay behind the surface when dented.
-    pub followers: Vec<(u32, u32)>,
+    /// The points of `inner` and of the pieces laid on the body (lamps, grilles,
+    /// handles, mirrors).
+    pub followers: Vec<Follower>,
+    /// Where each part is hinged: a surface point, by `PartKind`. `None` for a part
+    /// whose hinge follows from its shape (the bumpers, and the generated body).
+    pub hinges: [Option<u32>; PART_COUNT],
 }
 
 impl Surface {
-    /// All triangles with their detachable part: paint first, then glass.
+    /// All visible triangles with their detachable part, look by look (paint first).
     pub fn triangles(&self) -> impl Iterator<Item = ([u32; 3], Option<PartKind>)> + '_ {
-        let paint = self.paint.iter().zip(&self.paint_part);
-        let glass = self.glass.iter().zip(&self.glass_part);
-        paint
-            .chain(glass)
-            .map(|(&triangle, &part)| (triangle, part))
+        self.looks.iter().flat_map(|faces| {
+            faces
+                .triangles
+                .iter()
+                .zip(&faces.parts)
+                .map(|(&triangle, &part)| (triangle, part))
+        })
     }
 
     /// For each point, the part whose triangles alone use it (`None` on a part's border).
@@ -198,12 +240,10 @@ pub fn surface() -> Surface {
         vec![u32::MAX; (CELLS_X + 1) * (CELLS_Y + 1) * (CELLS_Z + 1)].into_boxed_slice();
     let mut surface = Surface {
         points: Vec::new(),
-        paint: Vec::new(),
-        glass: Vec::new(),
-        paint_part: Vec::new(),
-        glass_part: Vec::new(),
+        looks: Default::default(),
         inner: Vec::new(),
         followers: Vec::new(),
+        hinges: [None; PART_COUNT],
     };
     for axis in 0..3 {
         // (u, v, axis) is a right-handed frame, and the grid keeps its orientation.
@@ -231,12 +271,14 @@ pub fn surface() -> Surface {
                         corners.reverse();
                     }
                     let [p, q, r, s] = corners;
-                    let (list, parts) = if is_window(axis, max_side, cell) {
-                        (&mut surface.glass, &mut surface.glass_part)
+                    let look = if is_window(axis, max_side, cell) {
+                        GLASS
                     } else {
-                        (&mut surface.paint, &mut surface.paint_part)
+                        PAINT
                     };
-                    parts.extend([part_of(axis, max_side, cell); 2]);
+                    let faces = &mut surface.looks[look];
+                    let list = &mut faces.triangles;
+                    faces.parts.extend([part_of(axis, max_side, cell); 2]);
                     // Alternating diagonals crumple less regularly.
                     if (a + b) % 2 == 0 {
                         list.extend([[p, q, r], [p, r, s]]);
@@ -265,9 +307,141 @@ pub struct Part {
     pub points: Vec<Vec3>,
 }
 
-/// The hull points of a block between two stations and two widths (fractions of the half
+/// The shape that the collision parts of one body are cut from: heights and half widths
+/// along the car, and where the blocks end.
+pub struct Profile {
+    bottom: fn(f32) -> f32,
+    belt: fn(f32) -> f32,
+    top: fn(f32) -> f32,
+    /// The top of the two ends, without the part of the rear window that reaches into them.
+    end_top: fn(f32) -> f32,
+    half_width: fn(f32, f32) -> f32,
+    roof_stations: [f32; 4],
+}
+
+/// The body generated by `surface`.
+pub const GENERATED: Profile = Profile {
+    bottom,
+    belt,
+    top,
+    end_top: top_below_windows,
+    half_width,
+    roof_stations: [-1.5, -0.9, 0.15, 0.75],
+};
+
+/// The sedan model (`assets/models/make_sedan.py`, heights there less 0.845).
+pub const SEDAN: Profile = Profile {
+    bottom: sedan_bottom,
+    belt: sedan_belt,
+    top: sedan_top,
+    end_top: sedan_end_top,
+    half_width: sedan_half_width,
+    roof_stations: [-1.55, -0.65, 0.15, 0.95],
+};
+
+/// Linear interpolation through (x, value) points in rising x, clamped at the ends.
+fn along(points: &[(f32, f32)], x: f32) -> f32 {
+    let mut previous = points[0];
+    if x <= previous.0 {
+        return previous.1;
+    }
+    for &(x1, y1) in &points[1..] {
+        let (x0, y0) = previous;
+        if x <= x1 {
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+        }
+        previous = (x1, y1);
+    }
+    previous.1
+}
+
+/// Above the visual sill (-0.64), which keeps the clearance over the ground when the
+/// suspension is compressed; raised under the nose and the tail.
+fn sedan_bottom(x: f32) -> f32 {
+    -0.52 + 0.1 * (x.abs() - 1.95).max(0.0)
+}
+
+/// The window base, and the edge of the hood and the boot lid.
+fn sedan_belt(x: f32) -> f32 {
+    along(
+        &[
+            (-2.25, 0.01),
+            (-1.7, 0.2),
+            (-1.0, 0.215),
+            (-0.2, 0.18),
+            (0.5, 0.155),
+            (1.0, 0.14),
+            (1.41, 0.085),
+            (1.85, -0.07),
+            (2.25, -0.23),
+        ],
+        x,
+    )
+}
+
+/// The centre line of the roof, the hood and the boot.
+fn sedan_top(x: f32) -> f32 {
+    along(
+        &[
+            (-2.25, 0.215),
+            (-1.72, 0.32),
+            (-1.4, 0.475),
+            (-1.14, 0.575),
+            (-0.65, 0.635),
+            (-0.2, 0.64),
+            (0.15, 0.635),
+            (0.43, 0.56),
+            (0.9, 0.335),
+            (1.41, 0.15),
+            (1.79, 0.07),
+            (2.25, -0.07),
+        ],
+        x,
+    )
+}
+
+/// The side edges of the hood and the boot lid.
+fn sedan_end_top(x: f32) -> f32 {
+    along(
+        &[
+            (-2.25, 0.18),
+            (-1.65, 0.28),
+            (-0.9, 0.2),
+            (0.9, 0.2),
+            (1.41, 0.12),
+            (1.79, 0.03),
+            (2.25, -0.09),
+        ],
+        x,
+    )
+}
+
+fn sedan_half_width(x: f32, y: f32) -> f32 {
+    let side = along(
+        &[
+            (-2.25, 0.66),
+            (-2.1, 0.785),
+            (-1.9, 0.845),
+            (-1.6, 0.885),
+            (-1.0, 0.895),
+            (1.0, 0.895),
+            (1.6, 0.885),
+            (1.9, 0.845),
+            (2.1, 0.73),
+            (2.25, 0.62),
+        ],
+        x,
+    );
+    // Narrower from the window base to the roof rail.
+    let base = sedan_belt(x);
+    let rail = (sedan_top(x) - 0.06).max(base + 0.1);
+    side - (side - 0.6).max(0.0) * ((y - base) / (rail - base)).clamp(0.0, 1.0)
+}
+
+/// The hull points of a block between stations and two widths (fractions of the half
 /// width), from `low(x)` to `high(x)`.
 fn block(
+    profile: &Profile,
     section: Section,
     stations: &[f32],
     across: [f32; 2],
@@ -278,7 +452,7 @@ fn block(
     for &x in stations {
         for y in [low(x), high(x)] {
             for fraction in across {
-                points.push(Vec3::new(x, y, fraction * half_width(x, y)));
+                points.push(Vec3::new(x, y, fraction * (profile.half_width)(x, y)));
             }
         }
     }
@@ -287,32 +461,50 @@ fn block(
 
 /// The collision parts of the undamaged body: three across each end, six in the cabin
 /// (three per side) and two for the roof.
-pub fn collision_parts() -> Vec<Part> {
+pub fn collision_parts(profile: &Profile) -> Vec<Part> {
     let mut parts = Vec::with_capacity(14);
     let third = 1.0 / 3.0;
+    let &Profile {
+        bottom,
+        belt,
+        top,
+        end_top,
+        roof_stations,
+        ..
+    } = profile;
     for across in [[-1.0, -third], [-third, third], [third, 1.0]] {
         parts.push(block(
+            profile,
             Section::Front,
             &[0.9, 1.65, HALF_LENGTH],
             across,
             bottom,
-            top_below_windows,
+            end_top,
         ));
         parts.push(block(
+            profile,
             Section::Rear,
             &[-HALF_LENGTH, -1.65, -0.9],
             across,
             bottom,
-            top_below_windows,
+            end_top,
         ));
     }
     for across in [[-1.0, 0.0], [0.0, 1.0]] {
         for stations in [[-0.9, -0.3], [-0.3, 0.3], [0.3, 0.9]] {
-            parts.push(block(Section::Cabin, &stations, across, bottom, belt));
+            parts.push(block(
+                profile,
+                Section::Cabin,
+                &stations,
+                across,
+                bottom,
+                belt,
+            ));
         }
         parts.push(block(
+            profile,
             Section::Cabin,
-            &[-1.5, -0.9, 0.15, 0.75],
+            &roof_stations,
             across,
             belt,
             top,
@@ -321,7 +513,7 @@ pub fn collision_parts() -> Vec<Part> {
     parts
 }
 
-/// The top of the two ends, without the part of the rear window that reaches into them.
+/// The top of the two ends of the generated body.
 fn top_below_windows(x: f32) -> f32 {
     top(x).min(0.18)
 }
@@ -335,7 +527,7 @@ mod tests {
         let surface = surface();
         let mut edges = std::collections::HashSet::new();
         let mut volume = 0.0;
-        for triangle in surface.paint.iter().chain(&surface.glass) {
+        for (triangle, _) in surface.triangles() {
             let [a, b, c] = triangle.map(|i| surface.points[i as usize]);
             assert!((b - a).cross(c - a).length() > 1e-6, "degenerate triangle");
             volume += a.dot(b.cross(c)) / 6.0;
@@ -346,15 +538,18 @@ mod tests {
         // Closed: every edge has its opposite.
         assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
         assert!((4.0..9.0).contains(&volume), "volume {volume}");
-        assert!(!surface.glass.is_empty());
+        assert!(!surface.looks[GLASS].triangles.is_empty());
     }
 
     #[test]
     fn parts_stay_within_the_body() {
-        for part in collision_parts() {
-            for p in part.points {
-                assert!(p.x.abs() <= HALF_LENGTH && p.z.abs() <= HALF_WIDTH);
-                assert!((-0.45..=0.56).contains(&p.y), "{p}");
+        for (profile, floor, roof) in [(&GENERATED, -0.45, 0.56), (&SEDAN, -0.52, 0.65)] {
+            for part in collision_parts(profile) {
+                assert!(part.points.len() <= 16);
+                for p in part.points {
+                    assert!(p.x.abs() <= HALF_LENGTH && p.z.abs() <= HALF_WIDTH);
+                    assert!((floor..=roof).contains(&p.y), "{p}");
+                }
             }
         }
     }

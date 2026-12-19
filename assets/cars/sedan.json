@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "mass": {
     "mass_kg": 1500.0,
     "centre_of_mass_height_m": 0.6,
@@ -66,6 +66,8 @@
     "bumpers": { "mass_kg": 12.0, "loosen_m": 0.08, "break_off_m": 0.4 },
     "hood": { "mass_kg": 18.0, "loosen_m": 0.2, "break_off_m": 0.52 },
     "doors": { "mass_kg": 28.0, "loosen_m": 0.08, "break_off_m": 0.2 },
+    "rear_doors": { "mass_kg": 24.0, "loosen_m": 0.14, "break_off_m": 0.3 },
+    "trunk": { "mass_kg": 20.0, "loosen_m": 0.16, "break_off_m": 0.5 },
     "hinge_break_stretch_m": 0.3
   },
   "driving_damage": {

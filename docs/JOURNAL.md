@@ -339,3 +339,13 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Known limits: a jagged crease at the number plate recess.
 - AI-agent mistakes: two fixes that did not work before the third (offset along x, then along the face normal); then an invalid mesh and open edges from slivers, fixed by merging near points; one time a failed build was not noticed before the model was reloaded.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - the car scene uses the new sedan model - delegated to a Sonnet coder agent
+- Done: `sedan.glb` is loaded; lamps, grilles, handles and mirrors follow the dented body; rear doors and boot lid detach; new wheel size, track and asymmetric axles (rest height 0.845 m); new collision profile; `assets/cars/sedan.json` is version 2. Fixed an older bug found on the way: contact points not solved in a step kept old impulses, which were added again and exaggerated the crush.
+- Time spent: about 52 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 152 tests pass (release); sphere and physics hashes unchanged; car hash at 1,000 ticks now `7d879e63a4065a04`, the same with `scenes/default.json`; resize, minimize/restore and close clean; the agent's screenshots of the intact and crashed car checked.
+- Metrics (release, `--car --no-vsync --frames 300`, Intel UHD): average 3.9 ms, p95 6.8, p99 11.5. Agent's measurement of the worst crash frame: about 7 ms (2.8 ms step, 4.4 ms buffer rebuild).
+- Known limits: tyres go into the fenders at full compression and stick out at full lock; flat shading looks faceted; wheel bending of the fallback body is weaker; front fenders do not detach.
+- Not verified: real driving, hot reload of the version 2 file in the window, doors hanging or breaking off on screen, side hits and rollovers.
+- AI-agent mistakes (agent): collision bottom and roof profile first wrong; a lamp test against the undented surface reported false failures; small edit and compile slips.
+- Borrow-checker redesigns: none. New crates: none.

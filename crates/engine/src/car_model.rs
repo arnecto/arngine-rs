@@ -1,7 +1,9 @@
-//! The car model loaded from `assets/models/car.glb` (spec section 3.12), in the car
+//! The car model loaded from `assets/models/sedan.glb` (spec section 3.12), in the car
 //! frame (+x forward, +y up, +z right, origin at the body centre). The body and the
 //! detachable parts become one welded `Surface`, so that dents leave no cracks; parts are
-//! identified by node name. No window or GPU dependency; `car` is handed the result.
+//! identified by node name. The largest connected piece of it is the body itself; the
+//! other pieces (lamps, grilles, handles, mirrors, the dark faces underneath) follow it
+//! when it is dented. No window or GPU dependency; `car` is handed the result.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,28 +12,60 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3};
 
 use crate::car::CarSim;
-use crate::car_body::{PartKind, Surface};
+use crate::car_body::{DARK, Follower, LOOK_COUNT, PART_COUNT, PartKind, Surface};
 use crate::vehicle::WHEEL_COUNT;
 
 /// Path of the model below the assets directory.
-pub const FILE: &str = "models/car.glb";
+pub const FILE: &str = "models/sedan.glb";
 
-/// Node names of the detachable parts, in `PartKind::ALL` order.
-const PART_NODES: [&str; 5] = ["Bumper_F", "Bumper_R", "Hood", "Door_L", "Door_R"];
+/// The nodes of the body and the part that each belongs to. The front fenders are not
+/// detachable: they are dented with the body.
+const BODY_NODES: [(&str, Option<PartKind>); 13] = [
+    ("Body", None),
+    ("Fender_FL", None),
+    ("Fender_FR", None),
+    ("Bumper_F", Some(PartKind::FrontBumper)),
+    ("Bumper_R", Some(PartKind::RearBumper)),
+    ("Hood", Some(PartKind::Hood)),
+    ("Door_L", Some(PartKind::LeftDoor)),
+    ("Door_R", Some(PartKind::RightDoor)),
+    ("Door_RL", Some(PartKind::LeftRearDoor)),
+    ("Door_RR", Some(PartKind::RightRearDoor)),
+    ("Trunk", Some(PartKind::Trunk)),
+    // Children of the front doors in the file.
+    ("Mirror_L", Some(PartKind::LeftDoor)),
+    ("Mirror_R", Some(PartKind::RightDoor)),
+];
+/// The node origins that are the hinges of their parts.
+const HINGE_NODES: [(&str, PartKind); 6] = [
+    ("Hood", PartKind::Hood),
+    ("Door_L", PartKind::LeftDoor),
+    ("Door_R", PartKind::RightDoor),
+    ("Door_RL", PartKind::LeftRearDoor),
+    ("Door_RR", PartKind::RightRearDoor),
+    ("Trunk", PartKind::Trunk),
+];
 /// Node names of the wheels, in the wheel order of `vehicle`.
 const WHEEL_NODES: [&str; WHEEL_COUNT] = ["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"];
-const MATERIALS: [&str; 5] = ["Paint", "Glass", "Inner", "Tyre", "Hub"];
-const PAINT: usize = 0;
-const GLASS: usize = 1;
-const INNER: usize = 2;
-const TYRE: usize = 3;
-const HUB: usize = 4;
+/// The first `LOOK_COUNT` are the looks of the surface, in the order of `car_body`.
+const MATERIALS: [&str; LOOK_COUNT + 2] = [
+    "Paint",
+    "Glass",
+    "Trim",
+    "Chrome",
+    "Headlight",
+    "Taillight",
+    "Inner",
+    "Tyre",
+    "Hub",
+];
+const TYRE: usize = LOOK_COUNT;
+const HUB: usize = LOOK_COUNT + 1;
+/// Size of the cells that the body's triangles are sorted into to find the nearest one.
+const SEARCH_CELL: f32 = 0.1;
 
 /// Vertices closer together than this (m) become one point.
 const WELD_DISTANCE: f32 = 1.0e-4;
-/// A vertex of the inner surface follows the nearest point of a removable part if that is
-/// no further away than this (m); the model sinks the surface by 0.07 m at most.
-const FOLLOW_DISTANCE: f32 = 0.1;
 /// Coordinates beyond this (m) are taken for bad data.
 const LIMIT: f32 = 10.0;
 
@@ -44,9 +78,8 @@ pub struct WheelMesh {
 /// Linear base colours of the model's materials.
 #[derive(Clone, Copy, Debug)]
 pub struct Colours {
-    pub paint: [f32; 3],
-    pub glass: [f32; 3],
-    pub inner: [f32; 3],
+    /// By look, as `Surface::looks`; `DARK` is also the colour under the parts.
+    pub looks: [[f32; 3]; LOOK_COUNT],
     pub tyre: [f32; 3],
     pub hub: [f32; 3],
 }
@@ -143,7 +176,7 @@ fn node_triangles(
     document: &gltf::Document,
     buffers: &[gltf::buffer::Data],
     name: &str,
-    colours: &mut [[f32; 3]; 5],
+    colours: &mut [[f32; 3]; MATERIALS.len()],
 ) -> Result<(Triangles, Vec3), String> {
     let node = document
         .nodes()
@@ -251,23 +284,21 @@ impl Weld {
 }
 
 fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<CarModel, String> {
-    let mut colours = [[0.0; 3]; 5];
+    let mut colours = [[0.0; 3]; MATERIALS.len()];
     let mut weld = Weld::default();
     let mut surface = Surface {
         points: Vec::new(),
-        paint: Vec::new(),
-        glass: Vec::new(),
-        paint_part: Vec::new(),
-        glass_part: Vec::new(),
+        looks: Default::default(),
         inner: Vec::new(),
         followers: Vec::new(),
+        hinges: [None; PART_COUNT],
     };
-    let parts = PartKind::ALL.into_iter().zip(PART_NODES);
-    for (part, name) in [(None, "Body")]
-        .into_iter()
-        .chain(parts.map(|(kind, name)| (Some(kind), name)))
-    {
-        let (triangles, _) = node_triangles(document, buffers, name, &mut colours)?;
+    let mut origins = [None; PART_COUNT];
+    for (name, part) in BODY_NODES {
+        let (triangles, origin) = node_triangles(document, buffers, name, &mut colours)?;
+        if let Some(&(_, kind)) = HINGE_NODES.iter().find(|&&(node, _)| node == name) {
+            origins[kind as usize] = Some(origin);
+        }
         let mut outer = 0;
         for (material, corners) in triangles {
             let triangle = corners.map(|p| weld.index(p));
@@ -275,21 +306,16 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
             if a == b || b == c || c == a {
                 continue;
             }
-            match material {
-                PAINT => {
-                    surface.paint.push(triangle);
-                    surface.paint_part.push(part);
-                }
-                GLASS => {
-                    surface.glass.push(triangle);
-                    surface.glass_part.push(part);
-                }
-                INNER if part.is_none() => {
-                    surface.inner.push(triangle);
-                    continue;
-                }
-                _ => return Err(format!("node `{name}` has an unexpected material")),
+            // The body carries the dark faces that show where a part is missing.
+            if material == DARK && name == "Body" {
+                surface.inner.push(triangle);
+                continue;
             }
+            let Some(faces) = surface.looks.get_mut(material) else {
+                return Err(format!("node `{name}` has an unexpected material"));
+            };
+            faces.triangles.push(triangle);
+            faces.parts.push(part);
             outer += 1;
         }
         if outer == 0 {
@@ -297,7 +323,11 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
         }
     }
     surface.points = weld.points;
-    surface.followers = followers(&surface);
+    let skin = Skin::new(&surface);
+    surface.followers = skin.followers(&surface);
+    surface.hinges = std::array::from_fn(|i| {
+        origins[i].and_then(|origin| skin.nearest_point_of(&surface, PartKind::ALL[i], origin))
+    });
 
     let mut wheels = Vec::with_capacity(WHEEL_COUNT);
     for name in WHEEL_NODES {
@@ -320,46 +350,180 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
         surface,
         wheels: wheels.try_into().map_err(|_| "wrong number of wheels")?,
         colours: Colours {
-            paint: colours[PAINT],
-            glass: colours[GLASS],
-            inner: colours[INNER],
+            looks: std::array::from_fn(|i| colours[i]),
             tyre: colours[TYRE],
             hub: colours[HUB],
         },
     })
 }
 
-/// For each point used by the inner surface alone, the nearest point of a removable part:
-/// the surface that it lies behind.
-fn followers(surface: &Surface) -> Vec<(u32, u32)> {
-    let mut outer = vec![false; surface.points.len()];
-    let mut removable = vec![false; surface.points.len()];
-    for (triangle, part) in surface.triangles() {
-        for index in triangle {
-            outer[index as usize] = true;
-            removable[index as usize] |= part.is_some();
+/// The body itself: the triangles of the largest connected piece of the surface.
+pub(crate) struct Skin {
+    triangles: Vec<[u32; 3]>,
+    /// The triangles whose bounds reach into each cell.
+    cells: HashMap<[i32; 3], Vec<u32>>,
+}
+
+impl Skin {
+    pub(crate) fn new(surface: &Surface) -> Self {
+        fn root(parents: &mut [u32], mut i: u32) -> u32 {
+            while parents[i as usize] != i {
+                parents[i as usize] = parents[parents[i as usize] as usize];
+                i = parents[i as usize];
+            }
+            i
         }
+        let mut parents: Vec<u32> = (0..surface.points.len() as u32).collect();
+        for ([a, b, c], _) in surface.triangles() {
+            for other in [b, c] {
+                let (x, y) = (root(&mut parents, a), root(&mut parents, other));
+                parents[x as usize] = y;
+            }
+        }
+        let mut sizes = vec![0_u32; surface.points.len()];
+        for ([a, ..], _) in surface.triangles() {
+            sizes[root(&mut parents, a) as usize] += 1;
+        }
+        let largest = (0..sizes.len()).max_by_key(|&i| sizes[i]);
+        let triangles: Vec<[u32; 3]> = surface
+            .triangles()
+            .map(|(triangle, _)| triangle)
+            .filter(|&[a, ..]| Some(root(&mut parents, a) as usize) == largest)
+            .collect();
+        let mut cells: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+        for (index, triangle) in triangles.iter().enumerate() {
+            let [a, b, c] = triangle.map(|i| surface.points[i as usize]);
+            let [low, high] = [a.min(b).min(c), a.max(b).max(c)].map(cell_of);
+            for x in low[0]..=high[0] {
+                for y in low[1]..=high[1] {
+                    for z in low[2]..=high[2] {
+                        cells.entry([x, y, z]).or_default().push(index as u32);
+                    }
+                }
+            }
+        }
+        Self { triangles, cells }
     }
-    let anchors: Vec<u32> = (0..surface.points.len() as u32)
-        .filter(|&i| removable[i as usize])
-        .collect();
-    let mut done = outer;
-    let mut followers = Vec::new();
-    for &index in surface.inner.iter().flatten() {
-        if std::mem::replace(&mut done[index as usize], true) {
-            continue;
+
+    /// The point of the skin nearest to `p`: the corners of its triangle and its weights.
+    pub(crate) fn nearest(&self, points: &[Vec3], p: Vec3) -> Option<([u32; 3], [f32; 3])> {
+        let centre = cell_of(p);
+        let mut best = None;
+        let mut best_distance = f32::MAX;
+        // Cells further than `ring` hold nothing nearer than `ring * SEARCH_CELL`.
+        // Positions are limited to `LIMIT`, which bounds the rings.
+        for ring in 0..=(2.0 * LIMIT / SEARCH_CELL) as i32 {
+            for x in -ring..=ring {
+                for y in -ring..=ring {
+                    let shell = x.abs() == ring || y.abs() == ring;
+                    let step = if shell { 1 } else { (2 * ring).max(1) };
+                    for z in (-ring..=ring).step_by(step as usize) {
+                        let cell = [centre[0] + x, centre[1] + y, centre[2] + z];
+                        for &index in self.cells.get(&cell).into_iter().flatten() {
+                            let triangle = self.triangles[index as usize];
+                            let corners = triangle.map(|i| points[i as usize]);
+                            let weights = closest_weights(p, corners);
+                            let on: Vec3 = (0..3).map(|i| corners[i] * weights[i]).sum();
+                            let distance = on.distance_squared(p);
+                            if distance < best_distance {
+                                best_distance = distance;
+                                best = Some((triangle, weights));
+                            }
+                        }
+                    }
+                }
+            }
+            if best_distance <= (ring as f32 * SEARCH_CELL).powi(2) {
+                break;
+            }
         }
-        let p = surface.points[index as usize];
+        best
+    }
+
+    /// Ties every point that is not part of the skin to the skin next to it.
+    fn followers(&self, surface: &Surface) -> Vec<Follower> {
+        let mut done = vec![false; surface.points.len()];
+        for &index in self.triangles.iter().flatten() {
+            done[index as usize] = true;
+        }
+        let others = surface.triangles().map(|(triangle, _)| triangle);
+        let mut followers = Vec::new();
+        for index in others.chain(surface.inner.iter().copied()).flatten() {
+            if std::mem::replace(&mut done[index as usize], true) {
+                continue;
+            }
+            let p = surface.points[index as usize];
+            if let Some((anchors, weights)) = self.nearest(&surface.points, p) {
+                followers.push(Follower {
+                    point: index,
+                    anchors,
+                    weights,
+                });
+            }
+        }
+        followers
+    }
+
+    /// The skin point of `part` nearest to `p`.
+    fn nearest_point_of(&self, surface: &Surface, part: PartKind, p: Vec3) -> Option<u32> {
+        let mut in_skin = vec![false; surface.points.len()];
+        for &index in self.triangles.iter().flatten() {
+            in_skin[index as usize] = true;
+        }
         let distance = |i: u32| surface.points[i as usize].distance_squared(p);
-        let nearest = anchors
-            .iter()
-            .copied()
-            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)));
-        if let Some(anchor) = nearest.filter(|&a| distance(a) <= FOLLOW_DISTANCE.powi(2)) {
-            followers.push((index, anchor));
-        }
+        surface
+            .triangles()
+            .filter(|&(_, owner)| owner == Some(part))
+            .flat_map(|(triangle, _)| triangle)
+            .filter(|&i| in_skin[i as usize])
+            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
     }
-    followers
+}
+
+fn cell_of(p: Vec3) -> [i32; 3] {
+    (p / SEARCH_CELL).floor().as_ivec3().to_array()
+}
+
+/// The weights of the corners for the point of the triangle nearest to `p` (Ericson,
+/// Real-Time Collision Detection, 5.1.5).
+fn closest_weights(p: Vec3, [a, b, c]: [Vec3; 3]) -> [f32; 3] {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return [1.0, 0.0, 0.0];
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return [0.0, 1.0, 0.0];
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return [1.0 - v, v, 0.0];
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return [0.0, 0.0, 1.0];
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return [1.0 - w, 0.0, w];
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return [0.0, 1.0 - w, w];
+    }
+    let sum = va + vb + vc;
+    // A triangle without area has no inside.
+    if sum <= 0.0 {
+        return [1.0, 0.0, 0.0];
+    }
+    let (v, w) = (vb / sum, vc / sum);
+    [1.0 - v - w, v, w]
 }
 
 /// The shipped model, for tests.
@@ -373,6 +537,9 @@ pub(crate) fn shipped() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::car::CAR_REST_HEIGHT;
+    use crate::car_body::GLASS;
+    use crate::vehicle::{FRONT_AXLE_X, REAR_AXLE_X, WHEEL_RADIUS, WHEEL_WIDTH, WHEEL_Z};
     use std::collections::HashSet;
 
     #[test]
@@ -385,7 +552,10 @@ mod tests {
                 "{kind:?}"
             );
         }
-        assert!(!surface.glass.is_empty() && !surface.inner.is_empty());
+        for (look, faces) in surface.looks.iter().enumerate() {
+            assert!(!faces.triangles.is_empty(), "look {look}");
+        }
+        assert!(!surface.looks[GLASS].triangles.is_empty() && !surface.inner.is_empty());
         // The car frame: the parts lie where their names say.
         let centre = |kind| {
             let (mut sum, mut count) = (Vec3::ZERO, 0.0);
@@ -404,16 +574,88 @@ mod tests {
         assert!(centre(PartKind::Hood).y > 0.0 && centre(PartKind::Hood).x > 0.75);
         assert!(centre(PartKind::LeftDoor).z < -0.7);
         assert!(centre(PartKind::RightDoor).z > 0.7);
+        for (rear, front, side) in [
+            (PartKind::LeftRearDoor, PartKind::LeftDoor, -1.0),
+            (PartKind::RightRearDoor, PartKind::RightDoor, 1.0),
+        ] {
+            assert!(centre(rear).z * side > 0.7 && centre(rear).x < centre(front).x);
+        }
+        assert!(centre(PartKind::Trunk).x < -1.6);
+        // The hinges are at the rear edge of the hood and at the front edge of the doors
+        // and the boot lid.
+        for (kind, x) in [
+            (PartKind::Hood, 1.225),
+            (PartKind::LeftDoor, 0.93),
+            (PartKind::RightDoor, 0.93),
+            (PartKind::LeftRearDoor, -0.19),
+            (PartKind::RightRearDoor, -0.19),
+            (PartKind::Trunk, -1.72),
+        ] {
+            let hinge = surface.hinges[kind as usize].expect("a hinge point");
+            let at = surface.points[hinge as usize];
+            assert!((at.x - x).abs() < 0.08, "{kind:?}: {at}");
+        }
+        // Nothing of the file is left out.
+        let (document, _) = read(&shipped()).expect("reads");
+        let in_file: usize = document
+            .meshes()
+            .flat_map(|mesh| mesh.primitives())
+            .map(|p| p.indices().expect("indices").count() / 3)
+            .sum();
+        let in_wheels: usize = model
+            .wheels
+            .iter()
+            .map(|w| w.tyre.len() + w.hub.len())
+            .sum();
+        assert_eq!(
+            surface.triangles().count() + surface.inner.len() + in_wheels,
+            in_file
+        );
         for (i, wheel) in model.wheels.iter().enumerate() {
             assert!(!wheel.tyre.is_empty() && !wheel.hub.is_empty(), "wheel {i}");
+            let mut volume = 0.0;
             for &[a, b, c] in wheel.tyre.iter().chain(&wheel.hub) {
                 for p in [a, b, c] {
-                    assert!(p.x.hypot(p.y) <= 0.351 && p.z.abs() <= 0.131, "{p}");
+                    assert!(p.x.hypot(p.y) <= WHEEL_RADIUS + 0.001, "{p}");
+                    assert!(p.z.abs() <= WHEEL_WIDTH * 0.5 + 0.001, "{p}");
                 }
-                // Faces point away from the wheel's centre.
-                let normal = (b - a).cross(c - a);
-                assert!(normal.dot(a + b + c) > 0.0, "{a} {b} {c}");
+                volume += a.dot(b.cross(c)) / 6.0;
+                // The tread faces away from the axle. (The sides of the spokes do not
+                // all face away from the wheel's centre.)
+                if [a, b, c]
+                    .iter()
+                    .all(|p| p.x.hypot(p.y) > WHEEL_RADIUS - 0.009)
+                {
+                    let normal = (b - a).cross(c - a);
+                    assert!(normal.truncate().dot((a + b + c).truncate()) >= 0.0);
+                }
             }
+            assert!(volume > 0.0, "wheel {i}: {volume}");
+        }
+    }
+
+    #[test]
+    fn the_wheels_stand_where_the_vehicle_has_them() {
+        let (document, buffers) = read(&shipped()).expect("reads");
+        let mut colours = [[0.0; 3]; MATERIALS.len()];
+        let expected = [
+            (FRONT_AXLE_X, -WHEEL_Z),
+            (FRONT_AXLE_X, WHEEL_Z),
+            (REAR_AXLE_X, -WHEEL_Z),
+            (REAR_AXLE_X, WHEEL_Z),
+        ];
+        for (name, (x, z)) in WHEEL_NODES.into_iter().zip(expected) {
+            let (triangles, origin) =
+                node_triangles(&document, &buffers, name, &mut colours).expect(name);
+            // At rest the wheel stands on the ground.
+            let at = Vec3::new(x, WHEEL_RADIUS - CAR_REST_HEIGHT, z);
+            assert!(origin.distance(at) < 1e-4, "{name}: {origin}");
+            let radius = triangles
+                .iter()
+                .flat_map(|(_, corners)| corners)
+                .map(|&p| (p - origin).truncate().length())
+                .fold(0.0, f32::max);
+            assert!((radius - WHEEL_RADIUS).abs() < 1e-3, "{name}: {radius}");
         }
     }
 
@@ -440,15 +682,40 @@ mod tests {
     }
 
     #[test]
-    fn the_whole_inner_surface_follows_the_parts() {
+    fn everything_but_the_skin_follows_it() {
         let surface = load(&shipped()).expect("loads").surface;
-        let outer: HashSet<u32> = surface.triangles().flat_map(|(t, _)| t).collect();
-        let followers: HashMap<u32, u32> = surface.followers.iter().copied().collect();
-        for &index in surface.inner.iter().flatten() {
-            assert!(!outer.contains(&index));
-            let anchor = followers[&index];
-            let gap = surface.points[index as usize].distance(surface.points[anchor as usize]);
-            assert!(gap < 0.0705, "gap {gap}");
+        let skin = Skin::new(&surface);
+        // The skin is closed by itself and is most of the outer surface.
+        let edges: HashSet<(u32, u32)> = skin
+            .triangles
+            .iter()
+            .flat_map(|t| (0..3).map(move |i| (t[i], t[(i + 1) % 3])))
+            .collect();
+        assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
+        assert!(skin.triangles.len() > 8_000, "{}", skin.triangles.len());
+
+        let in_skin: HashSet<u32> = skin.triangles.iter().copied().flatten().collect();
+        let followers: HashMap<u32, Follower> =
+            surface.followers.iter().map(|f| (f.point, *f)).collect();
+        let outer = surface.triangles().flat_map(|(t, _)| t);
+        for index in outer.chain(surface.inner.iter().copied().flatten()) {
+            assert!(in_skin.contains(&index) != followers.contains_key(&index));
+        }
+        let inner: HashSet<u32> = surface.inner.iter().copied().flatten().collect();
+        for follower in &surface.followers {
+            assert!(follower.anchors.iter().all(|a| in_skin.contains(a)));
+            assert!((follower.weights.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+            let on: Vec3 = (0..3)
+                .map(|i| surface.points[follower.anchors[i] as usize] * follower.weights[i])
+                .sum();
+            let gap = surface.points[follower.point as usize].distance(on);
+            // The sunk faces lie 0.05 m under the body; only a mirror stands far out.
+            let limit = if inner.contains(&follower.point) {
+                0.0705
+            } else {
+                0.23
+            };
+            assert!(gap < limit, "gap {gap}");
         }
     }
 

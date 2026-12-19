@@ -24,7 +24,7 @@ use rapier3d::prelude::{
     RigidBodyHandle, Rotation as RapierRotation, SharedShape, Vector as RapierVec3,
 };
 
-use crate::car_body::{self, PartKind, Section, Surface};
+use crate::car_body::{self, PART_COUNT, PartKind, Section, Surface};
 use crate::car_model::CarModel;
 use crate::car_params::{CarParams, MassParams};
 use crate::damage::{CORE_MAX, Dent, DriveDamage, zone_for};
@@ -36,7 +36,7 @@ use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT};
 /// Gravitational acceleration, downwards, in m/s^2.
 pub const GRAVITY: f32 = 9.81;
 /// Height of the body centre above flat ground when the car rests on its wheels.
-pub const CAR_REST_HEIGHT: f32 = 0.875;
+pub const CAR_REST_HEIGHT: f32 = 0.845;
 /// The car starts here at rest, facing -x, towards the wall.
 pub const CAR_START: Vec3 = Vec3::new(50.0, CAR_REST_HEIGHT, 0.0);
 /// Half a turn about +y, so the car's front (+x) points along world -x.
@@ -332,7 +332,11 @@ impl CarSim {
             .build();
         body.set_rotation(to_rapier_rotation(layout.car.rotation), false);
         let car = world.insert_body(body);
-        let parts = car_body::collision_parts()
+        let profile = match model {
+            Some(_) => &car_body::SEDAN,
+            None => &car_body::GENERATED,
+        };
+        let parts = car_body::collision_parts(profile)
             .into_iter()
             .map(|part| {
                 let shape = hull(&part.points).expect("an undamaged part has a volume");
@@ -662,7 +666,15 @@ impl CarSim {
                         continue;
                     }
                     let normal = from_rapier(manifold.data.normal);
-                    for point in &manifold.points {
+                    for (index, point) in manifold.points.iter().enumerate() {
+                        // A point that the solver did not take up in this step still
+                        // carries the impulse of an earlier one.
+                        let solved = manifold
+                            .data
+                            .solver_contacts
+                            .iter()
+                            .any(|c| c.contact_indices()[0] as usize == index);
+                        let impulse = if solved { point.data.impulse } else { 0.0 };
                         let (mine, theirs) = if car_first {
                             (point.local_p1, point.local_p2)
                         } else {
@@ -674,7 +686,7 @@ impl CarSim {
                             car_point: from_rapier(mine),
                             world_point: pose.position + pose.rotation * from_rapier(theirs),
                             normal: if car_first { normal } else { -normal },
-                            impulse: point.data.impulse.max(0.0),
+                            impulse: impulse.max(0.0),
                         });
                     }
                 }
@@ -797,10 +809,14 @@ impl CarSim {
         }
         // Not dented by themselves: their own wrinkles could carry them through the
         // surface a few millimetres in front of them.
-        for &(follower, anchor) in &self.surface.followers {
-            let (follower, anchor) = (follower as usize, anchor as usize);
-            let moved = self.surface.points[anchor] - self.rest[anchor];
-            self.surface.points[follower] = self.rest[follower] + moved;
+        for follower in &self.surface.followers {
+            let mut moved = Vec3::ZERO;
+            for (&anchor, &weight) in follower.anchors.iter().zip(&follower.weights) {
+                let anchor = anchor as usize;
+                moved += (self.surface.points[anchor] - self.rest[anchor]) * weight;
+            }
+            let point = follower.point as usize;
+            self.surface.points[point] = self.rest[point] + moved;
         }
         for part in &mut self.parts {
             let mut moved = 0.0_f32;
@@ -835,7 +851,7 @@ impl CarSim {
     }
 
     /// The detachable parts, in `PartKind::ALL` order.
-    pub fn detachable_parts(&self) -> &[Part; 5] {
+    pub fn detachable_parts(&self) -> &[Part; PART_COUNT] {
         self.detachable.all()
     }
 
@@ -1278,8 +1294,10 @@ mod tests {
     fn the_loaded_model_dents_and_its_inner_faces_follow() {
         let sim = crash_model(50.0);
         let (tail, nose) = extent(&sim);
-        assert!((0.3..0.85).contains(&(2.25 - nose)), "{nose}");
-        assert_eq!(tail, -car_body::HALF_LENGTH);
+        let front = sim.rest.iter().map(|p| p.x).fold(f32::MIN, f32::max);
+        let back = sim.rest.iter().map(|p| p.x).fold(f32::MAX, f32::min);
+        assert!((0.3..0.85).contains(&(front - nose)), "{nose}");
+        assert_eq!(tail, back);
         for (p, rest) in sim.body().points.iter().zip(&sim.rest) {
             assert!(p.is_finite());
             if rest.x.abs() <= 0.9 && rest.z.abs() <= 0.55 && rest.y <= 0.25 {
@@ -1287,13 +1305,82 @@ mod tests {
             }
         }
         let mut moved = 0;
-        for &(follower, anchor) in &sim.body().followers {
-            let gap = |points: &[Vec3]| points[follower as usize] - points[anchor as usize];
+        for follower in &sim.body().followers {
+            let gap = |points: &[Vec3]| {
+                let on: Vec3 = (0..3)
+                    .map(|i| points[follower.anchors[i] as usize] * follower.weights[i])
+                    .sum();
+                points[follower.point as usize] - on
+            };
             assert!(gap(&sim.body().points).distance(gap(&sim.rest)) < 1e-5);
-            moved +=
-                usize::from(sim.body().points[follower as usize] != sim.rest[follower as usize]);
+            let point = follower.point as usize;
+            moved += usize::from(sim.body().points[point] != sim.rest[point]);
         }
         assert!(moved > 50, "{moved}");
+    }
+
+    /// The pieces laid on the ends of the body (lamps, grilles, bars) after a hit on that
+    /// end: none is left behind the paint under it, and none comes away from it.
+    #[test]
+    fn lamps_and_grilles_stay_on_the_paint_when_dented() {
+        for (rotation, end) in [(CAR_START_ROTATION, 1.0), (Quat::IDENTITY, -1.0)] {
+            let car = Pose {
+                position: Vec3::new(2.6, CAR_REST_HEIGHT, 0.0),
+                rotation,
+            };
+            let layout = Layout {
+                car,
+                ..Layout::default()
+            };
+            let velocity = Vec3::NEG_X * (50.0 / 3.6);
+            let mut sim = CarSim::build(layout, velocity, Some(model()), CarParams::default());
+            run(&mut sim, NONE, 120);
+            let surface = sim.body();
+            let skin = crate::car_model::Skin::new(surface);
+            // Height of a point above the triangle of anchors, along its normal.
+            let height = |points: &[Vec3], p: Vec3, anchors: [u32; 3], weights: [f32; 3]| {
+                let [a, b, c] = anchors.map(|i| points[i as usize]);
+                let on = a * weights[0] + b * weights[1] + c * weights[2];
+                (p - on).dot((b - a).cross(c - a).normalize_or_zero())
+            };
+            let (mut pieces, mut dented, mut sunk, mut buried) = (0, 0, 0, 0);
+            for follower in &surface.followers {
+                let point = follower.point as usize;
+                let rest = sim.rest[point];
+                let (anchors, weights) = (follower.anchors, follower.weights);
+                // The visible side of a piece on this end: proud of the paint.
+                if rest.x * end < 1.7 || height(&sim.rest, rest, anchors, weights) < 0.004 {
+                    continue;
+                }
+                pieces += 1;
+                let now = surface.points[point];
+                dented += usize::from(now.distance(rest) > 0.05);
+                sunk += usize::from(height(&surface.points, now, anchors, weights) <= 0.0);
+                // Also against whatever part of the body is nearest now.
+                let (nearest, on) = skin.nearest(&surface.points, now).expect("a skin");
+                buried += usize::from(height(&surface.points, now, nearest, on) < -0.002);
+            }
+            println!("end {end}: {pieces} points, {dented} dented, {sunk} sunk, {buried} buried");
+            assert!(pieces > 300 && dented > pieces / 3, "{pieces} {dented}");
+            assert!(
+                sunk * 100 <= pieces,
+                "{sunk} of {pieces} behind their paint"
+            );
+            assert!(
+                buried * 25 <= pieces,
+                "{buried} of {pieces} behind the body"
+            );
+        }
+    }
+
+    #[test]
+    fn hits_on_the_loaded_model_grow_with_speed_and_stop_at_the_limit() {
+        let mut last = 0.0;
+        for speed in [15.0, 30.0, 50.0, 80.0] {
+            let depth = deepest_dent(&crash_model(speed));
+            assert!(depth > last && depth < 1.0, "{speed} km/h: {depth}");
+            last = depth;
+        }
     }
 
     #[test]
@@ -1301,6 +1388,18 @@ mod tests {
         let mut light = crash_model(30.0);
         assert_eq!(state_of(&light, PartKind::FrontBumper), PartState::Loose);
         assert_eq!(state_of(&light, PartKind::RearBumper), PartState::Attached);
+        // A rear hit reaches the boot lid and leaves the front alone.
+        let mut layout = Layout::default();
+        layout.car.position = Vec3::new(2.6, CAR_REST_HEIGHT, 0.0);
+        layout.car.rotation = Quat::IDENTITY;
+        let velocity = Vec3::NEG_X * (60.0 / 3.6);
+        let mut rear = CarSim::build(layout, velocity, Some(model()), CarParams::default());
+        run(&mut rear, NONE, 240);
+        assert_ne!(state_of(&rear, PartKind::Trunk), PartState::Attached);
+        assert_eq!(state_of(&rear, PartKind::RearBumper), PartState::Off);
+        for kind in [PartKind::Hood, PartKind::LeftDoor, PartKind::RightDoor] {
+            assert_eq!(state_of(&rear, kind), PartState::Attached, "{kind:?}");
+        }
         assert!(!events(&mut light).is_empty());
         let mut sim = crash_model(70.0);
         assert_eq!(state_of(&sim, PartKind::FrontBumper), PartState::Off);
@@ -1663,7 +1762,14 @@ mod tests {
 
     #[test]
     fn a_wheel_hit_makes_the_car_pull() {
-        let mut sim = side_hit(1.4, 11.0);
+        // The sedan: its narrower track puts the mountings further from the pillar than
+        // the generated body's test hit reaches.
+        let start = Vec3::new(PILLAR.centre.x + 1.4, CAR_REST_HEIGHT, -2.8);
+        let mut layout = Layout::default();
+        layout.car.position = start;
+        let velocity = Vec3::NEG_Z * 11.0;
+        let mut sim = CarSim::build(layout, velocity, Some(model()), CarParams::default());
+        run(&mut sim, NONE, 90);
         let toe = sim.wheel_toe();
         assert!(toe[1] < -0.02, "front right wheel: {toe:?}");
         assert_eq!(toe[0], 0.0);
@@ -1675,7 +1781,7 @@ mod tests {
         );
         move_to_open_ground(&mut sim);
         let (side, forward) = drive_straight(&mut sim, 240);
-        let mut undamaged = CarSim::new();
+        let mut undamaged = CarSim::with_model(model());
         move_to_open_ground(&mut undamaged);
         let (straight_side, _) = drive_straight(&mut undamaged, 240);
         println!("toe {toe:?}: pulls {side:.2} m over {forward:.1} m ({straight_side:.3} m)");
@@ -1769,6 +1875,11 @@ mod tests {
             ("left side", -90.0, 0.93, Vec3::NEG_Z),
         ] {
             for model in [None, Some(model())] {
+                // The roof of the sedan is higher than the generated one.
+                let floor = match &model {
+                    Some(_) if axis == Vec3::Y => 0.64,
+                    _ => floor,
+                };
                 let [low, high] = [1.0, 3.0]
                     .map(|height| pushed_in(&dropped(roll, floor, height, model.clone()), axis));
                 println!("{name}: dent {low:.3} m from 1 m, {high:.3} m from 3 m");

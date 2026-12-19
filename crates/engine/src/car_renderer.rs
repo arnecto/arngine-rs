@@ -11,7 +11,7 @@ use glam::{Mat4, Quat, Vec3, camera};
 use winit::window::Window;
 
 use crate::car::{CarSim, GROUND, MAX_OBSTACLES, ObstacleKind, PILLAR, Pose, WALL};
-use crate::car_body::PartKind;
+use crate::car_body::{DARK, GLASS, LOOK_COUNT, PAINT, PartKind};
 use crate::editor::{self, Object, Ray};
 use crate::fly_camera::{FlyCamera, FlyInput};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
@@ -48,16 +48,16 @@ const FLOATS_PER_VERTEX: usize = 6;
 const FLOATS_PER_INSTANCE: usize = 20;
 /// Floats in the uniform block; mirrors `Uniforms` in `car.wgsl`.
 const UNIFORM_FLOATS: usize = 40;
-/// Meshes of one detachable part: paint, windows and its dark inner side.
-const PART_MESHES: usize = 3;
-/// Car paint, car windows, ground, wall, pillar, the tyre and the hub discs of each wheel,
-/// hub bar, the dark surface under removable parts, and the meshes of each part.
+/// Meshes of one detachable part: one per look and its dark inner side.
+const PART_MESHES: usize = LOOK_COUNT + 1;
+/// The car body (one per look), ground, wall, pillar, the tyre and the hub discs of each
+/// wheel, hub bar, the dark surface under removable parts, and the meshes of each part.
 const MESH_COUNT: usize = INNER_MESH + 1 + PART_MESHES * PartKind::ALL.len();
 /// Index of the ground, which is left out of the shadow pass: nothing is below it, and at
 /// a low sun it would shade itself in stripes.
-const GROUND_MESH: usize = 2;
+const GROUND_MESH: usize = LOOK_COUNT;
 /// Index of the hub bar, after the wheels' own meshes.
-const BAR_MESH: usize = 5 + 2 * WHEEL_COUNT;
+const BAR_MESH: usize = GROUND_MESH + 3 + 2 * WHEEL_COUNT;
 /// Index of the dark body mesh; the part meshes follow it.
 const INNER_MESH: usize = BAR_MESH + 1;
 /// Indices of the wall and pillar meshes, drawn once per obstacle of their kind.
@@ -297,8 +297,10 @@ pub struct CarRenderer {
     meshes: [Mesh; MESH_COUNT],
     /// `CarSim::damage_version` of the uploaded body; `None` before the first upload.
     body_version: Option<u64>,
-    /// Paint, glass, inner, tyre and hub.
-    colours: [[f32; 3]; 5],
+    /// By look of the body surface.
+    colours: [[f32; 3]; LOOK_COUNT],
+    tyre_colour: [f32; 3],
+    hub_colour: [f32; 3],
     /// Scratch space for rebuilding the body's vertices.
     body_vertices: Vec<f32>,
     /// For each body point, the part it lies inside of (see `Surface::interior_points`).
@@ -408,10 +410,11 @@ impl CarRenderer {
         let interior = surface.interior_points();
         let model = sim.model();
         // The car's own meshes are filled by the first `update_body`.
-        let mut meshes = vec![
-            empty_mesh(&gpu, surface.paint.len()),
-            empty_mesh(&gpu, surface.glass.len()),
-        ];
+        let mut meshes: Vec<Mesh> = surface
+            .looks
+            .iter()
+            .map(|faces| empty_mesh(&gpu, faces.triangles.len()))
+            .collect();
         meshes.extend([GROUND, WALL, PILLAR].map(|b| Mesh::new(&gpu, box_mesh(b.half_extents))));
         match model {
             Some(model) => {
@@ -426,35 +429,38 @@ impl CarRenderer {
                 meshes.extend((0..WHEEL_COUNT).map(|_| empty_mesh(&gpu, 1)));
             }
         }
-        meshes.push(Mesh::new(&gpu, box_mesh(HUB_HALF)));
+        let mut bar = Mesh::new(&gpu, box_mesh(HUB_HALF));
+        if model.is_some() {
+            // The spokes of a model's wheels show that they turn.
+            bar.index_count = 0;
+        }
+        meshes.push(bar);
         let under_parts = match model {
             Some(_) => surface.inner.len(),
             None => surface.triangles().filter(|(_, p)| p.is_some()).count(),
         };
         meshes.push(empty_mesh(&gpu, under_parts));
         for kind in PartKind::ALL {
-            let count =
-                |list: &[Option<PartKind>]| list.iter().filter(|&&p| p == Some(kind)).count();
-            let (paint, glass) = (count(&surface.paint_part), count(&surface.glass_part));
-            meshes.extend([paint, glass, paint + glass].map(|n| empty_mesh(&gpu, n)));
+            let counts = surface
+                .looks
+                .each_ref()
+                .map(|faces| faces.parts.iter().filter(|&&p| p == Some(kind)).count());
+            meshes.extend(counts.map(|count| empty_mesh(&gpu, count)));
+            meshes.push(empty_mesh(&gpu, counts[PAINT] + counts[GLASS]));
         }
         let meshes: [Mesh; MESH_COUNT] = meshes
             .try_into()
             .map_err(|_| "wrong number of car scene meshes")?;
-        let body_vertices = Vec::with_capacity(surface.paint.len() * 3 * FLOATS_PER_VERTEX);
-        let colours = model.map_or(
-            [
-                PAINT_COLOUR,
-                GLASS_COLOUR,
-                INNER_COLOUR,
-                TYRE_COLOUR,
-                HUB_COLOUR,
-            ],
-            |m| {
-                let c = m.colours;
-                [c.paint, c.glass, c.inner, c.tyre, c.hub]
-            },
-        );
+        let largest = surface.looks.iter().map(|f| f.triangles.len()).max();
+        let body_vertices = Vec::with_capacity(largest.unwrap_or(0) * 3 * FLOATS_PER_VERTEX);
+        // The generated body has only paint, windows and the dark side of its parts.
+        let mut colours = [PAINT_COLOUR; LOOK_COUNT];
+        colours[GLASS] = GLASS_COLOUR;
+        colours[DARK] = INNER_COLOUR;
+        let (colours, tyre_colour, hub_colour) = model
+            .map_or((colours, TYRE_COLOUR, HUB_COLOUR), |m| {
+                (m.colours.looks, m.colours.tyre, m.colours.hub)
+            });
         let pipelines = assets_dir.as_deref().and_then(|dir| {
             build_pipelines(&gpu, &layouts, &shader_path(dir), shadows_enabled)
                 .map_err(|err| eprintln!("error: {err}"))
@@ -476,6 +482,8 @@ impl CarRenderer {
             instance_counts: MESH_INSTANCES,
             body_version: None,
             colours,
+            tyre_colour,
+            hub_colour,
             body_vertices,
             interior,
             camera: ChaseCamera::default(),
@@ -627,14 +635,12 @@ impl CarRenderer {
                     .any(|p| p.kind() == kind && p.state() != PartState::Attached)
             })
         };
-        let lists = [
-            (&body.paint, &body.paint_part),
-            (&body.glass, &body.glass_part),
-        ];
         let out = &mut self.body_vertices;
-        for (mesh, (list, owners)) in self.meshes.iter_mut().zip(lists) {
+        for (mesh, faces) in self.meshes.iter_mut().zip(&body.looks) {
             out.clear();
-            let kept = triangles_of(&body.points, list, owners, |part| !missing(part));
+            let kept = triangles_of(&body.points, &faces.triangles, &faces.parts, |part| {
+                !missing(part)
+            });
             flat_vertices(kept, out);
             mesh.write(&self.gpu, out);
         }
@@ -667,27 +673,32 @@ impl CarRenderer {
         let part_meshes = self.meshes[INNER_MESH + 1..]
             .as_chunks_mut::<PART_MESHES>()
             .0;
-        for (part, [paint, glass, inner]) in parts.iter().zip(part_meshes) {
+        for (part, meshes) in parts.iter().zip(part_meshes) {
             let kind = Some(part.kind());
             // Empty while the part is attached; then it has no triangles of its own.
             let points = part.points();
-            let own = |list, owners| {
-                triangles_of(points, list, owners, move |p| {
+            let own = |look: usize| {
+                let faces = &body.looks[look];
+                triangles_of(points, &faces.triangles, &faces.parts, move |p| {
                     p == kind && !points.is_empty()
                 })
             };
-            for (mesh, (list, owners)) in [paint, glass].into_iter().zip(lists) {
+            let Some((back_mesh, look_meshes)) = meshes.split_last_mut() else {
+                continue;
+            };
+            for (look, mesh) in look_meshes.iter_mut().enumerate() {
                 out.clear();
-                flat_vertices(own(list, owners), out);
+                flat_vertices(own(look), out);
                 mesh.write(&self.gpu, out);
             }
-            // The back of the part: the same triangles facing the other way.
+            // The back of the part: the body's triangles facing the other way. The pieces
+            // laid on them are closed and need none.
             out.clear();
-            let back = lists
+            let back = [PAINT, GLASS]
                 .into_iter()
-                .flat_map(|(list, owners)| own(list, owners).map(|[a, b, c]| [a, c, b]));
+                .flat_map(|look| own(look).map(|[a, b, c]| [a, c, b]));
             flat_vertices(back, out);
-            inner.write(&self.gpu, out);
+            back_mesh.write(&self.gpu, out);
         }
     }
 
@@ -706,13 +717,13 @@ impl CarRenderer {
             }
             std::array::from_fn(|i| colour[i] + (HIGHLIGHT_COLOUR[i] - colour[i]) * HIGHLIGHT_SHARE)
         };
-        let [paint, glass, inner, tyre, hub] = self.colours.map(|c| tint(Object::Car, c));
+        let colours = self.colours.map(|c| tint(Object::Car, c));
+        let inner = colours[DARK];
+        let tyre = tint(Object::Car, self.tyre_colour);
+        let hub = tint(Object::Car, self.hub_colour);
         // Pose, colour and checker cell size (0 = plain), in mesh order.
-        let scene = [
-            (car, paint, 0.0),
-            (car, glass, 0.0),
-            (ground, [0.35, 0.36, 0.34], 2.0),
-        ];
+        let body = colours.map(|colour| (car, colour, 0.0));
+        let scene = [(ground, [0.35, 0.36, 0.34], 2.0)];
         let of_kind = |kind| layout.obstacles.iter().filter(move |o| o.kind == kind);
         for (mesh, kind) in [
             (WALL_MESH, ObstacleKind::Wall),
@@ -734,10 +745,12 @@ impl CarRenderer {
         let parts = sim.detachable_parts().iter().flat_map(|part| {
             // An attached part has no triangles of its own to draw.
             let pose = sim.part_pose(part).unwrap_or(car);
-            [paint, glass, inner].map(|colour| (pose, colour, 0.0))
+            let looks = colours.map(|colour| (pose, colour, 0.0));
+            looks.into_iter().chain([(pose, inner, 0.0)])
         });
-        let instances = scene
+        let instances = body
             .into_iter()
+            .chain(scene)
             .chain(obstacles)
             .chain(tyres)
             .chain(discs)

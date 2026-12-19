@@ -7,6 +7,7 @@ use glam::Vec3;
 
 use crate::car_body::Section;
 use crate::car_params::{DriveDamageParams, ZoneParams, ZoneSet};
+use crate::vehicle::{FRONT_AXLE_X, REAR_AXLE_X};
 
 /// The box that never deforms, as minimum and maximum corner.
 pub const CORE_MIN: Vec3 = Vec3::new(-0.9, -0.2, -0.55);
@@ -17,6 +18,9 @@ pub const CORE_MAX: Vec3 = Vec3::new(0.9, 0.25, 0.55);
 const FOLD: f32 = 0.11;
 const FOLD_LENGTH: f32 = 0.55;
 const WRINKLE: f32 = 0.035;
+/// Size of the irregularities (m). The wrinkles vary smoothly in between, so that points a
+/// few millimetres apart do not cross each other on a finely divided body.
+const WRINKLE_CELL: f32 = 0.15;
 
 /// The name and values of the zone that takes a hit on a part of `section` pushing along `direction` (car frame,
 /// from the car into the obstacle), and the depth it can still give. `used` is the depth
@@ -145,19 +149,21 @@ impl Dent {
         // A triangle wave rather than a sine, whose last bits depend on the maths library.
         let turns = phase / std::f32::consts::TAU;
         let fold = 4.0 * (turns - turns.floor() - 0.5).abs() - 1.0;
-        let wrinkle =
-            a * (noise(rest, 17.3) * WRINKLE + fold * FOLD) + b * (noise(rest, 41.9) * WRINKLE);
+        let wrinkle = a * (smooth_noise(rest, 17.3) * WRINKLE + fold * FOLD)
+            + b * (smooth_noise(rest, 41.9) * WRINKLE);
         p - self.direction * amount + wrinkle * amount
     }
 }
 
+/// How far from the centre line a mounting is measured: a little outside the wheel's middle.
+const MOUNT_Z: f32 = 0.8;
 /// Where crash damage to each wheel's mounting is measured, in the car frame, in the wheel
 /// order of `vehicle` (front left, front right, rear left, rear right).
 const WHEEL_MOUNTS: [Vec3; 4] = [
-    Vec3::new(1.4, -0.25, -0.8),
-    Vec3::new(1.4, -0.25, 0.8),
-    Vec3::new(-1.4, -0.25, -0.8),
-    Vec3::new(-1.4, -0.25, 0.8),
+    Vec3::new(FRONT_AXLE_X, -0.25, -MOUNT_Z),
+    Vec3::new(FRONT_AXLE_X, -0.25, MOUNT_Z),
+    Vec3::new(REAR_AXLE_X, -0.25, -MOUNT_Z),
+    Vec3::new(REAR_AXLE_X, -0.25, MOUNT_Z),
 ];
 /// The crash damage that affects driving.
 #[derive(Clone, Debug)]
@@ -234,6 +240,25 @@ impl DriveDamage {
             .flat_map(|m| m.to_array())
             .chain([self.power])
     }
+}
+
+/// `noise` at the corners of a lattice of `WRINKLE_CELL`, interpolated between them.
+fn smooth_noise(p: Vec3, seed: f32) -> f32 {
+    let scaled = p / WRINKLE_CELL;
+    let base = scaled.floor();
+    let t = scaled - base;
+    let mut sum = 0.0;
+    for corner in 0..8_u8 {
+        let offset = Vec3::new(
+            f32::from(corner & 1),
+            f32::from((corner >> 1) & 1),
+            f32::from(corner >> 2),
+        );
+        // Also turns a negative zero into a positive one, which hashes differently.
+        let weight = Vec3::ONE - t + offset * (2.0 * t - Vec3::ONE);
+        sum += noise(base + offset, seed) * weight.x * weight.y * weight.z;
+    }
+    sum
 }
 
 /// A repeatable value in -1..1 for a position, made with integer arithmetic only.

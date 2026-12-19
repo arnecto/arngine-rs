@@ -866,7 +866,7 @@ mod tests {
     fn the_file_is_readable() {
         let text = default_scene().to_json().expect("serializes");
         assert!(text.starts_with("{\n  \"version\": 1,\n"), "{text}");
-        assert!(text.contains("\"position\": [50.0, 0.875, 0.0]"), "{text}");
+        assert!(text.contains("\"position\": [50.0, 0.845, 0.0]"), "{text}");
         assert!(
             text.contains("\"rotation\": [0.0, 1.0, 0.0, 0.0]"),
             "{text}"
@@ -963,7 +963,7 @@ mod tests {
         ));
         // JSON has no NaN or infinity; numbers too large for f32 are parse errors.
         for big in ["1e39", "1e300", "1e400"] {
-            let text = edited("[50.0, 0.875, 0.0]", &format!("[{big}, 0.875, 0.0]"));
+            let text = edited("[50.0, 0.845, 0.0]", &format!("[{big}, 0.845, 0.0]"));
             let error = error_of(&text);
             assert!(error.to_string().contains("out of range"), "{error}");
         }
@@ -986,15 +986,15 @@ mod tests {
             SceneError::ZeroRotation { .. }
         ));
         assert!(matches!(
-            error_of(&edited("[50.0, 0.875, 0.0]", "[150.0, 0.875, 0.0]")),
+            error_of(&edited("[50.0, 0.845, 0.0]", "[150.0, 0.845, 0.0]")),
             SceneError::OutOfRange { .. }
         ));
         assert!(matches!(
-            error_of(&edited("[50.0, 0.875, 0.0]", "[50.0, 0.5, 0.0]")),
+            error_of(&edited("[50.0, 0.845, 0.0]", "[50.0, 0.5, 0.0]")),
             SceneError::OutOfRange { .. }
         ));
         assert!(matches!(
-            error_of(&edited("[50.0, 0.875, 0.0]", "[50.0, 25.0, 0.0]")),
+            error_of(&edited("[50.0, 0.845, 0.0]", "[50.0, 25.0, 0.0]")),
             SceneError::OutOfRange { .. }
         ));
         assert!(matches!(
@@ -1026,9 +1026,9 @@ mod tests {
             SceneError::DuplicateNumber { .. }
         ));
         // Errors say what is wrong and where.
-        let message = error_of(&edited("[50.0, 0.875, 0.0]", "[50.0, 0.875, -97.0]")).to_string();
+        let message = error_of(&edited("[50.0, 0.845, 0.0]", "[50.0, 0.845, -97.0]")).to_string();
         assert!(
-            message.starts_with("car: position (50, 0.875, -97)"),
+            message.starts_with("car: position (50, 0.845, -97)"),
             "{message}"
         );
         assert!(message.contains("from -96 to 96 m"), "{message}");
