@@ -313,7 +313,13 @@ impl Renderer {
             &base_color_sampler,
         );
         let pipelines = assets_dir.as_deref().and_then(|dir| {
-            match build_pipelines(&device, &layouts, config.format, &shader_path(dir)) {
+            match build_pipelines(
+                &device,
+                &layouts,
+                config.format,
+                &shader_path(dir),
+                shadows_enabled,
+            ) {
                 Ok(pipelines) => Some(pipelines),
                 Err(err) => {
                     eprintln!("error: {err}");
@@ -393,7 +399,7 @@ impl Renderer {
         data[24] = AMBIENT;
         let light_view_proj = shadow::light_view_proj(Vec3::from(LIGHT_DIRECTION));
         data[28..44].copy_from_slice(&light_view_proj.to_cols_array());
-        data[44] = if self.shadows_enabled { 1.0 } else { 0.0 };
+
         data[45] = self.shadow_normal_offset;
         data[46] = shadow::DEPTH_BIAS;
         self.queue
@@ -413,6 +419,7 @@ impl Renderer {
             &self.layouts,
             self.config.format,
             &shader_path(dir),
+            self.shadows_enabled,
         )?;
         self.pipelines = Some(pipelines);
         Ok(())
@@ -831,6 +838,7 @@ fn build_pipelines(
     layouts: &Layouts,
     surface_format: wgpu::TextureFormat,
     shader_file: &Path,
+    shadows_enabled: bool,
 ) -> Result<Pipelines, String> {
     let source = std::fs::read_to_string(shader_file)
         .map_err(|e| format!("cannot read shader {}: {e}", shader_file.display()))?;
@@ -878,6 +886,12 @@ fn build_pipelines(
         stencil: wgpu::StencilState::default(),
         bias: wgpu::DepthBiasState::default(),
     };
+    // Only override when disabling: the shader's default is `SHADOWS = true`.
+    let fragment_constants: &[(&str, f64)] = if shadows_enabled {
+        &[]
+    } else {
+        &[("SHADOWS", 0.0)]
+    };
     let main = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("mesh pipeline"),
         layout: Some(&main_layout),
@@ -893,7 +907,10 @@ fn build_pipelines(
         fragment: Some(wgpu::FragmentState {
             module: &module,
             entry_point: Some("fs_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: fragment_constants,
+                ..Default::default()
+            },
             targets: &[Some(surface_format.into())],
         }),
         multiview_mask: None,

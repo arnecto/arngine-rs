@@ -15,11 +15,15 @@ struct Uniforms {
     ambient: vec4<f32>,
     // Orthographic view-projection of the light (shadow map space).
     light_view_proj: mat4x4<f32>,
-    // x: 1.0 when shadows are enabled, 0.0 when disabled.
+    // x: unused.
     // y: normal offset in world units (one shadow-map texel).
     // z: constant depth bias in light-space depth units.
     shadow: vec4<f32>,
 }
+
+// Set to false at pipeline creation by `--no-shadows`, so the shadow lookup is
+// compiled out instead of merely skipped (its presence alone slows the shader).
+override SHADOWS: bool = true;
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
@@ -94,14 +98,17 @@ fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
     }
     let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z < 0.0
         || ndc.z > 1.0;
-    return select(lit / 9.0, 1.0, outside || u.shadow.x == 0.0);
+    return select(lit / 9.0, 1.0, outside);
 }
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let n = normalize(in.world_normal);
     let diffuse = max(dot(n, normalize(u.light_dir.xyz)), 0.0);
-    let shadow = shadow_factor(in.world_position, n);
+    var shadow = 1.0;
+    if (SHADOWS) {
+        shadow = shadow_factor(in.world_position, n);
+    }
     let lighting = u.ambient.x + diffuse * shadow;
     let albedo = textureSample(base_color_texture, base_color_sampler, in.uv).rgb;
     return vec4<f32>(u.base_color.rgb * albedo * in.tint * lighting, 1.0);
