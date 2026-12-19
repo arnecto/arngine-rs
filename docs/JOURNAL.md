@@ -332,3 +332,10 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Known limits: simpler and flatter than the photo, weak body creases, opaque windows without an interior, tail lamps look flat.
 - AI-agent mistakes: first detail pass had paint showing through the lamp plates and 45,000 triangles against a budget of 40,000 (both fixed); the agent's own list is mostly geometry slips fixed before delivery.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - sedan model: lamp artefacts fixed - main session with Blender MCP
+- Done: the owner saw the paint showing through the tail lamps. Lamps, grilles and intakes are now cut out of the body surface and offset along its normals instead of being ray-cast grids offset along the car; the painted side strip of the rear lamps is gone. 38,692 triangles.
+- Verification: the exported outer surface has no open or duplicate edges; rear and front looked at in the Blender viewport. Not loaded by the Rust code.
+- Known limits: a jagged crease at the number plate recess.
+- AI-agent mistakes: two fixes that did not work before the third (offset along x, then along the face normal); then an invalid mesh and open edges from slivers, fixed by merging near points; one time a failed build was not noticed before the model was reloaded.
+- Borrow-checker redesigns: none. New crates: none.

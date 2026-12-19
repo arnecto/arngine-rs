@@ -325,8 +325,6 @@ def classify_side(grid, i, side, j):
     front_end, rear_end = grid.columns[i][3], grid.columns[i + 1][3]
     if level == 5 and rear_end > 2.03:
         look = "headlight"
-    if level == 5 and front_end < -2.0:
-        look = "taillight"
     if level == 1 and i >= key["end_r"]:
         look = "trim"
     return part, look
@@ -583,39 +581,81 @@ def exhaust(z):
     return tube(rings, lambda r, s: "Trim" if r == 2 else "Chrome")
 
 
-def slab(tree, front, corners, material, lift, across=8, up=2):
-    """A thin closed plate that follows an end face. `corners` are (z, height): lower
-    left, lower right, upper right, upper left; `lift` is how far it stands proud."""
-    start, way = (3.0, Vector((-1.0, 0.0, 0.0))) if front else (-3.0, Vector((1.0, 0.0, 0.0)))
+# The body surface before the panel gaps are cut: (points, faces, vertex normals).
+SKIN = []
+
+
+def clip(polygon, a, b):
+    """The part of a polygon of (position, normal) left of the line a -> b in (z, height)."""
+    edge = b - a
+
+    def inside(vertex):
+        offset = Vector((vertex[0].z, vertex[0].y)) - a
+        return edge.x * offset.y - edge.y * offset.x
+
+    result = []
+    for n, current in enumerate(polygon):
+        following = polygon[(n + 1) % len(polygon)]
+        here, there = inside(current), inside(following)
+        if here >= 0:
+            result.append(current)
+        if (here >= 0) != (there >= 0):
+            t = here / (here - there)
+            result.append((current[0].lerp(following[0], t), current[1].lerp(following[1], t)))
+    return result
+
+
+def slab(front, corners, material, lift):
+    """A thin closed plate cut out of an end of the body surface, so that it follows the
+    paint exactly. `corners` are (z, height): lower left, lower right, upper right, upper
+    left as seen in the (z, height) plane; `lift` is how far it stands proud."""
+    points, faces, normals = SKIN
     sign = 1.0 if front else -1.0
-    lift += 0.008
-    a, b, c, d = (Vector((z, h)) for z, h in corners)
-    across = max(across, math.ceil(max((b - a).length, (c - d).length) / 0.036))
-    up = max(up, math.ceil(max((d - a).length, (c - b).length) / 0.036))
-    points, last = [], None
-    for depth in (lift, -0.012):
-        for v in range(up + 1):
-            for u in range(across + 1):
-                low, high = a.lerp(b, u / across), d.lerp(c, u / across)
-                z, h = low.lerp(high, v / up)
-                hit = tree.ray_cast(Vector((start, h, z)), way)[0]
-                if hit is None:
-                    raise RuntimeError(f"no surface at height {h:.3f}, z {z:.3f}")
-                points.append(Vector((hit.x + sign * depth, h, z)))
-    row, layer = across + 1, (across + 1) * (up + 1)
-    polygons = []
-    for v in range(up):
-        for u in range(across):
-            q = v * row + u
-            quad = [q, q + 1, q + row + 1, q + row]
-            polygons.append((quad, material))
-            polygons.append(([n + layer for n in quad[::-1]], material))
-    rim = ([u for u in range(across)], [v * row + across for v in range(up)],
-           [up * row + across - u for u in range(across)], [(up - v) * row for v in range(up)])
-    for edge, step in zip(rim, (1, row, -1, -row)):
-        for n in edge:
-            polygons.append(([n + step, n, n + layer, n + step + layer], material))
-    return oriented(points, polygons)
+    outline = [Vector(corner) for corner in corners]
+    verts, polys = [], []
+
+    def weld(position, normal):
+        # Cuts that pass close to a surface vertex would leave slivers: merge within 3 mm.
+        for number, (other, _) in enumerate(verts):
+            if (other - position).length < 0.003:
+                return number
+        verts.append((position, normal.normalized()))
+        return len(verts) - 1
+
+    for quad, *_ in faces:
+        for corner in (quad[:3], (quad[0], quad[2], quad[3])):
+            a, b, c = (points[i] for i in corner)
+            facing = (b - a).cross(c - a)
+            if sign * a.x < 1.5 or facing.length < 1e-9 or sign * facing.normalized().x < 0.12:
+                continue
+            polygon = [(points[i], normals[i]) for i in corner]
+            for n in range(4):
+                polygon = clip(polygon, outline[n], outline[(n + 1) % 4]) if polygon else []
+            poly = []
+            for position, normal in polygon:
+                number = weld(position, normal)
+                if number not in poly:
+                    poly.append(number)
+            if len(poly) >= 3:
+                polys.append(poly)
+    # Two faces on the same corners are a collapsed fold: neither belongs to the surface.
+    seen = {}
+    for poly in polys:
+        seen.setdefault(frozenset(poly), []).append(poly)
+    polys = [same[0] for same in seen.values() if len(same) == 1]
+    layer = len(verts)
+    solid = [position + normal * (lift + 0.008) for position, normal in verts]
+    # Plates lie on each other: each needs a back of its own depth, or faces coincide.
+    solid += [position - normal * (0.003 + 0.4 * lift) for position, normal in verts]
+    edges = {(poly[n], poly[(n + 1) % len(poly)]) for poly in polys for n in range(len(poly))}
+    result = []
+    for poly in polys:
+        result.append((poly, material))
+        result.append(([n + layer for n in poly[::-1]], material))
+    for a, b in edges:
+        if (b, a) not in edges:
+            result.append(([b, a, a + layer, b + layer], material))
+    return oriented(solid, result)
 
 
 def mirrored(corners, side):
@@ -628,32 +668,32 @@ def mirrored(corners, side):
 
 def front_details(tree, pieces):
     bar = lambda half, low, high, material, lift: slab(
-        tree, True, ((-half, low), (half, low), (half, high), (-half, high)), material, lift, 16, 1)
+        True, ((-half, low), (half, low), (half, high), (-half, high)), material, lift)
     # Upper grille: a dark field with thin slats and the blank badge.
-    body = slab(tree, True, ((-.43, .585), (.43, .585), (.47, .745), (-.47, .745)), "Trim", .006, 16, 3)
+    body = slab(True, ((-.43, .585), (.43, .585), (.47, .745), (-.47, .745)), "Trim", .006)
     for low in (.605, .642, .690, .727):
         body += bar(.44, low, low + .011, "Chrome", .012)
     hit = tree.ray_cast(Vector((3.0, .666, 0.0)), Vector((-1.0, 0.0, 0.0)))[0]
     body += disc((hit.x + .028, .666, 0), .080, .02, "Trim", 28)
     pieces["Body"] += body
     # Lower intake with two bars, and the red lip under it.
-    low = slab(tree, True, ((-.50, .255), (.50, .255), (.58, .415), (-.58, .415)), "Trim", .006, 18, 3)
+    low = slab(True, ((-.50, .255), (.50, .255), (.58, .415), (-.58, .415)), "Trim", .006)
     for h in (.300, .355):
         low += bar(.50, h, h + .012, "Inner", .014)
     low += bar(.66, .228, .246, "Paint", .016)
     pieces["Bumper_F"] = low
     for letter, side in (("L", -1), ("R", 1)):
-        vent = slab(tree, True, mirrored(((.63, .285), (.79, .300), (.80, .435), (.61, .415)), side),
-                    "Trim", .006, 4, 3)
+        vent = slab(True, mirrored(((.63, .285), (.79, .300), (.80, .435), (.61, .415)), side),
+                    "Trim", .006)
         for h in (.325, .375):
-            vent += slab(tree, True, mirrored(((.64, h), (.78, h + .008), (.78, h + .022), (.64, h + .014)), side),
-                         "Inner", .014, 4, 1)
+            vent += slab(True, mirrored(((.64, h), (.78, h + .008), (.78, h + .022), (.64, h + .014)), side),
+                         "Inner", .014)
         pieces["Bumper_F"] += vent
         # Headlight: a chrome frame, the lens inside it and two projectors.
-        lamp = slab(tree, True, mirrored(((.50, .615), (.80, .650), (.81, .800), (.475, .745)), side),
-                    "Chrome", .007, 8, 3)
-        lamp += slab(tree, True, mirrored(((.515, .630), (.787, .663), (.795, .785), (.495, .733)), side),
-                     "Headlight", .012, 8, 3)
+        lamp = slab(True, mirrored(((.50, .615), (.80, .650), (.81, .800), (.475, .745)), side),
+                    "Chrome", .007)
+        lamp += slab(True, mirrored(((.515, .630), (.787, .663), (.795, .785), (.495, .733)), side),
+                     "Headlight", .012)
         for z, radius in ((.69, .040), (.58, .032)):
             x = tree.ray_cast(Vector((3.0, .70, side * z)), Vector((-1.0, 0.0, 0.0)))[0].x
             lamp += disc((x + .024, .70, side * z), radius, .012, "Chrome")
@@ -662,20 +702,20 @@ def front_details(tree, pieces):
 
 
 def rear_details(tree, pieces):
-    pieces["Bumper_R"] = slab(tree, False, ((-.70, .285), (.70, .285), (.68, .405), (-.68, .405)),
-                              "Trim", .006, 22, 2)
+    pieces["Bumper_R"] = slab(False, ((-.70, .285), (.70, .285), (.68, .405), (-.68, .405)),
+                              "Trim", .006)
     lamps = []
     for side in (-1, 1):
-        pieces["Bumper_R"] += slab(tree, False, mirrored(((.64, .455), (.80, .460), (.80, .500), (.65, .495)), side),
-                                   "Taillight", .010, 4, 1)
-        lamps += slab(tree, False, mirrored(((.385, .832), (.793, .800), (.815, .990), (.352, .963)), side),
-                      "Trim", .006, 10, 3)
-        lamps += slab(tree, False, mirrored(((.40, .845), (.78, .815), (.80, .975), (.37, .950)), side),
-                      "Taillight", .010, 10, 3)
-        lamps += slab(tree, False, mirrored(((.43, .872), (.64, .862), (.65, .892), (.43, .902)), side),
-                      "Chrome", .015, 6, 1)
+        pieces["Bumper_R"] += slab(False, mirrored(((.64, .455), (.80, .460), (.80, .500), (.65, .495)), side),
+                                   "Taillight", .010)
+        lamps += slab(False, mirrored(((.385, .832), (.793, .800), (.815, .990), (.352, .963)), side),
+                      "Trim", .006)
+        lamps += slab(False, mirrored(((.40, .845), (.78, .815), (.80, .975), (.37, .950)), side),
+                      "Taillight", .010)
+        lamps += slab(False, mirrored(((.43, .872), (.64, .862), (.65, .892), (.43, .902)), side),
+                      "Chrome", .015)
     # Number plate field between the lamps.
-    lamps += slab(tree, False, ((-.32, .745), (.32, .745), (.34, .895), (-.34, .895)), "Paint", .008, 12, 3)
+    lamps += slab(False, ((-.32, .745), (.32, .745), (.34, .895), (-.34, .895)), "Paint", .008)
     pieces["Trunk"] = lamps
 
 
@@ -887,6 +927,7 @@ def build():
     points, faces = body_surface()
     inner = inner_surfaces(points, faces)
     shell = faces
+    SKIN[:] = [[p.copy() for p in points], faces, vertex_normals(points, faces)]
     faces, sharp = add_gaps(points, faces)
     node_faces = {name: [] for name in origins()}
     node_sharp = {name: [] for name in node_faces}
