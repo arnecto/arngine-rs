@@ -30,18 +30,23 @@ pub const NORMAL_OFFSET_TEXELS: f32 = 1.0;
 /// `DEPTH_MARGIN` on each side. Output NDC: x and y in [-1, 1] with y up, depth in
 /// [0, 1] (0 nearest to the light), matching wgpu.
 pub fn light_view_proj(light_dir: Vec3) -> Mat4 {
+    light_view_proj_sphere(light_dir, Vec3::ZERO, SCENE_RADIUS)
+}
+
+/// The same projection for any bounding sphere (`centre`, `radius`).
+pub fn light_view_proj_sphere(light_dir: Vec3, centre: Vec3, radius: f32) -> Mat4 {
     let dir = light_dir.normalize_or(Vec3::Y);
-    let distance = SCENE_RADIUS + DEPTH_MARGIN;
-    let eye = dir * distance;
+    let distance = radius + DEPTH_MARGIN;
+    let eye = centre + dir * distance;
     // Any up vector works for a directional light as long as it is not parallel to
     // the view direction.
     let up = if dir.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
-    let view = camera::rh::view::look_at_mat4(eye, Vec3::ZERO, up);
+    let view = camera::rh::view::look_at_mat4(eye, centre, up);
     let projection = camera::rh::proj::directx::orthographic(
-        -SCENE_RADIUS,
-        SCENE_RADIUS,
-        -SCENE_RADIUS,
-        SCENE_RADIUS,
+        -radius,
+        radius,
+        -radius,
+        radius,
         0.0,
         2.0 * distance,
     );

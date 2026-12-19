@@ -9,19 +9,10 @@ use glam::{Vec3, camera};
 use winit::window::Window;
 
 use crate::assets::{self, MeshData, TextureLoad};
+use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
 use crate::shadow::{self, DEFAULT_SHADOW_MAP_SIZE};
 use crate::sim::{Position, Scale, Simulation, Tint};
 use crate::texture::{self, ImageRgba8};
-
-/// Background clear colour from the spec: dark grey (0.05, 0.05, 0.08).
-const CLEAR_COLOR: wgpu::Color = wgpu::Color {
-    r: 0.05,
-    g: 0.05,
-    b: 0.08,
-    a: 1.0,
-};
-
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Vertical field of view of the camera, in degrees.
 const FOV_Y_DEGREES: f32 = 60.0;
@@ -36,9 +27,9 @@ const CAMERA_ELEVATION_DEGREES: f32 = 20.0;
 /// Camera orbit speed around the Y axis, in degrees per second of simulation time.
 const ORBIT_DEGREES_PER_SECOND: f32 = 10.0;
 /// Direction from the surface towards the light (normalised in the shader).
-const LIGHT_DIRECTION: [f32; 3] = [0.5, 0.8, 0.4];
+pub(crate) const LIGHT_DIRECTION: [f32; 3] = [0.5, 0.8, 0.4];
 /// Constant ambient light intensity.
-const AMBIENT: f32 = 0.12;
+pub(crate) const AMBIENT: f32 = 0.12;
 
 /// Floats per vertex: position (3) + normal (3) + texture coordinates (2).
 const FLOATS_PER_VERTEX: usize = 8;
@@ -51,9 +42,6 @@ const FLOATS_PER_INSTANCE: usize = 7;
 ///   in `mesh.wgsl`; every member is 16-byte aligned there, so the layout has no
 ///   padding.
 const UNIFORM_FLOATS: usize = 48;
-/// Side length of the placeholder shadow map bound when shadows are disabled.
-const DISABLED_SHADOW_MAP_SIZE: u32 = 1;
-
 /// Renderer settings from the command line.
 #[derive(Clone, Copy, Debug)]
 pub struct RenderOptions {
@@ -102,12 +90,7 @@ struct MeshGpu {
 }
 
 pub struct Renderer {
-    surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
-    depth_view: wgpu::TextureView,
-    depth_size: (u32, u32),
+    gpu: Gpu,
     uniform_buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     /// Shadow map depth target; its size never depends on the window.
@@ -147,43 +130,11 @@ impl Renderer {
         instance_capacity: usize,
         assets_dir: Option<PathBuf>,
     ) -> Result<Self, String> {
-        let size = window.inner_size();
-        let instance = wgpu::Instance::default();
-        let surface = instance
-            .create_surface(window)
-            .map_err(|e| format!("failed to create surface: {e}"))?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no suitable GPU adapter: {e}"))?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .map_err(|e| format!("failed to create device: {e}"))?;
-        let mut config = surface
-            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .ok_or("surface is not supported by the adapter")?;
-        config.present_mode = choose_present_mode(
-            options.no_vsync,
-            &surface.get_capabilities(&adapter).present_modes,
-        );
-        eprintln!("info: present mode {:?}", config.present_mode);
-        surface.configure(&device, &config);
-
-        let depth_view = create_depth_view(&device, config.width, config.height);
+        let gpu = Gpu::new(window, options.no_vsync)?;
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let shadows_enabled = !options.no_shadows;
-        let shadow_size = if shadows_enabled {
-            options.shadow_size
-        } else {
-            DISABLED_SHADOW_MAP_SIZE
-        };
-        let max_size = device.limits().max_texture_dimension_2d;
-        if shadow_size == 0 || shadow_size > max_size {
-            return Err(format!(
-                "shadow map size {shadow_size} is outside the supported range 1..={max_size}"
-            ));
-        }
-        let shadow_view = create_shadow_view(&device, shadow_size);
+        let (shadow_view, shadow_size) =
+            gpu.create_shadow_map(shadows_enabled, options.shadow_size)?;
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("uniforms"),
             size: (UNIFORM_FLOATS * size_of::<f32>()) as wgpu::BufferAddress,
@@ -248,18 +199,7 @@ impl Renderer {
                 },
             ],
         });
-        // Nearest filtering: each of the 3x3 taps is one texel compare, so the nine
-        // taps carry equal weight. Clamp to edge keeps border taps inside the map.
-        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("shadow sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            ..Default::default()
-        });
+        let shadow_sampler = gpu::create_shadow_sampler(device);
         let base_color_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("base colour sampler"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -276,13 +216,13 @@ impl Renderer {
         };
 
         let instance_capacity = instance_capacity.max(1);
-        let instance_buffer = create_instance_buffer(&device, instance_capacity);
+        let instance_buffer = create_instance_buffer(device, instance_capacity);
 
         let no_textures = options.no_textures;
         let mut texture = None;
         let mesh = assets_dir
             .as_deref()
-            .and_then(|dir| match load_mesh(&device, &queue, dir) {
+            .and_then(|dir| match load_mesh(device, queue, dir) {
                 Ok((mesh, texture_load)) => {
                     texture = image_to_use(texture_load, no_textures);
                     Some(mesh)
@@ -295,17 +235,17 @@ impl Renderer {
         // A failed texture falls back to white at startup.
         let base_color_view = match texture
             .as_ref()
-            .map(|image| create_base_color_view(&device, &queue, image))
+            .map(|image| create_base_color_view(device, queue, image))
         {
             Some(Ok(view)) => view,
             Some(Err(err)) => {
                 eprintln!("error: {err}");
-                white_view(&device, &queue)?
+                white_view(device, queue)?
             }
-            None => white_view(&device, &queue)?,
+            None => white_view(device, queue)?,
         };
         let material_bind_group = create_material_bind_group(
-            &device,
+            device,
             &layouts.material,
             &shadow_view,
             &shadow_sampler,
@@ -314,9 +254,9 @@ impl Renderer {
         );
         let pipelines = assets_dir.as_deref().and_then(|dir| {
             match build_pipelines(
-                &device,
+                device,
                 &layouts,
-                config.format,
+                gpu.config.format,
                 &shader_path(dir),
                 shadows_enabled,
             ) {
@@ -329,12 +269,7 @@ impl Renderer {
         });
 
         Ok(Self {
-            surface,
-            device,
-            queue,
-            config,
-            depth_view,
-            depth_size: (size.width.max(1), size.height.max(1)),
+            gpu,
             uniform_buffer,
             bind_group,
             shadow_view,
@@ -359,18 +294,7 @@ impl Renderer {
     /// Reconfigures the surface and depth buffer after a window resize.
     /// Zero sizes (minimized) are ignored.
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        self.config.width = width;
-        self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
-        self.recreate_depth(width, height);
-    }
-
-    fn recreate_depth(&mut self, width: u32, height: u32) {
-        self.depth_view = create_depth_view(&self.device, width, height);
-        self.depth_size = (width, height);
+        self.gpu.resize(width, height);
     }
 
     /// Writes the camera, light and material uniforms for simulation time `sim_time`.
@@ -402,7 +326,8 @@ impl Renderer {
 
         data[45] = self.shadow_normal_offset;
         data[46] = shadow::DEPTH_BIAS;
-        self.queue
+        self.gpu
+            .queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&data));
     }
 
@@ -415,9 +340,9 @@ impl Renderer {
             .as_deref()
             .ok_or("no `assets` directory; cannot reload the shader")?;
         let pipelines = build_pipelines(
-            &self.device,
+            &self.gpu.device,
             &self.layouts,
-            self.config.format,
+            self.gpu.config.format,
             &shader_path(dir),
             self.shadows_enabled,
         )?;
@@ -435,7 +360,7 @@ impl Renderer {
             .assets_dir
             .as_deref()
             .ok_or("no `assets` directory; cannot reload the mesh")?;
-        let (mesh, texture_load) = load_mesh(&self.device, &self.queue, dir)?;
+        let (mesh, texture_load) = load_mesh(&self.gpu.device, &self.gpu.queue, dir)?;
         self.mesh = Some(mesh);
         let texture_error = match texture_load {
             TextureLoad::Failed(err) if !self.no_textures => Some(err),
@@ -466,9 +391,9 @@ impl Renderer {
 
     /// Uploads `image` with its mip chain and rebinds it. On error nothing changes.
     fn set_base_color(&mut self, image: &ImageRgba8) -> Result<(), String> {
-        let view = create_base_color_view(&self.device, &self.queue, image)?;
+        let view = create_base_color_view(&self.gpu.device, &self.gpu.queue, image)?;
         self.material_bind_group = create_material_bind_group(
-            &self.device,
+            &self.gpu.device,
             &self.layouts.material,
             &self.shadow_view,
             &self.shadow_sampler,
@@ -492,10 +417,10 @@ impl Renderer {
         if count > self.instance_capacity {
             // Grow only when the entity count rises; not expected in the slice.
             self.instance_capacity = count;
-            self.instance_buffer = create_instance_buffer(&self.device, count);
+            self.instance_buffer = create_instance_buffer(&self.gpu.device, count);
         }
         if count > 0 {
-            self.queue.write_buffer(
+            self.gpu.queue.write_buffer(
                 &self.instance_buffer,
                 0,
                 bytemuck::cast_slice(&self.instance_data),
@@ -507,32 +432,23 @@ impl Renderer {
     /// Renders one frame of `sim`. Skips the frame when the surface is temporarily
     /// unavailable.
     pub fn render(&mut self, sim: &Simulation) {
-        use wgpu::CurrentSurfaceTexture as Cst;
-        let (frame, reconfigure_after) = match self.surface.get_current_texture() {
-            Cst::Success(frame) => (frame, false),
-            // Usable this frame; the surface must be reconfigured only after the frame
-            // is presented, because configuring destroys the acquired texture.
-            Cst::Suboptimal(frame) => (frame, true),
-            Cst::Outdated | Cst::Lost => {
-                self.surface.configure(&self.device, &self.config);
-                return;
-            }
-            Cst::Timeout | Cst::Occluded | Cst::Validation => return,
+        let Some(frame) = self.gpu.acquire() else {
+            return;
         };
-        // The depth attachment must match the colour attachment exactly; the frame can
-        // briefly differ from the last `resize` event, so follow the frame's size.
-        let frame_size = (frame.texture.width(), frame.texture.height());
-        if frame_size != self.depth_size && frame_size.0 > 0 && frame_size.1 > 0 {
-            self.recreate_depth(frame_size.0, frame_size.1);
-        }
+        let frame_size = (
+            frame.texture.texture.width(),
+            frame.texture.texture.height(),
+        );
         if let Some(mesh) = &self.mesh {
             self.update_uniforms(frame_size.0, frame_size.1, mesh.base_color, sim.time());
         }
         let instance_count = self.update_instances(sim);
         let view = frame
             .texture
+            .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
+            .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         if self.shadows_enabled
@@ -574,7 +490,7 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth_view,
+                    view: &self.gpu.depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
@@ -596,25 +512,9 @@ impl Renderer {
                 pass.draw_indexed(0..mesh.index_count, 0, 0..instance_count);
             }
         }
-        self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
-        if reconfigure_after {
-            self.surface.configure(&self.device, &self.config);
-        }
+        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.present(frame);
     }
-}
-
-/// Picks the present mode: Fifo (vsync) by default; with `no_vsync`, Immediate if
-/// supported, else Mailbox, else Fifo (always supported).
-fn choose_present_mode(no_vsync: bool, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
-    if no_vsync {
-        for mode in [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox] {
-            if supported.contains(&mode) {
-                return mode;
-            }
-        }
-    }
-    wgpu::PresentMode::Fifo
 }
 
 fn create_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
@@ -624,46 +524,6 @@ fn create_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffe
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
-}
-
-fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("depth"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
-}
-
-/// Creates the square shadow map. It is a render target for the shadow pass and a
-/// sampled depth texture for the main pass.
-fn create_shadow_view(device: &wgpu::Device, size: u32) -> wgpu::TextureView {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("shadow map"),
-        size: wgpu::Extent3d {
-            width: size,
-            height: size,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 fn shader_path(assets_dir: &Path) -> PathBuf {
@@ -933,42 +793,6 @@ fn build_pipelines(
         multiview_mask: None,
         cache: None,
     });
-    if let Some(err) = pollster::block_on(scope.pop()) {
-        // The validation error only says "parsing error"; the details (message and
-        // position) come from the module's compilation info.
-        let info = pollster::block_on(module.get_compilation_info());
-        let detail = info
-            .messages
-            .iter()
-            .find(|m| m.message_type == wgpu::CompilationMessageType::Error)
-            .map(|m| {
-                // The first non-empty line is the summary; the rest is a source excerpt.
-                let first = m
-                    .message
-                    .lines()
-                    .map(str::trim)
-                    .find(|line| !line.is_empty())
-                    .unwrap_or_default();
-                match &m.location {
-                    Some(loc) => {
-                        format!(
-                            "line {}, column {}: {first}",
-                            loc.line_number, loc.line_position
-                        )
-                    }
-                    None => first.to_string(),
-                }
-            });
-        let summary = match detail {
-            Some(detail) => detail,
-            None => err.to_string(),
-        };
-        // One line, so a broken file logs exactly one error line.
-        let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
-        return Err(format!(
-            "shader {} is invalid: {summary}",
-            shader_file.display()
-        ));
-    }
+    gpu::check_shader(scope, &module, shader_file)?;
     Ok(Pipelines { main, shadow })
 }

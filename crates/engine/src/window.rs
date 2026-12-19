@@ -14,6 +14,8 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::assets;
+use crate::car::CarSim;
+use crate::car_renderer::{self, CarRenderer};
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::renderer::{RenderOptions, Renderer};
 use crate::sim::{Accumulator, Simulation};
@@ -31,9 +33,8 @@ pub struct WindowConfig {
 struct App {
     config: WindowConfig,
     window: Option<Arc<Window>>,
-    renderer: Option<Renderer>,
+    scene: Scene,
     error: Option<String>,
-    sim: Simulation,
     accumulator: Accumulator,
     last_frame: Option<Instant>,
     /// Wall-clock time between consecutive rendered frames, in milliseconds.
@@ -44,27 +45,129 @@ struct App {
     watcher: Option<AssetWatcher>,
 }
 
+/// What the window shows. Each renderer is created once the window exists.
+enum Scene {
+    /// The slice: instanced spheres.
+    Slice {
+        sim: Box<Simulation>,
+        renderer: Option<Box<Renderer>>,
+    },
+    /// The car crash prototype (`--car`).
+    Car {
+        sim: Box<CarSim>,
+        renderer: Option<Box<CarRenderer>>,
+    },
+}
+
+impl Scene {
+    /// Name of this scene's file in `assets/shaders/`.
+    fn shader_name(&self) -> &'static str {
+        match self {
+            Scene::Slice { .. } => "mesh.wgsl",
+            Scene::Car { .. } => car_renderer::SHADER_FILE,
+        }
+    }
+
+    fn create_renderer(
+        &mut self,
+        window: Arc<Window>,
+        options: RenderOptions,
+        assets_dir: Option<PathBuf>,
+    ) -> Result<(), String> {
+        match self {
+            Scene::Slice { sim, renderer } => {
+                let capacity = sim.entity_count() as usize;
+                let new = Renderer::new(window, options, capacity, assets_dir)?;
+                *renderer = Some(Box::new(new));
+            }
+            Scene::Car { renderer, .. } => {
+                let new = CarRenderer::new(window, options, assets_dir)?;
+                *renderer = Some(Box::new(new));
+            }
+        }
+        Ok(())
+    }
+
+    fn step(&mut self) {
+        match self {
+            Scene::Slice { sim, .. } => sim.step(),
+            Scene::Car { sim, .. } => sim.step(),
+        }
+    }
+
+    fn render(&mut self) {
+        match self {
+            Scene::Slice {
+                sim,
+                renderer: Some(renderer),
+            } => renderer.render(sim),
+            Scene::Car {
+                sim,
+                renderer: Some(renderer),
+            } => renderer.render(sim),
+            _ => {}
+        }
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        match self {
+            Scene::Slice {
+                renderer: Some(renderer),
+                ..
+            } => renderer.resize(width, height),
+            Scene::Car {
+                renderer: Some(renderer),
+                ..
+            } => renderer.resize(width, height),
+            _ => {}
+        }
+    }
+
+    /// Restarts the car scene (key R); the slice has no reset.
+    fn reset(&mut self) {
+        if let Scene::Car { sim, .. } = self {
+            sim.reset();
+        }
+    }
+}
+
+fn log_shader_reload(result: Result<(), String>, first_change: Instant) {
+    match result {
+        Ok(()) => eprintln!(
+            "info: shader reloaded ({} ms after change detected)",
+            first_change.elapsed().as_millis()
+        ),
+        Err(err) => eprintln!(
+            "error: shader reload failed, keeping the last good shader: {}",
+            one_line(&err)
+        ),
+    }
+}
+
 impl App {
     /// Reloads what a debounced batch of file changes touched. GPU work happens here,
     /// on the main thread. Each reload logs one line: `info:` with the latency from the
     /// first detected change to the resource being ready, or `error:`.
     fn hot_reload(&mut self, ready: ReadyChanges) {
-        let Some(renderer) = &mut self.renderer else {
-            return;
+        let renderer = match &mut self.scene {
+            Scene::Slice {
+                renderer: Some(renderer),
+                ..
+            } => renderer,
+            Scene::Car {
+                renderer: Some(renderer),
+                ..
+            } => {
+                // The car scene has no mesh or texture files.
+                if ready.changes.shader {
+                    log_shader_reload(renderer.reload_shader(), ready.first_change);
+                }
+                return;
+            }
+            _ => return,
         };
         if ready.changes.shader {
-            match renderer.reload_shader() {
-                Ok(()) => eprintln!(
-                    "info: shader reloaded ({} ms after change detected)",
-                    ready.first_change.elapsed().as_millis()
-                ),
-                Err(err) => {
-                    eprintln!(
-                        "error: shader reload failed, keeping the last good shader: {}",
-                        one_line(&err)
-                    )
-                }
-            }
+            log_shader_reload(renderer.reload_shader(), ready.first_change);
         }
         let latency = || ready.first_change.elapsed().as_millis();
         if ready.changes.mesh {
@@ -112,9 +215,9 @@ impl App {
     /// and records the frame time. Wall-clock time only feeds the accumulator; the
     /// simulation itself sees only fixed steps.
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(renderer) = &mut self.renderer else {
+        if self.window.is_none() {
             return;
-        };
+        }
         let now = Instant::now();
         let elapsed = self.last_frame.map(|last| now.duration_since(last));
         self.last_frame = Some(now);
@@ -122,9 +225,9 @@ impl App {
             .accumulator
             .advance(elapsed.map_or(0.0, |d| d.as_secs_f32()));
         for _ in 0..steps {
-            self.sim.step();
+            self.scene.step();
         }
-        renderer.render(&self.sim);
+        self.scene.render();
         self.frames_rendered += 1;
         if let Some(limit) = self.config.frame_limit {
             if let Some(elapsed) = elapsed {
@@ -149,16 +252,12 @@ impl ApplicationHandler for App {
         match event_loop.create_window(attributes) {
             Ok(window) => {
                 let window = Arc::new(window);
-                match Renderer::new(
+                match self.scene.create_renderer(
                     Arc::clone(&window),
                     self.config.render,
-                    self.sim.entity_count() as usize,
                     self.assets_dir.clone(),
                 ) {
-                    Ok(renderer) => {
-                        self.renderer = Some(renderer);
-                        self.window = Some(window);
-                    }
+                    Ok(()) => self.window = Some(window),
                     Err(err) => {
                         self.error = Some(err);
                         event_loop.exit();
@@ -184,11 +283,17 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                if let Some(renderer) = &mut self.renderer {
-                    renderer.resize(size.width, size.height);
-                }
-            }
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(KeyCode::KeyR),
+                        state: ElementState::Pressed,
+                        repeat: false,
+                        ..
+                    },
+                ..
+            } => self.scene.reset(),
+            WindowEvent::Resized(size) => self.scene.resize(size.width, size.height),
             WindowEvent::RedrawRequested => self.frame(event_loop),
             _ => {}
         }
@@ -219,11 +324,32 @@ fn one_line(text: &str) -> String {
 /// frame limit is reached). Returns the recorded frame times in milliseconds; the
 /// first frame has no predecessor, so `--frames n` yields n - 1 values.
 pub fn run(config: WindowConfig, sim: Simulation) -> Result<Vec<f64>, String> {
+    run_scene(
+        config,
+        Scene::Slice {
+            sim: Box::new(sim),
+            renderer: None,
+        },
+    )
+}
+
+/// Like `run`, for the car scene; R resets it.
+pub fn run_car(config: WindowConfig, sim: CarSim) -> Result<Vec<f64>, String> {
+    run_scene(
+        config,
+        Scene::Car {
+            sim: Box::new(sim),
+            renderer: None,
+        },
+    )
+}
+
+fn run_scene(config: WindowConfig, scene: Scene) -> Result<Vec<f64>, String> {
     let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let assets_dir = assets::find_assets_dir();
     let watcher = match &assets_dir {
-        Some(dir) => match AssetWatcher::start(dir) {
+        Some(dir) => match AssetWatcher::start(dir, scene.shader_name()) {
             Ok(watcher) => Some(watcher),
             Err(err) => {
                 eprintln!("error: {err}; running without hot reload");
@@ -240,9 +366,8 @@ pub fn run(config: WindowConfig, sim: Simulation) -> Result<Vec<f64>, String> {
     let mut app = App {
         config,
         window: None,
-        renderer: None,
+        scene,
         error: None,
-        sim,
         accumulator: Accumulator::default(),
         last_frame: None,
         frame_ms: Vec::new(),

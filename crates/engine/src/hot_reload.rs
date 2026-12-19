@@ -48,9 +48,9 @@ pub struct WatchedFiles {
 }
 
 impl WatchedFiles {
-    pub fn new(assets_dir: &Path) -> Self {
+    pub fn new(assets_dir: &Path, shader_name: &str) -> Self {
         Self {
-            shader_file: assets_dir.join("shaders").join("mesh.wgsl"),
+            shader_file: assets_dir.join("shaders").join(shader_name),
             meshes_dir: assets_dir.join("meshes"),
         }
     }
@@ -150,8 +150,9 @@ pub struct AssetWatcher {
 }
 
 impl AssetWatcher {
-    /// Starts a recursive watch on `assets_dir`.
-    pub fn start(assets_dir: &Path) -> Result<Self, String> {
+    /// Starts a recursive watch on `assets_dir`. `shader_name` is the file in its
+    /// `shaders` directory that the running scene uses.
+    pub fn start(assets_dir: &Path, shader_name: &str) -> Result<Self, String> {
         let (sender, events) = mpsc::channel();
         // Runs on the watcher thread. A send fails only after the receiver is gone,
         // i.e. while shutting down, so the result is ignored.
@@ -166,7 +167,7 @@ impl AssetWatcher {
         Ok(Self {
             _watcher: watcher,
             events,
-            files: WatchedFiles::new(assets_dir),
+            files: WatchedFiles::new(assets_dir, shader_name),
             debouncer: Debouncer::default(),
             disconnected: false,
         })
@@ -199,7 +200,7 @@ mod tests {
     use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
 
     fn files() -> WatchedFiles {
-        WatchedFiles::new(Path::new("root").join("assets").as_path())
+        WatchedFiles::new(&Path::new("root").join("assets"), "mesh.wgsl")
     }
 
     fn path(parts: &[&str]) -> PathBuf {

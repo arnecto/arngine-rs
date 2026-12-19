@@ -205,3 +205,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 
 ### 2026-12-19 - planning: scripting language and the car crash prototype
 - Done: discussed the scripting language (Lua via `mlua` is the leading suggestion, still undecided and not needed yet) and the owner's goal, a game about car destruction. Wrote draft spec 3.12 (car crash prototype: stiffness zones, plastic deformation, detachable parts; no spring-mass model). Draft only, the owner expects changes. No code, no new crates. Main session.
+
+### 2026-12-19 - car prototype step 1: ground, gravity, boxes, camera (spec 3.12) - delegated to a Sonnet coder agent
+- Done: `--car` scene. New `engine::car` (headless physics: ground, wall, pillar, 1,500 kg box car starting at 10 m/s towards the wall, CCD on, R resets, state hash), `engine::car_renderer` (box meshes generated in code, writable car vertex buffer for later deformation, chase camera, shadows), `engine::gpu` (device/surface code moved out of `renderer.rs` and shared), `assets/shaders/car.wgsl` (hot reloaded). No wheels, input or deformation yet.
+- Time spent: about 10 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 55 tests pass; no `unsafe`/`unwrap`; old hashes unchanged (`d3a9a58b38f4fb59`, `3f4061a462b63289`, `fd29f15b61b07c84`); car hash at 1,000 ticks `e1ecb7bec040be70`, stable between runs; screenshots show the scene; resize and minimize/restore without crashes; Esc and close exit with code 0.
+- Metrics (release, `--car --no-vsync --frames 300`, Intel UHD): average 5.8 ms, p95 8.4, p99 9.8.
+- AI-agent mistakes (agent): refactor script missed a `self.device` split across lines, then its `sed` fix doubled `.gpu` once (two compile errors); one clippy round; first smoke script grabbed the wrong window.
+- Not verified: the sphere scene is not pixel-compared after the `Gpu` refactor; smoothness of motion and camera by eye. Shadows use a fixed 35 m area at the origin and must follow the car in step 2; the car's own shadow is barely visible from the chase camera.
+- Borrow-checker redesigns: none. New crates: none.

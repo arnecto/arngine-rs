@@ -3,6 +3,7 @@
 
 use std::process::ExitCode;
 
+use engine::car::CarSim;
 use engine::renderer::RenderOptions;
 use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::sim::{DEFAULT_ENTITIES, Simulation};
@@ -17,6 +18,8 @@ usage: slice [options]
   --shadow-size <n>           shadow map side length in texels (default 2048)
   --no-textures               use a white texture instead of the mesh's base-colour texture
   --physics                   rigid-body sphere physics (rapier3d) instead of the simple bounce
+  --car                       car crash prototype scene (R resets); not with --entities,
+                              --physics or --no-textures
   --frames <n>                render n frames, print frame-time stats, exit
   --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
   --help                      print this message";
@@ -29,6 +32,7 @@ struct Args {
     shadow_size: Option<u32>,
     no_textures: bool,
     physics: bool,
+    car: bool,
     frames: Option<u32>,
     ticks: Option<u64>,
     headless_hash: bool,
@@ -54,6 +58,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             "--no-shadows" => parsed.no_shadows = true,
             "--no-textures" => parsed.no_textures = true,
             "--physics" => parsed.physics = true,
+            "--car" => parsed.car = true,
             "--shadow-size" => {
                 let size: u32 = parse_value(&arg, iter.next())?;
                 if size == 0 {
@@ -84,6 +89,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 .to_string(),
         );
     }
+    if parsed.car && (parsed.entities.is_some() || parsed.physics || parsed.no_textures) {
+        return Err("--car cannot be combined with --entities, --physics or --no-textures".into());
+    }
     Ok(parsed)
 }
 
@@ -92,6 +100,16 @@ fn parse_value<T: std::str::FromStr>(flag: &str, value: Option<String>) -> Resul
     value
         .parse()
         .map_err(|_| format!("invalid value for {flag}: {value}"))
+}
+
+/// The sphere scene selected by `--entities` and `--physics`.
+fn simulation(args: &Args) -> Simulation {
+    let entities = args.entities.unwrap_or(DEFAULT_ENTITIES);
+    if args.physics {
+        Simulation::with_physics(entities)
+    } else {
+        Simulation::new(entities)
+    }
 }
 
 fn main() -> ExitCode {
@@ -106,19 +124,23 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let entities = args.entities.unwrap_or(DEFAULT_ENTITIES);
-    let mut sim = if args.physics {
-        Simulation::with_physics(entities)
-    } else {
-        Simulation::new(entities)
-    };
-
     if args.headless_hash {
         // No window and no GPU: only the simulation runs.
-        for _ in 0..args.ticks.unwrap_or(0) {
-            sim.step();
-        }
-        println!("hash: {:016x}", sim.state_hash());
+        let ticks = args.ticks.unwrap_or(0);
+        let hash = if args.car {
+            let mut sim = CarSim::new();
+            for _ in 0..ticks {
+                sim.step();
+            }
+            sim.state_hash()
+        } else {
+            let mut sim = simulation(&args);
+            for _ in 0..ticks {
+                sim.step();
+            }
+            sim.state_hash()
+        };
+        println!("hash: {hash:016x}");
         return ExitCode::SUCCESS;
     }
 
@@ -134,7 +156,12 @@ fn main() -> ExitCode {
         },
         frame_limit: args.frames,
     };
-    match window::run(config, sim) {
+    let result = if args.car {
+        window::run_car(config, CarSim::new())
+    } else {
+        window::run(config, simulation(&args))
+    };
+    match result {
         Ok(frame_ms) => {
             if args.frames.is_some() {
                 match frame_stats(&frame_ms) {
@@ -214,6 +241,18 @@ mod tests {
         let headless = parse(&["--physics", "--ticks", "300", "--headless-hash"]).expect("valid");
         assert!(headless.physics && headless.headless_hash);
         assert!(parse(&["--physic"]).is_err());
+    }
+
+    #[test]
+    fn car_option() {
+        assert!(parse(&["--car"]).expect("valid").car);
+        assert!(!parse(&[]).expect("valid").car);
+        assert!(parse(&["--car", "--frames", "10", "--no-shadows", "--no-vsync"]).is_ok());
+        assert!(parse(&["--car", "--shadow-size", "512"]).is_ok());
+        assert!(parse(&["--car", "--ticks", "5", "--headless-hash"]).is_ok());
+        assert!(parse(&["--car", "--physics"]).is_err());
+        assert!(parse(&["--car", "--entities", "5"]).is_err());
+        assert!(parse(&["--car", "--no-textures"]).is_err());
     }
 
     #[test]

@@ -1,0 +1,586 @@
+//! Renderer of the car scene (spec section 3.12, step 1): boxes generated in code, each
+//! with its own vertex buffer, transform and colour, lit and shadowed by the directional
+//! light, seen from a chase camera.
+
+use std::f32::consts::{PI, TAU};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use glam::{Mat4, Quat, Vec3, camera};
+use winit::window::Window;
+
+use crate::car::{CAR_SIZE, CarSim, GROUND, PILLAR, Pose, WALL};
+use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
+use crate::renderer::{AMBIENT, LIGHT_DIRECTION, RenderOptions};
+use crate::shadow;
+
+/// File name of the car scene's shader in `assets/shaders/`.
+pub const SHADER_FILE: &str = "car.wgsl";
+
+/// Radius of the sphere around the origin covered by the shadow map; holds the whole
+/// crash area (ground beyond it is lit).
+const SHADOW_RADIUS: f32 = 35.0;
+/// Normal offset of the shadow lookup, in texels. Larger than the slice's one texel,
+/// which left visible acne on the large flat faces here.
+const SHADOW_OFFSET_TEXELS: f32 = 2.5;
+
+const FOV_Y_DEGREES: f32 = 60.0;
+const NEAR_PLANE: f32 = 0.1;
+const FAR_PLANE: f32 = 500.0;
+
+/// Horizontal distance of the camera from the car, and its height above the car centre.
+const CHASE_DISTANCE: f32 = 9.0;
+const CHASE_HEIGHT: f32 = 3.5;
+/// The camera sits this far to the side of straight behind, so the impact stays visible.
+const CHASE_SIDE_DEGREES: f32 = 25.0;
+/// How fast the camera swings after the car's heading, per second.
+const CHASE_TURN_RATE: f32 = 3.0;
+
+/// Floats per vertex: position (3) + normal (3).
+const FLOATS_PER_VERTEX: usize = 6;
+/// Floats per box: model matrix (16) + colour (3) + checker cell size (1).
+const FLOATS_PER_INSTANCE: usize = 20;
+/// Floats in the uniform block; mirrors `Uniforms` in `car.wgsl`.
+const UNIFORM_FLOATS: usize = 40;
+/// Car, ground, wall and pillar.
+const BOX_COUNT: usize = 4;
+
+/// Follows the car from behind and above. The position follows the car exactly; only the
+/// heading is smoothed, over simulation time, so it does not depend on the frame rate.
+#[derive(Default)]
+struct ChaseCamera {
+    /// Smoothed car heading (angle from +x towards +z) and the time it belongs to.
+    state: Option<(f32, f32)>,
+}
+
+impl ChaseCamera {
+    /// Returns the eye and the look-at point for the car at `pose` at time `time`.
+    fn update(&mut self, pose: Pose, time: f32) -> (Vec3, Vec3) {
+        let forward = pose.rotation * Vec3::X;
+        // A car standing on its nose or tail has no usable heading.
+        let heading = (forward.x.hypot(forward.z) > 0.3).then(|| f32::atan2(forward.z, forward.x));
+        let yaw = match self.state {
+            // Time going backwards means the scene was reset: snap instead.
+            Some((yaw, last)) if time >= last => heading.map_or(yaw, |target| {
+                let difference = (target - yaw + PI).rem_euclid(TAU) - PI;
+                yaw + difference * (1.0 - (-CHASE_TURN_RATE * (time - last)).exp())
+            }),
+            _ => heading.unwrap_or(0.0),
+        };
+        self.state = Some((yaw, time));
+        let angle = yaw + CHASE_SIDE_DEGREES.to_radians();
+        let behind = -Vec3::new(angle.cos(), 0.0, angle.sin());
+        let eye = pose.position + behind * CHASE_DISTANCE + Vec3::Y * CHASE_HEIGHT;
+        (eye, pose.position)
+    }
+}
+
+/// Vertex data (position, normal) and indices of a box centred at its local origin,
+/// with four vertices per face and counter-clockwise front faces.
+fn box_mesh(half: Vec3) -> (Vec<f32>, Vec<u32>) {
+    let mut vertices = Vec::with_capacity(24 * FLOATS_PER_VERTEX);
+    let mut indices = Vec::with_capacity(36);
+    let mut first = 0;
+    for axis in 0..3 {
+        for sign in [-1.0_f32, 1.0] {
+            let mut normal = Vec3::ZERO;
+            normal[axis] = sign;
+            // Two tangents with u x v = normal.
+            let mut u = Vec3::ZERO;
+            u[(axis + 1) % 3] = sign;
+            let v = normal.cross(u);
+            for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let position = (normal + u * a + v * b) * half;
+                vertices.extend_from_slice(&position.to_array());
+                vertices.extend_from_slice(&normal.to_array());
+            }
+            indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+            first += 4;
+        }
+    }
+    (vertices, indices)
+}
+
+/// GPU buffers of one box. The vertex buffer is in metres in the box's own frame and is
+/// writable, so the car's can be rewritten when deformation arrives.
+struct BoxMesh {
+    vertex_buffer: wgpu::Buffer,
+    index_buffer: wgpu::Buffer,
+    index_count: u32,
+}
+
+impl BoxMesh {
+    fn new(gpu: &Gpu, half: Vec3) -> Self {
+        let (vertices, indices) = box_mesh(half);
+        let buffer = |label, data: &[u8], usage| {
+            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: data.len() as wgpu::BufferAddress,
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            gpu.queue.write_buffer(&buffer, 0, data);
+            buffer
+        };
+        Self {
+            vertex_buffer: buffer(
+                "box vertices",
+                bytemuck::cast_slice(&vertices),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            index_buffer: buffer(
+                "box indices",
+                bytemuck::cast_slice(&indices),
+                wgpu::BufferUsages::INDEX,
+            ),
+            index_count: indices.len() as u32,
+        }
+    }
+}
+
+struct Pipelines {
+    main: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+}
+
+struct Layouts {
+    /// Group 0: the uniform block (both passes).
+    uniforms: wgpu::BindGroupLayout,
+    /// Group 1 (main pass only): shadow map and comparison sampler.
+    shadow_map: wgpu::BindGroupLayout,
+}
+
+pub struct CarRenderer {
+    gpu: Gpu,
+    layouts: Layouts,
+    uniform_buffer: wgpu::Buffer,
+    uniform_bind_group: wgpu::BindGroup,
+    shadow_view: wgpu::TextureView,
+    shadow_bind_group: wgpu::BindGroup,
+    shadows_enabled: bool,
+    shadow_normal_offset: f32,
+    /// `None` when the shader is missing or invalid; nothing is drawn then.
+    pipelines: Option<Pipelines>,
+    /// In instance order: car, ground, wall, pillar.
+    meshes: [BoxMesh; BOX_COUNT],
+    instance_buffer: wgpu::Buffer,
+    camera: ChaseCamera,
+    assets_dir: Option<PathBuf>,
+}
+
+impl CarRenderer {
+    /// Creates the GPU device and the box meshes and loads the shader. A missing or
+    /// broken shader is logged and never fails construction.
+    pub fn new(
+        window: Arc<Window>,
+        options: RenderOptions,
+        assets_dir: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let gpu = Gpu::new(window, options.no_vsync)?;
+        let device = &gpu.device;
+        let shadows_enabled = !options.no_shadows;
+        let (shadow_view, shadow_size) =
+            gpu.create_shadow_map(shadows_enabled, options.shadow_size)?;
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("car uniforms"),
+            size: (UNIFORM_FLOATS * size_of::<f32>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let layouts = Layouts {
+            uniforms: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("car uniform layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            }),
+            shadow_map: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("car shadow map layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                        count: None,
+                    },
+                ],
+            }),
+        };
+        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("car uniform bind group"),
+            layout: &layouts.uniforms,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+        let shadow_sampler = gpu::create_shadow_sampler(device);
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("car shadow map bind group"),
+            layout: &layouts.shadow_map,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ],
+        });
+        let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("box instances"),
+            size: (BOX_COUNT * FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let meshes = [
+            CAR_SIZE * 0.5,
+            GROUND.half_extents,
+            WALL.half_extents,
+            PILLAR.half_extents,
+        ]
+        .map(|half| BoxMesh::new(&gpu, half));
+        let pipelines = assets_dir.as_deref().and_then(|dir| {
+            build_pipelines(&gpu, &layouts, &shader_path(dir), shadows_enabled)
+                .map_err(|err| eprintln!("error: {err}"))
+                .ok()
+        });
+        Ok(Self {
+            gpu,
+            layouts,
+            uniform_buffer,
+            uniform_bind_group,
+            shadow_view,
+            shadow_bind_group,
+            shadows_enabled,
+            shadow_normal_offset: SHADOW_OFFSET_TEXELS * 2.0 * SHADOW_RADIUS / shadow_size as f32,
+            pipelines,
+            meshes,
+            instance_buffer,
+            camera: ChaseCamera::default(),
+            assets_dir,
+        })
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        self.gpu.resize(width, height);
+    }
+
+    /// Rebuilds both pipelines from `car.wgsl` (hot reload). On any error the previous
+    /// pipelines stay in use and the error is returned.
+    pub fn reload_shader(&mut self) -> Result<(), String> {
+        let dir = self
+            .assets_dir
+            .as_deref()
+            .ok_or("no `assets` directory; cannot reload the shader")?;
+        let pipelines = build_pipelines(
+            &self.gpu,
+            &self.layouts,
+            &shader_path(dir),
+            self.shadows_enabled,
+        )?;
+        self.pipelines = Some(pipelines);
+        Ok(())
+    }
+
+    fn update_uniforms(&mut self, sim: &CarSim, width: u32, height: u32) {
+        let (eye, target) = self.camera.update(sim.car_pose(), sim.time());
+        let view = camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
+        let aspect = width as f32 / height.max(1) as f32;
+        let projection = camera::rh::proj::directx::perspective(
+            FOV_Y_DEGREES.to_radians(),
+            aspect,
+            NEAR_PLANE,
+            FAR_PLANE,
+        );
+        let light_view_proj =
+            shadow::light_view_proj_sphere(Vec3::from(LIGHT_DIRECTION), Vec3::ZERO, SHADOW_RADIUS);
+        let mut data = [0.0_f32; UNIFORM_FLOATS];
+        data[0..16].copy_from_slice(&(projection * view).to_cols_array());
+        data[16..32].copy_from_slice(&light_view_proj.to_cols_array());
+        data[32..35].copy_from_slice(&LIGHT_DIRECTION);
+        data[36] = AMBIENT;
+        data[37] = self.shadow_normal_offset;
+        data[38] = shadow::DEPTH_BIAS;
+        self.gpu
+            .queue
+            .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&data));
+    }
+
+    fn update_instances(&self, sim: &CarSim) {
+        let fixed = |position| Pose {
+            position,
+            rotation: Quat::IDENTITY,
+        };
+        // Pose, colour and checker cell size (0 = plain), in mesh order.
+        let boxes: [(Pose, [f32; 3], f32); BOX_COUNT] = [
+            (sim.car_pose(), [0.75, 0.08, 0.05], 0.0),
+            (fixed(GROUND.centre), [0.35, 0.36, 0.34], 2.0),
+            (fixed(WALL.centre), [0.55, 0.5, 0.42], 0.0),
+            (fixed(PILLAR.centre), [0.85, 0.6, 0.1], 0.0),
+        ];
+        let mut data = [0.0_f32; BOX_COUNT * FLOATS_PER_INSTANCE];
+        for (chunk, (pose, colour, checker)) in data
+            .as_chunks_mut::<FLOATS_PER_INSTANCE>()
+            .0
+            .iter_mut()
+            .zip(boxes)
+        {
+            let model = Mat4::from_rotation_translation(pose.rotation, pose.position);
+            chunk[0..16].copy_from_slice(&model.to_cols_array());
+            chunk[16..19].copy_from_slice(&colour);
+            chunk[19] = checker;
+        }
+        self.gpu
+            .queue
+            .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&data));
+    }
+
+    /// Renders one frame. Skips it when the surface is temporarily unavailable.
+    pub fn render(&mut self, sim: &CarSim) {
+        let Some(frame) = self.gpu.acquire() else {
+            return;
+        };
+        let surface_texture = &frame.texture.texture;
+        self.update_uniforms(sim, surface_texture.width(), surface_texture.height());
+        self.update_instances(sim);
+        let view = surface_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        if self.shadows_enabled
+            && let Some(pipelines) = &self.pipelines
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("car shadow"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&pipelines.shadow);
+            pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+            self.draw_boxes(&mut pass);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("car main"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(CLEAR_COLOR),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.gpu.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some(pipelines) = &self.pipelines {
+                pass.set_pipeline(&pipelines.main);
+                pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+                pass.set_bind_group(1, &self.shadow_bind_group, &[]);
+                self.draw_boxes(&mut pass);
+            }
+        }
+        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.present(frame);
+    }
+
+    /// One draw per box: each has its own vertex buffer.
+    fn draw_boxes(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+        for (instance, mesh) in (0..).zip(&self.meshes) {
+            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+            pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
+        }
+    }
+}
+
+fn shader_path(assets_dir: &Path) -> PathBuf {
+    assets_dir.join("shaders").join(SHADER_FILE)
+}
+
+/// Builds both pipelines; either both are returned or an error (never a panic).
+fn build_pipelines(
+    gpu: &Gpu,
+    layouts: &Layouts,
+    shader_file: &Path,
+    shadows_enabled: bool,
+) -> Result<Pipelines, String> {
+    let source = std::fs::read_to_string(shader_file)
+        .map_err(|e| format!("cannot read shader {}: {e}", shader_file.display()))?;
+    let device = &gpu.device;
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("car shader"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let main_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("car pipeline layout"),
+        bind_group_layouts: &[Some(&layouts.uniforms), Some(&layouts.shadow_map)],
+        immediate_size: 0,
+    });
+    let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("car shadow pipeline layout"),
+        bind_group_layouts: &[Some(&layouts.uniforms)],
+        immediate_size: 0,
+    });
+    let buffers = [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: (FLOATS_PER_VERTEX * size_of::<f32>()) as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: (FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                2 => Float32x4,
+                3 => Float32x4,
+                4 => Float32x4,
+                5 => Float32x4,
+                6 => Float32x4
+            ],
+        }),
+    ];
+    let primitive = wgpu::PrimitiveState {
+        cull_mode: Some(wgpu::Face::Back),
+        ..Default::default()
+    };
+    let depth_stencil = wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::Less),
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    };
+    let fragment_constants: &[(&str, f64)] = if shadows_enabled {
+        &[]
+    } else {
+        &[("SHADOWS", 0.0)]
+    };
+    let main = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("car pipeline"),
+        layout: Some(&main_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &buffers,
+        },
+        primitive,
+        depth_stencil: Some(depth_stencil.clone()),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: fragment_constants,
+                ..Default::default()
+            },
+            targets: &[Some(gpu.config.format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("car shadow pipeline"),
+        layout: Some(&shadow_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_shadow"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &buffers,
+        },
+        primitive,
+        depth_stencil: Some(depth_stencil),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    });
+    gpu::check_shader(scope, &module, shader_file)?;
+    Ok(Pipelines { main, shadow })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn box_triangles_face_outwards() {
+        let half = Vec3::new(2.0, 1.0, 0.5);
+        let (vertices, indices) = box_mesh(half);
+        assert_eq!(
+            (vertices.len(), indices.len()),
+            (24 * FLOATS_PER_VERTEX, 36)
+        );
+        let read = |index: u32, offset: usize| {
+            Vec3::from_slice(&vertices[index as usize * FLOATS_PER_VERTEX + offset..])
+        };
+        for triangle in indices.as_chunks::<3>().0 {
+            let [a, b, c] = [0, 1, 2].map(|i| read(triangle[i], 0));
+            let normal = read(triangle[0], 3);
+            assert!((b - a).cross(c - a).dot(normal) > 0.0);
+            assert_eq!(a.abs(), half);
+        }
+    }
+
+    #[test]
+    fn camera_is_behind_and_above_and_snaps_on_reset() {
+        let mut camera = ChaseCamera::default();
+        let start = CarSim::new().car_pose();
+        let (eye, target) = camera.update(start, 0.0);
+        assert_eq!(target, start.position);
+        // The car faces -x, so "behind" is towards +x.
+        assert!(eye.x > target.x + 5.0 && eye.y > target.y + 2.0 && eye.z > 0.0);
+        let turned = Pose {
+            rotation: Quat::IDENTITY,
+            ..start
+        };
+        let (partial, _) = camera.update(turned, 0.1);
+        assert!(partial.distance(eye) > 0.1 && partial.x > start.position.x);
+        let (reset, _) = camera.update(start, 0.0);
+        assert!(reset.distance(eye) < 1e-4);
+    }
+}
