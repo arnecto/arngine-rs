@@ -241,3 +241,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Verification (main session, Windows): fmt, clippy `-D warnings`, 82 tests pass; no `unsafe`/`unwrap`; car and physics hashes unchanged; resize, minimize/restore and close without errors. Drag, wheel and focus loss were checked by the agent with synthetic input and screenshots, not by the main session.
 - AI-agent mistakes (agent, test harness): a PowerShell type error left a mouse button held until the next run; one run sent 34 synthetic wheel notches to whatever window was at the top of the owner's screen because only focus, not the window under the cursor, was checked. Future briefs that use mouse input must require that check.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - car prototype step 4: detachable parts and driving damage (spec 3.12) - delegated to a Sonnet coder agent
+- Done: new `engine::parts` (both bumpers, hood, front doors: plain body triangles while attached, then hinged bodies that loosen and break off), bent wheels (toe and camber) and reduced engine power from dents, one stderr line per event. All four steps of the car prototype are implemented.
+- Time spent: about 20 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 89 tests pass; no `unsafe`/`unwrap`; sphere and physics hashes unchanged; car hash at 1,000 ticks `d06fb9e3f97654f6`, stable; live crash at 17.9 m/s: front bumper and hood came off, both front wheels bent 3.4 degrees, power 40 %; screenshot (side camera only for this check) shows the missing parts and one on the ground; R restores; resize, minimize/restore and close without errors.
+- Metrics (release, `--car --no-vsync --frames 300`, Intel UHD, undamaged): average 5.7 ms, p95 8.3, p99 11.3. Frame time during a crash not measured.
+- Known limits: hanging parts pass through wall and ground, free parts through the car and each other; loose parts take no more dents; a head-on hit bends both wheels equally (no pull). Not seen by eye: rear bumper, hanging hood, camber, swinging in motion.
+- AI-agent mistakes (agent): assumed colliders default to collision group 1 (they default to all groups), so a hood came to rest on the car; hanging parts colliding with the wall held the car up through the hinge; two test slips.
+- Borrow-checker redesigns: none. New crates: none.

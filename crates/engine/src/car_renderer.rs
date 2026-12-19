@@ -11,9 +11,10 @@ use glam::{Mat4, Quat, Vec3, camera};
 use winit::window::Window;
 
 use crate::car::{CarSim, GROUND, PILLAR, Pose, WALL};
-use crate::car_body::{self, Surface};
+use crate::car_body::{self, PartKind};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
 use crate::orbit_camera::OrbitCamera;
+use crate::parts::PartState;
 use crate::renderer::{AMBIENT, LIGHT_DIRECTION, RenderOptions};
 use crate::shadow;
 use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
@@ -43,11 +44,24 @@ const FLOATS_PER_VERTEX: usize = 6;
 const FLOATS_PER_INSTANCE: usize = 20;
 /// Floats in the uniform block; mirrors `Uniforms` in `car.wgsl`.
 const UNIFORM_FLOATS: usize = 40;
-/// Car paint, car windows, ground, wall, pillar, wheel and hub bar.
-const MESH_COUNT: usize = 7;
-/// How often each mesh is drawn, in mesh order.
-const MESH_INSTANCES: [u32; MESH_COUNT] = [1, 1, 1, 1, 1, WHEEL_COUNT as u32, WHEEL_COUNT as u32];
-const INSTANCE_COUNT: usize = 5 + 2 * WHEEL_COUNT;
+/// Meshes of one detachable part: paint, windows and its dark inner side.
+const PART_MESHES: usize = 3;
+/// Car paint, car windows, ground, wall, pillar, wheel, hub bar, the dark surface under
+/// missing parts, and the meshes of each part.
+const MESH_COUNT: usize = INNER_MESH + 1 + PART_MESHES * PartKind::ALL.len();
+/// Index of the dark body mesh; the part meshes follow it.
+const INNER_MESH: usize = 7;
+/// How often each mesh is drawn, in mesh order: once, except wheels and hub bars.
+const MESH_INSTANCES: [u32; MESH_COUNT] = {
+    let mut instances = [1; MESH_COUNT];
+    instances[5] = WHEEL_COUNT as u32;
+    instances[6] = WHEEL_COUNT as u32;
+    instances
+};
+const INSTANCE_COUNT: usize = MESH_COUNT + 2 * (WHEEL_COUNT - 1);
+const PAINT_COLOUR: [f32; 3] = [0.75, 0.08, 0.05];
+const GLASS_COLOUR: [f32; 3] = [0.08, 0.12, 0.16];
+const INNER_COLOUR: [f32; 3] = [0.025, 0.022, 0.02];
 /// Sides of the wheel cylinder.
 const WHEEL_SEGMENTS: u32 = 24;
 /// The hub bar across a wheel shows that it turns; it sticks out of both faces.
@@ -147,12 +161,9 @@ fn cylinder_mesh(radius: f32, half_width: f32, segments: u32) -> (Vec<f32>, Vec<
     (vertices, indices)
 }
 
-/// Writes the triangles of the body into `out`, unshared and with their face normals, so
-/// that creases show.
-fn flat_vertices(points: &[Vec3], triangles: &[[u32; 3]], out: &mut Vec<f32>) {
-    out.clear();
-    for triangle in triangles {
-        let [a, b, c] = triangle.map(|i| points[i as usize]);
+/// Appends triangles to `out`, unshared and with their face normals, so that creases show.
+fn flat_vertices(triangles: impl Iterator<Item = [Vec3; 3]>, out: &mut Vec<f32>) {
+    for [a, b, c] in triangles {
         let normal = (b - a).cross(c - a).normalize_or_zero();
         for position in [a, b, c] {
             out.extend_from_slice(&position.to_array());
@@ -161,10 +172,28 @@ fn flat_vertices(points: &[Vec3], triangles: &[[u32; 3]], out: &mut Vec<f32>) {
     }
 }
 
-fn body_mesh(points: &[Vec3], triangles: &[[u32; 3]]) -> (Vec<f32>, Vec<u32>) {
-    let mut vertices = Vec::with_capacity(triangles.len() * 3 * FLOATS_PER_VERTEX);
-    flat_vertices(points, triangles, &mut vertices);
-    (vertices, (0..3 * triangles.len() as u32).collect())
+/// The triangles of `list` whose part passes `keep`, as positions in `points`.
+fn triangles_of<'a>(
+    points: &'a [Vec3],
+    list: &'a [[u32; 3]],
+    parts: &'a [Option<PartKind>],
+    keep: impl Fn(Option<PartKind>) -> bool + 'a,
+) -> impl Iterator<Item = [Vec3; 3]> + 'a {
+    list.iter()
+        .zip(parts)
+        .filter(move |&(_, &part)| keep(part))
+        .map(|(triangle, _)| triangle.map(|i| points[i as usize]))
+}
+
+/// A mesh with room for `triangles` unshared triangles, so far not drawn.
+fn empty_mesh(gpu: &Gpu, triangles: usize) -> Mesh {
+    let data = (
+        vec![0.0; 3 * FLOATS_PER_VERTEX * triangles],
+        (0..3 * triangles as u32).collect(),
+    );
+    let mut mesh = Mesh::new(gpu, data);
+    mesh.index_count = 0;
+    mesh
 }
 
 /// GPU buffers of one mesh. The vertex buffer is in metres in the mesh's own frame and is
@@ -176,6 +205,15 @@ struct Mesh {
 }
 
 impl Mesh {
+    /// Replaces the mesh's triangles by unshared ones; no more than it was created with.
+    fn write(&mut self, gpu: &Gpu, vertices: &[f32]) {
+        self.index_count = (vertices.len() / FLOATS_PER_VERTEX) as u32;
+        if !vertices.is_empty() {
+            gpu.queue
+                .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(vertices));
+        }
+    }
+
     fn new(gpu: &Gpu, (vertices, indices): (Vec<f32>, Vec<u32>)) -> Self {
         let buffer = |label, data: &[u8], usage| {
             let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -227,12 +265,14 @@ pub struct CarRenderer {
     shadow_size: u32,
     /// `None` when the shader is missing or invalid; nothing is drawn then.
     pipelines: Option<Pipelines>,
-    /// In instance order: car paint, car windows, ground, wall, pillar, wheel, hub bar.
+    /// In instance order, as listed at `MESH_COUNT`.
     meshes: [Mesh; MESH_COUNT],
     /// `CarSim::damage_version` of the uploaded body.
     body_version: u64,
     /// Scratch space for rebuilding the body's vertices.
     body_vertices: Vec<f32>,
+    /// For each body point, the part it lies inside of (see `Surface::interior_points`).
+    interior: Vec<Option<PartKind>>,
     instance_buffer: wgpu::Buffer,
     camera: ChaseCamera,
     orbit: OrbitCamera,
@@ -323,21 +363,38 @@ impl CarRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let Surface {
-            points,
-            paint,
-            glass,
-        } = car_body::surface();
-        let meshes = [
-            body_mesh(&points, &paint),
-            body_mesh(&points, &glass),
+        let surface = car_body::surface();
+        let interior = surface.interior_points();
+        let body_mesh = |list: &[[u32; 3]]| {
+            let mut vertices = Vec::with_capacity(list.len() * 3 * FLOATS_PER_VERTEX);
+            let corners = list.iter().map(|t| t.map(|i| surface.points[i as usize]));
+            flat_vertices(corners, &mut vertices);
+            (vertices, (0..3 * list.len() as u32).collect())
+        };
+        let mut meshes: Vec<Mesh> = [
+            body_mesh(&surface.paint),
+            body_mesh(&surface.glass),
             box_mesh(GROUND.half_extents),
             box_mesh(WALL.half_extents),
             box_mesh(PILLAR.half_extents),
             cylinder_mesh(WHEEL_RADIUS, WHEEL_WIDTH * 0.5, WHEEL_SEGMENTS),
             box_mesh(HUB_HALF),
         ]
-        .map(|data| Mesh::new(&gpu, data));
+        .into_iter()
+        .map(|data| Mesh::new(&gpu, data))
+        .collect();
+        let under_parts = surface.triangles().filter(|(_, p)| p.is_some()).count();
+        meshes.push(empty_mesh(&gpu, under_parts));
+        for kind in PartKind::ALL {
+            let count =
+                |list: &[Option<PartKind>]| list.iter().filter(|&&p| p == Some(kind)).count();
+            let (paint, glass) = (count(&surface.paint_part), count(&surface.glass_part));
+            meshes.extend([paint, glass, paint + glass].map(|n| empty_mesh(&gpu, n)));
+        }
+        let meshes: [Mesh; MESH_COUNT] = meshes
+            .try_into()
+            .map_err(|_| "wrong number of car scene meshes")?;
+        let body_vertices = Vec::with_capacity(surface.paint.len() * 3 * FLOATS_PER_VERTEX);
         let pipelines = assets_dir.as_deref().and_then(|dir| {
             build_pipelines(&gpu, &layouts, &shader_path(dir), shadows_enabled)
                 .map_err(|err| eprintln!("error: {err}"))
@@ -357,7 +414,8 @@ impl CarRenderer {
             meshes,
             instance_buffer,
             body_version: 0,
-            body_vertices: Vec::with_capacity(paint.len() * 3 * FLOATS_PER_VERTEX),
+            body_vertices,
+            interior,
             camera: ChaseCamera::default(),
             orbit: OrbitCamera::default(),
             assets_dir,
@@ -422,20 +480,75 @@ impl CarRenderer {
             .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&data));
     }
 
-    /// Uploads the body if its shape differs from the uploaded one.
+    /// Uploads the body and the parts if the shape differs from the uploaded one.
     fn update_body(&mut self, sim: &CarSim) {
         if self.body_version == sim.damage_version() {
             return;
         }
         self.body_version = sim.damage_version();
         let body = sim.body();
-        for (mesh, triangles) in self.meshes.iter().zip([&body.paint, &body.glass]) {
-            flat_vertices(&body.points, triangles, &mut self.body_vertices);
-            self.gpu.queue.write_buffer(
-                &mesh.vertex_buffer,
-                0,
-                bytemuck::cast_slice(&self.body_vertices),
-            );
+        let parts = sim.detachable_parts();
+        let missing = |part: Option<PartKind>| {
+            part.is_some_and(|kind| {
+                parts
+                    .iter()
+                    .any(|p| p.kind() == kind && p.state() != PartState::Attached)
+            })
+        };
+        let lists = [
+            (&body.paint, &body.paint_part),
+            (&body.glass, &body.glass_part),
+        ];
+        let out = &mut self.body_vertices;
+        for (mesh, (list, owners)) in self.meshes.iter_mut().zip(lists) {
+            out.clear();
+            let kept = triangles_of(&body.points, list, owners, |part| !missing(part));
+            flat_vertices(kept, out);
+            mesh.write(&self.gpu, out);
+        }
+        // Where parts are missing: the same triangles, dark and sunk in. Their borders
+        // stay, so there is no gap.
+        out.clear();
+        let interior = &self.interior;
+        let sunk = body
+            .triangles()
+            .filter(|&(_, part)| missing(part))
+            .map(|(triangle, part)| {
+                triangle.map(|i| {
+                    let point = body.points[i as usize];
+                    match part {
+                        Some(kind) if interior[i as usize] == part => point + kind.inward(),
+                        _ => point,
+                    }
+                })
+            });
+        flat_vertices(sunk, out);
+        self.meshes[INNER_MESH].write(&self.gpu, out);
+
+        let part_meshes = self.meshes[INNER_MESH + 1..]
+            .as_chunks_mut::<PART_MESHES>()
+            .0;
+        for (part, [paint, glass, inner]) in parts.iter().zip(part_meshes) {
+            let kind = Some(part.kind());
+            // Empty while the part is attached; then it has no triangles of its own.
+            let points = part.points();
+            let own = |list, owners| {
+                triangles_of(points, list, owners, move |p| {
+                    p == kind && !points.is_empty()
+                })
+            };
+            for (mesh, (list, owners)) in [paint, glass].into_iter().zip(lists) {
+                out.clear();
+                flat_vertices(own(list, owners), out);
+                mesh.write(&self.gpu, out);
+            }
+            // The back of the part: the same triangles facing the other way.
+            out.clear();
+            let back = lists
+                .into_iter()
+                .flat_map(|(list, owners)| own(list, owners).map(|[a, b, c]| [a, c, b]));
+            flat_vertices(back, out);
+            inner.write(&self.gpu, out);
         }
     }
 
@@ -444,23 +557,35 @@ impl CarRenderer {
             position,
             rotation: Quat::IDENTITY,
         };
+        let car = sim.car_pose();
+        let wheels = sim.wheel_poses();
         // Pose, colour and checker cell size (0 = plain), in mesh order.
-        let boxes: [(Pose, [f32; 3], f32); 5] = [
-            (sim.car_pose(), [0.75, 0.08, 0.05], 0.0),
-            (sim.car_pose(), [0.08, 0.12, 0.16], 0.0),
+        let scene = [
+            (car, PAINT_COLOUR, 0.0),
+            (car, GLASS_COLOUR, 0.0),
             (fixed(GROUND.centre), [0.35, 0.36, 0.34], 2.0),
             (fixed(WALL.centre), [0.55, 0.5, 0.42], 0.0),
             (fixed(PILLAR.centre), [0.85, 0.6, 0.1], 0.0),
         ];
-        let wheels = sim.wheel_poses();
         let tyres = wheels.map(|pose| (pose, [0.03, 0.03, 0.035], 0.0));
         let hubs = wheels.map(|pose| (pose, [0.6, 0.6, 0.62], 0.0));
+        let parts = sim.detachable_parts().iter().flat_map(|part| {
+            // An attached part has no triangles of its own to draw.
+            let pose = sim.part_pose(part).unwrap_or(car);
+            [PAINT_COLOUR, GLASS_COLOUR, INNER_COLOUR].map(|colour| (pose, colour, 0.0))
+        });
+        let instances = scene
+            .into_iter()
+            .chain(tyres)
+            .chain(hubs)
+            .chain([(car, INNER_COLOUR, 0.0)])
+            .chain(parts);
         let mut data = [0.0_f32; INSTANCE_COUNT * FLOATS_PER_INSTANCE];
         for (chunk, (pose, colour, checker)) in data
             .as_chunks_mut::<FLOATS_PER_INSTANCE>()
             .0
             .iter_mut()
-            .zip(boxes.into_iter().chain(tyres).chain(hubs))
+            .zip(instances)
         {
             let model = Mat4::from_rotation_translation(pose.rotation, pose.position);
             chunk[0..16].copy_from_slice(&model.to_cols_array());
@@ -548,6 +673,11 @@ impl CarRenderer {
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
         let mut first = 0;
         for (mesh, count) in self.meshes.iter().zip(MESH_INSTANCES) {
+            // Nothing to draw (and an empty buffer cannot be bound).
+            if mesh.index_count == 0 {
+                first += count;
+                continue;
+            }
             pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
             pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, first..first + count);

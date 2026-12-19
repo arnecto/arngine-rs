@@ -7,19 +7,25 @@
 //! obstacle; the collision parts and the visible body are pushed in by the same distance.
 //! A crumple zone so stops the car over several steps with a limited force and no bounce.
 //!
+//! Dents also loosen and break off body parts (`parts`), bend wheels and weaken the engine
+//! (`damage::DriveDamage`).
+//!
 //! Like `sim` and `physics`, this module has no window, GPU or wall-clock dependency, so
 //! it runs headless. Units are metres, kilograms and seconds. As in `physics`, values
 //! cross to rapier's own `glam` version as arrays.
 
+use std::collections::VecDeque;
+
 use glam::{Quat, Vec3};
 use rapier3d::prelude::{
-    CoefficientCombineRule, ColliderBuilder, ColliderHandle, IntegrationParameters, MassProperties,
-    PhysicsWorld, RigidBodyBuilder, RigidBodyHandle, Rotation as RapierRotation, SharedShape,
-    Vector as RapierVec3,
+    CoefficientCombineRule, ColliderBuilder, ColliderHandle, Group, IntegrationParameters,
+    InteractionGroups, InteractionTestMode, MassProperties, PhysicsWorld, RigidBodyBuilder,
+    RigidBodyHandle, Rotation as RapierRotation, SharedShape, Vector as RapierVec3,
 };
 
-use crate::car_body::{self, Section, Surface};
-use crate::damage::{Dent, zone_for};
+use crate::car_body::{self, PartKind, Section, Surface};
+use crate::damage::{CORE_MAX, Dent, DriveDamage, zone_for};
+use crate::parts::{Part, PartState, Parts, SCENE_GROUP};
 use crate::physics::integration_parameters;
 use crate::sim::{DT, Fnv1a64};
 use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT};
@@ -93,6 +99,17 @@ pub struct HitReport {
     pub steps: u32,
 }
 
+/// Something that happened to the car, to be logged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CarEvent {
+    /// A part came loose (hanging) or broke off.
+    Part(PartKind, PartState),
+    /// A wheel's alignment changed; `toe` in radians, positive to the left.
+    WheelBent { wheel: usize, toe: f32 },
+    /// The engine lost power; the share that is left.
+    EnginePower(f32),
+}
+
 /// One point of a contact between a car part and a static box.
 #[derive(Clone, Copy)]
 struct Contact {
@@ -149,6 +166,11 @@ pub struct CarSim {
     /// The hit in progress and the steps since it last crushed something.
     hit: Option<(HitReport, u32)>,
     report: Option<HitReport>,
+    detachable: Parts,
+    drive: DriveDamage,
+    /// Toe and engine power as last reported in an event.
+    reported: ([f32; WHEEL_COUNT], f32),
+    events: VecDeque<CarEvent>,
     start_position: Vec3,
     start_velocity: Vec3,
     ticks: u64,
@@ -186,7 +208,12 @@ impl CarSim {
             let half = shape.half_extents;
             let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
                 .friction(FRICTION)
-                .restitution(RESTITUTION);
+                .restitution(RESTITUTION)
+                .collision_groups(InteractionGroups::new(
+                    Group::GROUP_1 | SCENE_GROUP,
+                    Group::ALL,
+                    InteractionTestMode::And,
+                ));
             world.insert(body, collider).1
         });
         // All mass belongs to the body, so reshaping a part changes no handling.
@@ -215,7 +242,13 @@ impl CarSim {
                     .density(0.0)
                     .friction(FRICTION)
                     .restitution(0.0)
-                    .restitution_combine_rule(CoefficientCombineRule::Min);
+                    .restitution_combine_rule(CoefficientCombineRule::Min)
+                    // Not the default of every group: free parts must not meet the car.
+                    .collision_groups(InteractionGroups::new(
+                        Group::GROUP_1,
+                        Group::ALL,
+                        InteractionTestMode::And,
+                    ));
                 CollisionPart {
                     collider: world.insert_collider(collider, Some(car)),
                     section: part.section,
@@ -225,6 +258,7 @@ impl CarSim {
             })
             .collect();
         let surface = car_body::surface();
+        let detachable = Parts::new(&surface);
         Self {
             world,
             car,
@@ -238,6 +272,10 @@ impl CarSim {
             car_points: Vec::with_capacity(128),
             hit: None,
             report: None,
+            detachable,
+            drive: DriveDamage::default(),
+            reported: ([0.0; WHEEL_COUNT], 1.0),
+            events: VecDeque::new(),
             start_position,
             start_velocity,
             ticks: 0,
@@ -255,7 +293,55 @@ impl CarSim {
         let velocity_before = from_rapier(self.world.bodies[self.car].linvel());
         self.world.step();
         self.ticks += 1;
+        let events = &mut self.events;
+        self.detachable
+            .check_hinges(&mut self.world, self.car, |kind, state| {
+                events.push_back(CarEvent::Part(kind, state));
+            });
+        let version = self.damage_version;
         self.crush(velocity_before);
+        if self.damage_version != version {
+            self.damage_systems();
+        }
+    }
+
+    /// Passes new dents on to the engine, the wheels and the detachable parts.
+    fn damage_systems(&mut self) {
+        let front = self
+            .surface
+            .points
+            .iter()
+            .zip(&self.rest)
+            .filter(|(_, rest)| rest.x > CORE_MAX.x)
+            .map(|(point, rest)| rest.x - point.x)
+            .fold(0.0, f32::max);
+        self.drive.front_crushed(front);
+        self.vehicle
+            .set_damage(self.drive.power, self.drive.toe(), self.drive.camber());
+        let events = &mut self.events;
+        self.detachable.damage(
+            &mut self.world,
+            self.car,
+            &self.surface,
+            &self.rest,
+            |kind, state| events.push_back(CarEvent::Part(kind, state)),
+        );
+    }
+
+    /// Queues what a finished hit did to the driving.
+    fn report_drive_damage(&mut self) {
+        let toe = self.drive.toe();
+        for (wheel, (&now, before)) in toe.iter().zip(self.reported.0).enumerate() {
+            if now != before {
+                self.events
+                    .push_back(CarEvent::WheelBent { wheel, toe: now });
+            }
+        }
+        if self.drive.power < self.reported.1 {
+            self.events
+                .push_back(CarEvent::EnginePower(self.drive.power));
+        }
+        self.reported = (toe, self.drive.power);
     }
 
     /// Collects the contacts of the last step between the car and the static boxes.
@@ -310,6 +396,7 @@ impl CarSim {
             if *idle >= HIT_END_STEPS {
                 self.report = Some(*report);
                 self.hit = None;
+                self.report_drive_damage();
             }
         }
     }
@@ -381,6 +468,7 @@ impl CarSim {
         self.car_points
             .extend(contacts_of(&self.contacts, obstacle).map(|c| c.car_point));
         let dent = Dent::new(direction, &self.car_points, depth, zone.radius);
+        self.drive.hit(&dent);
         self.apply(dent, face);
 
         match &mut self.hit {
@@ -434,6 +522,31 @@ impl CarSim {
         self.report.take()
     }
 
+    /// The oldest event that has not been taken yet.
+    pub fn take_event(&mut self) -> Option<CarEvent> {
+        self.events.pop_front()
+    }
+
+    /// The detachable parts, in `PartKind::ALL` order.
+    pub fn detachable_parts(&self) -> &[Part; 5] {
+        self.detachable.all()
+    }
+
+    /// World pose of a part that is loose or off.
+    pub fn part_pose(&self, part: &Part) -> Option<Pose> {
+        part.pose(&self.world)
+    }
+
+    /// Share of the engine force that is left after crash damage.
+    pub fn engine_power(&self) -> f32 {
+        self.drive.power
+    }
+
+    /// Bent toe of each wheel in radians, positive to the left.
+    pub fn wheel_toe(&self) -> [f32; WHEEL_COUNT] {
+        self.drive.toe()
+    }
+
     /// The body surface in the car frame, as currently dented.
     pub fn body(&self) -> &Surface {
         &self.surface
@@ -471,7 +584,9 @@ impl CarSim {
     /// FNV-1a 64-bit hash of the car's state: the little-endian bytes of the f32 bits of
     /// position x, y, z, rotation x, y, z, w, linear and angular velocity x, y, z, then
     /// per wheel the suspension length, rolling angle and steering angle, then x, y, z of
-    /// every body point in the car frame. The static boxes never change and are left out.
+    /// every body point in the car frame, then the wheel mountings and engine power, then per
+    /// detachable part its state, position, rotation and velocities (zeros while attached).
+    /// The static boxes never change and are left out.
     pub fn state_hash(&self) -> u64 {
         let pose = self.car_pose();
         let (linear, angular) = self.car_velocity();
@@ -485,6 +600,8 @@ impl CarSim {
             .chain(angular.to_array())
             .chain(self.vehicle.wheel_state())
             .chain(self.surface.points.iter().flat_map(|p| p.to_array()))
+            .chain(self.drive.state())
+            .chain(self.detachable.state(&self.world))
         {
             hasher.write(&value.to_bits().to_le_bytes());
         }
@@ -539,11 +656,11 @@ fn hull(points: &[Vec3]) -> Option<SharedShape> {
     SharedShape::convex_hull(converted)
 }
 
-fn to_rapier(v: Vec3) -> RapierVec3 {
+pub(crate) fn to_rapier(v: Vec3) -> RapierVec3 {
     RapierVec3::from_array(v.to_array())
 }
 
-fn from_rapier(v: RapierVec3) -> Vec3 {
+pub(crate) fn from_rapier(v: RapierVec3) -> Vec3 {
     Vec3::from_array(v.to_array())
 }
 
@@ -945,6 +1062,244 @@ mod tests {
         sim.reset();
         assert_eq!(sim.damage_version(), 0);
         assert_eq!(deepest_dent(&sim), 0.0);
+    }
+
+    fn state_of(sim: &CarSim, kind: PartKind) -> PartState {
+        sim.detachable_parts()[kind as usize].state()
+    }
+
+    fn all_attached(sim: &CarSim) -> bool {
+        sim.detachable_parts()
+            .iter()
+            .all(|p| p.state() == PartState::Attached)
+    }
+
+    fn events(sim: &mut CarSim) -> Vec<CarEvent> {
+        std::iter::from_fn(|| sim.take_event()).collect()
+    }
+
+    /// Puts the car back on open ground at rest, facing -x, keeping its damage.
+    fn move_to_open_ground(sim: &mut CarSim) {
+        // Hanging parts move with it, or their hinges would tear it apart.
+        let old = sim.car_pose();
+        let new = Vec3::new(60.0, CAR_REST_HEIGHT, 20.0);
+        let turn = CAR_START_ROTATION * old.rotation.inverse();
+        for handle in sim.detachable.hanging_bodies() {
+            let part = &mut sim.world.bodies[handle];
+            let position = from_rapier(part.translation());
+            let rotation = turn * Quat::from_array(part.rotation().to_array());
+            part.set_translation(to_rapier(new + turn * (position - old.position)), true);
+            part.set_rotation(RapierRotation::from_array(rotation.to_array()), true);
+            part.set_linvel(RapierVec3::ZERO, true);
+            part.set_angvel(RapierVec3::ZERO, true);
+        }
+        let body = &mut sim.world.bodies[sim.car];
+        body.set_translation(to_rapier(new), true);
+        body.set_rotation(
+            RapierRotation::from_array(CAR_START_ROTATION.to_array()),
+            true,
+        );
+        body.set_linvel(RapierVec3::ZERO, true);
+        body.set_angvel(RapierVec3::ZERO, true);
+        run(sim, NONE, 180);
+    }
+
+    /// Distance to the side and forwards after `ticks` of throttle without steering.
+    fn drive_straight(sim: &mut CarSim, ticks: u32) -> (f32, f32) {
+        let start = sim.car_pose();
+        run(sim, THROTTLE, ticks);
+        let moved = start.rotation.inverse() * (sim.car_pose().position - start.position);
+        (moved.z, moved.x)
+    }
+
+    /// Slides the car sideways into the pillar so that it hits `x` metres along the car.
+    fn side_hit(x: f32, speed: f32) -> CarSim {
+        // The car faces -x, so its point at x is at world x = centre - x.
+        let start = Vec3::new(PILLAR.centre.x + x, CAR_REST_HEIGHT, -2.8);
+        let mut sim = CarSim::with_start(start, Vec3::NEG_Z * speed);
+        run(&mut sim, NONE, 90);
+        sim
+    }
+
+    #[test]
+    fn undamaged_driving_loosens_nothing() {
+        let mut sim = settled();
+        run(&mut sim, THROTTLE, 120);
+        run(&mut sim, REVERSE, 150);
+        for i in 0..6 {
+            let turn = CarInput {
+                left: i % 2 == 0,
+                right: i % 2 != 0,
+                ..THROTTLE
+            };
+            run(&mut sim, turn, 30);
+        }
+        let handbrake = CarInput {
+            handbrake: true,
+            ..NONE
+        };
+        run(&mut sim, handbrake, 120);
+        let mut dropped = CarSim::with_start(CAR_START + Vec3::Y * 0.6, Vec3::ZERO);
+        run(&mut dropped, NONE, 240);
+        for sim in [&mut sim, &mut dropped] {
+            assert_eq!(sim.damage_version(), 0);
+            assert!(all_attached(sim));
+            assert_eq!(sim.engine_power(), 1.0);
+            assert_eq!(sim.wheel_toe(), [0.0; WHEEL_COUNT]);
+            assert_eq!(events(sim), []);
+        }
+    }
+
+    #[test]
+    fn a_moderate_front_hit_hangs_the_front_bumper() {
+        let (mut sim, _) = crash(30.0);
+        assert_eq!(state_of(&sim, PartKind::FrontBumper), PartState::Loose);
+        for kind in [
+            PartKind::RearBumper,
+            PartKind::LeftDoor,
+            PartKind::RightDoor,
+        ] {
+            assert_eq!(state_of(&sim, kind), PartState::Attached, "{kind:?}");
+        }
+        let logged = events(&mut sim);
+        assert!(logged.contains(&CarEvent::Part(PartKind::FrontBumper, PartState::Loose)));
+        // Away from the wall it stays on its hinge, near the nose, and above the ground.
+        run(&mut sim, REVERSE, 90);
+        run(&mut sim, NONE, 180);
+        assert_eq!(state_of(&sim, PartKind::FrontBumper), PartState::Loose);
+        let part = &sim.detachable_parts()[PartKind::FrontBumper as usize];
+        let pose = sim.part_pose(part).expect("a body");
+        let car = sim.car_pose();
+        let local = car.rotation.inverse() * (pose.position - car.position);
+        assert!((1.4..2.4).contains(&local.x), "{local}");
+        assert!(pose.position.y > 0.1, "{}", pose.position);
+    }
+
+    #[test]
+    fn a_hard_front_hit_breaks_parts_off_and_they_come_to_rest() {
+        let (mut sim, _) = crash(70.0);
+        assert_eq!(state_of(&sim, PartKind::FrontBumper), PartState::Off);
+        assert_ne!(state_of(&sim, PartKind::Hood), PartState::Attached);
+        run(&mut sim, REVERSE, 120);
+        run(&mut sim, NONE, 480);
+        for part in sim.detachable_parts() {
+            if part.state() != PartState::Off {
+                continue;
+            }
+            let pose = sim.part_pose(part).expect("a body");
+            assert!(pose.position.is_finite() && pose.rotation.is_finite());
+            assert!(
+                (0.0..1.0).contains(&pose.position.y),
+                "{:?} at {}",
+                part.kind(),
+                pose.position
+            );
+            assert_above_ground(&sim, part.kind());
+        }
+        let before: Vec<Vec3> = poses(&sim);
+        run(&mut sim, NONE, 60);
+        for (a, b) in before.iter().zip(poses(&sim)) {
+            assert!(a.distance(b) < 0.02, "still moving: {a} to {b}");
+        }
+    }
+
+    fn poses(sim: &CarSim) -> Vec<Vec3> {
+        sim.detachable_parts()
+            .iter()
+            .filter(|p| p.state() == PartState::Off)
+            .filter_map(|p| sim.part_pose(p))
+            .map(|pose| pose.position)
+            .collect()
+    }
+
+    /// Nothing of a part that is off may be below the ground.
+    fn assert_above_ground(sim: &CarSim, kind: PartKind) {
+        let part = &sim.detachable_parts()[kind as usize];
+        let pose = sim.part_pose(part).expect("a body");
+        for (triangle, owner) in sim.body().triangles() {
+            if owner == Some(kind) {
+                for i in triangle {
+                    let y = (pose.position + pose.rotation * part.points()[i as usize]).y;
+                    assert!(y > -0.1, "{kind:?} sinks to {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_side_hit_affects_a_door() {
+        let mut sim = side_hit(0.2, 9.0);
+        // The car moves towards its right side.
+        assert_ne!(state_of(&sim, PartKind::RightDoor), PartState::Attached);
+        assert_eq!(state_of(&sim, PartKind::LeftDoor), PartState::Attached);
+        assert!(
+            events(&mut sim)
+                .iter()
+                .any(|e| matches!(e, CarEvent::Part(PartKind::RightDoor, _)))
+        );
+    }
+
+    #[test]
+    fn a_wheel_hit_makes_the_car_pull() {
+        let mut sim = side_hit(1.4, 11.0);
+        let toe = sim.wheel_toe();
+        assert!(toe[1] < -0.02, "front right wheel: {toe:?}");
+        assert_eq!(toe[0], 0.0);
+        run(&mut sim, NONE, 30);
+        assert!(
+            events(&mut sim)
+                .iter()
+                .any(|e| matches!(e, CarEvent::WheelBent { wheel: 1, .. }))
+        );
+        move_to_open_ground(&mut sim);
+        let (side, forward) = drive_straight(&mut sim, 240);
+        let mut undamaged = CarSim::new();
+        move_to_open_ground(&mut undamaged);
+        let (straight_side, _) = drive_straight(&mut undamaged, 240);
+        println!("toe {toe:?}: pulls {side:.2} m over {forward:.1} m ({straight_side:.3} m)");
+        assert!(straight_side.abs() < 0.1, "{straight_side}");
+        // Right side damaged: it pulls to the right (+z in the car frame).
+        assert!(side > 1.0, "{side}");
+    }
+
+    #[test]
+    fn front_damage_lowers_acceleration() {
+        let speed_after = |sim: &mut CarSim| {
+            move_to_open_ground(sim);
+            run(sim, THROTTLE, 180);
+            forward_speed(sim)
+        };
+        let whole = speed_after(&mut CarSim::new());
+        let (mut light, _) = crash(30.0);
+        let (mut heavy, _) = crash(70.0);
+        let powers = (light.engine_power(), heavy.engine_power());
+        let speeds = (speed_after(&mut light), speed_after(&mut heavy));
+        println!("power {powers:?}, speed after 3 s: {whole:.1}, {speeds:?} m/s");
+        assert!(powers.0 < 1.0 && powers.1 < powers.0, "{powers:?}");
+        assert!(speeds.0 < whole && speeds.1 < speeds.0 - 1.0, "{speeds:?}");
+    }
+
+    #[test]
+    fn reset_restores_parts_and_driving_and_hashes_repeat() {
+        let wreck = |sim: &mut CarSim| {
+            run(sim, THROTTLE, 420);
+            run(sim, REVERSE, 180);
+            run(sim, THROTTLE, 200);
+        };
+        let mut a = CarSim::new();
+        let mut b = CarSim::new();
+        wreck(&mut a);
+        wreck(&mut b);
+        assert!(!all_attached(&a) && a.engine_power() < 1.0);
+        assert_eq!(a.state_hash(), b.state_hash());
+        b.reset();
+        assert!(all_attached(&b));
+        assert_eq!(b.engine_power(), 1.0);
+        assert_eq!(b.wheel_toe(), [0.0; WHEEL_COUNT]);
+        assert_eq!(events(&mut b), []);
+        assert_eq!(b.state_hash(), CarSim::new().state_hash());
+        wreck(&mut b);
+        assert_eq!(a.state_hash(), b.state_hash());
     }
 
     #[test]

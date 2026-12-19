@@ -66,12 +66,109 @@ fn grid_point(i: usize, j: usize, k: usize) -> Vec3 {
     Vec3::new(x, y, across * half_width(x, y))
 }
 
+/// A part of the body that can come loose and break off (spec 3.12, step 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartKind {
+    FrontBumper,
+    RearBumper,
+    Hood,
+    LeftDoor,
+    RightDoor,
+}
+
+/// How far the dark surface under a missing part is sunk into the body, and the thickness
+/// of a part's collision shape, in metres.
+const RECESS: f32 = 0.07;
+
+impl PartKind {
+    /// All parts, in the fixed order in which they are updated, created and hashed.
+    pub const ALL: [Self; 5] = [
+        Self::FrontBumper,
+        Self::RearBumper,
+        Self::Hood,
+        Self::LeftDoor,
+        Self::RightDoor,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FrontBumper => "front bumper",
+            Self::RearBumper => "rear bumper",
+            Self::Hood => "hood",
+            Self::LeftDoor => "left door",
+            Self::RightDoor => "right door",
+        }
+    }
+
+    /// Offset from the outer surface of the part into the car.
+    pub fn inward(self) -> Vec3 {
+        RECESS
+            * match self {
+                Self::FrontBumper => Vec3::NEG_X,
+                Self::RearBumper => Vec3::X,
+                Self::Hood => Vec3::NEG_Y,
+                Self::LeftDoor => Vec3::Z,
+                Self::RightDoor => Vec3::NEG_Z,
+            }
+    }
+}
+
+/// The part that a face cell belongs to, if any.
+fn part_of(axis: usize, max_side: bool, cell: [usize; 3]) -> Option<PartKind> {
+    let [i, j, k] = cell;
+    if axis == 2 && (13..20).contains(&i) && (1..CELLS_Y - 1).contains(&j) {
+        Some(if max_side {
+            PartKind::RightDoor
+        } else {
+            PartKind::LeftDoor
+        })
+    } else if axis == 1 && max_side && (20..28).contains(&i) && (1..CELLS_Z - 1).contains(&k) {
+        Some(PartKind::Hood)
+    } else if i >= CELLS_X - 2 && j < CELLS_LOW {
+        Some(PartKind::FrontBumper)
+    } else if i < 2 && j < CELLS_LOW - 1 {
+        Some(PartKind::RearBumper)
+    } else {
+        None
+    }
+}
+
 /// The surface of the undamaged body: welded points and counter-clockwise triangles,
 /// painted panels and windows separately.
 pub struct Surface {
     pub points: Vec<Vec3>,
     pub paint: Vec<[u32; 3]>,
     pub glass: Vec<[u32; 3]>,
+    /// The detachable part of each triangle of `paint` and of `glass`.
+    pub paint_part: Vec<Option<PartKind>>,
+    pub glass_part: Vec<Option<PartKind>>,
+}
+
+impl Surface {
+    /// All triangles with their detachable part: paint first, then glass.
+    pub fn triangles(&self) -> impl Iterator<Item = ([u32; 3], Option<PartKind>)> + '_ {
+        let paint = self.paint.iter().zip(&self.paint_part);
+        let glass = self.glass.iter().zip(&self.glass_part);
+        paint
+            .chain(glass)
+            .map(|(&triangle, &part)| (triangle, part))
+    }
+
+    /// For each point, the part whose triangles alone use it (`None` on a part's border).
+    pub fn interior_points(&self) -> Vec<Option<PartKind>> {
+        let mut owners: Vec<Option<Option<PartKind>>> = vec![None; self.points.len()];
+        for (triangle, part) in self.triangles() {
+            for index in triangle {
+                let owner = &mut owners[index as usize];
+                *owner = Some(match *owner {
+                    None => part,
+                    Some(previous) if previous == part => part,
+                    Some(_) => None,
+                });
+            }
+        }
+        owners.into_iter().map(Option::flatten).collect()
+    }
 }
 
 /// Whether the grid cell starting at `cell` of the face across `axis` is a window.
@@ -96,6 +193,8 @@ pub fn surface() -> Surface {
         points: Vec::new(),
         paint: Vec::new(),
         glass: Vec::new(),
+        paint_part: Vec::new(),
+        glass_part: Vec::new(),
     };
     for axis in 0..3 {
         // (u, v, axis) is a right-handed frame, and the grid keeps its orientation.
@@ -123,11 +222,12 @@ pub fn surface() -> Surface {
                         corners.reverse();
                     }
                     let [p, q, r, s] = corners;
-                    let list = if is_window(axis, max_side, cell) {
-                        &mut surface.glass
+                    let (list, parts) = if is_window(axis, max_side, cell) {
+                        (&mut surface.glass, &mut surface.glass_part)
                     } else {
-                        &mut surface.paint
+                        (&mut surface.paint, &mut surface.paint_part)
                     };
+                    parts.extend([part_of(axis, max_side, cell); 2]);
                     // Alternating diagonals crumple less regularly.
                     if (a + b) % 2 == 0 {
                         list.extend([[p, q, r], [p, r, s]]);

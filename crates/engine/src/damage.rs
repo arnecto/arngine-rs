@@ -181,6 +181,101 @@ impl Dent {
     }
 }
 
+/// Where crash damage to each wheel's mounting is measured, in the car frame, in the wheel
+/// order of `vehicle` (front left, front right, rear left, rear right).
+const WHEEL_MOUNTS: [Vec3; 4] = [
+    Vec3::new(1.4, -0.25, -0.8),
+    Vec3::new(1.4, -0.25, 0.8),
+    Vec3::new(-1.4, -0.25, -0.8),
+    Vec3::new(-1.4, -0.25, 0.8),
+];
+/// A mounting pushed further than this (m) bends the wheel; at `FULL_BEND` it is bent as
+/// far as it goes.
+const BEND_START: f32 = 0.04;
+const FULL_BEND: f32 = 0.12;
+/// Largest toe and camber of a bent wheel, in radians.
+const MAX_TOE: f32 = 0.06;
+const MAX_CAMBER: f32 = 0.16;
+/// The engine loses power as the front is pushed in from the first to the second depth (m),
+/// down to `LOWEST_POWER`.
+const ENGINE_DAMAGE_START: f32 = 0.08;
+const ENGINE_DAMAGE_FULL: f32 = 0.65;
+const LOWEST_POWER: f32 = 0.4;
+
+/// The crash damage that affects driving.
+#[derive(Clone, Debug)]
+pub struct DriveDamage {
+    /// The wheel mountings, moved by the dents.
+    mounts: [Vec3; 4],
+    /// Share of the engine force that is left.
+    pub power: f32,
+}
+
+impl Default for DriveDamage {
+    fn default() -> Self {
+        Self {
+            mounts: WHEEL_MOUNTS,
+            power: 1.0,
+        }
+    }
+}
+
+impl DriveDamage {
+    /// Moves the wheel mountings with a dent.
+    pub fn hit(&mut self, dent: &Dent) {
+        for mount in &mut self.mounts {
+            *mount = dent.push(*mount);
+        }
+    }
+
+    /// Lowers the engine power for a front end pushed in by `depth` metres.
+    pub fn front_crushed(&mut self, depth: f32) {
+        let damage = ((depth - ENGINE_DAMAGE_START) / (ENGINE_DAMAGE_FULL - ENGINE_DAMAGE_START))
+            .clamp(0.0, 1.0);
+        self.power = self.power.min(1.0 - (1.0 - LOWEST_POWER) * damage);
+    }
+
+    /// How far each wheel is bent, from 0 to 1.
+    fn bend(&self) -> [f32; 4] {
+        std::array::from_fn(|i| {
+            let moved = self.mounts[i].distance(WHEEL_MOUNTS[i]);
+            ((moved - BEND_START) / (FULL_BEND - BEND_START)).clamp(0.0, 1.0)
+        })
+    }
+
+    /// Angle added to each wheel's steering; positive is to the left. It makes the car pull
+    /// towards the damaged side (a rear wheel steers the opposite way for that).
+    pub fn toe(&self) -> [f32; 4] {
+        let bend = self.bend();
+        std::array::from_fn(|i| {
+            let left = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
+            let front = if i < 2 { 1.0 } else { -1.0 };
+            if bend[i] > 0.0 {
+                left * front * MAX_TOE * bend[i]
+            } else {
+                0.0
+            }
+        })
+    }
+
+    /// Lean of each wheel about the car's forward axis, top inwards.
+    pub fn camber(&self) -> [f32; 4] {
+        let bend = self.bend();
+        std::array::from_fn(|i| {
+            let left = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
+            left * MAX_CAMBER * bend[i]
+        })
+    }
+
+    /// The values that describe this damage, for the hash.
+    pub fn state(&self) -> impl Iterator<Item = f32> + '_ {
+        self.mounts
+            .iter()
+            .flat_map(|m| m.to_array())
+            .chain([self.power])
+    }
+}
+
 /// A repeatable value in -1..1 for a position, made with integer arithmetic only.
 fn noise(p: Vec3, seed: f32) -> f32 {
     let mut hash = seed.to_bits();

@@ -100,6 +100,11 @@ pub struct Vehicle {
     controller: DynamicRayCastVehicleController,
     /// Current front wheel angle; positive is to the left.
     steering: f32,
+    /// Crash damage: share of the engine force left, and each wheel's bent toe (added to
+    /// its steering angle) and camber (visible only). Undamaged: 1, 0 and 0.
+    power: f32,
+    toe: [f32; WHEEL_COUNT],
+    camber: [f32; WHEEL_COUNT],
 }
 
 impl Vehicle {
@@ -126,7 +131,17 @@ impl Vehicle {
         Self {
             controller,
             steering: 0.0,
+            power: 1.0,
+            toe: [0.0; WHEEL_COUNT],
+            camber: [0.0; WHEEL_COUNT],
         }
+    }
+
+    /// Sets the crash damage that affects driving.
+    pub fn set_damage(&mut self, power: f32, toe: [f32; WHEEL_COUNT], camber: [f32; WHEEL_COUNT]) {
+        self.power = power;
+        self.toe = toe;
+        self.camber = camber;
     }
 
     /// Applies the driver's input and the wheel forces for one step. Call it right before
@@ -142,7 +157,8 @@ impl Vehicle {
             world.narrow_phase.query_dispatcher(),
             &mut world.bodies,
             &mut world.colliders,
-            QueryFilter::default().exclude_rigid_body(chassis),
+            // The wheels stand on the scene only: not on the car or on fallen parts.
+            QueryFilter::only_fixed(),
         );
         self.controller.update_vehicle(DT, queries);
         self.apply_body_roll(world);
@@ -179,8 +195,16 @@ impl Vehicle {
             let front = is_front(index);
             let handbrake = input.handbrake && !front;
             wheel.steering = if front { self.steering } else { 0.0 };
+            // Added only when bent, so an undamaged car keeps the sign of a zero.
+            if self.toe[index] != 0.0 {
+                wheel.steering += self.toe[index];
+            }
             // The library ignores the brake of a wheel with a non-zero engine force.
-            wheel.engine_force = if front || handbrake { 0.0 } else { drive * 0.5 };
+            wheel.engine_force = if front || handbrake {
+                0.0
+            } else {
+                drive * 0.5 * self.power
+            };
             wheel.brake = if handbrake {
                 HANDBRAKE
             } else if braking {
@@ -228,6 +252,7 @@ impl Vehicle {
                 position: car.position + car.rotation * local,
                 rotation: car.rotation
                     * Quat::from_rotation_y(wheel.steering)
+                    * Quat::from_rotation_x(self.camber[i])
                     * Quat::from_rotation_z(-wheel.rotation),
             }
         })

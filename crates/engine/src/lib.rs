@@ -7,6 +7,7 @@ pub mod damage;
 pub mod gpu;
 pub mod hot_reload;
 pub mod orbit_camera;
+pub mod parts;
 pub mod physics;
 pub mod renderer;
 pub mod shadow;

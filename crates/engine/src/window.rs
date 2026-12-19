@@ -14,10 +14,11 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::assets;
-use crate::car::CarSim;
+use crate::car::{CarEvent, CarSim};
 use crate::car_renderer::{self, CarRenderer};
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::orbit_camera::{MouseDrag, OrbitCamera};
+use crate::parts::PartState;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::sim::{Accumulator, Simulation};
 use crate::vehicle::CarInput;
@@ -153,6 +154,9 @@ impl Scene {
                         hit.speed, hit.zone, hit.depth, hit.steps
                     );
                 }
+                while let Some(event) = sim.take_event() {
+                    log_car_event(event);
+                }
             }
         }
     }
@@ -200,6 +204,23 @@ impl Scene {
     fn reset(&mut self) {
         if let Scene::Car { sim, .. } = self {
             sim.reset();
+        }
+    }
+}
+
+fn log_car_event(event: CarEvent) {
+    match event {
+        CarEvent::Part(kind, PartState::Loose) => eprintln!("info: {} loose", kind.name()),
+        CarEvent::Part(kind, _) => eprintln!("info: {} off", kind.name()),
+        CarEvent::WheelBent { wheel, toe } => {
+            let name = ["front left", "front right", "rear left", "rear right"][wheel];
+            eprintln!(
+                "info: {name} wheel bent, toe {:.1} degrees",
+                toe.to_degrees()
+            );
+        }
+        CarEvent::EnginePower(share) => {
+            eprintln!("info: engine damaged, power {:.0} %", share * 100.0);
         }
     }
 }
