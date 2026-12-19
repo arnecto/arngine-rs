@@ -116,7 +116,7 @@ The third step of milestone 2 and the start of full physics: spheres collide wit
 - Not in this step: other shapes, gravity, joints, CCD, sleeping, multithreaded stepping, interpolation between physics states, physics-driven rotation in rendering.
 
 ### 3.12 Draft spec: car crash prototype
-Status: **draft, not approved for implementation**. The owner expects changes. Numbers marked "start" are first guesses to be tuned by driving, and the final values get recorded here.
+Status: **draft; step 1 of the implementation order approved on 2026-12-19**. The owner expects changes, and code may be rewritten because of them. Numbers marked "start" are first guesses to be tuned by driving, and the final values get recorded here.
 
 Purpose: the physics core of the owner's planned game about car destruction, and a second comparison task for Rust and C++. Target feel: between GTA IV (heavy, weighted handling), The Matrix Awakens demo (spectacular crashes, parts coming off) and BeamNG (damage that follows the actual hit). A car must be **both hard and soft realistically**: not a near-rigid shell (as in GTA V) and not a car that is soft all over (as BeamNG can feel). No node-and-beam spring model.
 
