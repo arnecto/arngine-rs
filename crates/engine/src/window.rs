@@ -20,6 +20,7 @@ use crate::car_renderer::{self, CarRenderer};
 use crate::editor::{self, Command, Editor};
 use crate::editor_ui;
 use crate::fly_camera::FlyInput;
+use crate::hooks::{CarHooks, FrameInfo};
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::orbit_camera::MouseDrag;
 use crate::parts::PartState;
@@ -171,6 +172,8 @@ enum Scene {
         files: Box<SceneFiles>,
         /// The car data file, hot reloaded.
         car_file: Box<CarFile>,
+        /// Code outside the engine that follows the scene (`hooks`).
+        hooks: Box<dyn CarHooks>,
     },
 }
 
@@ -215,8 +218,9 @@ impl Scene {
         match self {
             Scene::Slice { sim, .. } => sim.step(),
             Scene::Car { editor, .. } if editor.active() => {}
-            Scene::Car { sim, .. } => {
+            Scene::Car { sim, hooks, .. } => {
                 sim.step(input);
+                hooks.after_step(sim);
                 if let Some(hit) = sim.take_hit_report() {
                     eprintln!(
                         "info: hit at {:.1} m/s, {} zone, crushed {:.2} m over {} steps",
@@ -262,6 +266,7 @@ impl Scene {
             editor,
             files,
             car_file,
+            ..
         } = self
         else {
             return false;
@@ -288,6 +293,34 @@ impl Scene {
                 ..
             } => renderer.resize(width, height),
             _ => {}
+        }
+    }
+
+    /// Tells the car scene's hooks about the frame just drawn.
+    fn frame_hooks(&mut self, seconds: f32) {
+        if let Scene::Car {
+            sim,
+            renderer: Some(renderer),
+            editor,
+            hooks,
+            ..
+        } = self
+            && let Some((eye, target)) = renderer.last_view()
+        {
+            let frame = FrameInfo {
+                seconds,
+                editing: editor.active(),
+                eye,
+                target,
+            };
+            hooks.frame(sim, &frame);
+        }
+    }
+
+    /// Passes a key press on to the car scene's hooks.
+    fn key_hook(&mut self, key: KeyCode) {
+        if let Scene::Car { hooks, .. } = self {
+            hooks.key_pressed(key);
         }
     }
 
@@ -600,6 +633,7 @@ impl App {
             self.show_status(&status);
         }
         self.scene.render(self.ui.as_mut());
+        self.scene.frame_hooks(seconds);
         // A grabbed object stays under a still cursor while the camera moves.
         if let Some(cursor) = self.mouse.cursor() {
             self.scene.drag(cursor);
@@ -710,6 +744,9 @@ impl ApplicationHandler for App {
                 if pressed && let Some(status) = self.scene.editor_key(key, repeat, shortcut) {
                     self.show_status(&status);
                 }
+                if pressed && !repeat {
+                    self.scene.key_hook(key);
+                }
             }
             // winit captures the mouse while a button is down, so a drag goes on, and
             // its release arrives, outside the window too.
@@ -803,12 +840,14 @@ pub fn run(config: WindowConfig, sim: Simulation) -> Result<Vec<f64>, String> {
 /// Like `run`, for the car scene; R resets it. `scene` is the scene file given at start
 /// (`--scene`) and where it came from; `sim` must already be started with it
 /// (`SceneData::start`). Its launch setting and sun are taken over here. `car_file` is
-/// where `sim` took its car data from.
+/// where `sim` took its car data from. `hooks` follow the scene from outside the engine
+/// (`hooks::NoHooks` for none); they are dropped when the window has closed.
 pub fn run_car(
     config: WindowConfig,
     sim: CarSim,
     scene: Option<(&Path, &SceneData)>,
     car_file: CarFile,
+    hooks: Box<dyn CarHooks>,
 ) -> Result<Vec<f64>, String> {
     let (editor, sun) = match scene {
         Some((_, data)) => (
@@ -832,6 +871,7 @@ pub fn run_car(
             editor,
             files: Box::new(files),
             car_file: Box::new(car_file),
+            hooks,
         },
     )
 }

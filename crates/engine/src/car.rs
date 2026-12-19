@@ -188,6 +188,65 @@ pub enum CarEvent {
     EnginePower(f32),
 }
 
+/// A touch slower than this (m/s, closing speed) is no impact.
+const IMPACT_MIN_SPEED: f32 = 0.5;
+/// Steps without contact with a box after which touching it again is a new impact.
+const IMPACT_GAP_STEPS: u8 = 12;
+
+/// What happened during one step, as plain data for whatever listens (the game layer's
+/// sounds or effects). The simulation does not know who listens; nothing here is part of
+/// the hash.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SimEvent {
+    /// The body began to touch the ground or an obstacle, after at least `IMPACT_GAP_STEPS`
+    /// steps without touching it.
+    Impact {
+        /// In the world: the mean of the contact points, weighted by impulse.
+        position: Vec3,
+        /// World direction from the car into what it hit.
+        normal: Vec3,
+        /// Closing speed of the fastest contact point just before the step, in m/s.
+        speed: f32,
+        /// Normal impulse of the step against it, in N s.
+        impulse: f32,
+        /// It was the ground, not a wall or pillar.
+        ground: bool,
+    },
+    /// A window cracked or broke, or a lamp broke; `position` is a point of it in the world.
+    Pane {
+        kind: PaneKind,
+        state: PaneState,
+        position: Vec3,
+    },
+    /// A detachable part came loose or broke off; `position` is the car's.
+    Part {
+        kind: PartKind,
+        state: PartState,
+        position: Vec3,
+    },
+}
+
+/// The car's driving state after the last step, as plain data for the game layer (engine and
+/// tyre sounds, say). Not part of the hash.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DriveStatus {
+    /// What the driver held in the last step.
+    pub input: CarInput,
+    /// Speed along the car's heading in m/s; negative when rolling backwards.
+    pub forward_speed: f32,
+    /// Share of the engine force that crash damage has left.
+    pub engine_power: f32,
+    pub wheels_on_ground: u8,
+    /// The fastest slide of a tyre on the ground in m/s: sideways, or at the full ground
+    /// speed for a rear wheel that the handbrake holds. Where that tyre touches the ground.
+    pub tyre_slide_speed: f32,
+    pub tyre_slide_position: Vec3,
+    /// The fastest slide of the body along the ground or an obstacle in the last step, in
+    /// m/s (0 without contact), and where.
+    pub scrape_speed: f32,
+    pub scrape_position: Vec3,
+}
+
 /// One point of a contact between a car part and a static box.
 #[derive(Clone, Copy)]
 struct Contact {
@@ -255,6 +314,14 @@ pub struct CarSim {
     /// Toe and engine power as last reported in an event.
     reported: ([f32; WHEEL_COUNT], f32),
     events: VecDeque<CarEvent>,
+    /// What happened in the last step; cleared at the start of each step.
+    step_events: Vec<SimEvent>,
+    /// Per static box (as `boxes`), steps since the body last pushed against it.
+    quiet: [u8; 1 + MAX_OBSTACLES],
+    /// What the driver held in the last step.
+    input: CarInput,
+    /// How often `reset` has rebuilt the scene; kept through it.
+    restarts: u64,
     /// Windows and lamps, and the loose pieces. Looks only: not part of the hash.
     breakage: Breakage,
     debris: Debris,
@@ -398,6 +465,10 @@ impl CarSim {
             drive: DriveDamage::default(),
             reported: ([0.0; WHEEL_COUNT], 1.0),
             events: VecDeque::new(),
+            step_events: Vec::with_capacity(16),
+            quiet: [u8::MAX; 1 + MAX_OBSTACLES],
+            input: CarInput::default(),
+            restarts: 0,
             layout,
             start_velocity,
             ticks: 0,
@@ -408,8 +479,16 @@ impl CarSim {
     pub fn reset(&mut self) {
         let model = self.model.take();
         let next_id = self.next_id;
+        let restarts = self.restarts;
         *self = Self::build(self.layout.clone(), self.start_velocity, model, self.params);
         self.next_id = self.next_id.max(next_id);
+        self.restarts = restarts + 1;
+    }
+
+    /// How often the scene has been rebuilt by `reset` (also through R, Enter, loading a
+    /// scene or the default scene), so that a listener can tell a restart.
+    pub fn restarts(&self) -> u64 {
+        self.restarts
     }
 
     /// The car's data in use.
@@ -550,6 +629,8 @@ impl CarSim {
         self.layout.obstacles.remove(index);
         let (body, _) = self.boxes.remove(index + 1);
         self.world.remove_body(body);
+        // The boxes after it moved up one place.
+        self.quiet = [u8::MAX; 1 + MAX_OBSTACLES];
         true
     }
 
@@ -559,6 +640,8 @@ impl CarSim {
         if layout.car != self.layout.car {
             self.place_car(layout.car);
         }
+        // The boxes may change places.
+        self.quiet = [u8::MAX; 1 + MAX_OBSTACLES];
         let mut index = 0;
         while index < self.layout.obstacles.len() {
             let id = self.layout.obstacles[index].id;
@@ -597,24 +680,70 @@ impl CarSim {
 
     /// Runs one fixed step of `DT` with the driver holding `input`.
     pub fn step(&mut self, input: CarInput) {
+        self.step_events.clear();
+        self.input = input;
         self.vehicle.update(input, &mut self.world, &self.params);
-        let velocity_before = from_rapier(self.world.bodies[self.car].linvel());
+        let body = &self.world.bodies[self.car];
+        let velocity_before = from_rapier(body.linvel());
+        // Read only, for the impact events.
+        let spin_before = from_rapier(body.angvel());
+        let centre_before = from_rapier(body.center_of_mass());
         self.world.step();
         self.ticks += 1;
-        let events = &mut self.events;
+        let (events, step_events) = (&mut self.events, &mut self.step_events);
+        let position = from_rapier(self.world.bodies[self.car].translation());
         self.detachable.check_hinges(
             &mut self.world,
             self.car,
             &self.params.parts,
-            |kind, state| events.push_back(CarEvent::Part(kind, state)),
+            |kind, state| {
+                events.push_back(CarEvent::Part(kind, state));
+                step_events.push(SimEvent::Part {
+                    kind,
+                    state,
+                    position,
+                });
+            },
         );
         let version = self.damage_version;
         self.crush(velocity_before);
         if self.damage_version != version {
             self.damage_systems();
         }
+        self.detect_impacts(velocity_before, spin_before, centre_before);
         self.scrape_sparks();
         self.move_debris();
+    }
+
+    /// Queues an impact for each static box that the body pushes against again after
+    /// `IMPACT_GAP_STEPS` steps without; `linear`, `angular` and `centre` are the car's
+    /// velocities and centre of mass before the step.
+    fn detect_impacts(&mut self, linear: Vec3, angular: Vec3, centre: Vec3) {
+        let count = self.boxes.len().min(self.quiet.len());
+        for (index, quiet) in self.quiet.iter_mut().enumerate().take(count) {
+            let (mut total, mut point, mut normal, mut speed) = (0.0, Vec3::ZERO, Vec3::ZERO, 0.0);
+            for c in contacts_of(&self.contacts, index).filter(|c| c.impulse > 0.0) {
+                total += c.impulse;
+                point += c.world_point * c.impulse;
+                normal += c.normal * c.impulse;
+                let velocity = linear + angular.cross(c.world_point - centre);
+                speed = f32::max(speed, velocity.dot(c.normal));
+            }
+            if total <= 0.0 {
+                *quiet = quiet.saturating_add(1);
+                continue;
+            }
+            if *quiet >= IMPACT_GAP_STEPS && speed >= IMPACT_MIN_SPEED {
+                self.step_events.push(SimEvent::Impact {
+                    position: point / total,
+                    normal: normal.normalize_or_zero(),
+                    speed,
+                    impulse: total,
+                    ground: index == 0,
+                });
+            }
+            *quiet = 0;
+        }
     }
 
     fn move_debris(&mut self) {
@@ -665,14 +794,22 @@ impl CarSim {
             .fold(0.0, f32::max);
         self.drive.front_crushed(front, &self.params.driving_damage);
         self.apply_drive_damage();
-        let events = &mut self.events;
+        let (events, step_events) = (&mut self.events, &mut self.step_events);
+        let position = from_rapier(self.world.bodies[self.car].translation());
         self.detachable.damage(
             &mut self.world,
             self.car,
             &self.surface,
             &self.rest,
             &self.params.parts,
-            |kind, state| events.push_back(CarEvent::Part(kind, state)),
+            |kind, state| {
+                events.push_back(CarEvent::Part(kind, state));
+                step_events.push(SimEvent::Part {
+                    kind,
+                    state,
+                    position,
+                });
+            },
         );
     }
 
@@ -870,6 +1007,7 @@ impl CarSim {
         let (velocity, _) = self.car_velocity();
         let parts = self.detachable.all();
         let (world, debris, surface) = (&self.world, &mut self.debris, &self.surface);
+        let step_events = &mut self.step_events;
         let settings = self.params.breakage;
         let impact = Impact {
             contacts: &self.car_points,
@@ -890,6 +1028,15 @@ impl CarSim {
                     Some((part.pose(world)?, part.points()))
                 });
                 let (at, points) = hanging.unwrap_or((pose, &surface.points));
+                let corner = pane
+                    .triangles
+                    .first()
+                    .and_then(|t| points.get(t[0] as usize));
+                step_events.push(SimEvent::Pane {
+                    kind: pane.kind,
+                    state: pane.state,
+                    position: at.position + at.rotation * corner.copied().unwrap_or(Vec3::ZERO),
+                });
                 shed(debris, pane, at, points, velocity, &settings);
             },
         );
@@ -995,6 +1142,39 @@ impl CarSim {
     /// The oldest event that has not been taken yet.
     pub fn take_event(&mut self) -> Option<CarEvent> {
         self.events.pop_front()
+    }
+
+    /// What happened in the last step (nothing before the first one).
+    pub fn step_events(&self) -> &[SimEvent] {
+        &self.step_events
+    }
+
+    /// The driving state after the last step.
+    pub fn drive_status(&self) -> DriveStatus {
+        let body = &self.world.bodies[self.car];
+        let linear = from_rapier(body.linvel());
+        let angular = from_rapier(body.angvel());
+        let centre = from_rapier(body.center_of_mass());
+        let heading = Quat::from_array(body.rotation().to_array()) * Vec3::X;
+        let (mut scrape_speed, mut scrape_position) = (0.0, Vec3::ZERO);
+        for c in self.contacts.iter().filter(|c| c.impulse > 0.0) {
+            let velocity = linear + angular.cross(c.world_point - centre);
+            let along = (velocity - c.normal * velocity.dot(c.normal)).length();
+            if along > scrape_speed {
+                (scrape_speed, scrape_position) = (along, c.world_point);
+            }
+        }
+        let slide = self.vehicle.tyre_slide(&self.world, self.input.handbrake);
+        DriveStatus {
+            input: self.input,
+            forward_speed: linear.dot(heading),
+            engine_power: self.drive.power,
+            wheels_on_ground: slide.on_ground,
+            tyre_slide_speed: slide.speed,
+            tyre_slide_position: slide.position,
+            scrape_speed,
+            scrape_position,
+        }
     }
 
     /// The detachable parts, in `PartKind::ALL` order.
@@ -2210,5 +2390,213 @@ mod tests {
             assert!(depth > last && depth < 0.3, "{speed} km/h: {depth}");
             last = depth;
         }
+    }
+
+    /// Runs `ticks` steps with `input` and collects what happened in each.
+    fn run_collecting(sim: &mut CarSim, input: CarInput, ticks: u32) -> Vec<SimEvent> {
+        let mut all = Vec::new();
+        for _ in 0..ticks {
+            run(sim, input, 1);
+            all.extend_from_slice(sim.step_events());
+        }
+        all
+    }
+
+    /// Position, closing speed and whether it was the ground, of each impact.
+    fn impacts(events: &[SimEvent]) -> Vec<(Vec3, f32, bool)> {
+        events
+            .iter()
+            .filter_map(|e| match *e {
+                SimEvent::Impact {
+                    position,
+                    speed,
+                    ground,
+                    normal,
+                    impulse,
+                } => {
+                    assert!(normal.is_normalized() && impulse > 0.0, "{e:?}");
+                    Some((position, speed, ground))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_crash_reports_one_impact_and_what_broke() {
+        let speed = 50.0 / 3.6;
+        let mut layout = Layout::default();
+        layout.car.position = Vec3::new(2.6, CAR_REST_HEIGHT, 0.0);
+        let mut sim = CarSim::build(
+            layout,
+            Vec3::NEG_X * speed,
+            Some(model()),
+            CarParams::default(),
+        );
+        let happened = run_collecting(&mut sim, NONE, 120);
+        let hits = impacts(&happened);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        let (position, closing, ground) = hits[0];
+        assert!(!ground);
+        assert!((closing - speed).abs() < 1.0, "{closing}");
+        // On the wall's face, at bumper height.
+        assert!(
+            position.x.abs() < 0.05 && (0.1..1.2).contains(&position.y),
+            "{position}"
+        );
+        // The same parts as the log, with the car's position.
+        let parts: Vec<CarEvent> = happened
+            .iter()
+            .filter_map(|e| match *e {
+                SimEvent::Part {
+                    kind,
+                    state,
+                    position,
+                } => {
+                    assert!(position.distance(sim.car_pose().position) < 1.0);
+                    Some(CarEvent::Part(kind, state))
+                }
+                _ => None,
+            })
+            .collect();
+        let logged: Vec<CarEvent> = events(&mut sim)
+            .into_iter()
+            .filter(|e| matches!(e, CarEvent::Part(..)))
+            .collect();
+        assert!(!parts.is_empty());
+        assert_eq!(parts, logged);
+        // Panes break at the front; each pane reports each new state once.
+        let panes: Vec<(PaneKind, PaneState, Vec3)> = happened
+            .iter()
+            .filter_map(|e| match *e {
+                SimEvent::Pane {
+                    kind,
+                    state,
+                    position,
+                } => Some((kind, state, position)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            panes
+                .iter()
+                .any(|p| p.0 == PaneKind::Headlight && p.1 == PaneState::Broken)
+        );
+        for &(_, state, position) in &panes {
+            assert_ne!(state, PaneState::Intact);
+            assert!(
+                position.x > -0.3 && position.x < 5.0 && position.y > 0.0,
+                "{position}"
+            );
+            assert!(position.y < 2.0 && position.z.abs() < 1.2, "{position}");
+        }
+        // One event per change: a pane goes intact - cracked - broken, or skips a state.
+        let changed = sim
+            .breakage()
+            .panes()
+            .iter()
+            .filter(|p| p.state != PaneState::Intact)
+            .count();
+        assert!((changed..=2 * changed).contains(&panes.len()), "{panes:?}");
+        // Once still, nothing more happens, and the last step's list is empty.
+        assert!(impacts(&run_collecting(&mut sim, NONE, 120)).is_empty());
+        assert!(sim.step_events().is_empty());
+    }
+
+    #[test]
+    fn pushing_on_against_the_wall_is_still_one_impact() {
+        let start = Vec3::new(2.6, CAR_REST_HEIGHT, 0.0);
+        let mut sim = CarSim::with_start(start, Vec3::NEG_X * (15.0 / 3.6));
+        let mut happened = run_collecting(&mut sim, NONE, 60);
+        happened.extend(run_collecting(&mut sim, THROTTLE, 180));
+        let walls: Vec<_> = impacts(&happened).into_iter().filter(|h| !h.2).collect();
+        assert_eq!(walls.len(), 1, "{walls:?}");
+    }
+
+    #[test]
+    fn driving_without_hitting_anything_makes_no_events() {
+        let mut sim = settled();
+        let mut happened = run_collecting(&mut sim, THROTTLE, 120);
+        happened.extend(run_collecting(&mut sim, REVERSE, 150));
+        let turn = CarInput {
+            left: true,
+            handbrake: true,
+            ..THROTTLE
+        };
+        happened.extend(run_collecting(&mut sim, turn, 90));
+        assert_eq!(happened, []);
+    }
+
+    #[test]
+    fn the_drive_status_follows_the_car() {
+        let mut sim = settled();
+        let rest = sim.drive_status();
+        assert_eq!(rest.wheels_on_ground, 4);
+        assert!(
+            rest.forward_speed.abs() < 0.1 && rest.tyre_slide_speed < 0.3,
+            "{rest:?}"
+        );
+        assert_eq!((rest.scrape_speed, rest.engine_power), (0.0, 1.0));
+        run(&mut sim, THROTTLE, 180);
+        let driving = sim.drive_status();
+        assert!(
+            driving.input.throttle && driving.forward_speed > 5.0,
+            "{driving:?}"
+        );
+        assert!(driving.tyre_slide_speed < 1.0, "{driving:?}");
+        // A handbrake turn slides the rear tyres.
+        let turn = CarInput {
+            left: true,
+            handbrake: true,
+            ..THROTTLE
+        };
+        let mut slide = 0.0_f32;
+        for _ in 0..60 {
+            run(&mut sim, turn, 1);
+            slide = slide.max(sim.drive_status().tyre_slide_speed);
+        }
+        assert!(slide > 3.0, "{slide}");
+        run(&mut sim, REVERSE, 1);
+        assert!(sim.drive_status().input.reverse);
+    }
+
+    #[test]
+    fn a_car_sliding_on_its_roof_scrapes_and_lands_with_an_impact() {
+        let layout = Layout {
+            car: Pose {
+                position: Vec3::new(30.0, 0.64 + 0.3, 0.0),
+                rotation: CAR_START_ROTATION * Quat::from_rotation_x(std::f32::consts::PI),
+            },
+            ..Layout::default()
+        };
+        let mut sim = CarSim::build(layout, Vec3::NEG_X * 8.0, None, CarParams::default());
+        let mut happened = Vec::new();
+        let mut scrape = (0.0_f32, Vec3::ZERO);
+        for _ in 0..60 {
+            run(&mut sim, NONE, 1);
+            happened.extend_from_slice(sim.step_events());
+            let status = sim.drive_status();
+            if status.scrape_speed > scrape.0 {
+                scrape = (status.scrape_speed, status.scrape_position);
+            }
+            assert_eq!(status.wheels_on_ground, 0);
+        }
+        assert!(scrape.0 > 4.0 && scrape.1.y.abs() < 0.05, "{scrape:?}");
+        let hits = impacts(&happened);
+        assert!(!hits.is_empty() && hits.iter().all(|h| h.2), "{hits:?}");
+    }
+
+    #[test]
+    fn restarts_are_counted_through_resets() {
+        let mut sim = CarSim::new();
+        assert_eq!(sim.restarts(), 0);
+        run(&mut sim, THROTTLE, 10);
+        sim.reset();
+        assert_eq!(sim.restarts(), 1);
+        sim.restore_default();
+        sim.place_car(Layout::default().car);
+        assert_eq!(sim.restarts(), 2);
+        assert!(sim.step_events().is_empty());
+        assert_eq!(sim.drive_status().input, CarInput::default());
     }
 }

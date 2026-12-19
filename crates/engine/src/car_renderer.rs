@@ -842,6 +842,11 @@ impl CarRenderer {
         self.camera.update(sim.car_pose(), sim.time(), &self.orbit)
     }
 
+    /// The eye and the look-at point of the last drawn frame; `None` before the first.
+    pub fn last_view(&self) -> Option<(Vec3, Vec3)> {
+        self.view
+    }
+
     /// The ray from the camera of the last frame through the window pixel `cursor`.
     pub fn cursor_ray(&self, cursor: (f64, f64)) -> Ray {
         let size = (self.gpu.config.width as f32, self.gpu.config.height as f32);

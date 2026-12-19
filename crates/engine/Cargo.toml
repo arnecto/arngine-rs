@@ -12,6 +12,9 @@ egui-winit = { version = "0.38.1", default-features = false }
 glam = "0.34.3"
 gltf = "1.4.1"
 hecs = "0.11.4"
+# Audio output and mixing; only the cpal backend and PCM WAV decoding (no realtime-priority
+# feature, which needs D-Bus on Linux).
+kira = { version = "0.12.6", default-features = false, features = ["cpal", "wav", "pcm"] }
 notify = "9.0.0"
 rapier3d = { version = "0.36.1", features = ["enhanced-determinism"] }
 pollster = "1.0.3"

@@ -1,6 +1,8 @@
 //! Vertical-slice binary: parses the command line and runs either the windowed
 //! slice or the headless determinism check (spec sections 3.5 and 3.7).
 
+mod sound_binding;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -25,7 +27,8 @@ usage: slice [options]
   --physics                   rigid-body sphere physics (rapier3d) instead of the simple bounce
   --car                       car crash prototype scene; not with --entities, --physics
                               or --no-textures. Keys: W/Up throttle, S/Down brake and
-                              reverse, A/D or Left/Right steer, Space handbrake, R reset.
+                              reverse, A/D or Left/Right steer, Space handbrake, R reset,
+                              M mute (sounds: a temporary test binding).
                               Camera: drag with the left or right mouse button to orbit,
                               wheel to zoom, C for the chase view.
                               Editor: E edit mode (paused): left click/drag selects and
@@ -217,7 +220,9 @@ fn main() -> ExitCode {
             scene.start(&mut sim);
         }
         let started = args.scene.as_deref().zip(scene.as_ref());
-        window::run_car(config, sim, started, car_file)
+        // Temporary: the game layer will decide which sounds play.
+        let sounds = Box::new(sound_binding::SoundBinding::new());
+        window::run_car(config, sim, started, car_file, sounds)
     } else {
         window::run(config, simulation(&args))
     };

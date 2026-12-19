@@ -27,6 +27,17 @@ pub struct CarInput {
 
 /// Front left, front right, rear left, rear right.
 pub const WHEEL_COUNT: usize = 4;
+
+/// See `Vehicle::tyre_slide`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TyreSlide {
+    pub on_ground: u8,
+    /// In m/s.
+    pub speed: f32,
+    /// In the world, where the fastest-sliding tyre touches the ground.
+    pub position: Vec3,
+}
+
 // The wheels of the sedan model; a test of `car_model` keeps them equal.
 pub const WHEEL_RADIUS: f32 = 0.32;
 pub const WHEEL_WIDTH: f32 = 0.22;
@@ -263,6 +274,39 @@ impl Vehicle {
                     * Quat::from_rotation_z(-wheel.rotation),
             }
         })
+    }
+
+    /// The wheels on the ground and the tyre that slides fastest over it, after the last
+    /// step. A tyre slides sideways; a rear wheel that the handbrake holds is taken as
+    /// locked, so it slides at its full ground speed. Reads only.
+    pub fn tyre_slide(&self, world: &PhysicsWorld, handbrake: bool) -> TyreSlide {
+        let Some(body) = world.bodies.get(self.controller.chassis) else {
+            return TyreSlide::default();
+        };
+        let mut slide = TyreSlide::default();
+        for (index, wheel) in self.controller.wheels().iter().enumerate() {
+            let contact = wheel.raycast_info();
+            if !contact.is_in_contact {
+                continue;
+            }
+            slide.on_ground += 1;
+            let point = contact.contact_point_ws;
+            let velocity = Vec3::from_array(body.velocity_at_point(point).to_array());
+            let normal = Vec3::from_array(contact.contact_normal_ws.to_array());
+            let on_ground = velocity - normal * velocity.dot(normal);
+            let speed = if handbrake && !is_front(index) {
+                on_ground.length()
+            } else {
+                on_ground
+                    .dot(Vec3::from_array(wheel.axle().to_array()))
+                    .abs()
+            };
+            if speed > slide.speed {
+                slide.speed = speed;
+                slide.position = Vec3::from_array(point.to_array());
+            }
+        }
+        slide
     }
 
     /// Suspension length, rolling angle and steering angle of each wheel, for the hash.

@@ -1,5 +1,6 @@
 //! Engine library: window, renderer, assets, simulation, scene (filled in step by step).
 pub mod assets;
+pub mod audio;
 pub mod breakage;
 pub mod car;
 pub mod car_body;
@@ -12,6 +13,7 @@ pub mod editor;
 pub mod editor_ui;
 pub mod fly_camera;
 pub mod gpu;
+pub mod hooks;
 pub mod hot_reload;
 pub mod orbit_camera;
 pub mod parts;
