@@ -1,0 +1,950 @@
+"""Builds a detailed sedan and writes sedan.blend and sedan.glb next to this file.
+
+Run: blender --background --factory-startup --python assets/models/make_sedan.py
+
+It follows the conventions of make_car.py and crates/engine/src/car_model.rs: the car frame
+is +x forward, +y up, +z right with the origin at the body centre, parts are separate nodes,
+and the outer surface of all body parts is one closed surface when welded by position. Under
+every removable part, Body carries a sunk "Inner" copy of it. It has more parts and more
+materials than the engine reads today.
+
+The body is a box grid: columns along the car, rows up the side, and the same number of
+cells across the roof, the floor and the two end faces. Each row is a feature line given by
+curves over x (heights and half widths below, in metres above the ground). Columns may bend
+(per row) so that they follow door edges and window bases.
+"""
+
+import bisect
+import math
+import os
+
+import bpy
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+
+# Dimensions, measured from the reference sheet at a length of 4.5 m.
+FRONT_AXLE, REAR_AXLE = 1.397, -1.308  # wheelbase 2.705
+WHEEL_RADIUS, WHEEL_WIDTH, WHEEL_Z = 0.32, 0.22, 0.775
+RIM_RADIUS = 0.232
+ARCH_RADIUS = 0.385
+GROUND = 0.845  # y = height - GROUND, so the wheel centres are at y = -0.525 as before
+INNER_DEPTH, INNER_EDGE = 0.05, 0.012
+ACROSS = 8  # cells on each side of the centre line (roof, floor, end faces)
+SEGMENTS = {1: 1, 2: 4, 3: 5, 4: 2, 5: 5}  # rows between level lines n and n + 1
+BULGE = {1: 0.0, 2: 0.008, 3: -0.006, 4: 0.004, 5: 0.018}
+
+
+def curve(points):
+    """Monotone cubic interpolation through (x, value) points, clamped at the ends."""
+    points = sorted(points)
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    slopes = [(ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) for i in range(len(xs) - 1)]
+    tangents = [slopes[0]]
+    for a, b in zip(slopes, slopes[1:]):
+        tangents.append(0.0 if a * b <= 0 else 2 * a * b / (a + b))
+    tangents.append(slopes[-1])
+
+    def at(x):
+        if x <= xs[0]:
+            return ys[0]
+        if x >= xs[-1]:
+            return ys[-1]
+        i = bisect.bisect_right(xs, x) - 1
+        h = xs[i + 1] - xs[i]
+        t = (x - xs[i]) / h
+        return ((2 * t**3 - 3 * t**2 + 1) * ys[i] + (t**3 - 2 * t**2 + t) * h * tangents[i]
+                + (-2 * t**3 + 3 * t**2) * ys[i + 1] + (t**3 - t**2) * h * tangents[i + 1])
+
+    return at
+
+
+# Heights of the level lines: 1 floor edge, 2 sill top, 3 mid door, 4 shoulder, 5 window
+# base (hood and boot edge at the ends), 6 roof rail, 7 centre line.
+H1 = curve([(-2.22, .31), (-2.1, .27), (-1.9, .23), (0, .20), (1.9, .21), (2.12, .215), (2.22, .23)])
+H2 = curve([(-2.22, .37), (-2.1, .34), (-1.7, .31), (0, .285), (1.8, .28), (2.12, .25), (2.22, .26)])
+H3 = curve([(-2.22, .44), (-2.1, .44), (-1.7, .52), (0, .55), (1.7, .52), (2.12, .45), (2.22, .44)])
+H4 = curve([(-2.22, .71), (-2.1, .72), (-1.82, .725), (-1.55, .83), (-1.3, .91), (-1.0, .935), (0, .905), (1.0, .865),
+            (1.41, .82), (1.79, .70), (2.0, .635), (2.12, .60), (2.22, .59)])
+H5 = curve([(-2.22, .855), (-2.1, .875), (-1.9, .97), (-1.7, 1.045), (-1.3, 1.07), (-1.0, 1.06),
+            (-.2, 1.025), (.5, 1.0), (1.0, .985), (1.41, .93), (1.6, .885), (1.85, .775),
+            (2.0, .69), (2.12, .635), (2.22, .62)])
+H6 = curve([(-2.22, 1.025), (-2.15, 1.055), (-1.83, 1.10), (-1.55, 1.155), (-1.24, 1.265),
+            (-1.0, 1.355), (-.65, 1.415), (-.2, 1.425), (.25, 1.37), (.62, 1.215), (1.0, 1.035),
+            (1.41, .965), (1.79, .875), (2.0, .815), (2.12, .775), (2.22, .755)])
+H7 = curve([(-2.22, 1.06), (-2.15, 1.095), (-1.9, 1.125), (-1.72, 1.165), (-1.4, 1.32),
+            (-1.14, 1.42), (-.65, 1.475), (-.2, 1.485), (.14, 1.465), (.43, 1.405), (.9, 1.18),
+            (1.2, 1.035), (1.41, .995), (1.79, .915), (2.12, .80), (2.22, .775)])
+# Half widths: the body side, the window base and the roof rail.
+WIDTH = curve([(-2.25, .66), (-2.2, .715), (-2.1, .785), (-1.9, .845), (-1.6, .885), (-1.0, .895),
+               (1.0, .895), (1.6, .885), (1.9, .845), (2.0, .81), (2.115, .715), (2.22, .62)])
+W5 = curve([(-2.22, .66), (-2.0, .77), (-1.6, .805), (-1.0, .815), (1.0, .815), (1.6, .795),
+            (1.9, .755), (2.1, .66), (2.22, .575)])
+W6 = curve([(-2.22, .545), (-2.0, .635), (-1.55, .665), (-1.25, .60), (-1.0, .575), (.25, .59),
+            (.62, .66), (1.0, .755), (1.6, .70), (1.9, .625), (2.1, .53), (2.22, .455)])
+# x of the two end faces by height.
+NOSE_X = curve([(.20, 2.17), (.27, 2.215), (.45, 2.243), (.55, 2.232), (.62, 2.222), (.70, 2.212),
+                (.76, 2.19), (.80, 2.155)])
+TAIL_X = curve([(.25, -2.17), (.40, -2.232), (.55, -2.25), (.68, -2.228), (.72, -2.19),
+                (.86, -2.20), (1.03, -2.185), (1.10, -2.15)])
+NOSE_ROUND, TAIL_ROUND = 0.12, 0.08  # how far the end faces curve back towards the sides
+
+
+def arch(x):
+    """Height of the wheel arch opening at x, or zero."""
+    for axle in (FRONT_AXLE, REAR_AXLE):
+        dx = abs(x - axle)
+        if dx <= ARCH_RADIUS + 1e-6:
+            return WHEEL_RADIUS + math.sqrt(max(ARCH_RADIUS**2 - dx**2, 0.0))
+    return 0.0
+
+
+def section(x):
+    """The level lines 1..6 at station x: {level: (height, half width)}."""
+    h1, h2, h3, h4 = H1(x), H2(x), H3(x), H4(x)
+    opening = arch(x)
+    if opening:
+        h1 = max(h1, opening)
+        h2 = max(h2, h1 + 0.035)
+        h3 = min(max(h3, h2 + 0.35 * (h4 - h2)), h4 - 0.02)
+    w = WIDTH(x)
+    return {1: (h1, w * 0.915), 2: (h2, w * (0.99 if opening else 0.965)), 3: (h3, w),
+            4: (h4, w * 0.987), 5: (H5(x), min(W5(x), w * 0.97)), 6: (H6(x), W6(x))}
+
+
+def side_point(x, level, u):
+    """(height, half width) at fraction u of the way from a level line to the next."""
+    lines = section(x)
+    (h0, w0), (h1, w1) = lines[level], lines[level + 1]
+    return h0 + (h1 - h0) * u, w0 + (w1 - w0) * u + BULGE[level] * 4 * u * (1 - u)
+
+
+def surface_z(x, height):
+    """Half width of the body side at a height."""
+    lines = section(x)
+    for level in range(1, 6):
+        if height <= lines[level + 1][0]:
+            span = lines[level + 1][0] - lines[level][0]
+            return side_point(x, level, max(height - lines[level][0], 0.0) / max(span, 1e-6))[1]
+    return lines[6][1]
+
+
+def top_height(x, s):
+    """Height of the roof, hood or boot at s = z / half width of the rail, in -1..1."""
+    return H7(x) - (H7(x) - H6(x)) * abs(s) ** 2.4
+
+
+# Columns, from the nose to the tail. Each key is x at the level lines
+# (floor and sill, mid door, shoulder, window base, roof rail, centre line).
+def straight(x):
+    return (x,) * 6
+
+
+def keys():
+    """The key columns: (name, x per level, arch fractions). The fractions space the low
+    rows of the columns since the previous key, so that they follow a wheel arch."""
+    front_arch = [(1 - math.cos(math.pi * n / 16)) / 2 for n in range(17)]
+    front_a, front_b = FRONT_AXLE + ARCH_RADIUS, FRONT_AXLE - ARCH_RADIUS
+    rear_a, rear_b = REAR_AXLE + ARCH_RADIUS, REAR_AXLE - ARCH_RADIUS
+    return [
+        ("nose", straight(2.115), None),
+        ("end_f", straight(2.04), None),
+        ("pre_f", straight(front_a + 0.015), None),
+        ("arch_f0", straight(front_a), None),
+        ("arch_f1", (front_b, front_b, front_b + .005, front_b + .02, front_b + .06, front_b + .27), front_arch),
+        ("post_f", (front_b - .02, front_b - .02, front_b - .015, front_b - .02, front_b + .03, 1.262), None),
+        ("cowl", (.93, .935, .94, .93, .975, 1.225), None),
+        ("wind_top", (.29, .28, .27, .27, .26, .43), None),
+        ("b_front", (-.18, -.19, -.20, -.22, -.22, -.24), None),
+        ("b_rear", (-.27, -.28, -.29, -.31, -.31, -.33), None),
+        ("quarter", (-.52, -.60, -.86, -.98, -.97, -1.13), None),
+        ("door_r", (-.76, -.87, -1.14, -1.24, -1.20, -1.36), None),
+        ("arch_r0", (rear_a, rear_a, -1.20, -1.31, -1.30, -1.44), None),
+        ("rear_mid", (REAR_AXLE, REAR_AXLE, -1.48, -1.52, -1.54, -1.72),
+         [(1 - math.cos(math.pi * n / 16)) for n in range(9)]),
+        ("arch_r1", (rear_b, rear_b, -1.76, -1.80, -1.82, -1.90),
+         [math.sin(math.pi * n / 16) for n in range(9)]),
+        ("post_r", (rear_b - .02, rear_b - .02, -1.79, -1.83, -1.85, -1.93), None),
+        ("end_r", straight(-2.09), None),
+        ("tail", straight(-2.17), None),
+    ]
+
+
+def columns():
+    """All columns as x per level, and the column index of every key."""
+    result, index = [], {}
+    previous = None
+    for name, values, fractions in keys():
+        if previous is None:
+            result.append(values)
+        else:
+            if fractions is None:
+                span = max(abs(a - b) for a, b in zip(values, previous))
+                count = max(1, math.ceil(span / 0.068 - 0.15))
+                steps = [(n / count, n / count) for n in range(1, count + 1)]
+            else:
+                # Arch columns: the low rows follow the circle, the high rows stay even.
+                count = len(fractions) - 1
+                steps = [(fractions[n], n / count) for n in range(1, count + 1)]
+            for low, high in steps:
+                result.append(tuple(a + (b - a) * (low if level < 2 else high)
+                                    for level, (a, b) in enumerate(zip(previous, values))))
+        index[name] = len(result) - 1
+        previous = values
+    return result, index
+
+
+# Positions of level lines in a column tuple.
+LEVEL_SLOT = {1: 0, 2: 0, 3: 1, 4: 2, 5: 3, 6: 4}
+
+
+class Grid:
+    """Points of the body surface, one per place, and its quads."""
+
+    def __init__(self):
+        self.columns, self.key = columns()
+        self.rows = [(1, 0.0)]
+        for level, count in SEGMENTS.items():
+            self.rows += [(level, (n + 1) / count) for n in range(count)]
+        self.row_of = {level: sum(SEGMENTS[n] for n in range(1, level)) for level in range(1, 7)}
+        self.points, self.index, self.faces = [], {}, []
+
+    def vertex(self, key, position):
+        if key not in self.index:
+            self.index[key] = len(self.points)
+            self.points.append(Vector(position()))
+        return self.index[key]
+
+    def is_end(self, i):
+        return i in (0, len(self.columns) - 1)
+
+    def end_point(self, i, height, z, half):
+        front = i == 0
+        curve_x = NOSE_X if front else TAIL_X
+        bend = -NOSE_ROUND if front else TAIL_ROUND
+        x = curve_x(height) + bend * min(abs(z / half), 1.0) ** 3
+        return (x, height, z)
+
+    def side(self, i, side, j):
+        """Point on the left (side -1) or right (side 1) flank; row 0..len(rows)-1."""
+        def position():
+            level, u = self.rows[j]
+            if u == 1.0 and level < 5:
+                level, u = level + 1, 0.0
+            column = self.columns[i]
+            a = column[LEVEL_SLOT[level]]
+            x = a + (column[LEVEL_SLOT[level + 1]] - a) * u
+            height, half = side_point(x, level, u)
+            if self.is_end(i):
+                return self.end_point(i, height, side * half, half)
+            return (x, height, side * half)
+
+        return self.vertex(("s", i, side, j), position)
+
+    def top(self, i, k):
+        """Point across the top, k = 0 (left rail) .. 2 * ACROSS (right rail)."""
+        if k in (0, 2 * ACROSS):
+            return self.side(i, -1 if k == 0 else 1, len(self.rows) - 1)
+
+        def position():
+            s = k / ACROSS - 1
+            column = self.columns[i]
+            x = column[5] + (column[4] - column[5]) * s * s
+            height, half = top_height(x, s), W6(x)
+            if self.is_end(i):
+                return self.end_point(i, height, s * half, half)
+            return (x, height, s * half)
+
+        return self.vertex(("t", i, k), position)
+
+    def bottom(self, i, k):
+        if k in (0, 2 * ACROSS):
+            return self.side(i, -1 if k == 0 else 1, 0)
+
+        def position():
+            s = k / ACROSS - 1
+            x = self.columns[i][0]
+            height, half = section(x)[1]
+            if abs(s) <= 0.66:
+                height = H1(x)  # the floor stays low between the wheel wells
+            if self.is_end(i):
+                return self.end_point(i, height, s * half, half)
+            return (x, height, s * half)
+
+        return self.vertex(("b", i, k), position)
+
+    def end(self, i, k, j):
+        """Point of an end face at cell position k across and row j."""
+        last = len(self.rows) - 1
+        if k in (0, 2 * ACROSS):
+            return self.side(i, -1 if k == 0 else 1, j)
+        if j == 0:
+            return self.bottom(i, k)
+        if j == last:
+            return self.top(i, k)
+
+        def position():
+            s = k / ACROSS - 1
+            t = j / last
+            corner = self.points[self.side(i, 1, j)]
+            height, half = corner.y, abs(corner.z)
+            x = self.columns[i][0]
+            lines = section(x)
+            height += (top_height(x, s) - lines[6][0]) * t**3
+            return self.end_point(i, height, s * half, half)
+
+        return self.vertex(("e", i, k, j), position)
+
+
+def classify_side(grid, i, side, j):
+    """(part, look) of the flank quad between columns i, i+1 and rows j, j+1."""
+    level, u = grid.rows[j + 1]
+    sub = round(u * SEGMENTS[level]) - 1
+    key = grid.key
+    letter = "R" if side > 0 else "L"
+    part, look = "Body", "paint"
+    if i < key["arch_f0"] and level <= 3:
+        part = "Bumper_F"
+    elif i >= key["post_r"] and level <= 3:
+        part = "Bumper_R"
+    elif i < key["cowl"] and level >= 2:
+        part = "Fender_F" + letter
+    elif key["cowl"] <= i < key["b_front"] and level >= 2:
+        part = "Door_" + letter
+    elif key["b_front"] <= i < key["door_r"] and level >= 2:
+        part = "Door_R" + letter
+
+    if level == 5 and sub < 4:
+        if key["cowl"] + 1 <= i < key["b_front"]:
+            look = "glass"
+        elif key["b_front"] <= i < key["b_rear"]:
+            look = "pillar"
+        elif key["b_rear"] <= i < key["quarter"]:
+            look = "glass"
+        elif key["quarter"] <= i < key["door_r"] - 1:
+            look = "quarter"
+    front_end, rear_end = grid.columns[i][3], grid.columns[i + 1][3]
+    if level == 5 and rear_end > 2.03:
+        look = "headlight"
+    if level == 5 and front_end < -2.0:
+        look = "taillight"
+    if level == 1 and i >= key["end_r"]:
+        look = "trim"
+    return part, look
+
+
+def classify_top(grid, i, k):
+    key = grid.key
+    part, look = "Body", "paint"
+    inner_k = 1 <= k < 2 * ACROSS - 1
+    if key["end_f"] <= i < key["cowl"]:
+        part = "Hood"
+    elif i >= key["rear_mid"]:
+        part = "Trunk"
+    if key["cowl"] <= i < key["wind_top"] and inner_k:
+        look = "glass"
+    if key["quarter"] <= i < key["rear_mid"] and inner_k:
+        look = "glass"
+    return part, look
+
+
+def classify_end(grid, front, k, j):
+    level, u = grid.rows[j + 1]
+    sub = round(u * SEGMENTS[level]) - 1
+    outer = min(k, 2 * ACROSS - 1 - k)
+    letter = "R" if k >= ACROSS else "L"
+    part, look = "Body", "paint"
+    if level <= 3:
+        part = "Bumper_F" if front else "Bumper_R"
+    elif front and outer < 2:
+        part = "Fender_F" + letter
+    elif not front and outer >= 1:
+        part = "Trunk"
+    # Lamps, grilles and intakes are separate pieces laid on the paint (`front_details`
+    # and `rear_details`); only the sill of the end faces is dark.
+    if level == 1:
+        look = "trim"
+    return part, look
+
+
+def body_surface():
+    """The closed body surface: points and (corner indices, part, look)."""
+    grid = Grid()
+    count, last = len(grid.columns), len(grid.rows) - 1
+    faces = []
+    for i in range(count - 1):
+        for side in (-1, 1):
+            for j in range(last):
+                quad = [grid.side(i, side, j), grid.side(i + 1, side, j),
+                        grid.side(i + 1, side, j + 1), grid.side(i, side, j + 1)]
+                faces.append((quad if side < 0 else quad[::-1], *classify_side(grid, i, side, j)))
+        for k in range(2 * ACROSS):
+            quad = [grid.top(i, k), grid.top(i + 1, k), grid.top(i + 1, k + 1), grid.top(i, k + 1)]
+            faces.append((quad, *classify_top(grid, i, k)))
+            quad = [grid.bottom(i, k), grid.bottom(i + 1, k), grid.bottom(i + 1, k + 1), grid.bottom(i, k + 1)]
+            faces.append((quad[::-1], "Body", "under"))
+    for i, front in ((0, True), (count - 1, False)):
+        for k in range(2 * ACROSS):
+            for j in range(last):
+                quad = [grid.end(i, k, j), grid.end(i, k + 1, j),
+                        grid.end(i, k + 1, j + 1), grid.end(i, k, j + 1)]
+                faces.append((quad[::-1] if front else quad, *classify_end(grid, front, k, j)))
+    points = grid.points
+    # The recess for the number plate.
+    deep = set()
+    for k in range(5, 2 * ACROSS - 4):
+        for j in range(grid.row_of[4] + 1, grid.row_of[5]):
+            deep.add(grid.end(count - 1, k, j))
+    for index in deep:
+        points[index].x += 0.03
+    if signed_volume(points, [f[0] for f in faces]) < 0:
+        faces = [(quad[::-1], part, look) for quad, part, look in faces]
+    return points, faces
+
+
+def signed_volume(points, polygons):
+    total = 0.0
+    for poly in polygons:
+        for n in range(1, len(poly) - 1):
+            total += points[poly[0]].dot(points[poly[n]].cross(points[poly[n + 1]])) / 6
+    return total
+
+
+def vertex_normals(points, faces):
+    normals = [Vector() for _ in points]
+    for quad, *_ in faces:
+        p = [points[i] for i in quad]
+        normal = (p[2] - p[0]).cross(p[3] - p[1])
+        for index in quad:
+            normals[index] += normal
+    return [n.normalized() for n in normals]
+
+
+LOOK_MATERIAL = {"paint": "Paint", "glass": "Glass", "quarter": "Glass", "pillar": "Trim",
+                 "trim": "Trim", "under": "Trim", "chrome": "Chrome",
+                 "headlight": "Headlight", "taillight": "Taillight"}
+GROOVED = ("glass", "quarter", "headlight", "taillight")
+
+
+def add_gaps(points, faces):
+    """Cuts panel gaps and window seals: along a border between zones the shared vertices
+    sink, each zone gets its own edge just inside, and a dark strip joins the two. The
+    surface stays closed. Returns faces as (corners, part, material) and sharp edges."""
+    normals = vertex_normals(points, faces)
+
+    def zone(face):
+        part, look = face[1], face[2]
+        return (part, look if look in GROOVED else "")
+
+    edges = {}
+    for number, face in enumerate(faces):
+        quad = face[0]
+        for n in range(4):
+            edges[(quad[n], quad[(n + 1) % 4])] = number
+    borders, depth, width = [], {}, {}
+    for (a, b), number in edges.items():
+        face, other = faces[number], faces[edges[(b, a)]]
+        if zone(face) == zone(other):
+            continue
+        borders.append((a, b, number))
+        gap = face[1] != other[1]
+        for v in (a, b):
+            depth[v] = max(depth.get(v, 0.0), 0.008 if gap else 0.003)
+            key = (v, zone(face))
+            width[key] = max(width.get(key, 0.0), 0.0045 if gap else 0.008)
+    around = {}
+    for quad, part, look in faces:
+        centre = sum((points[i] for i in quad), Vector()) / 4
+        for i in quad:
+            around.setdefault((i, zone((quad, part, look))), []).append(centre)
+    original = [p.copy() for p in points]
+    lips = {}
+    for (v, name), wide in width.items():
+        inward = sum(around[(v, name)], Vector()) / len(around[(v, name)]) - original[v]
+        inward -= normals[v] * inward.dot(normals[v])
+        step = min(wide, 0.35 * inward.length)
+        lips[(v, name)] = len(points)
+        points.append(original[v] + inward.normalized() * step)
+    for v, sink in depth.items():
+        points[v] = original[v] - normals[v] * sink
+    result = [([lips.get((i, zone(f)), i) for i in f[0]], f[1], LOOK_MATERIAL[f[2]]) for f in faces]
+    sharp = set()
+    for a, b, number in borders:
+        name = zone(faces[number])
+        la, lb = lips[(a, name)], lips[(b, name)]
+        result.append(([lb, la, a, b], name[0], "Trim"))
+        sharp.add(frozenset((la, lb)))
+        sharp.add(frozenset((a, b)))
+    return result, sharp
+
+
+def inner_surfaces(points, faces):
+    """A sunk copy of every removable part, as engine-frame polygons."""
+    normals = vertex_normals(points, faces)
+    owners = {}
+    for quad, part, _ in faces:
+        for i in quad:
+            owners.setdefault(i, set()).add(part)
+    result = []
+    for quad, part, look in faces:
+        if part == "Body" or look == "under":
+            continue
+        sunk = []
+        for i in quad:
+            inside = len(owners[i]) == 1
+            sunk.append(points[i] - normals[i] * (INNER_DEPTH if inside else INNER_EDGE))
+        result.append((sunk, "Inner"))
+    return result
+
+
+# Separate closed pieces: each returns a list of (polygon points, material).
+
+def oriented(points, polygons):
+    """Turns a closed piece outwards. `polygons` is a list of (indices, material)."""
+    centre = sum(points, Vector()) / len(points)
+    moved = [p - centre for p in points]
+    flip = signed_volume(moved, [p for p, _ in polygons]) < 0
+    return [([points[i] for i in (poly[::-1] if flip else poly)], material) for poly, material in polygons]
+
+
+def tube(rings, materials, closed_ends=True):
+    """A loft through rings of equal length; materials(ring, segment) names each quad."""
+    n = len(rings[0])
+    points = [Vector(p) for ring in rings for p in ring]
+    polygons = []
+    for r in range(len(rings) - 1):
+        for s in range(n):
+            a, b = r * n + s, r * n + (s + 1) % n
+            polygons.append(([a, b, b + n, a + n], materials(r, s)))
+    if closed_ends:
+        polygons.append(([s for s in range(n)][::-1], materials(0, 0)))
+        polygons.append(([(len(rings) - 1) * n + s for s in range(n)], materials(len(rings) - 2, 0)))
+    return oriented(points, polygons)
+
+
+def superellipse(a, b, segments, power):
+    def bend(v):
+        return math.copysign(abs(v) ** (2 / power), v)
+
+    return [(a * bend(math.cos(2 * math.pi * s / segments)), b * bend(math.sin(2 * math.pi * s / segments)))
+            for s in range(segments)]
+
+
+def disc(centre, radius, depth, material, segments=20):
+    """A short cylinder along x."""
+    x, h, z = centre
+    rings = [[(x + dx, h + radius * scale * math.sin(2 * math.pi * s / segments),
+               z + radius * scale * math.cos(2 * math.pi * s / segments)) for s in range(segments)]
+             for dx, scale in ((-depth / 2, 1.0), (depth / 2 - .004, 1.0), (depth / 2, .86))]
+    return tube(rings, lambda r, s: material)
+
+
+def handle(x, height, side):
+    rings = []
+    for offset, scale in ((-.095, .35), (-.08, .8), (-.04, 1.0), (.04, 1.0), (.08, .8), (.095, .35)):
+        z = side * (surface_z(x + offset, height) + 0.004)
+        rings.append([(x + offset, height + v * scale, z + side * u * scale)
+                      for u, v in superellipse(.022, .019, 10, 2.6)])
+    return tube(rings, lambda r, s: "Paint")
+
+
+def mirror(side):
+    """Housing on a short stem at the front corner of the side window."""
+    rings = []
+    profile = ((.085, .25), (.078, .62), (.058, .86), (.025, 1.0), (-.02, 1.0), (-.055, .96), (-.062, .9))
+    for dx, scale in profile:
+        rings.append([(.70 + dx - .25 * abs(u), 1.095 + v * scale, side * (.90 + u * scale))
+                      for u, v in superellipse(.105, .072, 16, 2.8)])
+    housing = tube(rings, lambda r, s: "Trim" if 8 <= s < 16 and r < 5 else "Paint")
+    glass = [[(x - .001, h, z) for x, h, z in rings[-1]],
+             [(x - .006, 1.095 + (h - 1.095) * .9, side * .90 + (z - side * .90) * .9) for x, h, z in rings[-1]]]
+    stem = []
+    for z, hx, hh in ((surface_z(.76, 1.02) - .03, .05, .022), (.86, .035, .02)):
+        stem.append([(.73 + u, 1.03 + (z > .84) * .02 + v, side * z) for u, v in superellipse(hx, hh, 8, 2.5)])
+    return housing + tube(glass, lambda r, s: "Chrome") + tube(stem, lambda r, s: "Trim")
+
+
+def wiper(z_from, z_to, x_from, x_to):
+    rings = []
+    for n in range(9):
+        t = n / 8
+        z = z_from + (z_to - z_from) * t
+        x = x_from + (x_to - x_from) * t
+        s = z / W6(x)
+        h = top_height(x, s) + 0.012
+        rings.append([(x + .011, h, z), (x, h + .012, z), (x - .011, h, z), (x, h - .012, z)])
+    return tube(rings, lambda r, s: "Trim")
+
+
+def exhaust(z):
+    def ring(x, r):
+        return [(x, .285 + r * math.sin(a), z + r * math.cos(a)) for a in (2 * math.pi * s / 16 for s in range(16))]
+
+    rings = [ring(-2.05, .043), ring(-2.255, .045), ring(-2.255, .034), ring(-2.20, .032)]
+    return tube(rings, lambda r, s: "Trim" if r == 2 else "Chrome")
+
+
+def slab(tree, front, corners, material, lift, across=8, up=2):
+    """A thin closed plate that follows an end face. `corners` are (z, height): lower
+    left, lower right, upper right, upper left; `lift` is how far it stands proud."""
+    start, way = (3.0, Vector((-1.0, 0.0, 0.0))) if front else (-3.0, Vector((1.0, 0.0, 0.0)))
+    sign = 1.0 if front else -1.0
+    lift += 0.008
+    a, b, c, d = (Vector((z, h)) for z, h in corners)
+    across = max(across, math.ceil(max((b - a).length, (c - d).length) / 0.036))
+    up = max(up, math.ceil(max((d - a).length, (c - b).length) / 0.036))
+    points, last = [], None
+    for depth in (lift, -0.012):
+        for v in range(up + 1):
+            for u in range(across + 1):
+                low, high = a.lerp(b, u / across), d.lerp(c, u / across)
+                z, h = low.lerp(high, v / up)
+                hit = tree.ray_cast(Vector((start, h, z)), way)[0]
+                if hit is None:
+                    raise RuntimeError(f"no surface at height {h:.3f}, z {z:.3f}")
+                points.append(Vector((hit.x + sign * depth, h, z)))
+    row, layer = across + 1, (across + 1) * (up + 1)
+    polygons = []
+    for v in range(up):
+        for u in range(across):
+            q = v * row + u
+            quad = [q, q + 1, q + row + 1, q + row]
+            polygons.append((quad, material))
+            polygons.append(([n + layer for n in quad[::-1]], material))
+    rim = ([u for u in range(across)], [v * row + across for v in range(up)],
+           [up * row + across - u for u in range(across)], [(up - v) * row for v in range(up)])
+    for edge, step in zip(rim, (1, row, -1, -row)):
+        for n in edge:
+            polygons.append(([n + step, n, n + layer, n + step + layer], material))
+    return oriented(points, polygons)
+
+
+def mirrored(corners, side):
+    """Corners given for the +z side, on either side, still anticlockwise."""
+    if side > 0:
+        return corners
+    a, b, c, d = [(-z, h) for z, h in corners]
+    return (b, a, d, c)
+
+
+def front_details(tree, pieces):
+    bar = lambda half, low, high, material, lift: slab(
+        tree, True, ((-half, low), (half, low), (half, high), (-half, high)), material, lift, 16, 1)
+    # Upper grille: a dark field with thin slats and the blank badge.
+    body = slab(tree, True, ((-.43, .585), (.43, .585), (.47, .745), (-.47, .745)), "Trim", .006, 16, 3)
+    for low in (.605, .642, .690, .727):
+        body += bar(.44, low, low + .011, "Chrome", .012)
+    hit = tree.ray_cast(Vector((3.0, .666, 0.0)), Vector((-1.0, 0.0, 0.0)))[0]
+    body += disc((hit.x + .028, .666, 0), .080, .02, "Trim", 28)
+    pieces["Body"] += body
+    # Lower intake with two bars, and the red lip under it.
+    low = slab(tree, True, ((-.50, .255), (.50, .255), (.58, .415), (-.58, .415)), "Trim", .006, 18, 3)
+    for h in (.300, .355):
+        low += bar(.50, h, h + .012, "Inner", .014)
+    low += bar(.66, .228, .246, "Paint", .016)
+    pieces["Bumper_F"] = low
+    for letter, side in (("L", -1), ("R", 1)):
+        vent = slab(tree, True, mirrored(((.63, .285), (.79, .300), (.80, .435), (.61, .415)), side),
+                    "Trim", .006, 4, 3)
+        for h in (.325, .375):
+            vent += slab(tree, True, mirrored(((.64, h), (.78, h + .008), (.78, h + .022), (.64, h + .014)), side),
+                         "Inner", .014, 4, 1)
+        pieces["Bumper_F"] += vent
+        # Headlight: a chrome frame, the lens inside it and two projectors.
+        lamp = slab(tree, True, mirrored(((.50, .615), (.80, .650), (.81, .800), (.475, .745)), side),
+                    "Chrome", .007, 8, 3)
+        lamp += slab(tree, True, mirrored(((.515, .630), (.787, .663), (.795, .785), (.495, .733)), side),
+                     "Headlight", .012, 8, 3)
+        for z, radius in ((.69, .040), (.58, .032)):
+            x = tree.ray_cast(Vector((3.0, .70, side * z)), Vector((-1.0, 0.0, 0.0)))[0].x
+            lamp += disc((x + .024, .70, side * z), radius, .012, "Chrome")
+            lamp += disc((x + .030, .70, side * z), radius * .55, .012, "Glass", 16)
+        pieces["Fender_F" + letter] = lamp
+
+
+def rear_details(tree, pieces):
+    pieces["Bumper_R"] = slab(tree, False, ((-.70, .285), (.70, .285), (.68, .405), (-.68, .405)),
+                              "Trim", .006, 22, 2)
+    lamps = []
+    for side in (-1, 1):
+        pieces["Bumper_R"] += slab(tree, False, mirrored(((.64, .455), (.80, .460), (.80, .500), (.65, .495)), side),
+                                   "Taillight", .010, 4, 1)
+        lamps += slab(tree, False, mirrored(((.385, .832), (.793, .800), (.815, .990), (.352, .963)), side),
+                      "Trim", .006, 10, 3)
+        lamps += slab(tree, False, mirrored(((.40, .845), (.78, .815), (.80, .975), (.37, .950)), side),
+                      "Taillight", .010, 10, 3)
+        lamps += slab(tree, False, mirrored(((.43, .872), (.64, .862), (.65, .892), (.43, .902)), side),
+                      "Chrome", .015, 6, 1)
+    # Number plate field between the lamps.
+    lamps += slab(tree, False, ((-.32, .745), (.32, .745), (.34, .895), (-.34, .895)), "Paint", .008, 12, 3)
+    pieces["Trunk"] = lamps
+
+
+def details(points, faces):
+    """Extra pieces per node, placed on the body surface."""
+    tree = BVHTree.FromPolygons(points, [f[0] for f in faces])
+
+    def nose(height, z):
+        hit = tree.ray_cast(Vector((3.0, height, z)), Vector((-1.0, 0.0, 0.0)))[0]
+        if hit is None:
+            raise RuntimeError(f"no nose surface at height {height}, z {z}")
+        return hit.x
+
+    pieces = {}
+    pieces["Door_R"] = handle(-.045, .875, 1)
+    pieces["Door_L"] = handle(-.045, .875, -1)
+    pieces["Door_RR"] = handle(-.96, .90, 1)
+    pieces["Door_RL"] = handle(-.96, .90, -1)
+    body = wiper(-.52, .06, 1.09, 1.19) + wiper(.10, .62, 1.17, 1.06)
+    body += exhaust(-.50) + exhaust(-.61)
+    pieces["Body"] = body
+    front_details(tree, pieces)
+    rear_details(tree, pieces)
+    return pieces
+
+
+def wheel_faces(side, segments=40):
+    """A wheel around its own centre; `side` is the z sign of the outer face."""
+    half = WHEEL_WIDTH / 2
+    faces = []
+
+    def ring(radius, z, count=segments):
+        return [Vector((radius * math.cos(2 * math.pi * s / count), radius * math.sin(2 * math.pi * s / count), z * side))
+                for s in range(count)]
+
+    def band(a, b, material):
+        n = len(a)
+        for s in range(n):
+            quad = [a[s], a[(s + 1) % n], b[(s + 1) % n], b[s]]
+            faces.append((quad if side > 0 else quad[::-1], material))
+
+    # Tyre, from the outer side of the rim round the tread to the inner side.
+    profile = [(RIM_RADIUS, half - .022), (RIM_RADIUS + .02, half - .004), (WHEEL_RADIUS - .035, half),
+               (WHEEL_RADIUS - .008, half - .018), (WHEEL_RADIUS, half - .04), (WHEEL_RADIUS, -half + .04),
+               (WHEEL_RADIUS - .008, -half + .018), (WHEEL_RADIUS - .035, -half), (RIM_RADIUS, -half + .02)]
+    rings = [ring(r, z) for r, z in profile]
+    for a, b in zip(rings, rings[1:]):
+        band(b, a, "Tyre")
+    # Rim lip and barrel, the brake disc behind the spokes, and the closed inner side.
+    lip = [ring(RIM_RADIUS, half - .022), ring(RIM_RADIUS - .006, half - .012),
+           ring(RIM_RADIUS - .028, half - .018), ring(RIM_RADIUS - .034, half - .075)]
+    for a, b in zip(lip, lip[1:]):
+        band(a, b, "Hub")
+    back = ring(.15, half - .08)
+    band(lip[-1], back, "Tyre")
+    faces.append((back[:] if side > 0 else back[::-1], "Tyre"))
+    inner = ring(RIM_RADIUS * .7, -half + .035)
+    band(inner, rings[-1], "Hub")
+    faces.append((inner[::-1] if side > 0 else inner[:], "Hub"))
+
+    # Five pairs of spokes.
+    for pair in range(5):
+        for spread in (-1, 1):
+            outer = math.pi / 2 + 2 * math.pi * pair / 5 + spread * math.radians(17)
+            root = math.pi / 2 + 2 * math.pi * pair / 5 + spread * math.radians(9)
+            sections = []
+            for radius, angle, wide, z in ((.055, root, .030, half - .02), (.13, (root + outer) / 2, .024, half - .033),
+                                           (RIM_RADIUS - .022, outer, .032, half - .022)):
+                centre = Vector((radius * math.cos(angle), radius * math.sin(angle), z * side))
+                across = Vector((-math.sin(angle), math.cos(angle), 0)) * wide / 2
+                down = Vector((0, 0, -.025 * side))
+                sections.append([centre - across, centre + across,
+                                 centre + across * 1.35 + down, centre - across * 1.35 + down])
+            faces.extend(tube(sections, lambda r, s: "Hub"))
+    cap = [ring(.075, half - .06, 20), ring(.072, half - .02, 20), ring(.036, half - .012, 20),
+           ring(.030, half - .004, 20)]
+    faces.extend(tube(cap, lambda r, s: "Hub"))
+    for n in range(5):
+        angle = math.pi / 2 + 2 * math.pi * (n + .5) / 5
+        cx, cy = .052 * math.cos(angle), .052 * math.sin(angle)
+        nut = [[Vector((cx + r * math.cos(a), cy + r * math.sin(a), z * side))
+                for a in (2 * math.pi * s / 8 for s in range(8))]
+               for r, z in ((.012, half - .03), (.010, half - .008))]
+        faces.extend(tube(nut, lambda r, s: "Tyre"))
+    return faces
+
+
+# Blender side.
+
+MATERIALS = {  # linear colour, roughness, metallic
+    "Paint": ((0.50, 0.022, 0.018), 0.3, 0.15),
+    "Glass": ((0.035, 0.05, 0.06), 0.06, 0.0),
+    "Inner": ((0.015, 0.015, 0.015), 0.9, 0.0),
+    "Trim": ((0.012, 0.012, 0.013), 0.5, 0.0),
+    "Chrome": ((0.55, 0.56, 0.58), 0.2, 0.8),
+    "Headlight": ((0.30, 0.33, 0.36), 0.08, 0.6),
+    "Taillight": ((0.22, 0.004, 0.004), 0.12, 0.0),
+    "Tyre": ((0.012, 0.012, 0.012), 0.85, 0.0),
+    "Hub": ((0.42, 0.43, 0.45), 0.3, 0.7),
+}
+
+
+def to_blender(p):
+    """Car frame with the height above ground to Blender's Z-up frame."""
+    return Vector((p[0], -p[2], p[1] - GROUND))
+
+
+def material(name):
+    colour, roughness, metallic = MATERIALS[name]
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    shader = mat.node_tree.nodes["Principled BSDF"]
+    shader.inputs["Base Color"].default_value = (*colour, 1.0)
+    shader.inputs["Roughness"].default_value = roughness
+    shader.inputs["Metallic"].default_value = metallic
+    mat.diffuse_color = (*colour, 1.0)
+    return mat
+
+
+def add_object(collection, parent, name, origin, faces, materials, sharp=()):
+    """`faces` is a list of (points, material name); points are in the car frame with the
+    height above ground. Equal positions become one vertex. `sharp` holds position pairs."""
+    used = [m for m in MATERIALS if any(f[1] == m for f in faces)]
+    place = to_blender(origin)
+    index, verts, polys = {}, [], []
+
+    def vertex(p):
+        key = tuple(round(c, 5) for c in p)
+        if key not in index:
+            index[key] = len(verts)
+            verts.append(to_blender(p) - place)
+        return index[key]
+
+    slots = []
+    for points, mat in faces:
+        poly = []
+        for p in points:
+            v = vertex(p)
+            if v not in poly:
+                poly.append(v)
+        if len(poly) >= 3:
+            polys.append(poly)
+            slots.append(used.index(mat))
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(verts, [], polys)
+    for mat in used:
+        mesh.materials.append(materials[mat])
+    for polygon, slot in zip(mesh.polygons, slots):
+        polygon.material_index = slot
+        polygon.use_smooth = True
+    if mesh.validate():
+        raise RuntimeError(f"{name}: invalid mesh")
+    mesh.update()
+    mesh.set_sharp_from_angle(angle=math.radians(32))
+    wanted = {frozenset((vertex(a), vertex(b))) for a, b in sharp}
+    flags = mesh.attributes.get("sharp_edge") or mesh.attributes.new("sharp_edge", "BOOLEAN", "EDGE")
+    for edge in mesh.edges:
+        if frozenset(edge.vertices) in wanted:
+            flags.data[edge.index].value = True
+    obj = bpy.data.objects.new(name, mesh)
+    obj.location = place - (to_blender_origin(parent) if parent else Vector())
+    obj.parent = parent
+    collection.objects.link(obj)
+    return obj
+
+
+def to_blender_origin(obj):
+    """World position of an object in an unrotated hierarchy."""
+    total = Vector()
+    while obj:
+        total += obj.location
+        obj = obj.parent
+    return total
+
+
+def origins():
+    """Hinge or centre of each node: car frame with the height above ground."""
+    def side(x, h, z_sign):
+        return (x, h, z_sign * surface_z(x, h))
+
+    result = {
+        "Body": (0.0, GROUND, 0.0),
+        "Hood": (1.225, H7(1.225), 0.0),  # rear edge
+        "Trunk": (-1.72, H7(-1.72), 0.0),  # front edge
+        "Bumper_F": (2.25, .50, 0.0),
+        "Bumper_R": (-2.25, .50, 0.0),
+    }
+    for letter, sign in (("L", -1), ("R", 1)):
+        result["Door_" + letter] = side(.93, .985, sign)  # front edge
+        result["Door_R" + letter] = side(-.19, .99, sign)
+        result["Fender_F" + letter] = side(1.40, .83, sign)
+    return result
+
+
+def build():
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj)
+    for blocks in (bpy.data.meshes, bpy.data.materials, bpy.data.cameras, bpy.data.lights,
+                   bpy.data.collections):
+        for block in list(blocks):
+            blocks.remove(block)
+
+    collection = bpy.data.collections.new("Car")
+    bpy.context.scene.collection.children.link(collection)
+    root = bpy.data.objects.new("Car", None)
+    collection.objects.link(root)
+    materials = {name: material(name) for name in MATERIALS}
+
+    points, faces = body_surface()
+    inner = inner_surfaces(points, faces)
+    shell = faces
+    faces, sharp = add_gaps(points, faces)
+    node_faces = {name: [] for name in origins()}
+    node_sharp = {name: [] for name in node_faces}
+    edge_part = {}
+    for quad, part, mat in faces:
+        node_faces[part].append(([points[i] for i in quad], mat))
+        for n in range(len(quad)):
+            edge = frozenset((quad[n], quad[(n + 1) % len(quad)]))
+            if edge in sharp:
+                edge_part.setdefault(edge, set()).add(part)
+    for edge, parts in edge_part.items():
+        a, b = (points[i] for i in edge)
+        for part in parts:
+            node_sharp[part].append((a, b))
+    node_faces["Body"] += inner
+    for name, extra in details(points, shell).items():
+        node_faces[name] += extra
+
+    objects = {}
+    for name, origin in origins().items():
+        objects[name] = add_object(collection, root, name, origin, node_faces[name], materials,
+                                   node_sharp[name])
+    for letter, sign in (("L", -1), ("R", 1)):
+        add_object(collection, objects["Door_" + letter], "Mirror_" + letter,
+                   (.76, 1.05, sign * .86), mirror(sign), materials)
+
+    for name, x, sign in (("Wheel_FL", FRONT_AXLE, -1), ("Wheel_FR", FRONT_AXLE, 1),
+                          ("Wheel_RL", REAR_AXLE, -1), ("Wheel_RR", REAR_AXLE, 1)):
+        centre = Vector((x, WHEEL_RADIUS, sign * WHEEL_Z))
+        placed = [([p + centre for p in polygon], mat) for polygon, mat in wheel_faces(sign)]
+        add_object(collection, root, name, centre, placed, materials)
+    return collection
+
+
+def write_files(collection):
+    folder = os.path.dirname(os.path.abspath(__file__))
+    paths = bpy.context.preferences.filepaths
+    versions, paths.save_version = paths.save_version, 0  # no sedan.blend1
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(folder, "sedan.blend"), compress=True)
+    paths.save_version = versions
+    bpy.ops.object.select_all(action="DESELECT")
+    for obj in collection.objects:
+        obj.select_set(True)
+    bpy.ops.export_scene.gltf(filepath=os.path.join(folder, "sedan.glb"), export_format="GLB",
+                              use_selection=True, export_yup=True)
+
+
+def report(collection):
+    total = 0
+    for obj in sorted(collection.objects, key=lambda o: o.name):
+        if obj.type == "MESH":
+            triangles = sum(len(p.vertices) - 2 for p in obj.data.polygons)
+            total += triangles
+            print(f"  {obj.name:10} {triangles:6} triangles")
+    print(f"  total      {total:6} triangles")
+
+
+if __name__ == "__main__":
+    car = build()
+    write_files(car)
+    report(car)

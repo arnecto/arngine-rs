@@ -324,3 +324,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Not verified: a change in handling felt while driving, saving from a real editor, reload with hanging parts in the window, all corners of the allowed ranges.
 - AI-agent mistakes (agent): repeated the earlier serde_json assumption about too large numbers in a test; one clippy failure; one over-long shell command.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - detailed sedan model from a reference sheet - Sonnet coder agent, then main session with Blender MCP
+- Done: `assets/models/make_sedan.py` builds `sedan.blend` and `sedan.glb` from the owner's reference sheet (kept outside the repository): wheelbase 2.7 m, four doors, front fenders, hood, boot lid, bumpers, mirrors, lamps, grilles and intakes, no badge; 39,748 triangles. The engine does not load it yet (new materials and node names; `car.glb` is still used). The owner asked to work through Blender MCP so as to watch; the details pass was done that way in the main session.
+- Time spent: about 19 minutes for the agent, plus the details pass in the main session (not timed).
+- Verification (main session): the script runs headless; on the exported file the welded outer surface has no open or duplicate edges; renders compared with the reference by eye. Not loaded by the Rust code.
+- Known limits: simpler and flatter than the photo, weak body creases, opaque windows without an interior, tail lamps look flat.
+- AI-agent mistakes: first detail pass had paint showing through the lamp plates and 45,000 triangles against a budget of 40,000 (both fixed); the agent's own list is mostly geometry slips fixed before delivery.
+- Borrow-checker redesigns: none. New crates: none.
