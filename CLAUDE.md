@@ -4,7 +4,7 @@ A full game-engine project in Rust that is also an experiment: how well does Rus
 
 ## Rules
 - All repository files in English (code, comments, docs, journal, commit messages). Chat with the owner in Ukrainian.
-- Commit per agreed step. The private GitHub remote `arngine-rs` exists; push only when the owner asks.
+- Commit per agreed step. The public GitHub remote `arngine-rs` exists; push only when the owner asks.
 - Work beyond the slice spec is allowed once planned with the owner. Ask before big or hard-to-reverse choices (new crates not in the decision log, architecture changes).
 - Keep usage in mind: small steps, one subsystem per session, light process.
 - Append a short entry to `docs/JOURNAL.md` after every work session (template inside).

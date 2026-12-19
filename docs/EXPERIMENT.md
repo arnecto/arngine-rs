@@ -21,7 +21,7 @@ Hypothesis to check (not a result): an ECS-style design (plain data in component
 
 - Proven crates are allowed (windowing, GPU, math, ECS, physics, asset loading). Every chosen crate is recorded in section 6 with the reason.
 - Lightweight process: no mandatory review gates, no ADRs unless a decision is costly to reverse. Keep token/limit cost in mind.
-- The repository has a private GitHub remote (`arngine-rs`). Commits are made per agreed step; push only when the owner asks.
+- The repository has a public GitHub remote (`arngine-rs`). Commits are made per agreed step; push only when the owner asks.
 - All repository files are written in English. Chat with the owner is in Ukrainian.
 
 ## 3. Vertical slice (language-neutral spec)
