@@ -285,3 +285,13 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes (agent): one unused parameter rejected by clippy; two test-script slips.
 - Borrow-checker redesigns: none. New crates: none.
 - Next (new session): owner's feedback on the free camera; editor stage 2 (object list, fields, sun with dynamic shadows, Play button; `egui` needs the owner's approval), then stage 3; then move car parameters into data files.
+
+### 2026-12-19 - wgpu 30 and editor stage 2: panels and sun - main session and a Sonnet coder agent
+- Done (main session): moved from wgpu 31.0.1 to 30.0.2 because `egui-wgpu` 0.38.1 needs it (owner approved; one descriptor field removed in three places). Done (agent): egui panels in edit mode (object list, position and angle fields, launch speed and direction, Play and restore buttons), sun azimuth and elevation with live lighting and shadows (`editor_ui.rs`, `ui_layer.rs`, `sun.rs`). The ground is no longer drawn into the car scene's shadow map.
+- Time spent: about 25 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 121 tests pass; no `unsafe`/`unwrap` in the new files; headless hashes unchanged at 1,000 ticks (sphere `d3a9a58b38f4fb59`, car `45b5cd73ed666e0e`); resize, minimize/restore and close clean in both scenes; the agent's screenshots of the panels and a low sun checked. Input routing, fields and buttons were tried by the agent with window messages, not by the main session.
+- Metrics (release, `--car --no-vsync --frames 300`, Intel UHD): average 2.9 ms, p95 5.3, p99 7.9 (was about 6 ms; probably the ground leaving the shadow pass, not isolated).
+- Not verified: focus loss with keys held, moving between displays with different scaling, Restore and Default buttons clicked, sun straight overhead on screen, a real session by the owner.
+- Known limits: the shadow map covers 40 m around the car, so long shadows are cut off at a low sun; shadow edges are jagged there. The sun is not saved (stage 3).
+- AI-agent mistakes (agent): "-0.00" shown in a field (fixed); test-harness slips only. No wrong or outdated APIs.
+- Borrow-checker redesigns: none; one local workaround (the sun is edited on a copy while the renderer lends its device to the UI).

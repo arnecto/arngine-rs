@@ -17,12 +17,14 @@ use crate::assets;
 use crate::car::{CarEvent, CarSim};
 use crate::car_renderer::{self, CarRenderer};
 use crate::editor::{self, Command, Editor};
+use crate::editor_ui;
 use crate::fly_camera::FlyInput;
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::orbit_camera::MouseDrag;
 use crate::parts::PartState;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::sim::{Accumulator, Simulation};
+use crate::ui_layer::UiLayer;
 use crate::vehicle::CarInput;
 
 /// Touchpad pixels that zoom as much as one wheel notch.
@@ -55,6 +57,8 @@ struct App {
     keys: HeldKeys,
     /// Mouse buttons and cursor for turning the camera (car scene).
     mouse: MouseDrag,
+    /// The editor's panels (car scene).
+    ui: Option<UiLayer>,
 }
 
 /// The driving and camera keys, one flag per physical key, so that releasing one of two keys with
@@ -187,7 +191,7 @@ impl Scene {
         }
     }
 
-    fn render(&mut self) {
+    fn render(&mut self, ui: Option<&mut UiLayer>) {
         match self {
             Scene::Slice {
                 sim,
@@ -199,10 +203,35 @@ impl Scene {
                 editor,
             } => {
                 renderer.set_edit_view(editor.active(), editor.highlight());
-                renderer.render(sim);
+                renderer.render(sim, ui);
             }
             _ => {}
         }
+    }
+
+    /// Whether the editor is in edit mode; only then does the UI take input.
+    fn editing(&self) -> bool {
+        matches!(self, Scene::Car { editor, .. } if editor.active())
+    }
+
+    /// Builds the panels of this frame. Returns whether the status line changed.
+    fn build_ui(&mut self, layer: &mut UiLayer, window: &Window) -> bool {
+        let Scene::Car {
+            sim,
+            renderer: Some(renderer),
+            editor,
+        } = self
+        else {
+            return false;
+        };
+        let before = editor.summary();
+        // The sun is edited on a copy, because the renderer also lends its device.
+        let mut sun = *renderer.sun_mut();
+        layer.run(window, renderer.gpu(), |ui| {
+            editor_ui::show(ui, editor, sim, &mut sun);
+        });
+        *renderer.sun_mut() = sun;
+        editor.summary() != before
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -456,7 +485,13 @@ impl App {
         if let Some(renderer) = self.scene.car_renderer_mut() {
             renderer.fly(self.keys.fly_input(), seconds);
         }
-        self.scene.render();
+        if let (Some(layer), Some(window)) = (&mut self.ui, &self.window)
+            && self.scene.build_ui(layer, window)
+            && let Some(status) = self.scene.status()
+        {
+            self.show_status(&status);
+        }
+        self.scene.render(self.ui.as_mut());
         // A grabbed object stays under a still cursor while the camera moves.
         if let Some(cursor) = self.mouse.cursor() {
             self.scene.drag(cursor);
@@ -491,6 +526,9 @@ impl ApplicationHandler for App {
                     self.assets_dir.clone(),
                 ) {
                     Ok(()) => {
+                        if let Some(renderer) = self.scene.car_renderer_mut() {
+                            self.ui = Some(UiLayer::new(&window, renderer.gpu()));
+                        }
                         self.window = Some(window);
                         if let Some(status) = self.scene.status() {
                             self.show_status(&status);
@@ -510,6 +548,12 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // What egui takes for itself must not reach the game. Releases always do, so that
+        // no key or button stays held.
+        let consumed = match (&mut self.ui, &self.window) {
+            (Some(ui), Some(window)) => ui.on_event(window, &event),
+            _ => false,
+        } && self.scene.editing();
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput {
@@ -520,7 +564,7 @@ impl ApplicationHandler for App {
                         ..
                     },
                 ..
-            } => event_loop.exit(),
+            } if !consumed => event_loop.exit(),
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
@@ -530,7 +574,7 @@ impl ApplicationHandler for App {
                         ..
                     },
                 ..
-            } => self.scene.reset(),
+            } if !consumed => self.scene.reset(),
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
@@ -542,6 +586,9 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let pressed = state == ElementState::Pressed;
+                if pressed && consumed {
+                    return;
+                }
                 // Held driving keys are tracked in every mode, so that releases count.
                 self.keys.set(key, pressed);
                 if pressed && let Some(status) = self.scene.editor_key(key, repeat) {
@@ -552,6 +599,9 @@ impl ApplicationHandler for App {
             // its release arrives, outside the window too.
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
+                if pressed && consumed {
+                    return;
+                }
                 match button {
                     MouseButton::Left => {
                         let grabbed = self.scene.left_button(pressed, self.mouse.cursor());
@@ -565,14 +615,19 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                // The position is recorded even while a widget is being dragged.
+                let moved = self.mouse.cursor_moved(position.x, position.y);
+                if consumed {
+                    return;
+                }
                 self.scene.drag((position.x, position.y));
-                if let Some((dx, dy)) = self.mouse.cursor_moved(position.x, position.y)
+                if let Some((dx, dy)) = moved
                     && let Some(renderer) = self.scene.car_renderer_mut()
                 {
                     renderer.look(dx, dy);
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. } if !consumed => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(pixels) => {
@@ -673,6 +728,7 @@ fn run_scene(config: WindowConfig, scene: Scene) -> Result<Vec<f64>, String> {
         watcher,
         keys: HeldKeys::default(),
         mouse: MouseDrag::default(),
+        ui: None,
     };
     event_loop
         .run_app(&mut app)

@@ -17,8 +17,10 @@ use crate::fly_camera::{FlyCamera, FlyInput};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
 use crate::orbit_camera::OrbitCamera;
 use crate::parts::PartState;
-use crate::renderer::{AMBIENT, LIGHT_DIRECTION, RenderOptions};
+use crate::renderer::{AMBIENT, RenderOptions};
 use crate::shadow;
+use crate::sun::Sun;
+use crate::ui_layer::UiLayer;
 use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 
 /// File name of the car scene's shader in `assets/shaders/`.
@@ -51,6 +53,9 @@ const PART_MESHES: usize = 3;
 /// Car paint, car windows, ground, wall, pillar, the tyre and the hub discs of each wheel,
 /// hub bar, the dark surface under removable parts, and the meshes of each part.
 const MESH_COUNT: usize = INNER_MESH + 1 + PART_MESHES * PartKind::ALL.len();
+/// Index of the ground, which is left out of the shadow pass: nothing is below it, and at
+/// a low sun it would shade itself in stripes.
+const GROUND_MESH: usize = 2;
 /// Index of the hub bar, after the wheels' own meshes.
 const BAR_MESH: usize = 5 + 2 * WHEEL_COUNT;
 /// Index of the dark body mesh; the part meshes follow it.
@@ -303,6 +308,7 @@ pub struct CarRenderer {
     /// The free camera of edit mode, from its first frame on.
     fly: Option<FlyCamera>,
     highlight: Option<Object>,
+    sun: Sun,
     assets_dir: Option<PathBuf>,
 }
 
@@ -470,8 +476,18 @@ impl CarRenderer {
             editing: false,
             fly: None,
             highlight: None,
+            sun: Sun::default(),
             assets_dir,
         })
+    }
+
+    pub fn gpu(&self) -> &Gpu {
+        &self.gpu
+    }
+
+    /// The sun that lights and shadows the scene.
+    pub fn sun_mut(&mut self) -> &mut Sun {
+        &mut self.sun
     }
 
     /// A mouse drag in pixels: looks around with the free camera, else orbits the car.
@@ -568,18 +584,12 @@ impl CarRenderer {
         );
         // The shadow map follows the car over the ground.
         let car = sim.car_pose().position;
-        let light_view_proj = texel_snapped(
-            shadow::light_view_proj_sphere(
-                Vec3::from(LIGHT_DIRECTION),
-                Vec3::new(car.x, 0.0, car.z),
-                SHADOW_RADIUS,
-            ),
-            self.shadow_size,
-        );
+        let light = self.sun.direction();
+        let light_view_proj = car_light_view_proj(light, car, self.shadow_size);
         let mut data = [0.0_f32; UNIFORM_FLOATS];
         data[0..16].copy_from_slice(&(projection * view).to_cols_array());
         data[16..32].copy_from_slice(&light_view_proj.to_cols_array());
-        data[32..35].copy_from_slice(&LIGHT_DIRECTION);
+        data[32..35].copy_from_slice(&light.to_array());
         data[36] = AMBIENT;
         data[37] = self.shadow_normal_offset;
         data[38] = shadow::DEPTH_BIAS;
@@ -723,7 +733,8 @@ impl CarRenderer {
     }
 
     /// Renders one frame. Skips it when the surface is temporarily unavailable.
-    pub fn render(&mut self, sim: &CarSim) {
+    /// The UI, if any, is drawn on top.
+    pub fn render(&mut self, sim: &CarSim, ui: Option<&mut UiLayer>) {
         let Some(frame) = self.gpu.acquire() else {
             return;
         };
@@ -756,7 +767,7 @@ impl CarRenderer {
             });
             pass.set_pipeline(&pipelines.shadow);
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-            self.draw_meshes(&mut pass);
+            self.draw_meshes(&mut pass, Some(GROUND_MESH));
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -786,20 +797,26 @@ impl CarRenderer {
                 pass.set_pipeline(&pipelines.main);
                 pass.set_bind_group(0, &self.uniform_bind_group, &[]);
                 pass.set_bind_group(1, &self.shadow_bind_group, &[]);
-                self.draw_meshes(&mut pass);
+                self.draw_meshes(&mut pass, None);
             }
         }
-        self.gpu.queue.submit([encoder.finish()]);
+        let size = (surface_texture.width(), surface_texture.height());
+        let buffers = ui.map_or_else(Vec::new, |ui| {
+            ui.paint(&self.gpu, &mut encoder, &view, size)
+        });
+        self.gpu
+            .queue
+            .submit(buffers.into_iter().chain([encoder.finish()]));
         self.gpu.present(frame);
     }
 
     /// One draw per mesh: each has its own vertex buffer.
-    fn draw_meshes(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn draw_meshes(&self, pass: &mut wgpu::RenderPass<'_>, skipped: Option<usize>) {
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
         let mut first = 0;
-        for (mesh, count) in self.meshes.iter().zip(MESH_INSTANCES) {
+        for (index, (mesh, count)) in self.meshes.iter().zip(MESH_INSTANCES).enumerate() {
             // Nothing to draw (and an empty buffer cannot be bound).
-            if mesh.index_count == 0 {
+            if mesh.index_count == 0 || skipped == Some(index) {
                 first += count;
                 continue;
             }
@@ -809,6 +826,15 @@ impl CarRenderer {
             first += count;
         }
     }
+}
+
+/// The shadow map's projection for a sun towards `light` and the car at `car`: it covers
+/// the ground around the car.
+fn car_light_view_proj(light: Vec3, car: Vec3, shadow_size: u32) -> Mat4 {
+    texel_snapped(
+        shadow::light_view_proj_sphere(light, Vec3::new(car.x, 0.0, car.z), SHADOW_RADIUS),
+        shadow_size,
+    )
 }
 
 /// Shifts a light projection by less than a texel so that the world origin lands on a
@@ -965,6 +991,35 @@ mod tests {
             let face = (b - a).cross(c - a);
             for i in triangle {
                 assert!(face.dot(read(*i, 3)) > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn the_shadow_map_covers_the_car_for_every_sun() {
+        let car = Vec3::new(37.3, 0.9, -12.7);
+        let mut sun = Sun::default();
+        for step in 0..=85 {
+            let elevation = 5.0 + step as f32;
+            for azimuth in [0.0, 38.7, 90.0, 215.0, 360.0] {
+                sun.set_angles(azimuth, elevation);
+                let matrix = car_light_view_proj(sun.direction(), car, 2048);
+                assert!(matrix.is_finite(), "{azimuth} {elevation}");
+                for offset in [
+                    Vec3::ZERO,
+                    Vec3::new(3.0, 2.0, 3.0),
+                    Vec3::new(-20.0, 0.0, 20.0),
+                ] {
+                    let ndc = matrix.project_point3(Vec3::new(car.x, 0.0, car.z) + offset);
+                    assert!(
+                        ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0 && (0.0..=1.0).contains(&ndc.z),
+                        "{azimuth} {elevation} {offset}: {ndc}"
+                    );
+                }
+                // The world's origin lands on a whole texel, so edges do not crawl.
+                let origin = matrix.project_point3(Vec3::ZERO) * 1024.0;
+                assert!((origin.x - origin.x.round()).abs() < 1e-2, "{origin}");
+                assert!((origin.y - origin.y.round()).abs() < 1e-2, "{origin}");
             }
         }
     }

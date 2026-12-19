@@ -1,28 +1,29 @@
-//! In-game editor of the car scene, stage 1 (spec section 3.12): picking with the cursor,
+//! In-game editor of the car scene (spec section 3.12): selection, picking with the cursor,
 //! dragging on the horizontal plane, raising and turning objects, and the launch of the
-//! car. No window or GPU types: `window` translates events into the calls here and the
-//! changes are made to the headless `CarSim`. Car frame: +x forward, +y up, +z right.
+//! car. No window, GPU or UI types: `window` and `editor_ui` translate input into the calls
+//! here and the changes are made to the headless `CarSim`. Car frame: +x forward, +y up,
+//! +z right.
 
 use std::f32::consts::PI;
 
-use glam::{Quat, Vec3};
+use glam::{EulerRot, Quat, Vec3};
 
 use crate::car::{CAR_REST_HEIGHT, CarSim, PILLAR, Pose, WALL};
 
 /// Height step of one key press, in metres, and the highest an object can be raised to.
 const HEIGHT_STEP: f32 = 0.25;
-const MAX_HEIGHT: f32 = 20.0;
+pub const MAX_HEIGHT: f32 = 20.0;
 /// Turn of one key press.
 const ANGLE_STEP: f32 = PI / 12.0;
 /// Objects stay this far inside the 200 x 200 m ground, in metres from its centre.
-const AREA: f32 = 96.0;
+pub const AREA: f32 = 96.0;
 /// Cursor positions farther than this from the eye do not move a dragged object (the
 /// drag plane runs off to the horizon).
 const MAX_DRAG_DISTANCE: f32 = 150.0;
 /// A left press on empty space that moves less than this (pixels) is a click.
 const CLICK_SLOP: f64 = 4.0;
 const SPEED_STEP_KMH: u32 = 10;
-const MAX_SPEED_KMH: u32 = 150;
+pub const MAX_SPEED_KMH: u32 = 150;
 
 /// The box used to pick the car and to keep it above the ground, as minimum and maximum
 /// corner in the car frame: the body and its wheels as they stand at rest.
@@ -40,7 +41,8 @@ pub enum Object {
 }
 
 impl Object {
-    const ALL: [Self; 3] = [Self::Car, Self::Wall, Self::Pillar];
+    /// Every object of the scene, in the order of the object list.
+    pub const ALL: [Self; 3] = [Self::Car, Self::Wall, Self::Pillar];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -87,6 +89,8 @@ pub enum Direction {
 }
 
 impl Direction {
+    pub const ALL: [Self; 4] = [Self::Forward, Self::Right, Self::Back, Self::Left];
+
     fn next(self) -> Self {
         match self {
             Self::Forward => Self::Right,
@@ -96,7 +100,7 @@ impl Direction {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Forward => "forward",
             Self::Right => "to its right",
@@ -242,6 +246,25 @@ fn transformed(object: Object, pose: Pose, command: Command) -> Option<Pose> {
     Some(clamped(new, object.bounds()))
 }
 
+/// Yaw (about the world's vertical), pitch (about the car's side axis) and roll (about its
+/// forward axis) of a rotation in degrees, applied in that order. Pitch is within 90
+/// degrees either way; yaw and roll within 180.
+pub fn euler_degrees(rotation: Quat) -> [f32; 3] {
+    let (yaw, pitch, roll) = rotation.to_euler(EulerRot::YZX);
+    [yaw.to_degrees(), pitch.to_degrees(), roll.to_degrees()]
+}
+
+/// The inverse of `euler_degrees`.
+fn rotation_from_degrees([yaw, pitch, roll]: [f32; 3]) -> Quat {
+    Quat::from_euler(
+        EulerRot::YZX,
+        yaw.to_radians(),
+        pitch.to_radians(),
+        roll.to_radians(),
+    )
+    .normalize()
+}
+
 /// The car's horizontal forward direction; for a car on its nose or tail, where its front
 /// pointed before it was tipped up.
 fn heading(rotation: Quat) -> Vec3 {
@@ -291,6 +314,58 @@ impl Editor {
     pub fn toggle(&mut self) {
         self.active = !self.active;
         self.release(None);
+    }
+
+    /// Selects an object, or nothing; a drag in progress ends.
+    pub fn select(&mut self, object: Option<Object>) {
+        self.release(None);
+        self.selected = object;
+    }
+
+    /// Moves the selected object to `position`, within the limits of the other edits. Does
+    /// nothing outside edit mode.
+    pub fn set_position(&mut self, sim: &mut CarSim, position: Vec3) {
+        if let Some(object) = self.highlight() {
+            let pose = Pose {
+                position,
+                ..object.pose(sim)
+            };
+            object.place(sim, clamped(pose, object.bounds()));
+        }
+    }
+
+    /// Turns the car to yaw, pitch and roll in degrees (see `euler_degrees`), lifting it
+    /// if it would reach into the ground. Does nothing unless the car is selected in edit
+    /// mode.
+    pub fn set_car_angles(&mut self, sim: &mut CarSim, angles: [f32; 3]) {
+        if self.highlight() == Some(Object::Car) {
+            let pose = Pose {
+                rotation: rotation_from_degrees(angles),
+                ..sim.car_pose()
+            };
+            sim.place_car(clamped(pose, CAR_BOUNDS));
+        }
+    }
+
+    pub fn speed_kmh(&self) -> u32 {
+        self.speed_kmh
+    }
+
+    pub fn set_speed_kmh(&mut self, speed: u32) {
+        self.speed_kmh = speed.min(MAX_SPEED_KMH);
+    }
+
+    pub fn direction(&self) -> Direction {
+        self.direction
+    }
+
+    pub fn set_direction(&mut self, direction: Direction) {
+        self.direction = direction;
+    }
+
+    /// What the status line shows, to notice changes without building it.
+    pub fn summary(&self) -> (bool, Option<Object>, u32, Direction) {
+        (self.active, self.selected, self.speed_kmh, self.direction)
     }
 
     /// What C centres the camera on: the selected object, or else the car.
@@ -594,6 +669,70 @@ mod tests {
         assert!((sim.layout().wall.rotation * Vec3::X).z < -0.999);
         press(&mut editor, &mut sim, Command::Lower, 1);
         assert_eq!(sim.layout().wall.position.y, WALL.half_extents.y);
+    }
+
+    #[test]
+    fn euler_angles_follow_the_keys_and_round_trip() {
+        let mut sim = CarSim::new();
+        let mut editor = editing();
+        select(&mut editor, &sim, Object::Car);
+        editor.set_car_angles(&mut sim, [30.0, 0.0, 0.0]);
+        let raise = |editor: &mut Editor, sim: &mut CarSim, command| {
+            press(editor, sim, command, 1);
+            euler_degrees(sim.car_pose().rotation)
+        };
+        let close = |a: [f32; 3], e: [f32; 3]| {
+            assert!(
+                a.iter().zip(e).all(|(a, e)| (a - e).abs() < 0.01),
+                "{a:?} {e:?}"
+            );
+        };
+        close(
+            raise(&mut editor, &mut sim, Command::YawLeft),
+            [45.0, 0.0, 0.0],
+        );
+        close(
+            raise(&mut editor, &mut sim, Command::PitchUp),
+            [45.0, 15.0, 0.0],
+        );
+        close(
+            raise(&mut editor, &mut sim, Command::RollRight),
+            [45.0, 15.0, 15.0],
+        );
+        for angles in [
+            [-170.0, -80.0, 120.0],
+            [180.0, 0.0, 180.0],
+            [10.0, 89.0, -5.0],
+        ] {
+            let rotation = rotation_from_degrees(angles);
+            let back = rotation_from_degrees(euler_degrees(rotation));
+            assert!(rotation.angle_between(back) < 2e-3, "{angles:?}");
+        }
+    }
+
+    #[test]
+    fn fields_obey_the_limits_and_need_a_selection_in_edit_mode() {
+        let mut sim = CarSim::new();
+        let mut editor = editing();
+        let start = sim.state_hash();
+        editor.set_position(&mut sim, Vec3::ZERO);
+        editor.set_car_angles(&mut sim, [0.0, 0.0, 180.0]);
+        assert_eq!(sim.state_hash(), start);
+        editor.select(Some(Object::Car));
+        editor.set_position(&mut sim, Vec3::new(500.0, -3.0, -500.0));
+        let position = sim.car_pose().position;
+        assert_eq!(position, Vec3::new(AREA, CAR_REST_HEIGHT, -AREA));
+        editor.set_position(&mut sim, Vec3::new(0.0, 100.0, 0.0));
+        assert_eq!(sim.car_pose().position.y, MAX_HEIGHT);
+        editor.set_position(&mut sim, Vec3::new(0.0, 0.0, 0.0));
+        editor.set_car_angles(&mut sim, [0.0, 0.0, 180.0]);
+        assert!(sim.car_pose().position.y >= CAR_REST_HEIGHT - 1e-4);
+        editor.set_speed_kmh(900);
+        assert_eq!(editor.speed_kmh(), MAX_SPEED_KMH);
+        editor.toggle();
+        let paused = sim.state_hash();
+        editor.set_position(&mut sim, Vec3::ZERO);
+        assert_eq!(sim.state_hash(), paused);
     }
 
     #[test]
