@@ -1,7 +1,9 @@
 //! Renderer of the car scene (spec section 3.12): the car body and wheels (from the loaded
 //! model, or generated in code) and the boxes, each mesh with its own vertex buffer,
-//! transform and colour, lit and shadowed by the directional light, seen from a chase
-//! camera, or from a free camera in edit mode. The body's buffers are rewritten only when its shape has changed.
+//! transform, colour and material, lit by the sun and the sky, shadowed by the sun (one
+//! shadow map tight around the car, one wide), with a sky behind, seen from a chase
+//! camera, or from a free camera in edit mode. The body's buffers are rewritten only when
+//! its shape has changed.
 
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
@@ -11,7 +13,9 @@ use glam::{Mat4, Quat, Vec3, camera};
 use winit::window::Window;
 
 use crate::breakage::{Breakage, PaneKind, PaneState};
-use crate::car::{CarSim, GROUND, MAX_OBSTACLES, ObstacleKind, PILLAR, Pose, WALL};
+use crate::car::{
+    CAR_REST_HEIGHT, CarSim, GROUND, MAX_OBSTACLES, ObstacleKind, PILLAR, Pose, WALL,
+};
 use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PartKind, Surface, TAILLIGHT,
     TRIM,
@@ -22,7 +26,8 @@ use crate::fly_camera::{FlyCamera, FlyInput};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
 use crate::orbit_camera::OrbitCamera;
 use crate::parts::PartState;
-use crate::renderer::{AMBIENT, RenderOptions};
+use crate::renderer::RenderOptions;
+use crate::shading::{self, FaceStarts, Shading};
 use crate::shadow;
 use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
@@ -31,12 +36,35 @@ use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 /// File name of the car scene's shader in `assets/shaders/`.
 pub const SHADER_FILE: &str = "car.wgsl";
 
-/// Radius of the sphere around the car covered by the shadow map (ground beyond it is
-/// lit).
+/// Half width of the wide shadow map around the car, across the light (ground beyond it
+/// is lit).
 const SHADOW_RADIUS: f32 = 40.0;
-/// Normal offset of the shadow lookup, in texels. Larger than the slice's one texel,
-/// which left visible acne on the large flat faces here.
+/// Half width of the sharp shadow map: the car with its open doors. Its shadow lies along
+/// the light, so it falls inside at any sun elevation.
+const NEAR_SHADOW_RADIUS: f32 = 4.5;
+/// Depth of both maps to each side of their centre, long enough for a low sun.
+const SHADOW_DEPTH: f32 = 100.0;
+/// Normal offset of the shadow lookup, in texels of the map.
 const SHADOW_OFFSET_TEXELS: f32 = 2.5;
+/// Depth bias of the lookups, in metres along the light.
+const NEAR_BIAS: f32 = 0.006;
+const FAR_BIAS: f32 = 0.03;
+/// Slope-scaled depth bias of the shadow passes.
+const SHADOW_SLOPE_BIAS: f32 = 1.5;
+/// Share of the sky light that the car takes from the ground right below it.
+const CONTACT_SHADE: f32 = 0.6;
+
+/// Material codes, as in `car.wgsl`.
+const MATTE: f32 = 0.0;
+const GLOW: f32 = -1.0;
+const GLOSSY_PAINT: f32 = -2.0;
+const MIRROR_CHROME: f32 = -3.0;
+const LENS: f32 = -4.0;
+const METAL: f32 = -5.0;
+const DARK_METAL: f32 = -6.0;
+/// By look of the body surface: paint, glass (lenses), trim, chrome, lamps, dark.
+const LOOK_MATERIALS: [f32; LOOK_COUNT] =
+    [GLOSSY_PAINT, LENS, MATTE, MIRROR_CHROME, LENS, LENS, MATTE];
 
 const FOV_Y_DEGREES: f32 = 60.0;
 const NEAR_PLANE: f32 = 0.1;
@@ -49,10 +77,12 @@ const CHASE_TURN_RATE: f32 = 3.0;
 
 /// Floats per vertex: position (3) + normal (3).
 const FLOATS_PER_VERTEX: usize = 6;
+/// Floats per window vertex: position (3) + place in the pane and code (3) + normal (3).
+const FLOATS_PER_WINDOW_VERTEX: usize = 9;
 /// Floats per box: model matrix (16) + colour (3) + checker cell size (1).
 const FLOATS_PER_INSTANCE: usize = 20;
 /// Floats in the uniform block; mirrors `Uniforms` in `car.wgsl`.
-const UNIFORM_FLOATS: usize = 52;
+const UNIFORM_FLOATS: usize = 92;
 /// Meshes of one detachable part: one per look, one per cabin colour (a door's card), its
 /// broken lamps, and last its windows.
 const PART_MESHES: usize = LOOK_COUNT + CABIN_COLOUR_COUNT + 2;
@@ -182,11 +212,12 @@ fn pane_code(panes: Panes, kind: PaneKind, state: PaneState) -> Option<f32> {
 /// Appends the windows or the broken lamps among the triangles of the parts passing
 /// `keep`, at `points`. Instead of a normal each vertex gets its place in its pane
 /// (metres) and a code: what to draw plus a fraction that varies the crack pattern.
+/// The vertices of windows are followed by their smooth normal, from `shading`.
 fn pane_vertices(
     panes: Panes,
     surface: &Surface,
-    points: &[Vec3],
-    rest: &[Vec3],
+    (shading, starts): (&Shading, &FaceStarts),
+    (points, rest): (&[Vec3], &[Vec3]),
     breakage: &Breakage,
     keep: impl Fn(Option<PartKind>) -> bool,
     out: &mut Vec<f32>,
@@ -204,10 +235,15 @@ fn pane_vertices(
                 continue;
             }
             let seed = (pane.area * 137.0).fract();
-            for &i in triangle {
+            let normals =
+                (panes == Panes::Windows).then(|| shading.normals(starts.looks[look] + index));
+            for (corner, &i) in triangle.iter().enumerate() {
                 let [u, v] = pane.plane_position(rest[i as usize]);
                 out.extend_from_slice(&points[i as usize].to_array());
                 out.extend_from_slice(&[u, v, code + seed * 0.9]);
+                if let Some(normals) = normals {
+                    out.extend_from_slice(&normals[corner].to_array());
+                }
             }
         }
     }
@@ -318,35 +354,44 @@ fn flat_vertices(triangles: impl Iterator<Item = [Vec3; 3]>, out: &mut Vec<f32>)
     }
 }
 
-/// The triangles of `list` whose part passes `keep`, as positions in `points`.
-fn triangles_of<'a>(
-    points: &'a [Vec3],
-    list: &'a [[u32; 3]],
-    parts: &'a [Option<PartKind>],
-    keep: impl Fn(usize, Option<PartKind>) -> bool + 'a,
-) -> impl Iterator<Item = [Vec3; 3]> + 'a {
-    list.iter()
-        .zip(parts)
-        .enumerate()
-        .filter(move |&(index, (_, &part))| keep(index, part))
-        .map(|(_, (triangle, _))| triangle.map(|i| points[i as usize]))
+/// Appends the triangles of `parts` passing `keep`, at `points` and smoothly shaded. The
+/// first of them is face `first` of `shading`.
+fn shaded_vertices(
+    shading: &Shading,
+    first: usize,
+    points: &[Vec3],
+    parts: &[Option<PartKind>],
+    keep: impl Fn(usize, Option<PartKind>) -> bool,
+    out: &mut Vec<f32>,
+) {
+    for (index, &part) in parts.iter().enumerate() {
+        if keep(index, part) {
+            shading.push(first + index, points, out);
+        }
+    }
 }
 
 /// A mesh with room for `triangles` unshared triangles, so far not drawn.
 fn empty_mesh(gpu: &Gpu, triangles: usize) -> Mesh {
+    empty_mesh_of(gpu, triangles, FLOATS_PER_VERTEX)
+}
+
+/// The same for vertices of `stride` floats.
+fn empty_mesh_of(gpu: &Gpu, triangles: usize, stride: usize) -> Mesh {
     let data = (
-        vec![0.0; 3 * FLOATS_PER_VERTEX * triangles],
+        vec![0.0; 3 * stride * triangles],
         (0..3 * triangles as u32).collect(),
     );
     let mut mesh = Mesh::new(gpu, data);
     mesh.index_count = 0;
+    mesh.stride = stride;
     mesh
 }
 
-/// A mesh of fixed triangles, unshared and flat-shaded.
+/// A mesh of fixed triangles, unshared and smoothly shaded.
 fn static_mesh(gpu: &Gpu, triangles: &[[Vec3; 3]]) -> Mesh {
     let mut vertices = Vec::with_capacity(triangles.len() * 3 * FLOATS_PER_VERTEX);
-    flat_vertices(triangles.iter().copied(), &mut vertices);
+    shading::smooth_vertices(triangles, &mut vertices);
     let mut mesh = empty_mesh(gpu, triangles.len());
     mesh.write(gpu, &vertices);
     mesh
@@ -358,12 +403,14 @@ struct Mesh {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     index_count: u32,
+    /// Floats per vertex.
+    stride: usize,
 }
 
 impl Mesh {
     /// Replaces the mesh's triangles by unshared ones; no more than it was created with.
     fn write(&mut self, gpu: &Gpu, vertices: &[f32]) {
-        self.index_count = (vertices.len() / FLOATS_PER_VERTEX) as u32;
+        self.index_count = (vertices.len() / self.stride) as u32;
         if !vertices.is_empty() {
             gpu.queue
                 .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(vertices));
@@ -393,6 +440,7 @@ impl Mesh {
                 wgpu::BufferUsages::INDEX,
             ),
             index_count: indices.len() as u32,
+            stride: FLOATS_PER_VERTEX,
         }
     }
 }
@@ -410,12 +458,15 @@ struct Pipelines {
     near_glass: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
     car_shadow: wgpu::RenderPipeline,
+    far_shadow: wgpu::RenderPipeline,
+    far_car_shadow: wgpu::RenderPipeline,
+    sky: wgpu::RenderPipeline,
 }
 
 struct Layouts {
     /// Group 0: the uniform block (both passes).
     uniforms: wgpu::BindGroupLayout,
-    /// Group 1 (main pass only): shadow map and comparison sampler.
+    /// Group 1 (main pass only): the two shadow maps and the comparison sampler.
     shadow_map: wgpu::BindGroupLayout,
 }
 
@@ -424,10 +475,11 @@ pub struct CarRenderer {
     layouts: Layouts,
     uniform_buffer: wgpu::Buffer,
     uniform_bind_group: wgpu::BindGroup,
-    shadow_view: wgpu::TextureView,
+    /// The sharp shadow map around the car and the wide one.
+    near_shadow_view: wgpu::TextureView,
+    far_shadow_view: wgpu::TextureView,
     shadow_bind_group: wgpu::BindGroup,
     shadows_enabled: bool,
-    shadow_normal_offset: f32,
     shadow_size: u32,
     /// `None` when the shader is missing or invalid; nothing is drawn then.
     pipelines: Option<Pipelines>,
@@ -447,6 +499,9 @@ pub struct CarRenderer {
     cabin_colours: [[f32; 3]; CABIN_COLOUR_COUNT],
     /// Scratch space for rebuilding the body's vertices.
     body_vertices: Vec<f32>,
+    /// Normals of the body, and where its lists of faces begin.
+    shading: Shading,
+    face_starts: FaceStarts,
     /// For each body point, the part it lies inside of (see `Surface::interior_points`).
     interior: Vec<Option<PartKind>>,
     instance_buffer: wgpu::Buffer,
@@ -477,8 +532,9 @@ impl CarRenderer {
         let gpu = Gpu::new(window, options.no_vsync)?;
         let device = &gpu.device;
         let shadows_enabled = !options.no_shadows;
-        let (shadow_view, shadow_size) =
+        let (near_shadow_view, shadow_size) =
             gpu.create_shadow_map(shadows_enabled, options.shadow_size)?;
+        let (far_shadow_view, _) = gpu.create_shadow_map(shadows_enabled, options.shadow_size)?;
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("car uniforms"),
             size: (UNIFORM_FLOATS * size_of::<f32>()) as wgpu::BufferAddress,
@@ -518,6 +574,16 @@ impl CarRenderer {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             }),
         };
@@ -529,18 +595,30 @@ impl CarRenderer {
                 resource: uniform_buffer.as_entire_binding(),
             }],
         });
-        let shadow_sampler = gpu::create_shadow_sampler(device);
+        // Linear filtering: each tap blends the comparisons of four texels, which keeps
+        // shadow edges free of stair steps.
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("car shadow sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
         let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("car shadow map bind group"),
             layout: &layouts.shadow_map,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                    resource: wgpu::BindingResource::TextureView(&near_shadow_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&far_shadow_view),
                 },
             ],
         });
@@ -615,7 +693,8 @@ impl CarRenderer {
         let breakable = [GLASS, HEADLIGHT, TAILLIGHT];
         let most_cracked = breakable.map(|look| surface.looks[look].triangles.len());
         meshes.push(empty_mesh(&gpu, most_cracked.iter().sum()));
-        meshes.push(empty_mesh(&gpu, surface.looks[GLASS].triangles.len()));
+        let windows = surface.looks[GLASS].triangles.len();
+        meshes.push(empty_mesh_of(&gpu, windows, FLOATS_PER_WINDOW_VERTEX));
         for kind in PartKind::ALL {
             let counts = surface
                 .looks
@@ -630,7 +709,7 @@ impl CarRenderer {
                 &gpu,
                 breakable.iter().map(|&look| counts[look]).sum(),
             ));
-            meshes.push(empty_mesh(&gpu, counts[GLASS]));
+            meshes.push(empty_mesh_of(&gpu, counts[GLASS], FLOATS_PER_WINDOW_VERTEX));
         }
         let meshes: [Mesh; MESH_COUNT] = meshes
             .try_into()
@@ -645,7 +724,10 @@ impl CarRenderer {
             .unwrap_or(0)
             .max(most_cracked.iter().sum())
             .max(CABIN_TRIANGLES);
-        let body_vertices = Vec::with_capacity(most * 3 * FLOATS_PER_VERTEX);
+        let body_vertices = Vec::with_capacity(
+            (most * 3 * FLOATS_PER_VERTEX)
+                .max(surface.looks[GLASS].triangles.len() * 3 * FLOATS_PER_WINDOW_VERTEX),
+        );
         // The generated body has only paint, windows and the dark side of its parts.
         let mut colours = [PAINT_COLOUR; LOOK_COUNT];
         colours[GLASS] = GLASS_COLOUR;
@@ -655,6 +737,7 @@ impl CarRenderer {
                 (m.colours.looks, m.colours.tyre, m.colours.hub)
             });
         let cabin_colours = model.map_or([INNER_COLOUR; CABIN_COLOUR_COUNT], |m| m.colours.cabin);
+        let (shading, face_starts) = Shading::of_surface(surface);
         let pipelines = assets_dir.as_deref().and_then(|dir| {
             build_pipelines(&gpu, &layouts, &shader_path(dir), shadows_enabled)
                 .map_err(|err| eprintln!("error: {err}"))
@@ -665,10 +748,10 @@ impl CarRenderer {
             layouts,
             uniform_buffer,
             uniform_bind_group,
-            shadow_view,
+            near_shadow_view,
+            far_shadow_view,
             shadow_bind_group,
             shadows_enabled,
-            shadow_normal_offset: SHADOW_OFFSET_TEXELS * 2.0 * SHADOW_RADIUS / shadow_size as f32,
             shadow_size,
             pipelines,
             meshes,
@@ -683,6 +766,8 @@ impl CarRenderer {
             hub_colour,
             cabin_colours,
             body_vertices,
+            shading,
+            face_starts,
             interior,
             camera: ChaseCamera::default(),
             orbit: OrbitCamera::default(),
@@ -802,20 +887,38 @@ impl CarRenderer {
             NEAR_PLANE,
             FAR_PLANE,
         );
-        // The shadow map follows the car over the ground.
-        let car = sim.car_pose().position;
+        // The shadow maps follow the car.
+        let pose = sim.car_pose();
         let light = self.sun.direction();
-        let light_view_proj = car_light_view_proj(light, car, self.shadow_size);
+        let car = pose.position;
+        let near = car_light_view_proj(light, car, NEAR_SHADOW_RADIUS, self.shadow_size);
+        let ground = Vec3::new(car.x, 0.0, car.z);
+        let far = car_light_view_proj(light, ground, SHADOW_RADIUS, self.shadow_size);
+        let offset = |radius: f32| SHADOW_OFFSET_TEXELS * 2.0 * radius / self.shadow_size as f32;
+        let bias = |metres: f32| metres / (2.0 * SHADOW_DEPTH);
+        let forward = pose.rotation * Vec3::X;
+        let heading = Vec3::new(forward.x, 0.0, forward.z).normalize_or(Vec3::X);
+        // Less the higher the car is above its resting place.
+        let contact = CONTACT_SHADE * (1.0 - (car.y - CAR_REST_HEIGHT) / 1.5).clamp(0.0, 1.0);
+
         let mut data = [0.0_f32; UNIFORM_FLOATS];
-        data[0..16].copy_from_slice(&(projection * view).to_cols_array());
-        data[16..32].copy_from_slice(&light_view_proj.to_cols_array());
-        data[32..35].copy_from_slice(&light.to_array());
-        data[36] = AMBIENT;
-        data[37] = self.shadow_normal_offset;
-        data[38] = shadow::DEPTH_BIAS;
-        data[40..43].copy_from_slice(&eye.to_array());
-        data[44..47].copy_from_slice(&self.colours[HEADLIGHT]);
-        data[48..51].copy_from_slice(&self.colours[TAILLIGHT]);
+        let view_proj = projection * view;
+        data[0..16].copy_from_slice(&view_proj.to_cols_array());
+        data[16..32].copy_from_slice(&view_proj.inverse().to_cols_array());
+        data[32..48].copy_from_slice(&near.to_cols_array());
+        data[48..64].copy_from_slice(&far.to_cols_array());
+        data[64..67].copy_from_slice(&light.to_array());
+        data[68..72].copy_from_slice(&[
+            offset(NEAR_SHADOW_RADIUS),
+            bias(NEAR_BIAS),
+            offset(SHADOW_RADIUS),
+            bias(FAR_BIAS),
+        ]);
+        data[72..75].copy_from_slice(&eye.to_array());
+        data[76..79].copy_from_slice(&self.colours[HEADLIGHT]);
+        data[80..83].copy_from_slice(&self.colours[TAILLIGHT]);
+        data[84..88].copy_from_slice(&[car.x, car.z, heading.x, heading.z]);
+        data[88] = contact;
         self.gpu
             .queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&data));
@@ -853,15 +956,19 @@ impl CarRenderer {
             })
         };
         let out = &mut self.body_vertices;
+        let shading = &mut self.shading;
+        let starts = &self.face_starts;
+        // The faces of parts that came off follow from the part's own points, below.
+        shading.update(&body.points, |group| {
+            !parts
+                .iter()
+                .any(|p| !p.points().is_empty() && shading::group_of(Some(p.kind())) == group)
+        });
         for (look, (mesh, faces)) in self.meshes.iter_mut().zip(&body.looks).enumerate() {
             out.clear();
-            let kept = triangles_of(
-                &body.points,
-                &faces.triangles,
-                &faces.parts,
-                |index, part| !missing(part) && opaque(look, index),
-            );
-            flat_vertices(kept, out);
+            let keep = |index, part| !missing(part) && opaque(look, index);
+            let first = starts.looks[look];
+            shaded_vertices(shading, first, &body.points, &faces.parts, keep, out);
             mesh.write(&self.gpu, out);
         }
         // A model brings the dark faces under its parts. For the generated body they are
@@ -869,11 +976,9 @@ impl CarRenderer {
         // borders stay, so there is no gap.
         out.clear();
         let interior = &self.interior;
-        let inner = body
-            .inner
-            .iter()
-            .map(|t| t.map(|i| body.points[i as usize]));
-        flat_vertices(inner, out);
+        for face in 0..body.inner.len() {
+            shading.push(starts.inner + face, &body.points, out);
+        }
         let generated = sim.model().is_none();
         let sunk = body
             .triangles()
@@ -892,12 +997,11 @@ impl CarRenderer {
 
         // The cabin is seen through the windows: the jambs and door cards.
         let lining_meshes = &mut self.meshes[LINING_MESH..INTERIOR_MESH];
-        for (mesh, faces) in lining_meshes.iter_mut().zip(&body.lining) {
+        let lining = body.lining.iter().zip(&starts.lining);
+        for (mesh, (faces, &first)) in lining_meshes.iter_mut().zip(lining) {
             out.clear();
-            let kept = triangles_of(&body.points, &faces.triangles, &faces.parts, |_, part| {
-                !missing(part)
-            });
-            flat_vertices(kept, out);
+            let keep = |_, part| !missing(part);
+            shaded_vertices(shading, first, &body.points, &faces.parts, keep, out);
             mesh.write(&self.gpu, out);
         }
 
@@ -923,7 +1027,16 @@ impl CarRenderer {
             (Panes::Windows, WINDOW_MESH),
         ] {
             out.clear();
-            pane_vertices(panes, body, &body.points, rest, breakage, attached, out);
+            let normals = (&*shading, starts);
+            pane_vertices(
+                panes,
+                body,
+                normals,
+                (&body.points, rest),
+                breakage,
+                attached,
+                out,
+            );
             self.meshes[mesh].write(&self.gpu, out);
         }
 
@@ -934,26 +1047,24 @@ impl CarRenderer {
             let kind = Some(part.kind());
             // Empty while the part is attached; then it has no triangles of its own.
             let points = part.points();
-            // Those of one look in no window and in no broken lamp.
-            let own = |look: usize| {
-                let faces = &body.looks[look];
-                triangles_of(points, &faces.triangles, &faces.parts, move |index, p| {
-                    p == kind && !points.is_empty() && opaque(look, index)
-                })
-            };
+            if !points.is_empty() {
+                shading.update(points, |group| group == shading::group_of(kind));
+            }
+            let own = |p: Option<PartKind>| p == kind && !points.is_empty();
             let (look_meshes, rest_meshes) = meshes.split_at_mut(LOOK_COUNT);
             let (lining_meshes, pane_meshes) = rest_meshes.split_at_mut(CABIN_COLOUR_COUNT);
             for (look, mesh) in look_meshes.iter_mut().enumerate() {
                 out.clear();
-                flat_vertices(own(look), out);
+                // Those of one look in no window and in no broken lamp.
+                let keep = |index, p| own(p) && opaque(look, index);
+                let first = starts.looks[look];
+                shaded_vertices(shading, first, points, &body.looks[look].parts, keep, out);
                 mesh.write(&self.gpu, out);
             }
-            for (mesh, faces) in lining_meshes.iter_mut().zip(&body.lining) {
+            let lining = body.lining.iter().zip(&starts.lining);
+            for (mesh, (faces, &first)) in lining_meshes.iter_mut().zip(lining) {
                 out.clear();
-                let kept = triangles_of(points, &faces.triangles, &faces.parts, |_, p| {
-                    p == kind && !points.is_empty()
-                });
-                flat_vertices(kept, out);
+                shaded_vertices(shading, first, points, &faces.parts, |_, p| own(p), out);
                 mesh.write(&self.gpu, out);
             }
             // Broken lamps, then windows.
@@ -963,7 +1074,9 @@ impl CarRenderer {
             {
                 out.clear();
                 if !points.is_empty() {
-                    pane_vertices(panes, body, points, rest, breakage, |p| p == kind, out);
+                    let normals = (&*shading, starts);
+                    let keep = |p| p == kind;
+                    pane_vertices(panes, body, normals, (points, rest), breakage, keep, out);
                 }
                 mesh.write(&self.gpu, out);
             }
@@ -990,8 +1103,9 @@ impl CarRenderer {
         let tyre = tint(Object::Car, self.tyre_colour);
         let hub = tint(Object::Car, self.hub_colour);
         let cabin = self.cabin_colours.map(|c| (car, tint(Object::Car, c), 0.0));
-        // Pose, colour and checker cell size (0 = plain), in mesh order.
-        let body = colours.map(|colour| (car, colour, 0.0));
+        // Pose, colour and material (above 0 the checker cell size), in mesh order.
+        let body: [_; LOOK_COUNT] =
+            std::array::from_fn(|look| (car, colours[look], LOOK_MATERIALS[look]));
         let scene = [(ground, [0.35, 0.36, 0.34], 2.0)];
         let of_kind = |kind| layout.obstacles.iter().filter(move |o| o.kind == kind);
         for (mesh, kind) in [
@@ -1006,15 +1120,16 @@ impl CarRenderer {
         ]
         .into_iter()
         .flat_map(|(kind, colour)| {
-            of_kind(kind).map(move |o| (o.pose, tint(Object::Obstacle(o.id), colour), 0.0))
+            of_kind(kind).map(move |o| (o.pose, tint(Object::Obstacle(o.id), colour), MATTE))
         });
-        let tyres = wheels.map(|pose| (pose, tyre, 0.0));
-        let discs = wheels.map(|pose| (pose, hub, 0.0));
-        let bars = wheels.map(|pose| (pose, tint(Object::Car, HUB_COLOUR), 0.0));
+        let tyres = wheels.map(|pose| (pose, tyre, MATTE));
+        let discs = wheels.map(|pose| (pose, hub, METAL));
+        let bars = wheels.map(|pose| (pose, tint(Object::Car, HUB_COLOUR), METAL));
         let parts = sim.detachable_parts().iter().flat_map(|part| {
             // An attached part has no triangles of its own to draw.
             let pose = sim.part_pose(part).unwrap_or(car);
-            let looks = colours.map(|colour| (pose, colour, 0.0));
+            let looks: [_; LOOK_COUNT] =
+                std::array::from_fn(|look| (pose, colours[look], LOOK_MATERIALS[look]));
             let lining = cabin.map(|(_, colour, checker)| (pose, colour, checker));
             looks
                 .into_iter()
@@ -1028,7 +1143,7 @@ impl CarRenderer {
             .chain(tyres)
             .chain(discs)
             .chain(bars)
-            .chain([(car, inner, 0.0), (car, inner, 0.0)])
+            .chain([(car, inner, DARK_METAL), (car, inner, MATTE)])
             // The body's lining, then the interior.
             .chain(cabin)
             .chain(cabin)
@@ -1057,20 +1172,19 @@ impl CarRenderer {
         out.clear();
         let colours = &self.colours;
         let mut push = |piece: &Particle| {
-            // A negative last value draws the colour as it is, without light.
-            let (colour, checker) = match piece.material {
-                Material::Paint => (colours[PAINT], 0.0),
-                Material::Plastic => (colours[TRIM], 0.0),
-                Material::Glass => (SHARD_COLOUR, 0.0),
-                Material::Headlight => (colours[HEADLIGHT], 0.0),
-                Material::TailLamp => (colours[TAILLIGHT], 0.0),
-                Material::Spark => (SPARK_COLOUR, -1.0),
+            let (colour, material) = match piece.material {
+                Material::Paint => (colours[PAINT], GLOSSY_PAINT),
+                Material::Plastic => (colours[TRIM], MATTE),
+                Material::Glass => (SHARD_COLOUR, LENS),
+                Material::Headlight => (colours[HEADLIGHT], LENS),
+                Material::TailLamp => (colours[TAILLIGHT], LENS),
+                Material::Spark => (SPARK_COLOUR, GLOW),
             };
             let model =
                 Mat4::from_scale_rotation_translation(piece.size, piece.rotation, piece.position);
             out.extend_from_slice(&model.to_cols_array());
             out.extend_from_slice(&colour);
-            out.push(checker);
+            out.push(material);
         };
         let debris = sim.debris();
         debris.pieces().iter().for_each(&mut push);
@@ -1106,27 +1220,23 @@ impl CarRenderer {
         if self.shadows_enabled
             && let Some(pipelines) = &self.pipelines
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("car shadow"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&pipelines.shadow);
+            let obstacles = |i| is_scene_mesh(i) && i != GROUND_MESH;
+            let mut pass = shadow_pass(&mut encoder, &self.near_shadow_view);
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-            self.draw_meshes(&mut pass, |i| is_scene_mesh(i) && i != GROUND_MESH);
+            pass.set_pipeline(&pipelines.shadow);
+            self.draw_meshes(&mut pass, obstacles);
             pass.set_pipeline(&pipelines.car_shadow);
             // Light goes through the windows into the cabin.
             self.draw_meshes(&mut pass, |i| !is_scene_mesh(i) && !is_window_mesh(i));
+            drop(pass);
+            // The car's own shadow is all in the near map; parts that came off may lie
+            // anywhere.
+            let mut pass = shadow_pass(&mut encoder, &self.far_shadow_view);
+            pass.set_bind_group(0, &self.uniform_bind_group, &[]);
+            pass.set_pipeline(&pipelines.far_shadow);
+            self.draw_meshes(&mut pass, obstacles);
+            pass.set_pipeline(&pipelines.far_car_shadow);
+            self.draw_meshes(&mut pass, |i| i > WINDOW_MESH && !is_window_mesh(i));
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1169,6 +1279,9 @@ impl CarRenderer {
                     pass.set_vertex_buffer(1, self.debris_buffer.slice(..));
                     pass.draw(0..SHARD_VERTICES, 0..debris);
                 }
+                // Where nothing opaque was drawn.
+                pass.set_pipeline(&pipelines.sky);
+                pass.draw(0..3, 0..1);
                 // Last, over everything opaque.
                 for glass in [&pipelines.far_glass, &pipelines.near_glass] {
                     pass.set_pipeline(glass);
@@ -1204,13 +1317,34 @@ impl CarRenderer {
     }
 }
 
-/// The shadow map's projection for a sun towards `light` and the car at `car`: it covers
-/// the ground around the car.
-fn car_light_view_proj(light: Vec3, car: Vec3, shadow_size: u32) -> Mat4 {
+/// A shadow map's projection for a sun towards `light`, `radius` across around `centre`.
+fn car_light_view_proj(light: Vec3, centre: Vec3, radius: f32, shadow_size: u32) -> Mat4 {
     texel_snapped(
-        shadow::light_view_proj_sphere(light, Vec3::new(car.x, 0.0, car.z), SHADOW_RADIUS),
+        shadow::light_view_proj_box(light, centre, radius, SHADOW_DEPTH),
         shadow_size,
     )
+}
+
+/// A depth-only pass into a shadow map, cleared first.
+fn shadow_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("car shadow"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
 
 /// Shifts a light projection by less than a texel so that the world origin lands on a
@@ -1269,6 +1403,15 @@ fn build_pipelines(
             ],
         }),
     ];
+    // Windows: the same, and the normal after the six floats.
+    let window_buffers = [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: (FLOATS_PER_WINDOW_VERTEX * size_of::<f32>()) as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 7 => Float32x3],
+        }),
+        buffers[1].clone(),
+    ];
     let primitive = wgpu::PrimitiveState {
         cull_mode: Some(wgpu::Face::Back),
         ..Default::default()
@@ -1319,6 +1462,11 @@ fn build_pipelines(
     // Pipelines of the panes, whose vertices carry pane positions instead of normals.
     // Blended ones do not write depth, so that one pane does not hide another.
     let paned = |label, entry_point, primitive, blend: Option<wgpu::BlendState>| {
+        // Only windows are blended.
+        let (vertex_entry, vertex_buffers) = match blend {
+            Some(_) => ("vs_glass", &window_buffers),
+            None => ("vs_pane", &buffers),
+        };
         let depth_stencil = wgpu::DepthStencilState {
             depth_write_enabled: Some(blend.is_none()),
             ..depth_stencil.clone()
@@ -1328,9 +1476,9 @@ fn build_pipelines(
             layout: Some(&main_layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("vs_pane"),
+                entry_point: Some(vertex_entry),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &buffers,
+                buffers: vertex_buffers,
             },
             primitive,
             depth_stencil: Some(depth_stencil),
@@ -1370,26 +1518,56 @@ fn build_pipelines(
         culled(wgpu::Face::Back),
         blend,
     );
-    let cast = |label, primitive| {
+    let cast = |label, entry_point, primitive| {
+        let mut depth_stencil = depth_stencil.clone();
+        depth_stencil.bias.slope_scale = SHADOW_SLOPE_BIAS;
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&shadow_layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("vs_shadow"),
+                entry_point: Some(entry_point),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &buffers,
             },
             primitive,
-            depth_stencil: Some(depth_stencil.clone()),
+            depth_stencil: Some(depth_stencil),
             multisample: wgpu::MultisampleState::default(),
             fragment: None,
             multiview_mask: None,
             cache: None,
         })
     };
-    let shadow = cast("car scene shadow pipeline", primitive);
-    let car_shadow = cast("car shadow pipeline", two_sided);
+    let shadow = cast("car scene shadow pipeline", "vs_shadow", primitive);
+    let car_shadow = cast("car shadow pipeline", "vs_shadow", two_sided);
+    let far_shadow = cast("car scene far shadow pipeline", "vs_shadow_far", primitive);
+    let far_car_shadow = cast("car far shadow pipeline", "vs_shadow_far", two_sided);
+    let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("car sky pipeline"),
+        layout: Some(&main_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_sky"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        // At the far plane, so only where the depth is still clear.
+        depth_stencil: Some(wgpu::DepthStencilState {
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            ..depth_stencil.clone()
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_sky"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(gpu.config.format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
     gpu::check_shader(scope, &module, shader_file)?;
     Ok(Pipelines {
         main,
@@ -1399,6 +1577,9 @@ fn build_pipelines(
         near_glass,
         shadow,
         car_shadow,
+        far_shadow,
+        far_car_shadow,
+        sky,
     })
 }
 
@@ -1445,30 +1626,38 @@ mod tests {
     }
 
     #[test]
-    fn the_shadow_map_covers_the_car_for_every_sun() {
-        let car = Vec3::new(37.3, 0.9, -12.7);
+    fn the_shadow_maps_cover_the_car_and_its_shadow_for_every_sun() {
+        let car = Vec3::new(37.3, CAR_REST_HEIGHT, -12.7);
+        let ground = Vec3::new(car.x, 0.0, car.z);
+        let inside = |p: Vec3| p.x.abs() <= 0.99 && p.y.abs() <= 0.99 && (0.0..=1.0).contains(&p.z);
         let mut sun = Sun::default();
         for step in 0..=85 {
             let elevation = 5.0 + step as f32;
             for azimuth in [0.0, 38.7, 90.0, 215.0, 360.0] {
                 sun.set_angles(azimuth, elevation);
-                let matrix = car_light_view_proj(sun.direction(), car, 2048);
-                assert!(matrix.is_finite(), "{azimuth} {elevation}");
-                for offset in [
-                    Vec3::ZERO,
-                    Vec3::new(3.0, 2.0, 3.0),
-                    Vec3::new(-20.0, 0.0, 20.0),
-                ] {
-                    let ndc = matrix.project_point3(Vec3::new(car.x, 0.0, car.z) + offset);
-                    assert!(
-                        ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0 && (0.0..=1.0).contains(&ndc.z),
-                        "{azimuth} {elevation} {offset}: {ndc}"
-                    );
+                let light = sun.direction();
+                let near = car_light_view_proj(light, car, NEAR_SHADOW_RADIUS, 2048);
+                let far = car_light_view_proj(light, ground, SHADOW_RADIUS, 2048);
+                assert!(near.is_finite() && far.is_finite(), "{azimuth} {elevation}");
+                for i in 0..8 {
+                    let sign = |bit: i32| if i & bit == 0 { -1.0 } else { 1.0 };
+                    let corner = car + Vec3::new(2.3 * sign(1), 0.7 * sign(2), 1.1 * sign(4));
+                    let shadow = corner - light * (corner.y / light.y);
+                    for point in [corner, shadow] {
+                        let ndc = near.project_point3(point);
+                        assert!(inside(ndc), "{azimuth} {elevation} {point}: {ndc}");
+                    }
+                }
+                for offset in [Vec3::new(3.0, 2.0, 3.0), Vec3::new(-20.0, 0.0, 20.0)] {
+                    let ndc = far.project_point3(ground + offset);
+                    assert!(inside(ndc), "{azimuth} {elevation} {offset}: {ndc}");
                 }
                 // The world's origin lands on a whole texel, so edges do not crawl.
-                let origin = matrix.project_point3(Vec3::ZERO) * 1024.0;
-                assert!((origin.x - origin.x.round()).abs() < 1e-2, "{origin}");
-                assert!((origin.y - origin.y.round()).abs() < 1e-2, "{origin}");
+                for matrix in [near, far] {
+                    let origin = matrix.project_point3(Vec3::ZERO) * 1024.0;
+                    let off = (origin - origin.round()).truncate().abs();
+                    assert!(off.max_element() < 2e-2, "{origin}");
+                }
             }
         }
     }

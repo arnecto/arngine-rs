@@ -389,3 +389,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Not verified: real driving, side hits and rollovers on screen.
 - AI-agent mistakes (agent): first arch columns narrower than the panel gap (found by an overlap check); one comparison run used a stale executable and both loaded the new model (discarded and repeated).
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - better lighting in the car scene - Sonnet coder agent
+- Done: smooth normals with a crease angle (new `engine::shading`), two filtered shadow maps (sharp around the car, wide for the rest), sky and ground ambient, materials with reflections and highlights, sky background, contact shade under the car. Details and timings in spec 3.12. No simulation changes, no new crates, no `unsafe`.
+- Verification (agent, Windows): fmt, clippy `-D warnings`, release tests pass (161 engine, 8 binary); the four headless hashes unchanged (car `aca84ae83ffaa5df`). Screenshots before and after of the intact, crashed and low-sun scene and of the generated body; resize, maximize, minimize/restore, close clean, also with `--no-shadows`; a broken shader kept the old one and the restored file reloaded.
+- Metrics (release, `--car --no-vsync`, Intel UHD assumed, GPU not checked): about 1.5 to 2.5 ms more per frame; body rebuild up from about 2.6 to 7 ms mean.
+- Known limits: at a very low sun a 1-pixel dotted line can appear inside a wheel arch (pixels come out as zero, seen as black; most likely not-a-number on sliver triangles, cause not found; the old shader did not show it); shadows are only from the sun (no ambient occlusion in the cabin, wheel arches or crumpled folds); paint mirrors sky and ground only, not the obstacles or the car itself; debris casts no shadows.
+- Not verified: real driving, moving the sun with the editor slider (sun angles were set through scene files), shadow crawl while moving, edit-mode highlight.
+- AI-agent mistakes: a WGSL entry point calling another (caught by the reload path at start); the first paint reflection was too strong; a long hunt for the arch pixels with two wrong guesses and a pixel count that measured the wrong thing.
+- Borrow-checker redesigns: none.

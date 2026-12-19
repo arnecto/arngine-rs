@@ -35,8 +35,13 @@ pub fn light_view_proj(light_dir: Vec3) -> Mat4 {
 
 /// The same projection for any bounding sphere (`centre`, `radius`).
 pub fn light_view_proj_sphere(light_dir: Vec3, centre: Vec3, radius: f32) -> Mat4 {
+    light_view_proj_box(light_dir, centre, radius, radius + DEPTH_MARGIN)
+}
+
+/// Orthographic view-projection of a light that covers `radius` to each side of `centre`
+/// across the light and `distance` in front of and behind it along the light.
+pub fn light_view_proj_box(light_dir: Vec3, centre: Vec3, radius: f32, distance: f32) -> Mat4 {
     let dir = light_dir.normalize_or(Vec3::Y);
-    let distance = radius + DEPTH_MARGIN;
     let eye = centre + dir * distance;
     // Any up vector works for a directional light as long as it is not parallel to
     // the view direction.

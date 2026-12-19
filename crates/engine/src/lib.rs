@@ -18,6 +18,7 @@ pub mod parts;
 pub mod physics;
 pub mod renderer;
 pub mod scene_file;
+pub mod shading;
 pub mod shadow;
 pub mod sim;
 pub mod stats;
