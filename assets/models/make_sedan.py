@@ -14,7 +14,9 @@ use materials of their own.
 The body is a box grid: columns along the car, rows up the side, and the same number of
 cells across the roof, the floor and the two end faces. Each row is a feature line given by
 curves over x (heights and half widths below, in metres above the ground). Columns may bend
-(per row) so that they follow door edges and window bases.
+(per row) so that they follow door edges and window bases. The cells are about 4 cm, so that
+dents have enough points to crease smoothly; borders between zones are given as positions,
+not as cell numbers, so that the density can change without moving them.
 """
 
 import bisect
@@ -32,8 +34,30 @@ RIM_RADIUS = 0.232
 ARCH_RADIUS = 0.385
 GROUND = 0.845  # y = height - GROUND, so the wheel centres are at y = -0.525 as before
 INNER_DEPTH, INNER_EDGE = 0.05, 0.012
-ACROSS = 8  # cells on each side of the centre line (roof, floor, end faces)
-SEGMENTS = {1: 1, 2: 4, 3: 5, 4: 2, 5: 5}  # rows between level lines n and n + 1
+CELL = 0.042  # spacing of the columns along the car (m)
+ARCH_CELLS = (26, 13)  # columns round a wheel arch: the front one, each half of the rear one
+
+
+def spaced(stops, counts):
+    """Values from stop to stop, each interval divided into its count of equal cells."""
+    result = [stops[0]]
+    for a, b, count in zip(stops, stops[1:], counts):
+        result += [a + (b - a) * n / count for n in range(1, count + 1)]
+    return result
+
+
+# Positions across the roof, floor and end faces: s = z / half width, from -1 to 1. The stops
+# are the borders of the zones: number plate recess, lamps and fenders, roof rail.
+HALF_ACROSS = spaced((0.0, 0.375, 0.75, 0.875, 1.0), (5, 5, 2, 2))
+ACROSS_S = [-s for s in HALF_ACROSS[:0:-1]] + HALF_ACROSS
+ACROSS = len(HALF_ACROSS) - 1  # cells on each side of the centre line
+RAIL = 0.875  # the glass of the roof ends here
+# The rows between level lines n and n + 1, as fractions of the way. The window frame is
+# the top fifth of level 5.
+ROWS = {1: spaced((0, 1), (2,)), 2: spaced((0, 1), (7,)), 3: spaced((0, 1), (8,)),
+        4: spaced((0, 1), (4,)), 5: spaced((0, 0.8, 1), (6, 2))}
+# The end faces rise towards the roof by row; this weighs the levels as they were first drawn.
+END_WEIGHTS = {1: 1, 2: 4, 3: 5, 4: 2, 5: 5}
 BULGE = {1: 0.0, 2: 0.008, 3: -0.006, 4: 0.004, 5: 0.018}
 
 
@@ -145,9 +169,24 @@ def straight(x):
 def keys():
     """The key columns: (name, x per level, arch fractions). The fractions space the low
     rows of the columns since the previous key, so that they follow a wheel arch."""
-    front_arch = [(1 - math.cos(math.pi * n / 16)) / 2 for n in range(17)]
+    front, rear = ARCH_CELLS
+
+    # Cosine spacing keeps the arch round where it is steep; mixed with even spacing, so that
+    # no column is narrower than a panel gap.
+    def even(fractions):
+        return [(f + n / (len(fractions) - 1)) / 2 for n, f in enumerate(fractions)]
+
+    front_arch = even([(1 - math.cos(math.pi * n / front)) / 2 for n in range(front + 1)])
     front_a, front_b = FRONT_AXLE + ARCH_RADIUS, FRONT_AXLE - ARCH_RADIUS
     rear_a, rear_b = REAR_AXLE + ARCH_RADIUS, REAR_AXLE - ARCH_RADIUS
+    cowl = (.93, .935, .94, .93, .975, 1.225)
+    wind_top = (.29, .28, .27, .27, .26, .43)
+    quarter = (-.52, -.60, -.86, -.98, -.97, -1.13)
+    door_r = (-.76, -.87, -1.14, -1.24, -1.20, -1.36)
+
+    def between(a, b, t):
+        return tuple(p + (q - p) * t for p, q in zip(a, b))
+
     return [
         ("nose", straight(2.115), None),
         ("end_f", straight(2.04), None),
@@ -155,17 +194,19 @@ def keys():
         ("arch_f0", straight(front_a), None),
         ("arch_f1", (front_b, front_b, front_b + .005, front_b + .02, front_b + .06, front_b + .27), front_arch),
         ("post_f", (front_b - .02, front_b - .02, front_b - .015, front_b - .02, front_b + .03, 1.262), None),
-        ("cowl", (.93, .935, .94, .93, .975, 1.225), None),
-        ("wind_top", (.29, .28, .27, .27, .26, .43), None),
+        ("cowl", cowl, None),
+        ("a_post", between(cowl, wind_top, 1 / 12), None),  # the rear edge of the A pillar
+        ("wind_top", wind_top, None),
         ("b_front", (-.18, -.19, -.20, -.22, -.22, -.24), None),
         ("b_rear", (-.27, -.28, -.29, -.31, -.31, -.33), None),
-        ("quarter", (-.52, -.60, -.86, -.98, -.97, -1.13), None),
-        ("door_r", (-.76, -.87, -1.14, -1.24, -1.20, -1.36), None),
+        ("quarter", quarter, None),
+        ("quarter_end", between(quarter, door_r, 3 / 4), None),  # the quarter light ends
+        ("door_r", door_r, None),
         ("arch_r0", (rear_a, rear_a, -1.20, -1.31, -1.30, -1.44), None),
         ("rear_mid", (REAR_AXLE, REAR_AXLE, -1.48, -1.52, -1.54, -1.72),
-         [(1 - math.cos(math.pi * n / 16)) for n in range(9)]),
+         even([1 - math.cos(math.pi * n / (2 * rear)) for n in range(rear + 1)])),
         ("arch_r1", (rear_b, rear_b, -1.76, -1.80, -1.82, -1.90),
-         [math.sin(math.pi * n / 16) for n in range(9)]),
+         even([math.sin(math.pi * n / (2 * rear)) for n in range(rear + 1)])),
         ("post_r", (rear_b - .02, rear_b - .02, -1.79, -1.83, -1.85, -1.93), None),
         ("end_r", straight(-2.09), None),
         ("tail", straight(-2.17), None),
@@ -182,7 +223,7 @@ def columns():
         else:
             if fractions is None:
                 span = max(abs(a - b) for a, b in zip(values, previous))
-                count = max(1, math.ceil(span / 0.068 - 0.15))
+                count = max(1, math.ceil(span / CELL - 0.15))
                 steps = [(n / count, n / count) for n in range(1, count + 1)]
             else:
                 # Arch columns: the low rows follow the circle, the high rows stay even.
@@ -206,9 +247,8 @@ class Grid:
     def __init__(self):
         self.columns, self.key = columns()
         self.rows = [(1, 0.0)]
-        for level, count in SEGMENTS.items():
-            self.rows += [(level, (n + 1) / count) for n in range(count)]
-        self.row_of = {level: sum(SEGMENTS[n] for n in range(1, level)) for level in range(1, 7)}
+        for level, fractions in ROWS.items():
+            self.rows += [(level, u) for u in fractions[1:]]
         self.points, self.index, self.faces = [], {}, []
 
     def vertex(self, key, position):
@@ -249,7 +289,7 @@ class Grid:
             return self.side(i, -1 if k == 0 else 1, len(self.rows) - 1)
 
         def position():
-            s = k / ACROSS - 1
+            s = ACROSS_S[k]
             column = self.columns[i]
             x = column[5] + (column[4] - column[5]) * s * s
             height, half = top_height(x, s), W6(x)
@@ -264,11 +304,12 @@ class Grid:
             return self.side(i, -1 if k == 0 else 1, 0)
 
         def position():
-            s = k / ACROSS - 1
+            s = ACROSS_S[k]
             x = self.columns[i][0]
             height, half = section(x)[1]
-            if abs(s) <= 0.66:
-                height = H1(x)  # the floor stays low between the wheel wells
+            # The floor stays low between the wheel wells.
+            rise = min(max((abs(s) - 0.625) / 0.125, 0.0), 1.0)
+            height = H1(x) + (height - H1(x)) * rise
             if self.is_end(i):
                 return self.end_point(i, height, s * half, half)
             return (x, height, s * half)
@@ -286,8 +327,10 @@ class Grid:
             return self.top(i, k)
 
         def position():
-            s = k / ACROSS - 1
-            t = j / last
+            s = ACROSS_S[k]
+            level, u = self.rows[j]
+            t = ((sum(END_WEIGHTS[n] for n in range(1, level)) + u * END_WEIGHTS[level])
+                 / sum(END_WEIGHTS.values()))
             corner = self.points[self.side(i, 1, j)]
             height, half = corner.y, abs(corner.z)
             x = self.columns[i][0]
@@ -301,7 +344,6 @@ class Grid:
 def classify_side(grid, i, side, j):
     """(part, look) of the flank quad between columns i, i+1 and rows j, j+1."""
     level, u = grid.rows[j + 1]
-    sub = round(u * SEGMENTS[level]) - 1
     key = grid.key
     letter = "R" if side > 0 else "L"
     part, look = "Body", "paint"
@@ -316,14 +358,14 @@ def classify_side(grid, i, side, j):
     elif key["b_front"] <= i < key["door_r"] and level >= 2:
         part = "Door_R" + letter
 
-    if level == 5 and sub < 4:
-        if key["cowl"] + 1 <= i < key["b_front"]:
+    if level == 5 and u <= 0.8 + 1e-6:
+        if key["a_post"] <= i < key["b_front"]:
             look = "glass"
         elif key["b_front"] <= i < key["b_rear"]:
             look = "pillar"
         elif key["b_rear"] <= i < key["quarter"]:
             look = "glass"
-        elif key["quarter"] <= i < key["door_r"] - 1:
+        elif key["quarter"] <= i < key["quarter_end"]:
             look = "quarter"
     front_end, rear_end = grid.columns[i][3], grid.columns[i + 1][3]
     if level == 5 and rear_end > 2.03:
@@ -336,7 +378,7 @@ def classify_side(grid, i, side, j):
 def classify_top(grid, i, k):
     key = grid.key
     part, look = "Body", "paint"
-    inner_k = 1 <= k < 2 * ACROSS - 1
+    inner_k = abs(ACROSS_S[k] + ACROSS_S[k + 1]) / 2 < RAIL
     if key["end_f"] <= i < key["cowl"]:
         part = "Hood"
     elif i >= key["rear_mid"]:
@@ -349,16 +391,15 @@ def classify_top(grid, i, k):
 
 
 def classify_end(grid, front, k, j):
-    level, u = grid.rows[j + 1]
-    sub = round(u * SEGMENTS[level]) - 1
-    outer = min(k, 2 * ACROSS - 1 - k)
+    level = grid.rows[j + 1][0]
+    across = abs(ACROSS_S[k] + ACROSS_S[k + 1]) / 2
     letter = "R" if k >= ACROSS else "L"
     part, look = "Body", "paint"
     if level <= 3:
         part = "Bumper_F" if front else "Bumper_R"
-    elif front and outer < 2:
+    elif front and across > 0.75:
         part = "Fender_F" + letter
-    elif not front and outer >= 1:
+    elif not front and across < RAIL:
         part = "Trunk"
     # Lamps, grilles and intakes are separate pieces laid on the paint (`front_details`
     # and `rear_details`); only the sill of the end faces is dark.
@@ -390,13 +431,12 @@ def body_surface():
                         grid.end(i, k + 1, j + 1), grid.end(i, k, j + 1)]
                 faces.append((quad[::-1] if front else quad, *classify_end(grid, front, k, j)))
     points = grid.points
-    # The recess for the number plate.
-    deep = set()
-    for k in range(5, 2 * ACROSS - 4):
-        for j in range(grid.row_of[4] + 1, grid.row_of[5]):
-            deep.add(grid.end(count - 1, k, j))
-    for index in deep:
-        points[index].x += 0.03
+    # The recess for the number plate: deepest half way up level 4, fading out sideways.
+    for k in range(1, 2 * ACROSS):
+        sideways = min(max((0.5 - abs(ACROSS_S[k])) / 0.125, 0.0), 1.0)
+        for j, (level, u) in enumerate(grid.rows):
+            if level == 4 and u < 1.0:
+                points[grid.end(count - 1, k, j)].x += 0.03 * sideways * (1 - abs(2 * u - 1))
     if signed_volume(points, [f[0] for f in faces]) < 0:
         faces = [(quad[::-1], part, look) for quad, part, look in faces]
     return points, faces

@@ -380,3 +380,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Not verified: real driving, the free camera inside the cabin, edit-mode highlight on glass.
 - AI-agent mistakes: a PowerShell helper named like a built-in alias and a too early window handle in the screenshot script (both test-only).
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - denser sedan body for smoother dents - delegated to a Sonnet coder agent
+- Done: `make_sedan.py` builds the body grid with cells of about 4 cm (about 7 cm before); borders of glass, roof rail, pillar, plate recess and floor step are now given by position, so they stay where they were. Arch columns mix cosine and even spacing, so that none is narrower than a panel gap. Outer surface about 56,000 triangles (25,800), whole model 82,264 (44,068); wheels and interior unchanged. The damage code needed no change. Engine changes only in `car_model.rs`: smaller search cell for the followers, and a test that allowed for no dark backing of a neighbour right at a door gap.
+- Verification (agent, Windows): fmt, clippy `-D warnings`, 164 tests pass (release). Sphere and physics hashes unchanged; car hash at 1,000 ticks now `aca84ae83ffaa5df`, the same with `scenes/default.json`. Deepest dent on the wall at 30 / 50 / 80 km/h 0.14 / 0.46 / 0.71 m (before 0.15 / 0.46 / 0.71); the same parts and panes give way. Intact car compared with the old one from front, rear and side, crashed car looked at; resize, minimize/restore and close clean.
+- Metrics (release, `--car --no-vsync --frames 300`, old and new model alternated): 3.0 to 3.2 ms average before, 3.6 to 3.7 ms after. Crush step up to 2.8 ms (2.2), buffer rebuild up to 5.7 ms (2.5), model load 0.23 s (0.10). GPU not checked.
+- Known limits: flat shading still shows the facets (smooth lighting is a later step); lamp pieces on a crushed end are a little more often behind their paint in the test (16 of 2,317 points at the front, 1 of 1,420 before; the limit is 1 %), not seen on screen; one dark sliver of a panel gap lies on the paint at the low rear corner of the left front fender (the old model had a fold there too).
+- Not verified: real driving, side hits and rollovers on screen.
+- AI-agent mistakes (agent): first arch columns narrower than the panel gap (found by an overlap check); one comparison run used a stale executable and both loaded the new model (discarded and repeated).
+- Borrow-checker redesigns: none. New crates: none.

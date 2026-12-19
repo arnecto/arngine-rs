@@ -74,7 +74,7 @@ const CABIN: usize = LOOK_COUNT + 2;
 /// Node of the rigid cabin.
 const INTERIOR_NODE: &str = "Interior";
 /// Size of the cells that the body's triangles are sorted into to find the nearest one.
-const SEARCH_CELL: f32 = 0.1;
+const SEARCH_CELL: f32 = 0.06;
 
 /// Vertices closer together than this (m) become one point.
 const WELD_DISTANCE: f32 = 1.0e-4;
@@ -792,10 +792,20 @@ mod tests {
                 .sum::<Vec3>()
                 / 3.0;
             let (under, _) = skin.nearest(&surface.points, centre).expect("a skin");
-            assert!(
-                !owner[&under].is_some_and(|kind| DOORS.contains(&kind)),
-                "{centre}"
-            );
+            if !owner[&under].is_some_and(|kind| DOORS.contains(&kind)) {
+                continue;
+            }
+            // Only the backing of a neighbouring part may reach a door, right at the gap.
+            let beside_other = surface
+                .triangles()
+                .filter(|&(_, part)| !part.is_some_and(|kind| DOORS.contains(&kind)))
+                .any(|(other, _)| {
+                    let corners = other.map(|i| surface.points[i as usize]);
+                    let weights = closest_weights(centre, corners);
+                    let on: Vec3 = (0..3).map(|i| corners[i] * weights[i]).sum();
+                    on.distance(centre) < 0.06
+                });
+            assert!(beside_other, "{centre}");
         }
         // Each door has a card, and the body has the frames of the openings.
         for part in DOORS.map(Some).into_iter().chain([None]) {
