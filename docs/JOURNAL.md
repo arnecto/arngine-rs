@@ -267,3 +267,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Metrics (release, `--car --no-vsync --frames 300`, Intel UHD, undamaged): average 6.0 ms, p95 9.4, p99 13.2.
 - Known limits: detached panels look almost black from their back side; no side walls in the recess; wheels do not deform; model read once at start.
 - AI-agent mistakes (agent): two test-harness slips only. Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - editor stage 1: move objects with the mouse - delegated to a Sonnet coder agent
+- Done: new `engine::editor` (picking, dragging, transforms, launch speed and direction, restore). E toggles the paused edit mode; car, wall and pillar can be moved, the car raised and rolled; Enter starts, R restores the edited layout, Backspace the default scene. Status is in the window title. No new crates; panels (egui) and scene saving are later stages. Damage zones unchanged.
+- Time spent: about 12 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 108 tests pass; no `unsafe`/`unwrap`; all headless hashes unchanged; through window messages to the game's own window: select the car, raise, roll 180 degrees, Enter: roof landing logged "panel zone, crushed 0.13 m"; resize, minimize/restore and Esc clean.
+- Measured by the agent: roof or side drop 0.05 m at 1 m and about 0.16 m at 3 m; side into the pillar 0.02 / 0.22 / 0.24 m at 15 / 30 / 50 km/h. Frame time `--car` 5.5 ms average (p95 7.3).
+- Known limits: objects can be placed overlapping (physics pushes them apart and may dent the car); detached parts cannot be selected; the highlight tint hides dents until deselected; roof dents are shallow and hard to see from the default camera.
+- AI-agent mistakes: none in code; main-session test harness missed the car twice because of 125 % display scaling.
+- Borrow-checker redesigns: none.

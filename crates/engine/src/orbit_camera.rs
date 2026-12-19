@@ -88,6 +88,11 @@ impl MouseDrag {
         self.right = pressed;
     }
 
+    /// The last known cursor position, in window pixels.
+    pub fn cursor(&self) -> Option<(f64, f64)> {
+        self.cursor
+    }
+
     /// Records the cursor position; returns the movement since the last one if a button
     /// is held.
     pub fn cursor_moved(&mut self, x: f64, y: f64) -> Option<(f32, f32)> {

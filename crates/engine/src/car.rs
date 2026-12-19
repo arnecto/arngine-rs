@@ -89,6 +89,35 @@ pub struct Pose {
     pub rotation: Quat,
 }
 
+/// Where everything stands when the scene starts or is reset (the editor changes it).
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    pub car: Pose,
+    pub wall: Pose,
+    pub pillar: Pose,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        let upright = |position| Pose {
+            position,
+            rotation: Quat::IDENTITY,
+        };
+        Self {
+            car: Pose {
+                position: CAR_START,
+                rotation: CAR_START_ROTATION,
+            },
+            wall: upright(WALL.centre),
+            pillar: upright(PILLAR.centre),
+        }
+    }
+}
+
+/// Indices into `CarSim::obstacles` of the movable boxes.
+const WALL_OBSTACLE: usize = 1;
+const PILLAR_OBSTACLE: usize = 2;
+
 /// Summary of one finished hit, for tuning.
 #[derive(Clone, Copy, Debug)]
 pub struct HitReport {
@@ -156,6 +185,8 @@ pub struct CarSim {
     vehicle: Vehicle,
     /// Colliders of `GROUND`, `WALL` and `PILLAR`.
     obstacles: [ColliderHandle; 3],
+    /// Their fixed bodies, in the same order.
+    obstacle_bodies: [RigidBodyHandle; 3],
     parts: Vec<CollisionPart>,
     surface: Surface,
     /// The loaded model the surface came from; `None` for the generated body.
@@ -175,7 +206,7 @@ pub struct CarSim {
     /// Toe and engine power as last reported in an event.
     reported: ([f32; WHEEL_COUNT], f32),
     events: VecDeque<CarEvent>,
-    start_position: Vec3,
+    layout: Layout,
     start_velocity: Vec3,
     ticks: u64,
 }
@@ -193,7 +224,7 @@ impl CarSim {
 
     /// Same scene with the car's surface taken from a loaded model.
     pub fn with_model(model: Arc<CarModel>) -> Self {
-        Self::build(CAR_START, Vec3::ZERO, Some(model))
+        Self::build(Layout::default(), Vec3::ZERO, Some(model))
     }
 
     /// Same scene with a different initial car velocity (used to test fast impacts).
@@ -203,10 +234,12 @@ impl CarSim {
 
     /// Same scene with a different initial car position and velocity.
     pub fn with_start(start_position: Vec3, start_velocity: Vec3) -> Self {
-        Self::build(start_position, start_velocity, None)
+        let mut layout = Layout::default();
+        layout.car.position = start_position;
+        Self::build(layout, start_velocity, None)
     }
 
-    fn build(start_position: Vec3, start_velocity: Vec3, model: Option<Arc<CarModel>>) -> Self {
+    fn build(layout: Layout, start_velocity: Vec3, model: Option<Arc<CarModel>>) -> Self {
         let mut world = PhysicsWorld {
             gravity: RapierVec3::new(0.0, -GRAVITY, 0.0),
             // The sphere scene's settings, plus continuous collision detection.
@@ -216,8 +249,20 @@ impl CarSim {
             },
             ..PhysicsWorld::default()
         };
-        let obstacles = [GROUND, WALL, PILLAR].map(|shape| {
-            let body = RigidBodyBuilder::fixed().translation(to_rapier(shape.centre));
+        let ground = Pose {
+            position: GROUND.centre,
+            rotation: Quat::IDENTITY,
+        };
+        let fixed = [
+            (GROUND, ground),
+            (WALL, layout.wall),
+            (PILLAR, layout.pillar),
+        ]
+        .map(|(shape, pose)| {
+            let mut body = RigidBodyBuilder::fixed()
+                .translation(to_rapier(pose.position))
+                .build();
+            body.set_rotation(to_rapier_rotation(pose.rotation), false);
             let half = shape.half_extents;
             let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
                 .friction(FRICTION)
@@ -227,12 +272,14 @@ impl CarSim {
                     Group::ALL,
                     InteractionTestMode::And,
                 ));
-            world.insert(body, collider).1
+            world.insert(body, collider)
         });
+        let obstacle_bodies = fixed.map(|(body, _)| body);
+        let obstacles = fixed.map(|(_, collider)| collider);
         // All mass belongs to the body, so reshaping a part changes no handling.
         let centre_of_mass = RapierVec3::new(0.0, CENTRE_OF_MASS_HEIGHT - CAR_REST_HEIGHT, 0.0);
         let mut body = RigidBodyBuilder::dynamic()
-            .translation(to_rapier(start_position))
+            .translation(to_rapier(layout.car.position))
             .linvel(to_rapier(start_velocity))
             .additional_mass_properties(MassProperties::new(
                 centre_of_mass,
@@ -242,10 +289,7 @@ impl CarSim {
             .ccd_enabled(true)
             .can_sleep(false)
             .build();
-        body.set_rotation(
-            RapierRotation::from_array(CAR_START_ROTATION.to_array()),
-            false,
-        );
+        body.set_rotation(to_rapier_rotation(layout.car.rotation), false);
         let car = world.insert_body(body);
         let parts = car_body::collision_parts()
             .into_iter()
@@ -280,6 +324,7 @@ impl CarSim {
             car,
             vehicle: Vehicle::new(car),
             obstacles,
+            obstacle_bodies,
             parts,
             rest: surface.points.clone(),
             surface,
@@ -293,16 +338,70 @@ impl CarSim {
             drive: DriveDamage::default(),
             reported: ([0.0; WHEEL_COUNT], 1.0),
             events: VecDeque::new(),
-            start_position,
+            layout,
             start_velocity,
             ticks: 0,
         }
     }
 
-    /// Puts the scene back to its initial state, with an undamaged car.
+    /// Puts the scene back to its layout, with an undamaged car.
     pub fn reset(&mut self) {
         let model = self.model.take();
-        *self = Self::build(self.start_position, self.start_velocity, model);
+        *self = Self::build(self.layout, self.start_velocity, model);
+    }
+
+    /// Forgets all editing: the default layout with an undamaged car.
+    pub fn restore_default(&mut self) {
+        self.layout = Layout::default();
+        self.start_velocity = Vec3::ZERO;
+        self.reset();
+    }
+
+    /// Where `reset` puts everything; the wall and the pillar always stand there.
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// Moves the car to `pose` at rest, keeping its damage; hanging parts go with it.
+    /// `reset` then puts it there too.
+    pub fn place_car(&mut self, pose: Pose) {
+        let old = self.car_pose();
+        self.detachable.move_hanging(&mut self.world, old, pose);
+        let body = &mut self.world.bodies[self.car];
+        body.set_translation(to_rapier(pose.position), true);
+        body.set_rotation(to_rapier_rotation(pose.rotation), true);
+        body.set_linvel(RapierVec3::ZERO, true);
+        body.set_angvel(RapierVec3::ZERO, true);
+        self.layout.car = pose;
+        self.start_velocity = Vec3::ZERO;
+        // A hit cannot go on from somewhere else.
+        if let Some((report, _)) = self.hit.take() {
+            self.report = Some(report);
+            self.report_drive_damage();
+        }
+    }
+
+    pub fn place_wall(&mut self, pose: Pose) {
+        self.layout.wall = pose;
+        self.place_obstacle(WALL_OBSTACLE, pose);
+    }
+
+    pub fn place_pillar(&mut self, pose: Pose) {
+        self.layout.pillar = pose;
+        self.place_obstacle(PILLAR_OBSTACLE, pose);
+    }
+
+    fn place_obstacle(&mut self, obstacle: usize, pose: Pose) {
+        let body = &mut self.world.bodies[self.obstacle_bodies[obstacle]];
+        body.set_translation(to_rapier(pose.position), true);
+        body.set_rotation(to_rapier_rotation(pose.rotation), true);
+    }
+
+    /// Gives the car the velocity `velocity` without any spin.
+    pub fn launch(&mut self, velocity: Vec3) {
+        let body = &mut self.world.bodies[self.car];
+        body.set_linvel(to_rapier(velocity), true);
+        body.set_angvel(RapierVec3::ZERO, true);
     }
 
     /// Runs one fixed step of `DT` with the driver holding `input`.
@@ -365,6 +464,11 @@ impl CarSim {
     /// Collects the contacts of the last step between the car and the static boxes.
     fn collect_contacts(&mut self) {
         self.contacts.clear();
+        let ground = Pose {
+            position: GROUND.centre,
+            rotation: Quat::IDENTITY,
+        };
+        let poses = [ground, self.layout.wall, self.layout.pillar];
         for (part, collision) in self.parts.iter().enumerate() {
             for pair in self.world.contact_pairs_with(collision.collider) {
                 let car_first = pair.collider1 == collision.collider;
@@ -376,7 +480,7 @@ impl CarSim {
                 let Some(obstacle) = self.obstacles.iter().position(|&h| h == other) else {
                     continue;
                 };
-                let centre = [GROUND, WALL, PILLAR][obstacle].centre;
+                let pose = poses[obstacle];
                 for manifold in pair.solver_manifolds() {
                     if manifold.points.iter().all(|p| p.data.impulse <= 0.0) {
                         continue;
@@ -392,7 +496,7 @@ impl CarSim {
                             obstacle,
                             part,
                             car_point: from_rapier(mine),
-                            world_point: centre + from_rapier(theirs),
+                            world_point: pose.position + pose.rotation * from_rapier(theirs),
                             normal: if car_first { normal } else { -normal },
                             impulse: point.data.impulse.max(0.0),
                         });
@@ -690,6 +794,10 @@ pub(crate) fn to_rapier(v: Vec3) -> RapierVec3 {
     RapierVec3::from_array(v.to_array())
 }
 
+pub(crate) fn to_rapier_rotation(q: Quat) -> RapierRotation {
+    RapierRotation::from_array(q.to_array())
+}
+
 pub(crate) fn from_rapier(v: RapierVec3) -> Vec3 {
     Vec3::from_array(v.to_array())
 }
@@ -943,7 +1051,9 @@ mod tests {
     /// The loaded model, driving into the wall nose first at `speed` km/h.
     fn crash_model(speed: f32) -> CarSim {
         let start = Vec3::new(2.6, CAR_REST_HEIGHT, 0.0);
-        let mut sim = CarSim::build(start, Vec3::NEG_X * (speed / 3.6), Some(model()));
+        let mut layout = Layout::default();
+        layout.car.position = start;
+        let mut sim = CarSim::build(layout, Vec3::NEG_X * (speed / 3.6), Some(model()));
         run(&mut sim, NONE, 120);
         sim
     }
@@ -1405,5 +1515,61 @@ mod tests {
         }
         assert!(deepest_dent(&sim) > 0.2, "{}", deepest_dent(&sim));
         assert!(up(&sim).y > 0.9);
+    }
+
+    /// Drops the car from `height` with its body rolled by `roll` degrees, `floor` being
+    /// the height of its centre when it just touches the ground.
+    fn dropped(roll: f32, floor: f32, height: f32, model: Option<Arc<CarModel>>) -> CarSim {
+        let layout = Layout {
+            car: Pose {
+                position: Vec3::new(30.0, floor + height, 0.0),
+                rotation: CAR_START_ROTATION * Quat::from_rotation_x(roll.to_radians()),
+            },
+            ..Layout::default()
+        };
+        let mut sim = CarSim::build(layout, Vec3::ZERO, model);
+        run(&mut sim, NONE, 240);
+        sim
+    }
+
+    /// Largest movement of the body against `axis` of the car frame, among the points on
+    /// that side of the middle.
+    fn pushed_in(sim: &CarSim, axis: Vec3) -> f32 {
+        sim.body()
+            .points
+            .iter()
+            .zip(&sim.rest)
+            .filter(|(_, rest)| rest.dot(axis) > 0.0)
+            .map(|(p, rest)| (*rest - *p).dot(axis))
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn drops_dent_the_roof_and_either_side() {
+        for (name, roll, floor, axis) in [
+            ("roof", 180.0, 0.56, Vec3::Y),
+            ("right side", 90.0, 0.93, Vec3::Z),
+            ("left side", -90.0, 0.93, Vec3::NEG_Z),
+        ] {
+            for model in [None, Some(model())] {
+                let [low, high] = [1.0, 3.0]
+                    .map(|height| pushed_in(&dropped(roll, floor, height, model.clone()), axis));
+                println!("{name}: dent {low:.3} m from 1 m, {high:.3} m from 3 m");
+                assert!((0.02..0.12).contains(&low), "{name}: {low}");
+                assert!((0.1..0.3).contains(&high), "{name}: {high}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_side_hit_on_the_pillar_grows_with_speed() {
+        let mut last = 0.0;
+        for speed in [15.0, 30.0, 50.0] {
+            let sim = side_hit(0.0, speed / 3.6);
+            let depth = pushed_in(&sim, Vec3::Z);
+            println!("pillar side hit at {speed} km/h: dent {depth:.3} m");
+            assert!(depth > last && depth < 0.3, "{speed} km/h: {depth}");
+            last = depth;
+        }
     }
 }

@@ -15,7 +15,7 @@ use rapier3d::prelude::{
     Rotation as RapierRotation, SharedShape,
 };
 
-use crate::car::{Pose, from_rapier, to_rapier};
+use crate::car::{Pose, from_rapier, to_rapier, to_rapier_rotation};
 use crate::car_body::{PartKind, Surface};
 
 /// Collision membership of the static scene boxes, besides the default group.
@@ -143,6 +143,24 @@ impl Parts {
             .iter()
             .filter(|p| p.state == PartState::Loose)
             .filter_map(|p| p.body)
+    }
+
+    /// Carries the hanging parts along when the car is moved from `old` to `new`, so
+    /// that their hinges are not torn apart. Parts that are off stay where they are.
+    pub fn move_hanging(&self, world: &mut PhysicsWorld, old: Pose, new: Pose) {
+        let turn = new.rotation * old.rotation.inverse();
+        for part in &self.parts {
+            let (PartState::Loose, Some(handle)) = (part.state, part.body) else {
+                continue;
+            };
+            let body = &mut world.bodies[handle];
+            let offset = from_rapier(body.translation()) - old.position;
+            let rotation = turn * Quat::from_array(body.rotation().to_array());
+            body.set_translation(to_rapier(new.position + turn * offset), true);
+            body.set_rotation(to_rapier_rotation(rotation.normalize()), true);
+            body.set_linvel(Default::default(), true);
+            body.set_angvel(Default::default(), true);
+        }
     }
 
     /// Loosens and breaks off parts after the body was dented. `rest` are the undamaged

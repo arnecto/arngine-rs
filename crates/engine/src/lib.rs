@@ -5,6 +5,7 @@ pub mod car_body;
 pub mod car_model;
 pub mod car_renderer;
 pub mod damage;
+pub mod editor;
 pub mod gpu;
 pub mod hot_reload;
 pub mod orbit_camera;

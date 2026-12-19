@@ -246,7 +246,11 @@ impl Vehicle {
         let wheels = self.controller.wheels();
         std::array::from_fn(|i| {
             let wheel = &wheels[i];
-            let length = wheel.raycast_info().suspension_length;
+            // Before the first step (an edited or reset scene) the wheels hang as at rest.
+            let length = match wheel.raycast_info().suspension_length {
+                length if length > 0.0 => length,
+                _ => CONNECTION_Y + CAR_REST_HEIGHT - WHEEL_RADIUS,
+            };
             let local = connection(i) - Vec3::Y * length;
             Pose {
                 position: car.position + car.rotation * local,

@@ -24,7 +24,12 @@ usage: slice [options]
                               or --no-textures. Keys: W/Up throttle, S/Down brake and
                               reverse, A/D or Left/Right steer, Space handbrake, R reset.
                               Camera: drag with the left or right mouse button to orbit,
-                              wheel to zoom, C for the chase view
+                              wheel to zoom, C for the chase view.
+                              Editor: E edit mode (paused): left click/drag selects and
+                              moves the car, wall or pillar, right drag orbits, C centres
+                              on the selection, Up/Down height, Left/Right yaw, Z/X roll
+                              and F/V pitch (car). +/- launch speed, T launch direction,
+                              Enter start, R restore edited layout, Backspace default
   --frames <n>                render n frames, print frame-time stats, exit
   --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
   --help                      print this message";

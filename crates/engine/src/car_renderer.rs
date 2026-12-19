@@ -12,6 +12,7 @@ use winit::window::Window;
 
 use crate::car::{CarSim, GROUND, PILLAR, Pose, WALL};
 use crate::car_body::PartKind;
+use crate::editor::{Object, Ray};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
 use crate::orbit_camera::OrbitCamera;
 use crate::parts::PartState;
@@ -60,6 +61,9 @@ const MESH_INSTANCES: [u32; MESH_COUNT] = {
     instances
 };
 const INSTANCE_COUNT: usize = MESH_COUNT + WHEEL_COUNT - 1;
+/// The selected object's colours are mixed this far towards the highlight colour.
+const HIGHLIGHT_COLOUR: [f32; 3] = [1.0, 0.9, 0.15];
+const HIGHLIGHT_SHARE: f32 = 0.45;
 /// Colours of the generated car; a loaded model brings its own.
 const PAINT_COLOUR: [f32; 3] = [0.75, 0.08, 0.05];
 const GLASS_COLOUR: [f32; 3] = [0.08, 0.12, 0.16];
@@ -291,6 +295,11 @@ pub struct CarRenderer {
     instance_buffer: wgpu::Buffer,
     camera: ChaseCamera,
     orbit: OrbitCamera,
+    /// Eye and target of the last frame, for picking.
+    view: (Vec3, Vec3),
+    /// Looked at instead of the car while the editor holds the camera still.
+    focus: Option<Vec3>,
+    highlight: Option<Object>,
     assets_dir: Option<PathBuf>,
 }
 
@@ -454,6 +463,9 @@ impl CarRenderer {
             interior,
             camera: ChaseCamera::default(),
             orbit: OrbitCamera::default(),
+            view: (Vec3::ZERO, Vec3::X),
+            focus: None,
+            highlight: None,
             assets_dir,
         })
     }
@@ -461,6 +473,20 @@ impl CarRenderer {
     /// The player's view, changed by mouse and keyboard.
     pub fn orbit_mut(&mut self) -> &mut OrbitCamera {
         &mut self.orbit
+    }
+
+    /// What the editor wants to see: a fixed point to look at instead of the car, and
+    /// the object to highlight.
+    pub fn set_edit_view(&mut self, focus: Option<Vec3>, highlight: Option<Object>) {
+        self.focus = focus;
+        self.highlight = highlight;
+    }
+
+    /// The ray from the camera of the last frame through the window pixel `cursor`.
+    pub fn cursor_ray(&self, cursor: (f64, f64)) -> Ray {
+        let size = (self.gpu.config.width as f32, self.gpu.config.height as f32);
+        let (eye, target) = self.view;
+        Ray::through_cursor(eye, target, FOV_Y_DEGREES.to_radians(), size, cursor)
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -485,7 +511,10 @@ impl CarRenderer {
     }
 
     fn update_uniforms(&mut self, sim: &CarSim, width: u32, height: u32) {
-        let (eye, target) = self.camera.update(sim.car_pose(), sim.time(), &self.orbit);
+        let mut followed = sim.car_pose();
+        followed.position = self.focus.unwrap_or(followed.position);
+        let (eye, target) = self.camera.update(followed, sim.time(), &self.orbit);
+        self.view = (eye, target);
         let view = camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
         let aspect = width as f32 / height.max(1) as f32;
         let projection = camera::rh::proj::directx::perspective(
@@ -596,24 +625,31 @@ impl CarRenderer {
     }
 
     fn update_instances(&self, sim: &CarSim) {
-        let fixed = |position| Pose {
-            position,
+        let ground = Pose {
+            position: GROUND.centre,
             rotation: Quat::IDENTITY,
         };
+        let layout = sim.layout();
         let car = sim.car_pose();
         let wheels = sim.wheel_poses();
-        let [paint, glass, inner, tyre, hub] = self.colours;
+        let tint = |object, colour: [f32; 3]| -> [f32; 3] {
+            if self.highlight != Some(object) {
+                return colour;
+            }
+            std::array::from_fn(|i| colour[i] + (HIGHLIGHT_COLOUR[i] - colour[i]) * HIGHLIGHT_SHARE)
+        };
+        let [paint, glass, inner, tyre, hub] = self.colours.map(|c| tint(Object::Car, c));
         // Pose, colour and checker cell size (0 = plain), in mesh order.
         let scene = [
             (car, paint, 0.0),
             (car, glass, 0.0),
-            (fixed(GROUND.centre), [0.35, 0.36, 0.34], 2.0),
-            (fixed(WALL.centre), [0.55, 0.5, 0.42], 0.0),
-            (fixed(PILLAR.centre), [0.85, 0.6, 0.1], 0.0),
+            (ground, [0.35, 0.36, 0.34], 2.0),
+            (layout.wall, tint(Object::Wall, [0.55, 0.5, 0.42]), 0.0),
+            (layout.pillar, tint(Object::Pillar, [0.85, 0.6, 0.1]), 0.0),
         ];
         let tyres = wheels.map(|pose| (pose, tyre, 0.0));
         let discs = wheels.map(|pose| (pose, hub, 0.0));
-        let bars = wheels.map(|pose| (pose, HUB_COLOUR, 0.0));
+        let bars = wheels.map(|pose| (pose, tint(Object::Car, HUB_COLOUR), 0.0));
         let parts = sim.detachable_parts().iter().flat_map(|part| {
             // An attached part has no triangles of its own to draw.
             let pose = sim.part_pose(part).unwrap_or(car);

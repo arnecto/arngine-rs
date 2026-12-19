@@ -16,6 +16,7 @@ use winit::window::{Window, WindowId};
 use crate::assets;
 use crate::car::{CarEvent, CarSim};
 use crate::car_renderer::{self, CarRenderer};
+use crate::editor::{self, Command, Editor};
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::orbit_camera::{MouseDrag, OrbitCamera};
 use crate::parts::PartState;
@@ -110,6 +111,7 @@ enum Scene {
     Car {
         sim: Box<CarSim>,
         renderer: Option<Box<CarRenderer>>,
+        editor: Editor,
     },
 }
 
@@ -134,7 +136,7 @@ impl Scene {
                 let new = Renderer::new(window, options, capacity, assets_dir)?;
                 *renderer = Some(Box::new(new));
             }
-            Scene::Car { sim, renderer } => {
+            Scene::Car { sim, renderer, .. } => {
                 let new = CarRenderer::new(window, options, assets_dir, sim)?;
                 *renderer = Some(Box::new(new));
             }
@@ -142,10 +144,12 @@ impl Scene {
         Ok(())
     }
 
-    /// Runs one fixed step; only the car scene uses `input`.
+    /// Runs one fixed step; only the car scene uses `input`. The car scene is paused
+    /// in edit mode.
     fn step(&mut self, input: CarInput) {
         match self {
             Scene::Slice { sim, .. } => sim.step(),
+            Scene::Car { editor, .. } if editor.active() => {}
             Scene::Car { sim, .. } => {
                 sim.step(input);
                 if let Some(hit) = sim.take_hit_report() {
@@ -170,7 +174,11 @@ impl Scene {
             Scene::Car {
                 sim,
                 renderer: Some(renderer),
-            } => renderer.render(sim),
+                editor,
+            } => {
+                renderer.set_edit_view(editor.focus(), editor.highlight());
+                renderer.render(sim);
+            }
             _ => {}
         }
     }
@@ -202,10 +210,106 @@ impl Scene {
 
     /// Restarts the car scene (key R); the slice has no reset.
     fn reset(&mut self) {
-        if let Scene::Car { sim, .. } = self {
-            sim.reset();
+        if let Scene::Car { sim, editor, .. } = self {
+            editor.reset(sim);
         }
     }
+
+    /// Handles a key of the car scene's editor. Returns the new status line if the key
+    /// was one.
+    fn editor_key(&mut self, key: KeyCode, repeat: bool) -> Option<String> {
+        let Scene::Car {
+            sim,
+            renderer,
+            editor,
+        } = self
+        else {
+            return None;
+        };
+        match key {
+            KeyCode::KeyE if !repeat => {
+                editor.toggle(sim);
+                if editor.active() {
+                    eprintln!("info: edit mode; {}", editor::KEYS);
+                }
+            }
+            KeyCode::Enter | KeyCode::NumpadEnter if !repeat => {
+                editor.start(sim);
+                eprintln!("info: {}", editor.status());
+            }
+            KeyCode::Backspace if !repeat => editor.restore_default(sim),
+            KeyCode::KeyC => {
+                editor.refocus(sim);
+                if let Some(renderer) = renderer {
+                    renderer.orbit_mut().reset();
+                }
+            }
+            _ => {
+                // In run mode the arrows drive; only the launch settings are editor keys.
+                let command = edit_command(key).filter(|&c| editor.accepts(c))?;
+                editor.command(sim, command);
+            }
+        }
+        Some(editor.status())
+    }
+
+    /// The left button in edit mode. Returns whether it grabbed an object, so that it
+    /// must not orbit the camera.
+    fn left_button(&mut self, pressed: bool, cursor: Option<(f64, f64)>) -> bool {
+        let Scene::Car {
+            sim,
+            renderer: Some(renderer),
+            editor,
+        } = self
+        else {
+            return false;
+        };
+        match cursor {
+            Some(cursor) if pressed => editor.press(sim, &renderer.cursor_ray(cursor), cursor),
+            _ => {
+                editor.release(cursor);
+                false
+            }
+        }
+    }
+
+    /// Moves a grabbed object with the cursor.
+    fn drag(&mut self, cursor: (f64, f64)) {
+        if let Scene::Car {
+            sim,
+            renderer: Some(renderer),
+            editor,
+        } = self
+        {
+            editor.drag(sim, &renderer.cursor_ray(cursor));
+        }
+    }
+
+    /// The editor's status line, in the car scene.
+    fn status(&self) -> Option<String> {
+        match self {
+            Scene::Car { editor, .. } => Some(editor.status()),
+            Scene::Slice { .. } => None,
+        }
+    }
+}
+
+/// The editor command of a key.
+fn edit_command(key: KeyCode) -> Option<Command> {
+    Some(match key {
+        KeyCode::ArrowUp => Command::Raise,
+        KeyCode::ArrowDown => Command::Lower,
+        KeyCode::ArrowLeft => Command::YawLeft,
+        KeyCode::ArrowRight => Command::YawRight,
+        KeyCode::KeyZ => Command::RollLeft,
+        KeyCode::KeyX => Command::RollRight,
+        KeyCode::KeyF => Command::PitchUp,
+        KeyCode::KeyV => Command::PitchDown,
+        KeyCode::Equal | KeyCode::NumpadAdd => Command::Faster,
+        KeyCode::Minus | KeyCode::NumpadSubtract => Command::Slower,
+        KeyCode::KeyT => Command::TurnLaunch,
+        _ => return None,
+    })
 }
 
 fn log_car_event(event: CarEvent) {
@@ -239,6 +343,13 @@ fn log_shader_reload(result: Result<(), String>, first_change: Instant) {
 }
 
 impl App {
+    /// Puts the editor's status into the window title (car scene).
+    fn show_status(&self, status: &str) {
+        if let Some(window) = &self.window {
+            window.set_title(&format!("{} | {status}", self.config.title));
+        }
+    }
+
     /// Reloads what a debounced batch of file changes touched. GPU work happens here,
     /// on the main thread. Each reload logs one line: `info:` with the latency from the
     /// first detected change to the resource being ready, or `error:`.
@@ -352,7 +463,12 @@ impl ApplicationHandler for App {
                     self.config.render,
                     self.assets_dir.clone(),
                 ) {
-                    Ok(()) => self.window = Some(window),
+                    Ok(()) => {
+                        self.window = Some(window);
+                        if let Some(status) = self.scene.status() {
+                            self.show_status(&status);
+                        }
+                    }
                     Err(err) => {
                         self.error = Some(err);
                         event_loop.exit();
@@ -391,36 +507,38 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
-                        physical_key: PhysicalKey::Code(KeyCode::KeyC),
-                        state: ElementState::Pressed,
+                        physical_key: PhysicalKey::Code(key),
+                        state,
+                        repeat,
                         ..
                     },
                 ..
             } => {
-                if let Some(orbit) = self.scene.orbit_mut() {
-                    orbit.reset();
+                let pressed = state == ElementState::Pressed;
+                // Held driving keys are tracked in every mode, so that releases count.
+                self.keys.set(key, pressed);
+                if pressed && let Some(status) = self.scene.editor_key(key, repeat) {
+                    self.show_status(&status);
                 }
             }
-            WindowEvent::KeyboardInput {
-                event:
-                    KeyEvent {
-                        physical_key: PhysicalKey::Code(key),
-                        state,
-                        ..
-                    },
-                ..
-            } => self.keys.set(key, state == ElementState::Pressed),
             // winit captures the mouse while a button is down, so a drag goes on, and
             // its release arrives, outside the window too.
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
                 match button {
-                    MouseButton::Left => self.mouse.set_left(pressed),
+                    MouseButton::Left => {
+                        let grabbed = self.scene.left_button(pressed, self.mouse.cursor());
+                        self.mouse.set_left(pressed && !grabbed);
+                        if let Some(status) = self.scene.status() {
+                            self.show_status(&status);
+                        }
+                    }
                     MouseButton::Right => self.mouse.set_right(pressed),
                     _ => {}
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.scene.drag((position.x, position.y));
                 if let Some((dx, dy)) = self.mouse.cursor_moved(position.x, position.y)
                     && let Some(orbit) = self.scene.orbit_mut()
                 {
@@ -442,6 +560,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 self.keys = HeldKeys::default();
                 self.mouse = MouseDrag::default();
+                self.scene.left_button(false, None);
             }
             WindowEvent::Resized(size) => self.scene.resize(size.width, size.height),
             WindowEvent::RedrawRequested => self.frame(event_loop),
@@ -490,6 +609,7 @@ pub fn run_car(config: WindowConfig, sim: CarSim) -> Result<Vec<f64>, String> {
         Scene::Car {
             sim: Box::new(sim),
             renderer: None,
+            editor: Editor::default(),
         },
     )
 }
