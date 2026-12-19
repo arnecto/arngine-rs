@@ -295,3 +295,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Known limits: the shadow map covers 40 m around the car, so long shadows are cut off at a low sun; shadow edges are jagged there. The sun is not saved (stage 3).
 - AI-agent mistakes (agent): "-0.00" shown in a field (fixed); test-harness slips only. No wrong or outdated APIs.
 - Borrow-checker redesigns: none; one local workaround (the sun is edited on a copy while the renderer lends its device to the UI).
+
+### 2026-12-19 - editor stage 3, part 1: add, delete, undo/redo - delegated to a Sonnet coder agent
+- Done: the layout holds a list of walls and pillars (at most 32) with stable ids; add and delete buttons and the Delete key; undo/redo (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, 100 steps) for layout and launch. Flying down with Ctrl now starts after 0.35 s, so that shortcuts do not move the camera. The owner tried stage 2 before this and said it works.
+- Time spent: about 10 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 127 tests pass; headless hashes unchanged at 1,000 ticks (sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`, car `45b5cd73ed666e0e`); resize, minimize/restore and close clean; the agent's screenshot with added objects checked.
+- Metrics (release, `--car --no-vsync --frames 300`, Intel UHD, default scene): average 3.3 ms, p95 6.5, p99 10.5. A scene with 32 obstacles was not timed.
+- Not verified: Ctrl+Shift+Z and Delete during typing in the real window, the cap message, detached parts against added obstacles, physical keyboard.
+- AI-agent mistakes (agent): undo step first ended on every mouse release (found in its own review); one over-long shell command.
+- Borrow-checker redesigns: none. New crates: none.

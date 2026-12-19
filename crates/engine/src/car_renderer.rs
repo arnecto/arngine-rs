@@ -10,9 +10,9 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3, camera};
 use winit::window::Window;
 
-use crate::car::{CarSim, GROUND, PILLAR, Pose, WALL};
+use crate::car::{CarSim, GROUND, MAX_OBSTACLES, ObstacleKind, PILLAR, Pose, WALL};
 use crate::car_body::PartKind;
-use crate::editor::{Object, Ray};
+use crate::editor::{self, Object, Ray};
 use crate::fly_camera::{FlyCamera, FlyInput};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
 use crate::orbit_camera::OrbitCamera;
@@ -60,13 +60,18 @@ const GROUND_MESH: usize = 2;
 const BAR_MESH: usize = 5 + 2 * WHEEL_COUNT;
 /// Index of the dark body mesh; the part meshes follow it.
 const INNER_MESH: usize = BAR_MESH + 1;
-/// How often each mesh is drawn, in mesh order: once, except the hub bar.
+/// Indices of the wall and pillar meshes, drawn once per obstacle of their kind.
+const WALL_MESH: usize = GROUND_MESH + 1;
+const PILLAR_MESH: usize = WALL_MESH + 1;
+/// How often each mesh is drawn, in mesh order: once, except the hub bar and the
+/// obstacles, whose numbers follow the layout.
 const MESH_INSTANCES: [u32; MESH_COUNT] = {
     let mut instances = [1; MESH_COUNT];
     instances[BAR_MESH] = WHEEL_COUNT as u32;
     instances
 };
-const INSTANCE_COUNT: usize = MESH_COUNT + WHEEL_COUNT - 1;
+/// Room for every instance: the two obstacle meshes share `MAX_OBSTACLES`.
+const MAX_INSTANCES: usize = MESH_COUNT - 2 + MAX_OBSTACLES + WHEEL_COUNT - 1;
 /// The selected object's colours are mixed this far towards the highlight colour.
 const HIGHLIGHT_COLOUR: [f32; 3] = [1.0, 0.9, 0.15];
 const HIGHLIGHT_SHARE: f32 = 0.45;
@@ -299,6 +304,8 @@ pub struct CarRenderer {
     /// For each body point, the part it lies inside of (see `Surface::interior_points`).
     interior: Vec<Option<PartKind>>,
     instance_buffer: wgpu::Buffer,
+    /// `MESH_INSTANCES` with the obstacles of the last frame.
+    instance_counts: [u32; MESH_COUNT],
     camera: ChaseCamera,
     orbit: OrbitCamera,
     /// Eye and target of the last frame, for picking; `None` before the first one.
@@ -393,7 +400,7 @@ impl CarRenderer {
         });
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("car scene instances"),
-            size: (INSTANCE_COUNT * FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
+            size: (MAX_INSTANCES * FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -466,6 +473,7 @@ impl CarRenderer {
             pipelines,
             meshes,
             instance_buffer,
+            instance_counts: MESH_INSTANCES,
             body_version: None,
             colours,
             body_vertices,
@@ -548,6 +556,12 @@ impl CarRenderer {
         let size = (self.gpu.config.width as f32, self.gpu.config.height as f32);
         let (eye, target) = self.view.unwrap_or((Vec3::ZERO, Vec3::X));
         Ray::through_cursor(eye, target, FOV_Y_DEGREES.to_radians(), size, cursor)
+    }
+
+    /// The point on the ground the camera of the last frame looks at.
+    pub fn look_point(&self) -> Vec3 {
+        let (eye, target) = self.view.unwrap_or((Vec3::ZERO, Vec3::X));
+        editor::look_point(eye, target)
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -677,7 +691,7 @@ impl CarRenderer {
         }
     }
 
-    fn update_instances(&self, sim: &CarSim) {
+    fn update_instances(&mut self, sim: &CarSim) {
         let ground = Pose {
             position: GROUND.centre,
             rotation: Quat::IDENTITY,
@@ -685,8 +699,9 @@ impl CarRenderer {
         let layout = sim.layout();
         let car = sim.car_pose();
         let wheels = sim.wheel_poses();
-        let tint = |object, colour: [f32; 3]| -> [f32; 3] {
-            if self.highlight != Some(object) {
+        let highlight = self.highlight;
+        let tint = move |object, colour: [f32; 3]| -> [f32; 3] {
+            if highlight != Some(object) {
                 return colour;
             }
             std::array::from_fn(|i| colour[i] + (HIGHLIGHT_COLOUR[i] - colour[i]) * HIGHLIGHT_SHARE)
@@ -697,9 +712,22 @@ impl CarRenderer {
             (car, paint, 0.0),
             (car, glass, 0.0),
             (ground, [0.35, 0.36, 0.34], 2.0),
-            (layout.wall, tint(Object::Wall, [0.55, 0.5, 0.42]), 0.0),
-            (layout.pillar, tint(Object::Pillar, [0.85, 0.6, 0.1]), 0.0),
         ];
+        let of_kind = |kind| layout.obstacles.iter().filter(move |o| o.kind == kind);
+        for (mesh, kind) in [
+            (WALL_MESH, ObstacleKind::Wall),
+            (PILLAR_MESH, ObstacleKind::Pillar),
+        ] {
+            self.instance_counts[mesh] = of_kind(kind).count() as u32;
+        }
+        let obstacles = [
+            (ObstacleKind::Wall, [0.55, 0.5, 0.42]),
+            (ObstacleKind::Pillar, [0.85, 0.6, 0.1]),
+        ]
+        .into_iter()
+        .flat_map(|(kind, colour)| {
+            of_kind(kind).map(move |o| (o.pose, tint(Object::Obstacle(o.id), colour), 0.0))
+        });
         let tyres = wheels.map(|pose| (pose, tyre, 0.0));
         let discs = wheels.map(|pose| (pose, hub, 0.0));
         let bars = wheels.map(|pose| (pose, tint(Object::Car, HUB_COLOUR), 0.0));
@@ -710,12 +738,13 @@ impl CarRenderer {
         });
         let instances = scene
             .into_iter()
+            .chain(obstacles)
             .chain(tyres)
             .chain(discs)
             .chain(bars)
             .chain([(car, inner, 0.0)])
             .chain(parts);
-        let mut data = [0.0_f32; INSTANCE_COUNT * FLOATS_PER_INSTANCE];
+        let mut data = [0.0_f32; MAX_INSTANCES * FLOATS_PER_INSTANCE];
         for (chunk, (pose, colour, checker)) in data
             .as_chunks_mut::<FLOATS_PER_INSTANCE>()
             .0
@@ -814,9 +843,9 @@ impl CarRenderer {
     fn draw_meshes(&self, pass: &mut wgpu::RenderPass<'_>, skipped: Option<usize>) {
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
         let mut first = 0;
-        for (index, (mesh, count)) in self.meshes.iter().zip(MESH_INSTANCES).enumerate() {
+        for (index, (mesh, count)) in self.meshes.iter().zip(self.instance_counts).enumerate() {
             // Nothing to draw (and an empty buffer cannot be bound).
-            if mesh.index_count == 0 || skipped == Some(index) {
+            if count == 0 || mesh.index_count == 0 || skipped == Some(index) {
                 first += count;
                 continue;
             }

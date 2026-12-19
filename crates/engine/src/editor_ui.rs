@@ -1,4 +1,4 @@
-//! The panels of the editor, stage 2 (spec section 3.12): object list, properties of the
+//! The panels of the editor (spec section 3.12): object list, properties of the
 //! selection, sun and buttons. It only reads and calls `Editor`, `CarSim` and `Sun`; the
 //! rules (limits, what moves) stay in those.
 
@@ -7,15 +7,16 @@ use std::ops::RangeInclusive;
 use egui::{Align, DragValue, Layout, Panel, ScrollArea, Slider, Ui};
 use glam::Vec3;
 
-use crate::car::CarSim;
+use crate::car::{CarSim, MAX_OBSTACLES, ObstacleKind};
 use crate::editor::{self, Direction, Editor, Object};
 use crate::sun::{self, Sun};
 
 /// Width of each side panel, in points.
 const PANEL_WIDTH: f32 = 190.0;
 
-/// Draws the panels of one frame; nothing outside edit mode.
-pub fn show(root: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun) {
+/// Draws the panels of one frame; nothing outside edit mode. New objects are placed at
+/// `spawn`.
+pub fn show(root: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun, spawn: Vec3) {
     if !editor.active() {
         return;
     }
@@ -23,7 +24,7 @@ pub fn show(root: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun)
         .resizable(false)
         .exact_size(PANEL_WIDTH)
         .show(root, |ui| {
-            ScrollArea::vertical().show(ui, |ui| scene(ui, editor, sim));
+            ScrollArea::vertical().show(ui, |ui| scene(ui, editor, sim, spawn));
         });
     Panel::right("editor properties")
         .resizable(false)
@@ -35,23 +36,17 @@ pub fn show(root: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun)
                 sun_controls(ui, sun);
             });
         });
+    // A field being dragged is one undo step; a new press starts the next one.
+    if root.input(|i| !i.pointer.any_down() || i.pointer.any_pressed()) {
+        editor.commit();
+    }
 }
 
-/// The object list and the buttons.
-fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
-    ui.heading("Objects");
-    ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
-        for object in Object::ALL {
-            let selected = editor.highlight() == Some(object);
-            if ui.selectable_label(selected, object.name()).clicked() {
-                editor.select(Some(object));
-            }
-        }
-    });
-    ui.separator();
+/// The buttons and the object list.
+fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, spawn: Vec3) {
     if ui.button("Play (Enter)").clicked() {
         editor.start(sim);
-        eprintln!("info: {}", editor.status());
+        eprintln!("info: {}", editor.status(sim));
     }
     if ui.button("Restore layout (R)").clicked() {
         editor.reset(sim);
@@ -59,8 +54,45 @@ fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
     if ui.button("Default scene (Backspace)").clicked() {
         editor.restore_default(sim);
     }
-    ui.separator();
     ui.label("While playing, press E to return to the editor.");
+    ui.separator();
+    ui.horizontal(|ui| {
+        let undo = ui.add_enabled(editor.can_undo(), egui::Button::new("Undo"));
+        if undo.on_hover_text("Ctrl+Z").clicked() {
+            editor.undo(sim);
+        }
+        let redo = ui.add_enabled(editor.can_redo(), egui::Button::new("Redo"));
+        if redo.on_hover_text("Ctrl+Y or Ctrl+Shift+Z").clicked() {
+            editor.redo(sim);
+        }
+    });
+    let room = sim.layout().obstacles.len() < MAX_OBSTACLES;
+    for (label, kind) in [
+        ("Add wall", ObstacleKind::Wall),
+        ("Add pillar", ObstacleKind::Pillar),
+    ] {
+        if ui.add_enabled(room, egui::Button::new(label)).clicked() {
+            editor.add(sim, kind, spawn);
+        }
+    }
+    if !room {
+        ui.label(format!("Limit of {MAX_OBSTACLES} obstacles reached."));
+    }
+    let deletable = matches!(editor.highlight(), Some(Object::Obstacle(_)));
+    let delete = egui::Button::new("Delete (Del)");
+    if ui.add_enabled(deletable, delete).clicked() {
+        editor.delete(sim);
+    }
+    ui.separator();
+    ui.heading("Objects");
+    ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
+        for object in Object::all(sim) {
+            let selected = editor.highlight() == Some(object);
+            if ui.selectable_label(selected, object.name(sim)).clicked() {
+                editor.select(Some(object));
+            }
+        }
+    });
 }
 
 /// A labelled number in a two-column grid. Returns the new value only when the user
@@ -98,9 +130,12 @@ fn properties(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
     };
     // Widget identities depend on the object, so that text typed for one object is never
     // applied to another.
-    ui.push_id(object.name(), |ui| {
+    let Some(pose) = object.pose(sim) else {
+        return;
+    };
+    ui.push_id(object, |ui| {
         egui::Grid::new("pose").num_columns(2).show(ui, |ui| {
-            let position = object.pose(sim).position;
+            let position = pose.position;
             let area = f64::from(editor::AREA);
             let height = 0.0..=f64::from(editor::MAX_HEIGHT);
             let x = number(ui, "X, m", position.x, -area..=area, 0.05);
@@ -125,7 +160,7 @@ fn properties(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
                 for option in Direction::ALL {
                     ui.selectable_value(&mut direction, option, option.name());
                 }
-                editor.set_direction(direction);
+                editor.set_direction(sim, direction);
             });
         }
     });
@@ -152,7 +187,7 @@ fn car_fields(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
         .add(DragValue::new(&mut speed).range(range).speed(1.0))
         .changed()
     {
-        editor.set_speed_kmh(speed);
+        editor.set_speed_kmh(sim, speed);
     }
     ui.end_row();
 }
@@ -201,7 +236,8 @@ mod tests {
         let mut editor = Editor::default();
         editor.toggle();
         let mut sun = Sun::default();
-        for object in Object::ALL {
+        let objects: Vec<Object> = Object::all(&sim).collect();
+        for object in objects {
             // Values with more decimals than are shown, and outside the fields' ranges.
             let mut pose = sim.layout().car;
             pose.position = Vec3::new(10.123_456, 25.0, -0.000_123);
@@ -218,10 +254,13 @@ mod tests {
                     ..Default::default()
                 };
                 context
-                    .run_ui(input, |ui| show(ui, &mut editor, &mut sim, &mut sun))
+                    .run_ui(input, |ui| {
+                        show(ui, &mut editor, &mut sim, &mut sun, Vec3::ZERO)
+                    })
                     .drop_without_applying_deltas();
             }
-            assert_eq!(sim.state_hash(), hash, "{}", object.name());
+            assert_eq!(sim.state_hash(), hash, "{}", object.name(&sim));
+            assert_eq!(sim.layout().obstacles.len(), 2);
             assert_eq!(sun, Sun::default());
         }
     }

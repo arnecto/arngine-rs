@@ -29,6 +29,9 @@ use crate::vehicle::CarInput;
 
 /// Touchpad pixels that zoom as much as one wheel notch.
 const PIXELS_PER_SCROLL_LINE: f64 = 40.0;
+/// Ctrl has to be held this long (s) before it flies the camera down, so that Ctrl+Z and
+/// Ctrl+Y do not move it.
+const CTRL_FLY_DELAY: f32 = 0.35;
 
 /// Window creation settings.
 pub struct WindowConfig {
@@ -78,6 +81,10 @@ struct HeldKeys {
     right_shift: bool,
     left_ctrl: bool,
     right_ctrl: bool,
+    /// How long Ctrl has been down, in seconds.
+    ctrl_time: f32,
+    /// Ctrl was used for a shortcut; it does not fly until it is released.
+    ctrl_chord: bool,
 }
 
 impl HeldKeys {
@@ -100,6 +107,25 @@ impl HeldKeys {
             _ => return,
         };
         *flag = pressed;
+        if !self.ctrl() {
+            self.ctrl_time = 0.0;
+            self.ctrl_chord = false;
+        }
+    }
+
+    fn ctrl(self) -> bool {
+        self.left_ctrl || self.right_ctrl
+    }
+
+    fn shift(self) -> bool {
+        self.left_shift || self.right_shift
+    }
+
+    /// Counts the time of a frame towards `CTRL_FLY_DELAY`.
+    fn advance(&mut self, seconds: f32) {
+        if self.ctrl() {
+            self.ctrl_time += seconds;
+        }
     }
 
     fn input(self) -> CarInput {
@@ -120,8 +146,8 @@ impl HeldKeys {
             left: self.a,
             right: self.d,
             up: self.space,
-            down: self.left_ctrl || self.right_ctrl,
-            fast: self.left_shift || self.right_shift,
+            down: self.ctrl() && !self.ctrl_chord && self.ctrl_time >= CTRL_FLY_DELAY,
+            fast: self.shift(),
         }
     }
 }
@@ -227,8 +253,9 @@ impl Scene {
         let before = editor.summary();
         // The sun is edited on a copy, because the renderer also lends its device.
         let mut sun = *renderer.sun_mut();
+        let spawn = renderer.look_point();
         layer.run(window, renderer.gpu(), |ui| {
-            editor_ui::show(ui, editor, sim, &mut sun);
+            editor_ui::show(ui, editor, sim, &mut sun, spawn);
         });
         *renderer.sun_mut() = sun;
         editor.summary() != before
@@ -268,7 +295,7 @@ impl Scene {
 
     /// Handles a key of the car scene's editor. Returns the new status line if the key
     /// was one.
-    fn editor_key(&mut self, key: KeyCode, repeat: bool) -> Option<String> {
+    fn editor_key(&mut self, key: KeyCode, repeat: bool, keys: HeldKeys) -> Option<String> {
         let Scene::Car {
             sim,
             renderer,
@@ -277,7 +304,16 @@ impl Scene {
         else {
             return None;
         };
+        if let Some(redo) = history_key(key, keys.ctrl(), keys.shift()) {
+            if redo {
+                editor.redo(sim);
+            } else {
+                editor.undo(sim);
+            }
+            return Some(editor.status(sim));
+        }
         match key {
+            KeyCode::Delete if !repeat => editor.delete(sim),
             KeyCode::KeyE if !repeat => {
                 editor.toggle();
                 if editor.active() {
@@ -286,7 +322,7 @@ impl Scene {
             }
             KeyCode::Enter | KeyCode::NumpadEnter if !repeat => {
                 editor.start(sim);
-                eprintln!("info: {}", editor.status());
+                eprintln!("info: {}", editor.status(sim));
             }
             KeyCode::Backspace if !repeat => editor.restore_default(sim),
             KeyCode::KeyC => {
@@ -300,7 +336,7 @@ impl Scene {
                 editor.command(sim, command);
             }
         }
-        Some(editor.status())
+        Some(editor.status(sim))
     }
 
     /// The left button in edit mode. Returns whether it grabbed an object, so that it
@@ -338,7 +374,7 @@ impl Scene {
     /// The editor's status line, in the car scene.
     fn status(&self) -> Option<String> {
         match self {
-            Scene::Car { editor, .. } => Some(editor.status()),
+            Scene::Car { sim, editor, .. } => Some(editor.status(sim)),
             Scene::Slice { .. } => None,
         }
     }
@@ -360,6 +396,15 @@ fn edit_command(key: KeyCode) -> Option<Command> {
         KeyCode::KeyT => Command::TurnLaunch,
         _ => return None,
     })
+}
+
+/// Ctrl+Z is undo, Ctrl+Y and Ctrl+Shift+Z are redo. Returns whether it is a redo.
+fn history_key(key: KeyCode, ctrl: bool, shift: bool) -> Option<bool> {
+    match key {
+        KeyCode::KeyZ if ctrl => Some(shift),
+        KeyCode::KeyY if ctrl => Some(true),
+        _ => None,
+    }
 }
 
 fn log_car_event(event: CarEvent) {
@@ -482,6 +527,7 @@ impl App {
         for _ in 0..steps {
             self.scene.step(self.keys.input());
         }
+        self.keys.advance(seconds);
         if let Some(renderer) = self.scene.car_renderer_mut() {
             renderer.fly(self.keys.fly_input(), seconds);
         }
@@ -591,7 +637,10 @@ impl ApplicationHandler for App {
                 }
                 // Held driving keys are tracked in every mode, so that releases count.
                 self.keys.set(key, pressed);
-                if pressed && let Some(status) = self.scene.editor_key(key, repeat) {
+                if pressed && history_key(key, self.keys.ctrl(), self.keys.shift()).is_some() {
+                    self.keys.ctrl_chord = true;
+                }
+                if pressed && let Some(status) = self.scene.editor_key(key, repeat, self.keys) {
                     self.show_status(&status);
                 }
             }
@@ -744,6 +793,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_ctrl_shortcut_does_not_fly_the_camera() {
+        let mut keys = HeldKeys::default();
+        keys.set(KeyCode::ControlLeft, true);
+        keys.advance(0.1);
+        assert!(!keys.fly_input().down);
+        keys.ctrl_chord = true;
+        keys.advance(1.0);
+        assert!(!keys.fly_input().down);
+        keys.set(KeyCode::ControlLeft, false);
+        keys.set(KeyCode::ControlLeft, true);
+        keys.advance(CTRL_FLY_DELAY);
+        assert!(keys.fly_input().down);
+        assert_eq!(history_key(KeyCode::KeyZ, true, false), Some(false));
+        assert_eq!(history_key(KeyCode::KeyZ, true, true), Some(true));
+        assert_eq!(history_key(KeyCode::KeyY, true, false), Some(true));
+        assert_eq!(history_key(KeyCode::KeyZ, false, false), None);
+    }
+
+    #[test]
     fn either_key_of_a_pair_holds_the_control() {
         let mut keys = HeldKeys::default();
         keys.set(KeyCode::KeyW, true);
@@ -772,6 +840,7 @@ mod tests {
         keys.set(KeyCode::ShiftLeft, true);
         keys.set(KeyCode::ShiftRight, true);
         keys.set(KeyCode::ShiftLeft, false);
+        keys.advance(1.0);
         assert_eq!(
             keys.fly_input(),
             FlyInput {

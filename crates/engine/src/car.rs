@@ -1,5 +1,5 @@
-//! Car crash prototype, physics side (spec section 3.12): flat ground, one wall, one
-//! pillar, gravity and one deformable car on the wheels of `vehicle`.
+//! Car crash prototype, physics side (spec section 3.12): flat ground, walls and pillars
+//! (one of each by default), gravity and one deformable car on the wheels of `vehicle`.
 //!
 //! Crashes: after each physics step the contact impulses between the car and each
 //! obstacle are compared with the threshold of the zone that was hit (`damage`). What
@@ -83,40 +83,93 @@ pub const PILLAR: StaticBox = StaticBox {
 };
 
 /// Position and orientation of a body.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     pub position: Vec3,
     pub rotation: Quat,
 }
 
+/// The most walls and pillars a layout can hold together.
+pub const MAX_OBSTACLES: usize = 32;
+
+/// The kinds of static obstacle that can stand in the scene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObstacleKind {
+    Wall,
+    Pillar,
+}
+
+impl ObstacleKind {
+    /// The box of this kind; its centre is where the default scene has it.
+    pub fn shape(self) -> StaticBox {
+        match self {
+            Self::Wall => WALL,
+            Self::Pillar => PILLAR,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Wall => "wall",
+            Self::Pillar => "pillar",
+        }
+    }
+}
+
+/// Identifies one obstacle for as long as it exists, including through undo and redo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ObstacleId(u32);
+
+/// The wall and the pillar of the default scene.
+pub const DEFAULT_WALL: ObstacleId = ObstacleId(0);
+pub const DEFAULT_PILLAR: ObstacleId = ObstacleId(1);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Obstacle {
+    pub id: ObstacleId,
+    pub kind: ObstacleKind,
+    /// Tells obstacles of one kind apart in the object list, from 1.
+    pub number: u32,
+    pub pose: Pose,
+}
+
 /// Where everything stands when the scene starts or is reset (the editor changes it).
-#[derive(Clone, Copy, Debug)]
+/// Plain data: no physics handles.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub car: Pose,
-    pub wall: Pose,
-    pub pillar: Pose,
+    pub obstacles: Vec<Obstacle>,
+}
+
+impl Layout {
+    pub fn obstacle(&self, id: ObstacleId) -> Option<&Obstacle> {
+        self.obstacles.iter().find(|o| o.id == id)
+    }
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        let upright = |position| Pose {
-            position,
-            rotation: Quat::IDENTITY,
+        let first = |id, kind: ObstacleKind| Obstacle {
+            id,
+            kind,
+            number: 1,
+            pose: Pose {
+                position: kind.shape().centre,
+                rotation: Quat::IDENTITY,
+            },
         };
         Self {
             car: Pose {
                 position: CAR_START,
                 rotation: CAR_START_ROTATION,
             },
-            wall: upright(WALL.centre),
-            pillar: upright(PILLAR.centre),
+            obstacles: vec![
+                first(DEFAULT_WALL, ObstacleKind::Wall),
+                first(DEFAULT_PILLAR, ObstacleKind::Pillar),
+            ],
         }
     }
 }
-
-/// Indices into `CarSim::obstacles` of the movable boxes.
-const WALL_OBSTACLE: usize = 1;
-const PILLAR_OBSTACLE: usize = 2;
 
 /// Summary of one finished hit, for tuning.
 #[derive(Clone, Copy, Debug)]
@@ -183,10 +236,10 @@ pub struct CarSim {
     world: PhysicsWorld,
     car: RigidBodyHandle,
     vehicle: Vehicle,
-    /// Colliders of `GROUND`, `WALL` and `PILLAR`.
-    obstacles: [ColliderHandle; 3],
-    /// Their fixed bodies, in the same order.
-    obstacle_bodies: [RigidBodyHandle; 3],
+    /// The fixed boxes: `GROUND` first, then those of `layout.obstacles` in its order.
+    boxes: Vec<(RigidBodyHandle, ColliderHandle)>,
+    /// The id of the next added obstacle; it never goes back, so no id is used twice.
+    next_id: u32,
     parts: Vec<CollisionPart>,
     surface: Surface,
     /// The loaded model the surface came from; `None` for the generated body.
@@ -253,29 +306,18 @@ impl CarSim {
             position: GROUND.centre,
             rotation: Quat::IDENTITY,
         };
-        let fixed = [
-            (GROUND, ground),
-            (WALL, layout.wall),
-            (PILLAR, layout.pillar),
-        ]
-        .map(|(shape, pose)| {
-            let mut body = RigidBodyBuilder::fixed()
-                .translation(to_rapier(pose.position))
-                .build();
-            body.set_rotation(to_rapier_rotation(pose.rotation), false);
-            let half = shape.half_extents;
-            let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
-                .friction(FRICTION)
-                .restitution(RESTITUTION)
-                .collision_groups(InteractionGroups::new(
-                    Group::GROUP_1 | SCENE_GROUP,
-                    Group::ALL,
-                    InteractionTestMode::And,
-                ));
-            world.insert(body, collider)
-        });
-        let obstacle_bodies = fixed.map(|(body, _)| body);
-        let obstacles = fixed.map(|(_, collider)| collider);
+        let mut boxes = Vec::with_capacity(1 + MAX_OBSTACLES);
+        boxes.push(insert_box(&mut world, GROUND, ground));
+        for obstacle in &layout.obstacles {
+            boxes.push(insert_box(&mut world, obstacle.kind.shape(), obstacle.pose));
+        }
+        let next_id = layout
+            .obstacles
+            .iter()
+            .map(|o| o.id.0 + 1)
+            .max()
+            .unwrap_or(0)
+            .max(DEFAULT_PILLAR.0 + 1);
         // All mass belongs to the body, so reshaping a part changes no handling.
         let centre_of_mass = RapierVec3::new(0.0, CENTRE_OF_MASS_HEIGHT - CAR_REST_HEIGHT, 0.0);
         let mut body = RigidBodyBuilder::dynamic()
@@ -323,8 +365,8 @@ impl CarSim {
             world,
             car,
             vehicle: Vehicle::new(car),
-            obstacles,
-            obstacle_bodies,
+            boxes,
+            next_id,
             parts,
             rest: surface.points.clone(),
             surface,
@@ -347,7 +389,9 @@ impl CarSim {
     /// Puts the scene back to its layout, with an undamaged car.
     pub fn reset(&mut self) {
         let model = self.model.take();
-        *self = Self::build(self.layout, self.start_velocity, model);
+        let next_id = self.next_id;
+        *self = Self::build(self.layout.clone(), self.start_velocity, model);
+        self.next_id = self.next_id.max(next_id);
     }
 
     /// Forgets all editing: the default layout with an undamaged car.
@@ -357,9 +401,9 @@ impl CarSim {
         self.reset();
     }
 
-    /// Where `reset` puts everything; the wall and the pillar always stand there.
-    pub fn layout(&self) -> Layout {
-        self.layout
+    /// Where `reset` puts everything; the obstacles always stand there.
+    pub fn layout(&self) -> &Layout {
+        &self.layout
     }
 
     /// Moves the car to `pose` at rest, keeping its damage; hanging parts go with it.
@@ -381,20 +425,82 @@ impl CarSim {
         }
     }
 
-    pub fn place_wall(&mut self, pose: Pose) {
-        self.layout.wall = pose;
-        self.place_obstacle(WALL_OBSTACLE, pose);
-    }
-
-    pub fn place_pillar(&mut self, pose: Pose) {
-        self.layout.pillar = pose;
-        self.place_obstacle(PILLAR_OBSTACLE, pose);
-    }
-
-    fn place_obstacle(&mut self, obstacle: usize, pose: Pose) {
-        let body = &mut self.world.bodies[self.obstacle_bodies[obstacle]];
+    /// Moves an obstacle; does nothing if there is none with this id.
+    pub fn place_obstacle(&mut self, id: ObstacleId, pose: Pose) {
+        let Some(index) = self.layout.obstacles.iter().position(|o| o.id == id) else {
+            return;
+        };
+        self.layout.obstacles[index].pose = pose;
+        let body = &mut self.world.bodies[self.boxes[index + 1].0];
         body.set_translation(to_rapier(pose.position), true);
         body.set_rotation(to_rapier_rotation(pose.rotation), true);
+    }
+
+    /// Adds an obstacle at `pose`, keeping the car as it is; `None` if the layout already
+    /// holds `MAX_OBSTACLES`.
+    pub fn add_obstacle(&mut self, kind: ObstacleKind, pose: Pose) -> Option<ObstacleId> {
+        if self.layout.obstacles.len() >= MAX_OBSTACLES {
+            return None;
+        }
+        let id = ObstacleId(self.next_id);
+        self.next_id += 1;
+        let same_kind = self.layout.obstacles.iter().filter(|o| o.kind == kind);
+        let number = same_kind.map(|o| o.number).max().unwrap_or(0) + 1;
+        self.layout.obstacles.push(Obstacle {
+            id,
+            kind,
+            number,
+            pose,
+        });
+        let added = insert_box(&mut self.world, kind.shape(), pose);
+        self.boxes.push(added);
+        Some(id)
+    }
+
+    /// Removes an obstacle, keeping the car as it is. Returns whether there was one.
+    pub fn remove_obstacle(&mut self, id: ObstacleId) -> bool {
+        let Some(index) = self.layout.obstacles.iter().position(|o| o.id == id) else {
+            return false;
+        };
+        self.layout.obstacles.remove(index);
+        let (body, _) = self.boxes.remove(index + 1);
+        self.world.remove_body(body);
+        true
+    }
+
+    /// Changes the scene to `layout` (undo and redo) without touching the car's damage.
+    /// The car is moved only if the layout has it somewhere else than the current one.
+    pub fn set_layout(&mut self, layout: &Layout) {
+        if layout.car != self.layout.car {
+            self.place_car(layout.car);
+        }
+        let mut index = 0;
+        while index < self.layout.obstacles.len() {
+            let id = self.layout.obstacles[index].id;
+            if layout.obstacle(id).is_some() {
+                index += 1;
+            } else {
+                self.remove_obstacle(id);
+            }
+        }
+        // Bring the rest into the order of `layout`, which `reset` creates them in.
+        for (index, &target) in layout.obstacles.iter().enumerate() {
+            let found = self.layout.obstacles.iter().position(|o| o.id == target.id);
+            if let Some(found) = found {
+                let current = self.layout.obstacles.remove(found);
+                let handles = self.boxes.remove(found + 1);
+                self.layout.obstacles.insert(index, current);
+                self.boxes.insert(index + 1, handles);
+                if current.pose != target.pose {
+                    self.place_obstacle(target.id, target.pose);
+                }
+            } else {
+                let added = insert_box(&mut self.world, target.kind.shape(), target.pose);
+                self.layout.obstacles.insert(index, target);
+                self.boxes.insert(index + 1, added);
+                self.next_id = self.next_id.max(target.id.0 + 1);
+            }
+        }
     }
 
     /// Gives the car the velocity `velocity` without any spin.
@@ -468,7 +574,6 @@ impl CarSim {
             position: GROUND.centre,
             rotation: Quat::IDENTITY,
         };
-        let poses = [ground, self.layout.wall, self.layout.pillar];
         for (part, collision) in self.parts.iter().enumerate() {
             for pair in self.world.contact_pairs_with(collision.collider) {
                 let car_first = pair.collider1 == collision.collider;
@@ -477,10 +582,13 @@ impl CarSim {
                 } else {
                     pair.collider1
                 };
-                let Some(obstacle) = self.obstacles.iter().position(|&h| h == other) else {
+                let Some(obstacle) = self.boxes.iter().position(|&(_, h)| h == other) else {
                     continue;
                 };
-                let pose = poses[obstacle];
+                let pose = match obstacle.checked_sub(1) {
+                    Some(index) => self.layout.obstacles[index].pose,
+                    None => ground,
+                };
                 for manifold in pair.solver_manifolds() {
                     if manifold.points.iter().all(|p| p.data.impulse <= 0.0) {
                         continue;
@@ -510,7 +618,7 @@ impl CarSim {
     fn crush(&mut self, velocity_before: Vec3) {
         self.collect_contacts();
         let mut crushed = false;
-        for obstacle in 0..self.obstacles.len() {
+        for obstacle in 0..self.boxes.len() {
             crushed |= self.crush_against(obstacle, velocity_before);
         }
         if !crushed && let Some((report, idle)) = &mut self.hit {
@@ -720,7 +828,7 @@ impl CarSim {
     /// per wheel the suspension length, rolling angle and steering angle, then x, y, z of
     /// every body point in the car frame, then the wheel mountings and engine power, then per
     /// detachable part its state, position, rotation and velocities (zeros while attached).
-    /// The static boxes never change and are left out.
+    /// The static boxes do not move by themselves and are left out.
     pub fn state_hash(&self) -> u64 {
         let pose = self.car_pose();
         let (linear, angular) = self.car_velocity();
@@ -774,6 +882,28 @@ pub fn scripted_input(tick: u64) -> CarInput {
         },
         _ => none,
     }
+}
+
+/// Adds a fixed box of `shape`'s size at `pose`.
+fn insert_box(
+    world: &mut PhysicsWorld,
+    shape: StaticBox,
+    pose: Pose,
+) -> (RigidBodyHandle, ColliderHandle) {
+    let mut body = RigidBodyBuilder::fixed()
+        .translation(to_rapier(pose.position))
+        .build();
+    body.set_rotation(to_rapier_rotation(pose.rotation), false);
+    let half = shape.half_extents;
+    let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
+        .friction(FRICTION)
+        .restitution(RESTITUTION)
+        .collision_groups(InteractionGroups::new(
+            Group::GROUP_1 | SCENE_GROUP,
+            Group::ALL,
+            InteractionTestMode::And,
+        ));
+    world.insert(body, collider)
 }
 
 fn contacts_of(contacts: &[Contact], obstacle: usize) -> impl Iterator<Item = &Contact> {
