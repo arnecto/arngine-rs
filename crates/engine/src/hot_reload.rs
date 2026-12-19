@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use notify::event::{AccessKind, AccessMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::car_params;
+
 /// Quiet period after the last change event before a reload runs. Editors often emit
 /// several events per save (truncate, write, rename); they are merged into one reload.
 pub const DEBOUNCE: Duration = Duration::from_millis(120);
@@ -26,17 +28,20 @@ pub struct Changes {
     pub mesh: bool,
     /// An image file next to the meshes (a texture the glTF references).
     pub texture: bool,
+    /// The car data file.
+    pub car: bool,
 }
 
 impl Changes {
     pub fn any(self) -> bool {
-        self.shader || self.mesh || self.texture
+        self.shader || self.mesh || self.texture || self.car
     }
 
     fn merge(&mut self, other: Changes) {
         self.shader |= other.shader;
         self.mesh |= other.mesh;
         self.texture |= other.texture;
+        self.car |= other.car;
     }
 }
 
@@ -45,6 +50,7 @@ impl Changes {
 pub struct WatchedFiles {
     shader_file: PathBuf,
     meshes_dir: PathBuf,
+    car_file: PathBuf,
 }
 
 impl WatchedFiles {
@@ -52,6 +58,7 @@ impl WatchedFiles {
         Self {
             shader_file: assets_dir.join("shaders").join(shader_name),
             meshes_dir: assets_dir.join("meshes"),
+            car_file: assets_dir.join(car_params::FILE),
         }
     }
 
@@ -59,7 +66,8 @@ impl WatchedFiles {
     /// any glTF, binary buffer or GLB file directly in the meshes directory (a mesh
     /// edit may touch the `.gltf`, its `.bin`, or both). A texture is any PNG or JPEG
     /// file directly in the meshes directory (the images a glTF there references).
-    /// Other files, such as editor temporary files, are ignored.
+    /// The car data is exactly `car_params::FILE`. Other files, such as editor temporary
+    /// files, are ignored.
     pub fn classify_path(&self, path: &Path) -> Changes {
         let shader = path == self.shader_file;
         let in_meshes_dir = path.parent() == Some(self.meshes_dir.as_path());
@@ -74,6 +82,7 @@ impl WatchedFiles {
             shader,
             mesh,
             texture,
+            car: path == self.car_file,
         }
     }
 
@@ -215,11 +224,13 @@ mod tests {
         shader: true,
         mesh: false,
         texture: false,
+        car: false,
     };
     const MESH: Changes = Changes {
         shader: false,
         mesh: true,
         texture: false,
+        car: false,
     };
 
     #[test]
@@ -243,6 +254,7 @@ mod tests {
         shader: false,
         mesh: false,
         texture: true,
+        car: false,
     };
 
     #[test]
@@ -294,7 +306,8 @@ mod tests {
             Changes {
                 shader: false,
                 mesh: true,
-                texture: true
+                texture: true,
+                car: false
             }
         );
     }
@@ -335,9 +348,20 @@ mod tests {
             Changes {
                 shader: true,
                 mesh: true,
-                texture: false
+                texture: false,
+                car: false
             }
         );
+    }
+
+    #[test]
+    fn classify_the_car_file() {
+        let f = files();
+        let changes = f.classify_path(&path(&["cars", "sedan.json"]));
+        assert!(changes.car && changes.any());
+        assert!(!changes.shader && !changes.mesh && !changes.texture);
+        assert!(!f.classify_path(&path(&["cars", "sedan.json.tmp"])).any());
+        assert!(!f.classify_path(&path(&["cars", "other.json"])).any());
     }
 
     #[test]
@@ -357,7 +381,8 @@ mod tests {
             Changes {
                 shader: true,
                 mesh: true,
-                texture: false
+                texture: false,
+                car: false
             }
         );
         // Latency is measured from the first change, not the last.

@@ -1,6 +1,6 @@
 //! The drivable car's wheels (spec section 3.12, step 2): four ray-cast wheels with
 //! suspension on rapier's vehicle controller, rear-wheel drive, front-wheel steering,
-//! brakes, reverse and handbrake. All tunable driving values are the constants below.
+//! brakes, reverse and handbrake. The tunable driving values are data (`car_params`).
 //!
 //! The car body (rigid body and collider) belongs to `car`; this module only pushes on it.
 //! No window, GPU or wall-clock dependency. Car frame: +x forward, +y up, +z right.
@@ -10,6 +10,7 @@ use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 use rapier3d::prelude::{PhysicsWorld, QueryFilter, RigidBodyHandle, Vector as RapierVec3};
 
 use crate::car::{CAR_REST_HEIGHT, GRAVITY, Pose};
+use crate::car_params::{CarParams, SuspensionParams};
 use crate::sim::DT;
 
 /// What the driver holds during one fixed step.
@@ -32,68 +33,31 @@ pub const WHEEL_WIDTH: f32 = 0.26;
 const AXLE_X: f32 = 1.4;
 const WHEEL_Z: f32 = 0.8;
 
-const SUSPENSION_REST_LENGTH: f32 = 0.55;
-/// How far the suspension may move from the rest length.
-const SUSPENSION_TRAVEL: f32 = 0.35;
-/// Spring force per wheel = stiffness * compression * car mass. 12 gives about 1.1 Hz
-/// and 0.2 m of sag at rest.
-const SUSPENSION_STIFFNESS: f32 = 12.0;
-const DAMPING_COMPRESSION: f32 = 1.4;
-const DAMPING_RELAXATION: f32 = 2.0;
-const MAX_SUSPENSION_FORCE: f32 = 25_000.0;
-/// Height of the suspension's upper end in the car frame, chosen so that the car rests
-/// with its centre at `CAR_REST_HEIGHT`.
-const CONNECTION_Y: f32 = WHEEL_RADIUS + SUSPENSION_REST_LENGTH
-    - GRAVITY / (WHEEL_COUNT as f32 * SUSPENSION_STIFFNESS)
-    - CAR_REST_HEIGHT;
-
-/// Tyre friction relative to the load on the wheel.
-const FRONT_GRIP: f32 = 1.0;
-const REAR_GRIP: f32 = 1.1;
-const HANDBRAKE_REAR_GRIP: f32 = 0.7;
-/// How much of the real lever arm a tyre's side force has for rolling the body (1 =
-/// physical, which lets quick left-right steering lift two wheels far off the ground).
-/// The library hard-codes `LIBRARY_ROLL_INFLUENCE`, which hides the roll.
-const ROLL_INFLUENCE: f32 = 0.65;
+/// The library hard-codes this share of the rolling moment of the side forces, which hides
+/// the roll; `apply_body_roll` adds the rest up to `tyres.roll_influence`.
 const LIBRARY_ROLL_INFLUENCE: f32 = 0.1;
-
-/// Total drive force on the rear wheels in N, fading out towards the top speed.
-const ENGINE_FORCE: f32 = 6000.0;
-const TOP_SPEED: f32 = 45.0;
-const REVERSE_FORCE: f32 = 4000.0;
-const TOP_REVERSE_SPEED: f32 = 8.0;
-/// Below this forward speed (m/s) the pedal for the other direction drives instead of
-/// braking.
-const DIRECTION_CHANGE_SPEED: f32 = 0.5;
-
-/// Brake limits per wheel, as impulse per step (N s).
-const FRONT_BRAKE: f32 = 60.0;
-const REAR_BRAKE: f32 = 40.0;
-const HANDBRAKE: f32 = 80.0;
-/// Engine braking and rolling resistance when no pedal is pressed.
-const COAST_BRAKE: f32 = 4.0;
-
-/// Largest front wheel angle in radians, at a standstill.
-const MAX_STEERING: f32 = 0.6;
-/// At this speed (m/s) the largest angle has halved.
-const STEERING_HALVING_SPEED: f32 = 6.5;
-/// Steering wheel speed towards a larger angle and back towards straight, in rad/s.
-const STEERING_RATE: f32 = 1.2;
-const STEERING_RETURN_RATE: f32 = 2.5;
 
 fn is_front(wheel: usize) -> bool {
     wheel < 2
 }
 
-/// Upper end of a wheel's suspension in the car frame.
-fn connection(wheel: usize) -> Vec3 {
+/// Height of the suspension's upper end in the car frame, chosen so that the car rests
+/// with its centre at `CAR_REST_HEIGHT`.
+fn connection_height(suspension: &SuspensionParams) -> f32 {
+    WHEEL_RADIUS + suspension.rest_length_m
+        - GRAVITY / (WHEEL_COUNT as f32 * suspension.stiffness_per_s2)
+        - CAR_REST_HEIGHT
+}
+
+/// Upper end of a wheel's suspension in the car frame, at height `y`.
+fn connection(wheel: usize, y: f32) -> Vec3 {
     let x = if is_front(wheel) { AXLE_X } else { -AXLE_X };
     let z = if wheel.is_multiple_of(2) {
         -WHEEL_Z
     } else {
         WHEEL_Z
     };
-    Vec3::new(x, CONNECTION_Y, z)
+    Vec3::new(x, y, z)
 }
 
 pub struct Vehicle {
@@ -105,25 +69,28 @@ pub struct Vehicle {
     power: f32,
     toe: [f32; WHEEL_COUNT],
     camber: [f32; WHEEL_COUNT],
+    /// `connection_height` of the current suspension.
+    connection_y: f32,
 }
 
 impl Vehicle {
-    pub fn new(chassis: RigidBodyHandle) -> Self {
+    pub fn new(chassis: RigidBodyHandle, suspension: &SuspensionParams) -> Self {
         let tuning = WheelTuning {
-            suspension_stiffness: SUSPENSION_STIFFNESS,
-            suspension_compression: DAMPING_COMPRESSION,
-            suspension_damping: DAMPING_RELAXATION,
-            max_suspension_travel: SUSPENSION_TRAVEL,
-            max_suspension_force: MAX_SUSPENSION_FORCE,
+            suspension_stiffness: suspension.stiffness_per_s2,
+            suspension_compression: suspension.damping_compression_per_s,
+            suspension_damping: suspension.damping_relaxation_per_s,
+            max_suspension_travel: suspension.travel_m,
+            max_suspension_force: suspension.max_force_n,
             ..WheelTuning::default()
         };
+        let connection_y = connection_height(suspension);
         let mut controller = DynamicRayCastVehicleController::new(chassis);
         for wheel in 0..WHEEL_COUNT {
             controller.add_wheel(
-                RapierVec3::from_array(connection(wheel).to_array()),
+                RapierVec3::from_array(connection(wheel, connection_y).to_array()),
                 -RapierVec3::Y,
                 RapierVec3::Z,
-                SUSPENSION_REST_LENGTH,
+                suspension.rest_length_m,
                 WHEEL_RADIUS,
                 &tuning,
             );
@@ -134,6 +101,22 @@ impl Vehicle {
             power: 1.0,
             toe: [0.0; WHEEL_COUNT],
             camber: [0.0; WHEEL_COUNT],
+            connection_y,
+        }
+    }
+
+    /// Changes the suspension of the running vehicle.
+    pub fn set_suspension(&mut self, suspension: &SuspensionParams) {
+        self.connection_y = connection_height(suspension);
+        for (index, wheel) in self.controller.wheels_mut().iter_mut().enumerate() {
+            let upper = connection(index, self.connection_y);
+            wheel.chassis_connection_point_cs = RapierVec3::from_array(upper.to_array());
+            wheel.suspension_rest_length = suspension.rest_length_m;
+            wheel.max_suspension_travel = suspension.travel_m;
+            wheel.suspension_stiffness = suspension.stiffness_per_s2;
+            wheel.damping_compression = suspension.damping_compression_per_s;
+            wheel.damping_relaxation = suspension.damping_relaxation_per_s;
+            wheel.max_suspension_force = suspension.max_force_n;
         }
     }
 
@@ -146,12 +129,12 @@ impl Vehicle {
 
     /// Applies the driver's input and the wheel forces for one step. Call it right before
     /// stepping `world`.
-    pub fn update(&mut self, input: CarInput, world: &mut PhysicsWorld) {
+    pub fn update(&mut self, input: CarInput, world: &mut PhysicsWorld, params: &CarParams) {
         let chassis = self.controller.chassis;
         let body = &world.bodies[chassis];
         let speed = body.linvel().dot(*body.rotation() * RapierVec3::X);
-        self.update_steering(input, speed);
-        self.apply_pedals(input, speed);
+        self.update_steering(input, speed, params);
+        self.apply_pedals(input, speed, params);
 
         let queries = world.broad_phase.as_query_pipeline_mut(
             world.narrow_phase.query_dispatcher(),
@@ -161,34 +144,44 @@ impl Vehicle {
             QueryFilter::only_fixed(),
         );
         self.controller.update_vehicle(DT, queries);
-        self.apply_body_roll(world);
+        self.apply_body_roll(world, params.tyres.roll_influence);
     }
 
-    fn update_steering(&mut self, input: CarInput, speed: f32) {
-        let ratio = speed / STEERING_HALVING_SPEED;
-        let limit = MAX_STEERING / (1.0 + ratio * ratio);
+    fn update_steering(&mut self, input: CarInput, speed: f32, params: &CarParams) {
+        let steering = &params.steering;
+        let ratio = speed / steering.halving_speed_mps;
+        let limit = steering.max_angle_rad / (1.0 + ratio * ratio);
         let direction = f32::from(i8::from(input.left) - i8::from(input.right));
         let target = direction * limit;
         let away = target.abs() > self.steering.abs() && target * self.steering >= 0.0;
         let rate = if away {
-            STEERING_RATE
+            steering.rate_radps
         } else {
-            STEERING_RETURN_RATE
+            steering.return_rate_radps
         };
         let change = (target - self.steering).clamp(-rate * DT, rate * DT);
         self.steering = (self.steering + change).clamp(-limit, limit);
     }
 
     /// Turns the pedals into engine force and brake of each wheel.
-    fn apply_pedals(&mut self, input: CarInput, speed: f32) {
+    fn apply_pedals(&mut self, input: CarInput, speed: f32, params: &CarParams) {
+        let CarParams {
+            engine,
+            brakes,
+            tyres,
+            ..
+        } = params;
+        let change_speed = brakes.direction_change_speed_mps;
         let fade = |top: f32| (1.0 - (speed / top) * (speed / top)).max(0.0);
         let (mut drive, mut braking) = (0.0, false);
         match (input.throttle, input.reverse) {
             (true, true) => braking = true,
-            (true, false) if speed < -DIRECTION_CHANGE_SPEED => braking = true,
-            (true, false) => drive = ENGINE_FORCE * fade(TOP_SPEED),
-            (false, true) if speed > DIRECTION_CHANGE_SPEED => braking = true,
-            (false, true) => drive = -REVERSE_FORCE * fade(TOP_REVERSE_SPEED),
+            (true, false) if speed < -change_speed => braking = true,
+            (true, false) => drive = engine.drive_force_n * fade(engine.top_speed_mps),
+            (false, true) if speed > change_speed => braking = true,
+            (false, true) => {
+                drive = -engine.reverse_force_n * fade(engine.top_reverse_speed_mps);
+            }
             (false, false) => {}
         }
         for (index, wheel) in self.controller.wheels_mut().iter_mut().enumerate() {
@@ -206,22 +199,26 @@ impl Vehicle {
                 drive * 0.5 * self.power
             };
             wheel.brake = if handbrake {
-                HANDBRAKE
+                brakes.handbrake_impulse_ns_per_step
             } else if braking {
-                if front { FRONT_BRAKE } else { REAR_BRAKE }
+                if front {
+                    brakes.front_impulse_ns_per_step
+                } else {
+                    brakes.rear_impulse_ns_per_step
+                }
             } else {
-                COAST_BRAKE
+                brakes.coast_impulse_ns_per_step
             };
             wheel.friction_slip = match (front, handbrake) {
-                (true, _) => FRONT_GRIP,
-                (false, false) => REAR_GRIP,
-                (false, true) => HANDBRAKE_REAR_GRIP,
+                (true, _) => tyres.front_grip,
+                (false, false) => tyres.rear_grip,
+                (false, true) => tyres.handbrake_rear_grip,
             };
         }
     }
 
     /// Adds the part of the tyres' rolling moment that the library leaves out.
-    fn apply_body_roll(&self, world: &mut PhysicsWorld) {
+    fn apply_body_roll(&self, world: &mut PhysicsWorld, roll_influence: f32) {
         let body = &mut world.bodies[self.controller.chassis];
         let up = *body.rotation() * RapierVec3::Y;
         let centre = body.center_of_mass();
@@ -234,7 +231,7 @@ impl Vehicle {
             let normal = contact.contact_normal_ws;
             let side = (wheel.axle() - normal * wheel.axle().dot(normal)).normalize_or_zero();
             let lever = up * up.dot(contact.contact_point_ws - centre);
-            torque += (lever * (ROLL_INFLUENCE - LIBRARY_ROLL_INFLUENCE))
+            torque += (lever * (roll_influence - LIBRARY_ROLL_INFLUENCE))
                 .cross(side * wheel.side_impulse);
         }
         body.apply_torque_impulse(torque, false);
@@ -249,9 +246,9 @@ impl Vehicle {
             // Before the first step (an edited or reset scene) the wheels hang as at rest.
             let length = match wheel.raycast_info().suspension_length {
                 length if length > 0.0 => length,
-                _ => CONNECTION_Y + CAR_REST_HEIGHT - WHEEL_RADIUS,
+                _ => self.connection_y + CAR_REST_HEIGHT - WHEEL_RADIUS,
             };
-            let local = connection(i) - Vec3::Y * length;
+            let local = connection(i, self.connection_y) - Vec3::Y * length;
             Pose {
                 position: car.position + car.rotation * local,
                 rotation: car.rotation

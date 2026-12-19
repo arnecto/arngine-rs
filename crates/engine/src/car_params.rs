@@ -1,0 +1,868 @@
+//! The car's parameters as data (spec section 3.12): `assets/cars/sedan.json`, read at
+//! start and hot reloaded.
+//!
+//! The field names below are the keys of the file and carry the units. Change them only
+//! together with `FORMAT_VERSION`. `CarParams::default` holds the built-in values, used
+//! when the file is missing or broken; a test keeps them equal to the shipped file.
+//!
+//! Everything read is checked (`CarParams::from_json`): an unknown version, unknown or
+//! missing fields and values outside their range are errors, never panics. The ranges
+//! keep the simulation finite and stable at the fixed step.
+//!
+//! What stays in code is geometry tied to the model (body points, collision parts, wheel
+//! size and positions, the rigid core box, hinge axes), solver settings and the scene.
+//! No window, GPU or wall-clock dependency.
+
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::car::{CarSim, GRAVITY};
+use crate::vehicle::WHEEL_COUNT;
+
+/// Path of the file below the assets directory.
+pub const FILE: &str = "cars/sedan.json";
+/// The only version that can be read.
+pub const FORMAT_VERSION: u32 = 1;
+/// Larger files are not read.
+const MAX_FILE_BYTES: u64 = 1 << 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CarParams {
+    pub version: u32,
+    pub mass: MassParams,
+    pub engine: EngineParams,
+    pub brakes: BrakeParams,
+    pub steering: SteeringParams,
+    pub suspension: SuspensionParams,
+    pub tyres: TyreParams,
+    pub damage_zones: ZoneSet,
+    pub parts: PartsParams,
+    pub driving_damage: DriveDamageParams,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MassParams {
+    pub mass_kg: f32,
+    /// Above flat ground with the car at rest.
+    pub centre_of_mass_height_m: f32,
+    /// Principal inertia about the car's x axis.
+    pub inertia_roll_kgm2: f32,
+    /// About y.
+    pub inertia_yaw_kgm2: f32,
+    /// About z.
+    pub inertia_pitch_kgm2: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineParams {
+    /// Total drive force on the rear wheels, fading out towards the top speed.
+    pub drive_force_n: f32,
+    pub top_speed_mps: f32,
+    pub reverse_force_n: f32,
+    pub top_reverse_speed_mps: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrakeParams {
+    /// Brake limits per wheel, as impulse per step.
+    pub front_impulse_ns_per_step: f32,
+    pub rear_impulse_ns_per_step: f32,
+    pub handbrake_impulse_ns_per_step: f32,
+    /// Engine braking and rolling resistance when no pedal is pressed.
+    pub coast_impulse_ns_per_step: f32,
+    /// Below this forward speed the pedal for the other direction drives instead of
+    /// braking.
+    pub direction_change_speed_mps: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SteeringParams {
+    /// Largest front wheel angle, at a standstill.
+    pub max_angle_rad: f32,
+    /// At this speed the largest angle has halved.
+    pub halving_speed_mps: f32,
+    /// Steering speed towards a larger angle and back towards straight.
+    pub rate_radps: f32,
+    pub return_rate_radps: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuspensionParams {
+    pub rest_length_m: f32,
+    /// How far the suspension may move from the rest length.
+    pub travel_m: f32,
+    /// Spring force per wheel = stiffness * compression * car mass.
+    pub stiffness_per_s2: f32,
+    pub damping_compression_per_s: f32,
+    pub damping_relaxation_per_s: f32,
+    pub max_force_n: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TyreParams {
+    /// Tyre friction relative to the load on the wheel.
+    pub front_grip: f32,
+    pub rear_grip: f32,
+    pub handbrake_rear_grip: f32,
+    /// How much of the real lever arm a tyre's side force has for rolling the body
+    /// (1 = physical).
+    pub roll_influence: f32,
+}
+
+/// How one kind of structure gives way.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneParams {
+    /// Contact impulse of one step up to which the structure holds.
+    pub threshold_ns_per_step: f32,
+    /// Share of the impulse above the threshold that the structure does not pass on: the
+    /// car keeps that momentum and moves on into the obstacle.
+    pub softness: f32,
+    /// Width of the smooth transition around the contact area.
+    pub radius_m: f32,
+    /// Largest depth that this zone adds.
+    pub max_depth_m: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneSet {
+    /// Front and rear ends.
+    pub crumple: ZoneParams,
+    /// Doors, roof, bonnet and fender skin.
+    pub panel: ZoneParams,
+    /// Passenger cell, engine block and frame rails; also what is left of an end once its
+    /// crumple zone is used up.
+    pub core: ZoneParams,
+    /// Share of the threshold that a point-like contact (the pillar, a corner) meets.
+    pub narrow_contact_strength: f32,
+    /// A contact area at least this wide meets the full strength of the structure.
+    pub full_strength_width_m: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartParams {
+    pub mass_kg: f32,
+    /// Displacement of a body point of the part above which it comes loose.
+    pub loosen_m: f32,
+    /// And above which it breaks off.
+    pub break_off_m: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartsParams {
+    pub bumpers: PartParams,
+    pub hood: PartParams,
+    pub doors: PartParams,
+    /// A hinge whose two sides are pulled further apart than this tears off.
+    pub hinge_break_stretch_m: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DriveDamageParams {
+    /// A wheel mounting pushed further than this bends the wheel; at `wheel_bend_full_m`
+    /// it is bent as far as it goes.
+    pub wheel_bend_start_m: f32,
+    pub wheel_bend_full_m: f32,
+    pub max_toe_rad: f32,
+    pub max_camber_rad: f32,
+    /// The engine loses power as the front is pushed in from the start to the full depth,
+    /// down to `lowest_engine_power` (a share of the full force).
+    pub engine_damage_start_m: f32,
+    pub engine_damage_full_m: f32,
+    pub lowest_engine_power: f32,
+}
+
+impl Default for CarParams {
+    fn default() -> Self {
+        Self {
+            version: FORMAT_VERSION,
+            mass: MassParams {
+                mass_kg: 1500.0,
+                centre_of_mass_height_m: 0.6,
+                // A solid 4.5 x 1.4 x 1.8 box.
+                inertia_roll_kgm2: 650.0,
+                inertia_yaw_kgm2: 2936.0,
+                inertia_pitch_kgm2: 2776.0,
+            },
+            engine: EngineParams {
+                drive_force_n: 6000.0,
+                top_speed_mps: 45.0,
+                reverse_force_n: 4000.0,
+                top_reverse_speed_mps: 8.0,
+            },
+            brakes: BrakeParams {
+                front_impulse_ns_per_step: 60.0,
+                rear_impulse_ns_per_step: 40.0,
+                handbrake_impulse_ns_per_step: 80.0,
+                coast_impulse_ns_per_step: 4.0,
+                direction_change_speed_mps: 0.5,
+            },
+            steering: SteeringParams {
+                max_angle_rad: 0.6,
+                halving_speed_mps: 6.5,
+                rate_radps: 1.2,
+                return_rate_radps: 2.5,
+            },
+            // Stiffness 12 gives about 1.1 Hz and 0.2 m of sag at rest.
+            suspension: SuspensionParams {
+                rest_length_m: 0.55,
+                travel_m: 0.35,
+                stiffness_per_s2: 12.0,
+                damping_compression_per_s: 1.4,
+                damping_relaxation_per_s: 2.0,
+                max_force_n: 25_000.0,
+            },
+            // The physical rolling moment (1) lets quick left-right steering lift two
+            // wheels far off the ground.
+            tyres: TyreParams {
+                front_grip: 1.0,
+                rear_grip: 1.1,
+                handbrake_rear_grip: 0.7,
+                roll_influence: 0.65,
+            },
+            damage_zones: ZoneSet {
+                crumple: ZoneParams {
+                    threshold_ns_per_step: 4200.0,
+                    softness: 1.0,
+                    radius_m: 0.45,
+                    max_depth_m: 0.72,
+                },
+                panel: ZoneParams {
+                    threshold_ns_per_step: 3000.0,
+                    softness: 0.9,
+                    radius_m: 0.55,
+                    max_depth_m: 0.26,
+                },
+                core: ZoneParams {
+                    threshold_ns_per_step: 14_000.0,
+                    softness: 0.5,
+                    radius_m: 0.35,
+                    max_depth_m: 0.1,
+                },
+                narrow_contact_strength: 0.6,
+                full_strength_width_m: 1.2,
+            },
+            parts: PartsParams {
+                bumpers: PartParams {
+                    mass_kg: 12.0,
+                    loosen_m: 0.08,
+                    break_off_m: 0.4,
+                },
+                hood: PartParams {
+                    mass_kg: 18.0,
+                    loosen_m: 0.2,
+                    break_off_m: 0.52,
+                },
+                doors: PartParams {
+                    mass_kg: 28.0,
+                    loosen_m: 0.08,
+                    break_off_m: 0.2,
+                },
+                hinge_break_stretch_m: 0.3,
+            },
+            driving_damage: DriveDamageParams {
+                wheel_bend_start_m: 0.04,
+                wheel_bend_full_m: 0.12,
+                max_toe_rad: 0.06,
+                max_camber_rad: 0.16,
+                engine_damage_start_m: 0.08,
+                engine_damage_full_m: 0.65,
+                lowest_engine_power: 0.4,
+            },
+        }
+    }
+}
+
+/// Why a car data file could not be read or used.
+#[derive(Debug)]
+pub enum ParamsError {
+    Io(io::Error),
+    TooLarge,
+    /// Not JSON, or not the structure of the format (with line and column).
+    Json(serde_json::Error),
+    UnsupportedVersion(u64),
+    /// A value outside its range; NaN and infinity are outside every range.
+    OutOfRange {
+        key: &'static str,
+        value: f32,
+        min: f32,
+        max: f32,
+    },
+    /// Values that are each in range but do not fit together.
+    Inconsistent(&'static str),
+}
+
+impl fmt::Display for ParamsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "{error}"),
+            Self::TooLarge => write!(f, "the file is larger than {MAX_FILE_BYTES} bytes"),
+            Self::Json(error) => write!(f, "{error}"),
+            Self::UnsupportedVersion(version) => write!(
+                f,
+                "unsupported version {version} (this build reads version {FORMAT_VERSION})"
+            ),
+            Self::OutOfRange {
+                key,
+                value,
+                min,
+                max,
+            } => write!(f, "{key} is {value}, allowed {min} to {max}"),
+            Self::Inconsistent(rule) => write!(f, "{rule}"),
+        }
+    }
+}
+
+impl std::error::Error for ParamsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Json(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Checks `min <= value <= max`; fails for NaN.
+fn check(key: &'static str, value: f32, min: f32, max: f32) -> Result<(), ParamsError> {
+    if (min..=max).contains(&value) {
+        Ok(())
+    } else {
+        Err(ParamsError::OutOfRange {
+            key,
+            value,
+            min,
+            max,
+        })
+    }
+}
+
+fn require(holds: bool, rule: &'static str) -> Result<(), ParamsError> {
+    if holds {
+        Ok(())
+    } else {
+        Err(ParamsError::Inconsistent(rule))
+    }
+}
+
+/// Only the version, read first so that a newer file gets a clear message.
+#[derive(Deserialize)]
+struct VersionProbe {
+    version: u64,
+}
+
+impl CarParams {
+    /// Parses and checks the text of a car data file.
+    pub fn from_json(text: &str) -> Result<Self, ParamsError> {
+        // Some Windows editors put a byte order mark in front; the parser refuses it.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let probe: VersionProbe = serde_json::from_str(text).map_err(ParamsError::Json)?;
+        if probe.version != u64::from(FORMAT_VERSION) {
+            return Err(ParamsError::UnsupportedVersion(probe.version));
+        }
+        let params: Self = serde_json::from_str(text).map_err(ParamsError::Json)?;
+        params.validate()?;
+        Ok(params)
+    }
+
+    pub fn load(path: &Path) -> Result<Self, ParamsError> {
+        let mut text = String::new();
+        File::open(path)
+            .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_string(&mut text))
+            .map_err(ParamsError::Io)?;
+        if text.len() as u64 > MAX_FILE_BYTES {
+            return Err(ParamsError::TooLarge);
+        }
+        Self::from_json(&text)
+    }
+
+    /// Checks every value against its range and the values against each other.
+    fn validate(&self) -> Result<(), ParamsError> {
+        let m = &self.mass;
+        check("mass_kg", m.mass_kg, 200.0, 10_000.0)?;
+        check(
+            "centre_of_mass_height_m",
+            m.centre_of_mass_height_m,
+            0.2,
+            1.2,
+        )?;
+        for (key, inertia) in [
+            ("inertia_roll_kgm2", m.inertia_roll_kgm2),
+            ("inertia_yaw_kgm2", m.inertia_yaw_kgm2),
+            ("inertia_pitch_kgm2", m.inertia_pitch_kgm2),
+        ] {
+            // Relative to the mass, because the suspension forces grow with the mass.
+            check(key, inertia, 0.2 * m.mass_kg, 10.0 * m.mass_kg)?;
+        }
+
+        let e = &self.engine;
+        check("drive_force_n", e.drive_force_n, 0.0, 100_000.0)?;
+        check("top_speed_mps", e.top_speed_mps, 1.0, 120.0)?;
+        check("reverse_force_n", e.reverse_force_n, 0.0, 100_000.0)?;
+        check("top_reverse_speed_mps", e.top_reverse_speed_mps, 1.0, 120.0)?;
+
+        let b = &self.brakes;
+        for (key, impulse) in [
+            ("front_impulse_ns_per_step", b.front_impulse_ns_per_step),
+            ("rear_impulse_ns_per_step", b.rear_impulse_ns_per_step),
+            (
+                "handbrake_impulse_ns_per_step",
+                b.handbrake_impulse_ns_per_step,
+            ),
+            ("coast_impulse_ns_per_step", b.coast_impulse_ns_per_step),
+        ] {
+            check(key, impulse, 0.0, 2000.0)?;
+        }
+        check(
+            "direction_change_speed_mps",
+            b.direction_change_speed_mps,
+            0.05,
+            5.0,
+        )?;
+
+        let s = &self.steering;
+        check("max_angle_rad", s.max_angle_rad, 0.0, 1.2)?;
+        check("halving_speed_mps", s.halving_speed_mps, 0.5, 200.0)?;
+        check("rate_radps", s.rate_radps, 0.1, 20.0)?;
+        check("return_rate_radps", s.return_rate_radps, 0.1, 20.0)?;
+
+        let s = &self.suspension;
+        check("rest_length_m", s.rest_length_m, 0.2, 1.0)?;
+        check("travel_m", s.travel_m, 0.05, 1.0)?;
+        check("stiffness_per_s2", s.stiffness_per_s2, 5.0, 100.0)?;
+        check(
+            "damping_compression_per_s",
+            s.damping_compression_per_s,
+            0.0,
+            8.0,
+        )?;
+        check(
+            "damping_relaxation_per_s",
+            s.damping_relaxation_per_s,
+            0.0,
+            8.0,
+        )?;
+        check("max_force_n", s.max_force_n, 1000.0, 1_000_000.0)?;
+        require(
+            s.travel_m <= s.rest_length_m,
+            "travel_m must not exceed rest_length_m",
+        )?;
+        require(
+            GRAVITY / (WHEEL_COUNT as f32 * s.stiffness_per_s2) <= s.travel_m,
+            "the sag at rest (9.81 / (4 * stiffness_per_s2)) must not exceed travel_m",
+        )?;
+
+        let t = &self.tyres;
+        check("front_grip", t.front_grip, 0.0, 5.0)?;
+        check("rear_grip", t.rear_grip, 0.0, 5.0)?;
+        check("handbrake_rear_grip", t.handbrake_rear_grip, 0.0, 5.0)?;
+        check("roll_influence", t.roll_influence, 0.0, 1.0)?;
+
+        let z = &self.damage_zones;
+        for zone in [&z.crumple, &z.panel, &z.core] {
+            check(
+                "threshold_ns_per_step",
+                zone.threshold_ns_per_step,
+                100.0,
+                10_000_000.0,
+            )?;
+            check("softness", zone.softness, 0.0, 1.0)?;
+            check("radius_m", zone.radius_m, 0.05, 3.0)?;
+            check("max_depth_m", zone.max_depth_m, 0.0, 1.2)?;
+        }
+        check(
+            "narrow_contact_strength",
+            z.narrow_contact_strength,
+            0.05,
+            1.0,
+        )?;
+        check("full_strength_width_m", z.full_strength_width_m, 0.1, 5.0)?;
+
+        let p = &self.parts;
+        for part in [&p.bumpers, &p.hood, &p.doors] {
+            check("parts mass_kg", part.mass_kg, 0.5, 200.0)?;
+            check("loosen_m", part.loosen_m, 0.005, 3.0)?;
+            check("break_off_m", part.break_off_m, 0.005, 3.0)?;
+            require(
+                part.loosen_m <= part.break_off_m,
+                "loosen_m must not exceed break_off_m",
+            )?;
+        }
+        check("hinge_break_stretch_m", p.hinge_break_stretch_m, 0.05, 2.0)?;
+
+        let d = &self.driving_damage;
+        check("wheel_bend_start_m", d.wheel_bend_start_m, 0.0, 1.0)?;
+        check("wheel_bend_full_m", d.wheel_bend_full_m, 0.001, 2.0)?;
+        check("max_toe_rad", d.max_toe_rad, 0.0, 0.5)?;
+        check("max_camber_rad", d.max_camber_rad, 0.0, 0.6)?;
+        check("engine_damage_start_m", d.engine_damage_start_m, 0.0, 2.0)?;
+        check("engine_damage_full_m", d.engine_damage_full_m, 0.001, 3.0)?;
+        check("lowest_engine_power", d.lowest_engine_power, 0.0, 1.0)?;
+        require(
+            d.wheel_bend_start_m < d.wheel_bend_full_m,
+            "wheel_bend_start_m must be below wheel_bend_full_m",
+        )?;
+        require(
+            d.engine_damage_start_m < d.engine_damage_full_m,
+            "engine_damage_start_m must be below engine_damage_full_m",
+        )
+    }
+}
+
+/// A line for the editor panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub text: String,
+    pub error: bool,
+}
+
+/// The car data file of the running scene and what the last reading of it gave.
+#[derive(Debug)]
+pub struct CarFile {
+    path: Option<PathBuf>,
+    status: Status,
+}
+
+impl CarFile {
+    /// Reads the file for a scene that is about to start and builds `sim` with its
+    /// values (an undamaged car, so call it before `sim` is used). If there is no good
+    /// file, `sim` keeps the built-in defaults and the status says why.
+    pub fn start(path: Option<PathBuf>, sim: &mut CarSim) -> Self {
+        let loaded = match &path {
+            Some(path) => CarParams::load(path)
+                .map_err(|e| format!("cannot load car parameters {}: {e}", path.display())),
+            None => Err("cannot find the `assets` directory".to_string()),
+        };
+        let status = match loaded {
+            Ok(params) => {
+                sim.set_params(params);
+                sim.reset();
+                Status {
+                    text: format!("Loaded {FILE}."),
+                    error: false,
+                }
+            }
+            Err(error) => Status {
+                text: one_line(&format!("{error}; using the built-in defaults")),
+                error: true,
+            },
+        };
+        Self { path, status }
+    }
+
+    /// Reads the file again and applies it to the running car. A file that cannot be used
+    /// changes nothing: the last good values stay. The status tells which it was.
+    pub fn reload(&mut self, sim: &mut CarSim) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        self.status = match CarParams::load(path) {
+            Ok(params) => {
+                sim.set_params(params);
+                Status {
+                    text: "Car parameters reloaded.".to_string(),
+                    error: false,
+                }
+            }
+            Err(error) => Status {
+                text: one_line(&format!(
+                    "car parameters reload failed, keeping the last good values: {error}"
+                )),
+                error: true,
+            },
+        };
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::car::{CAR_REST_HEIGHT, scripted_input};
+    use crate::vehicle::CarInput;
+
+    fn shipped() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets")
+            .join(FILE)
+    }
+
+    fn text() -> String {
+        std::fs::read_to_string(shipped()).expect("read")
+    }
+
+    /// The shipped text with one piece replaced.
+    fn edited(from: &str, to: &str) -> String {
+        let good = text();
+        assert!(good.contains(from), "{from}");
+        good.replacen(from, to, 1)
+    }
+
+    fn scripted_hash(sim: &mut CarSim) -> u64 {
+        for tick in 0..1000 {
+            sim.step(scripted_input(tick));
+        }
+        sim.state_hash()
+    }
+
+    #[test]
+    fn the_shipped_file_equals_the_built_in_defaults() {
+        let loaded = CarParams::load(&shipped()).expect("loads");
+        assert_eq!(loaded, CarParams::default());
+        let marked = format!("\u{feff}{}", text());
+        assert_eq!(CarParams::from_json(&marked).expect("loads"), loaded);
+        let mut sim = CarSim::new();
+        let file = CarFile::start(Some(shipped()), &mut sim);
+        assert!(!file.status().error, "{}", file.status().text);
+        assert_eq!(scripted_hash(&mut sim), scripted_hash(&mut CarSim::new()));
+    }
+
+    #[test]
+    fn a_missing_file_gives_the_defaults_and_one_line() {
+        let mut sim = CarSim::new();
+        for path in [None, Some(PathBuf::from("no/such/car.json"))] {
+            let file = CarFile::start(path, &mut sim);
+            assert!(file.status().error);
+            assert!(!file.status().text.contains('\n'));
+            assert_eq!(*sim.params(), CarParams::default());
+        }
+    }
+
+    #[test]
+    fn bad_files_are_errors() {
+        let error = |text: &str| CarParams::from_json(text).expect_err("must fail");
+        assert!(matches!(error(""), ParamsError::Json(_)));
+        assert!(matches!(error("{}"), ParamsError::Json(_)));
+        assert!(matches!(
+            error(&edited("\"version\": 1", "\"version\": 2")),
+            ParamsError::UnsupportedVersion(2)
+        ));
+        assert!(matches!(
+            error(&edited("\"mass_kg\": 1500.0", "\"mass\": 1500.0")),
+            ParamsError::Json(_)
+        ));
+        // The parser itself refuses a number too large for `f32`.
+        assert!(matches!(
+            error(&edited("\"mass_kg\": 1500.0", "\"mass_kg\": 1e39")),
+            ParamsError::Json(_)
+        ));
+        for (from, to) in [
+            ("\"mass_kg\": 1500.0", "\"mass_kg\": -1.0"),
+            ("\"mass_kg\": 1500.0", "\"mass_kg\": 0.0"),
+            ("\"radius_m\": 0.45", "\"radius_m\": 0.0"),
+            ("\"halving_speed_mps\": 6.5", "\"halving_speed_mps\": 0.0"),
+            ("\"rate_radps\": 1.2", "\"rate_radps\": -1.2"),
+        ] {
+            let error = error(&edited(from, to));
+            assert!(
+                matches!(error, ParamsError::OutOfRange { .. }),
+                "{to}: {error}"
+            );
+        }
+        for (from, to) in [
+            ("\"loosen_m\": 0.08", "\"loosen_m\": 0.5"),
+            ("\"travel_m\": 0.35", "\"travel_m\": 0.1"),
+            ("\"wheel_bend_full_m\": 0.12", "\"wheel_bend_full_m\": 0.04"),
+        ] {
+            let error = error(&edited(from, to));
+            assert!(
+                matches!(error, ParamsError::Inconsistent(_)),
+                "{to}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn reload_keeps_the_last_good_values() {
+        let dir = std::env::temp_dir().join(format!("arngine-car-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("car.json");
+        std::fs::write(
+            &path,
+            edited("\"drive_force_n\": 6000.0", "\"drive_force_n\": 9000.0"),
+        )
+        .expect("write");
+        let mut sim = CarSim::new();
+        let mut file = CarFile::start(Some(path.clone()), &mut sim);
+        assert_eq!(sim.params().engine.drive_force_n, 9000.0);
+        for bad in [
+            "{ not json".to_string(),
+            edited("\"mass_kg\": 1500.0", "\"mass_kg\": -5.0"),
+        ] {
+            std::fs::write(&path, bad).expect("write");
+            file.reload(&mut sim);
+            assert!(file.status().error);
+            assert!(!file.status().text.contains('\n'));
+            assert_eq!(sim.params().engine.drive_force_n, 9000.0);
+        }
+        std::fs::remove_file(&path).expect("remove");
+        file.reload(&mut sim);
+        assert!(file.status().error);
+        assert_eq!(sim.params().engine.drive_force_n, 9000.0);
+        std::fs::write(&path, text()).expect("write");
+        file.reload(&mut sim);
+        assert!(!file.status().error);
+        assert_eq!(*sim.params(), CarParams::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn drive(sim: &mut CarSim, input: CarInput, ticks: u32) {
+        for _ in 0..ticks {
+            sim.step(input);
+        }
+    }
+
+    const THROTTLE: CarInput = CarInput {
+        throttle: true,
+        reverse: false,
+        left: false,
+        right: false,
+        handbrake: false,
+    };
+
+    #[test]
+    fn changed_values_change_the_running_car() {
+        let speed = |sim: &CarSim| sim.car_velocity().0.length();
+        let (mut plain, mut changed) = (CarSim::new(), CarSim::new());
+        for sim in [&mut plain, &mut changed] {
+            drive(sim, CarInput::default(), 120);
+        }
+        let mut params = CarParams::default();
+        params.engine.drive_force_n = 12_000.0;
+        changed.set_params(params);
+        for sim in [&mut plain, &mut changed] {
+            drive(sim, THROTTLE, 120);
+        }
+        assert!(speed(&changed) > speed(&plain) * 1.5);
+
+        // A heavier car accelerates less.
+        let mut params = CarParams::default();
+        params.mass.mass_kg = 3000.0;
+        params.mass.inertia_roll_kgm2 = 1300.0;
+        let mut heavy = CarSim::new();
+        drive(&mut heavy, CarInput::default(), 120);
+        heavy.set_params(params);
+        drive(&mut heavy, THROTTLE, 120);
+        assert!(speed(&heavy) < speed(&plain) * 0.7);
+
+        // The suspension change moves the mountings, so the car keeps its height.
+        let mut params = CarParams::default();
+        params.suspension.stiffness_per_s2 = 30.0;
+        let mut stiff = CarSim::new();
+        drive(&mut stiff, CarInput::default(), 120);
+        stiff.set_params(params);
+        drive(&mut stiff, CarInput::default(), 600);
+        let height = stiff.car_pose().position.y;
+        assert!((height - CAR_REST_HEIGHT).abs() < 0.03, "{height}");
+    }
+
+    #[test]
+    fn a_reload_keeps_the_damage() {
+        let mut sim = CarSim::new();
+        drive(&mut sim, THROTTLE, 420);
+        let (version, points) = (sim.damage_version(), sim.body().points.clone());
+        let power = sim.engine_power();
+        assert!(version > 0 && power < 1.0);
+        let mut params = CarParams::default();
+        params.mass.mass_kg = 1600.0;
+        params.damage_zones.crumple.max_depth_m = 0.3;
+        params.driving_damage.lowest_engine_power = 1.0;
+        sim.set_params(params);
+        assert_eq!(sim.damage_version(), version);
+        assert_eq!(sim.body().points, points);
+        assert_eq!(sim.engine_power(), power);
+        sim.reset();
+        assert_eq!(*sim.params(), params);
+        assert_eq!(sim.damage_version(), 0);
+    }
+
+    /// The ends of the ranges must not break the simulation.
+    #[test]
+    fn extreme_values_stay_finite() {
+        let mut low = CarParams {
+            mass: MassParams {
+                mass_kg: 200.0,
+                centre_of_mass_height_m: 1.2,
+                inertia_roll_kgm2: 40.0,
+                inertia_yaw_kgm2: 40.0,
+                inertia_pitch_kgm2: 40.0,
+            },
+            ..CarParams::default()
+        };
+        low.engine.drive_force_n = 100_000.0;
+        low.engine.top_speed_mps = 120.0;
+        low.suspension.stiffness_per_s2 = 100.0;
+        low.suspension.damping_compression_per_s = 8.0;
+        low.suspension.damping_relaxation_per_s = 8.0;
+        low.suspension.max_force_n = 1_000_000.0;
+        low.tyres.front_grip = 5.0;
+        low.tyres.rear_grip = 5.0;
+        low.tyres.roll_influence = 1.0;
+        for zone in [
+            &mut low.damage_zones.crumple,
+            &mut low.damage_zones.panel,
+            &mut low.damage_zones.core,
+        ] {
+            zone.threshold_ns_per_step = 100.0;
+            zone.softness = 1.0;
+            zone.radius_m = 3.0;
+            zone.max_depth_m = 1.2;
+        }
+        for part in [
+            &mut low.parts.bumpers,
+            &mut low.parts.hood,
+            &mut low.parts.doors,
+        ] {
+            part.mass_kg = 200.0;
+        }
+        let mut high = low;
+        high.mass = MassParams {
+            mass_kg: 10_000.0,
+            centre_of_mass_height_m: 0.2,
+            inertia_roll_kgm2: 2000.0,
+            inertia_yaw_kgm2: 100_000.0,
+            inertia_pitch_kgm2: 2000.0,
+        };
+        high.suspension.stiffness_per_s2 = 7.1;
+        high.suspension.damping_compression_per_s = 0.0;
+        high.suspension.damping_relaxation_per_s = 0.0;
+        high.suspension.max_force_n = 1000.0;
+        for params in [low, high] {
+            params.validate().expect("in range");
+            let mut sim = CarSim::new();
+            sim.set_params(params);
+            sim.reset();
+            for tick in 0..2000 {
+                sim.step(scripted_input(tick % 1000));
+                let pose = sim.car_pose();
+                assert!(
+                    pose.position.is_finite() && pose.rotation.is_finite(),
+                    "{tick}"
+                );
+                assert!(sim.body().points.iter().all(|p| p.is_finite()), "{tick}");
+            }
+        }
+    }
+}

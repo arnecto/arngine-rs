@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "mass": {
+    "mass_kg": 1500.0,
+    "centre_of_mass_height_m": 0.6,
+    "inertia_roll_kgm2": 650.0,
+    "inertia_yaw_kgm2": 2936.0,
+    "inertia_pitch_kgm2": 2776.0
+  },
+  "engine": {
+    "drive_force_n": 6000.0,
+    "top_speed_mps": 45.0,
+    "reverse_force_n": 4000.0,
+    "top_reverse_speed_mps": 8.0
+  },
+  "brakes": {
+    "front_impulse_ns_per_step": 60.0,
+    "rear_impulse_ns_per_step": 40.0,
+    "handbrake_impulse_ns_per_step": 80.0,
+    "coast_impulse_ns_per_step": 4.0,
+    "direction_change_speed_mps": 0.5
+  },
+  "steering": {
+    "max_angle_rad": 0.6,
+    "halving_speed_mps": 6.5,
+    "rate_radps": 1.2,
+    "return_rate_radps": 2.5
+  },
+  "suspension": {
+    "rest_length_m": 0.55,
+    "travel_m": 0.35,
+    "stiffness_per_s2": 12.0,
+    "damping_compression_per_s": 1.4,
+    "damping_relaxation_per_s": 2.0,
+    "max_force_n": 25000.0
+  },
+  "tyres": {
+    "front_grip": 1.0,
+    "rear_grip": 1.1,
+    "handbrake_rear_grip": 0.7,
+    "roll_influence": 0.65
+  },
+  "damage_zones": {
+    "crumple": {
+      "threshold_ns_per_step": 4200.0,
+      "softness": 1.0,
+      "radius_m": 0.45,
+      "max_depth_m": 0.72
+    },
+    "panel": {
+      "threshold_ns_per_step": 3000.0,
+      "softness": 0.9,
+      "radius_m": 0.55,
+      "max_depth_m": 0.26
+    },
+    "core": {
+      "threshold_ns_per_step": 14000.0,
+      "softness": 0.5,
+      "radius_m": 0.35,
+      "max_depth_m": 0.1
+    },
+    "narrow_contact_strength": 0.6,
+    "full_strength_width_m": 1.2
+  },
+  "parts": {
+    "bumpers": { "mass_kg": 12.0, "loosen_m": 0.08, "break_off_m": 0.4 },
+    "hood": { "mass_kg": 18.0, "loosen_m": 0.2, "break_off_m": 0.52 },
+    "doors": { "mass_kg": 28.0, "loosen_m": 0.08, "break_off_m": 0.2 },
+    "hinge_break_stretch_m": 0.3
+  },
+  "driving_damage": {
+    "wheel_bend_start_m": 0.04,
+    "wheel_bend_full_m": 0.12,
+    "max_toe_rad": 0.06,
+    "max_camber_rad": 0.16,
+    "engine_damage_start_m": 0.08,
+    "engine_damage_full_m": 0.65,
+    "lowest_engine_power": 0.4
+  }
+}

@@ -1,53 +1,12 @@
 //! Zone-based permanent deformation (spec section 3.12, step 3): how stiff each zone is,
 //! and how a dent moves points. Pure geometry and numbers; `car` feeds it with contact
-//! impulses. All tunable damage values are the constants below. Car frame: +x forward,
-//! +y up, +z right.
+//! impulses. The tunable damage values are data (`car_params`); the shape of the folds is
+//! here. Car frame: +x forward, +y up, +z right.
 
 use glam::Vec3;
 
 use crate::car_body::Section;
-
-/// How one kind of structure gives way.
-#[derive(Clone, Copy, Debug)]
-pub struct Zone {
-    pub name: &'static str,
-    /// Contact impulse of one step (N s) up to which the structure holds. Divided by the
-    /// step length it is the crushing force.
-    pub threshold: f32,
-    /// Share of the impulse above the threshold that the structure does not pass on: the
-    /// car keeps that momentum and moves on into the obstacle.
-    pub softness: f32,
-    /// Width in metres of the smooth transition around the contact area.
-    pub radius: f32,
-    /// Largest depth in metres that this zone adds.
-    pub max_depth: f32,
-}
-
-/// Front and rear ends.
-pub const CRUMPLE: Zone = Zone {
-    name: "crumple",
-    threshold: 4200.0,
-    softness: 1.0,
-    radius: 0.45,
-    max_depth: 0.72,
-};
-/// Doors, roof, bonnet and fender skin.
-pub const PANEL: Zone = Zone {
-    name: "panel",
-    threshold: 3000.0,
-    softness: 0.9,
-    radius: 0.55,
-    max_depth: 0.26,
-};
-/// Passenger cell, engine block and frame rails; also what is left of an end once its
-/// crumple zone is used up.
-pub const CORE: Zone = Zone {
-    name: "core",
-    threshold: 14_000.0,
-    softness: 0.5,
-    radius: 0.35,
-    max_depth: 0.1,
-};
+use crate::car_params::{DriveDamageParams, ZoneParams, ZoneSet};
 
 /// The box that never deforms, as minimum and maximum corner.
 pub const CORE_MIN: Vec3 = Vec3::new(-0.9, -0.2, -0.55);
@@ -59,22 +18,33 @@ const FOLD: f32 = 0.11;
 const FOLD_LENGTH: f32 = 0.55;
 const WRINKLE: f32 = 0.035;
 
-/// The zone that takes a hit on a part of `section` pushing along `direction` (car frame,
+/// The name and values of the zone that takes a hit on a part of `section` pushing along `direction` (car frame,
 /// from the car into the obstacle), and the depth it can still give. `used` is the depth
 /// the part has already given in that direction.
-pub fn zone_for(section: Section, direction: Vec3, used: f32) -> (Zone, f32) {
+pub fn zone_for(
+    zones: &ZoneSet,
+    section: Section,
+    direction: Vec3,
+    used: f32,
+) -> (&'static str, ZoneParams, f32) {
     let along_car = direction.x.abs() >= direction.y.abs().max(direction.z.abs());
     let end = matches!(
         (section, direction.x > 0.0),
         (Section::Front, true) | (Section::Rear, false)
     );
+    let ZoneSet {
+        crumple,
+        panel,
+        core,
+        ..
+    } = *zones;
     if !along_car {
-        (PANEL, (PANEL.max_depth - used).max(0.0))
-    } else if end && used < CRUMPLE.max_depth {
-        (CRUMPLE, CRUMPLE.max_depth - used)
+        ("panel", panel, (panel.max_depth_m - used).max(0.0))
+    } else if end && used < crumple.max_depth_m {
+        ("crumple", crumple, crumple.max_depth_m - used)
     } else {
-        let limit = if end { CRUMPLE.max_depth } else { 0.0 } + CORE.max_depth;
-        (CORE, (limit - used).max(0.0))
+        let limit = if end { crumple.max_depth_m } else { 0.0 } + core.max_depth_m;
+        ("core", core, (limit - used).max(0.0))
     }
 }
 
@@ -189,19 +159,6 @@ const WHEEL_MOUNTS: [Vec3; 4] = [
     Vec3::new(-1.4, -0.25, -0.8),
     Vec3::new(-1.4, -0.25, 0.8),
 ];
-/// A mounting pushed further than this (m) bends the wheel; at `FULL_BEND` it is bent as
-/// far as it goes.
-const BEND_START: f32 = 0.04;
-const FULL_BEND: f32 = 0.12;
-/// Largest toe and camber of a bent wheel, in radians.
-const MAX_TOE: f32 = 0.06;
-const MAX_CAMBER: f32 = 0.16;
-/// The engine loses power as the front is pushed in from the first to the second depth (m),
-/// down to `LOWEST_POWER`.
-const ENGINE_DAMAGE_START: f32 = 0.08;
-const ENGINE_DAMAGE_FULL: f32 = 0.65;
-const LOWEST_POWER: f32 = 0.4;
-
 /// The crash damage that affects driving.
 #[derive(Clone, Debug)]
 pub struct DriveDamage {
@@ -229,29 +186,32 @@ impl DriveDamage {
     }
 
     /// Lowers the engine power for a front end pushed in by `depth` metres.
-    pub fn front_crushed(&mut self, depth: f32) {
-        let damage = ((depth - ENGINE_DAMAGE_START) / (ENGINE_DAMAGE_FULL - ENGINE_DAMAGE_START))
-            .clamp(0.0, 1.0);
-        self.power = self.power.min(1.0 - (1.0 - LOWEST_POWER) * damage);
+    pub fn front_crushed(&mut self, depth: f32, params: &DriveDamageParams) {
+        let (start, full) = (params.engine_damage_start_m, params.engine_damage_full_m);
+        let damage = ((depth - start) / (full - start)).clamp(0.0, 1.0);
+        self.power = self
+            .power
+            .min(1.0 - (1.0 - params.lowest_engine_power) * damage);
     }
 
     /// How far each wheel is bent, from 0 to 1.
-    fn bend(&self) -> [f32; 4] {
+    fn bend(&self, params: &DriveDamageParams) -> [f32; 4] {
+        let (start, full) = (params.wheel_bend_start_m, params.wheel_bend_full_m);
         std::array::from_fn(|i| {
             let moved = self.mounts[i].distance(WHEEL_MOUNTS[i]);
-            ((moved - BEND_START) / (FULL_BEND - BEND_START)).clamp(0.0, 1.0)
+            ((moved - start) / (full - start)).clamp(0.0, 1.0)
         })
     }
 
     /// Angle added to each wheel's steering; positive is to the left. It makes the car pull
     /// towards the damaged side (a rear wheel steers the opposite way for that).
-    pub fn toe(&self) -> [f32; 4] {
-        let bend = self.bend();
+    pub fn toe(&self, params: &DriveDamageParams) -> [f32; 4] {
+        let bend = self.bend(params);
         std::array::from_fn(|i| {
             let left = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
             let front = if i < 2 { 1.0 } else { -1.0 };
             if bend[i] > 0.0 {
-                left * front * MAX_TOE * bend[i]
+                left * front * params.max_toe_rad * bend[i]
             } else {
                 0.0
             }
@@ -259,11 +219,11 @@ impl DriveDamage {
     }
 
     /// Lean of each wheel about the car's forward axis, top inwards.
-    pub fn camber(&self) -> [f32; 4] {
-        let bend = self.bend();
+    pub fn camber(&self, params: &DriveDamageParams) -> [f32; 4] {
+        let bend = self.bend(params);
         std::array::from_fn(|i| {
             let left = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
-            left * MAX_CAMBER * bend[i]
+            left * params.max_camber_rad * bend[i]
         })
     }
 
@@ -289,10 +249,12 @@ fn noise(p: Vec3, seed: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::car_params::CarParams;
 
     fn front_dent(depth: f32) -> Dent {
         let contacts = [Vec3::new(2.25, -0.3, -0.8), Vec3::new(2.25, 0.0, 0.8)];
-        Dent::new(Vec3::X, &contacts, depth, CRUMPLE.radius)
+        let radius = CarParams::default().damage_zones.crumple.radius_m;
+        Dent::new(Vec3::X, &contacts, depth, radius)
     }
 
     #[test]
@@ -331,11 +293,13 @@ mod tests {
 
     #[test]
     fn zones_depend_on_place_and_direction() {
-        assert_eq!(zone_for(Section::Front, Vec3::X, 0.0).0.name, "crumple");
-        assert_eq!(zone_for(Section::Rear, Vec3::NEG_X, 0.0).0.name, "crumple");
-        assert_eq!(zone_for(Section::Cabin, Vec3::X, 0.0).0.name, "core");
-        assert_eq!(zone_for(Section::Front, Vec3::Z, 0.0).0.name, "panel");
-        assert_eq!(zone_for(Section::Front, Vec3::X, 0.72).0.name, "core");
-        assert_eq!(zone_for(Section::Front, Vec3::X, 1.0).1, 0.0);
+        let zones = CarParams::default().damage_zones;
+        let zone = |section, direction, used| zone_for(&zones, section, direction, used);
+        assert_eq!(zone(Section::Front, Vec3::X, 0.0).0, "crumple");
+        assert_eq!(zone(Section::Rear, Vec3::NEG_X, 0.0).0, "crumple");
+        assert_eq!(zone(Section::Cabin, Vec3::X, 0.0).0, "core");
+        assert_eq!(zone(Section::Front, Vec3::Z, 0.0).0, "panel");
+        assert_eq!(zone(Section::Front, Vec3::X, 0.72).0, "core");
+        assert_eq!(zone(Section::Front, Vec3::X, 1.0).2, 0.0);
     }
 }

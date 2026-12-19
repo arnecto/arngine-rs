@@ -314,3 +314,13 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Not verified: a real keyboard, typing letters into the name field, a 32-obstacle file in the window, a save blocked by another program.
 - AI-agent mistakes (agent): assumed serde_json turns too large numbers into infinity; a limits message lost a minus sign (found by its own live check); a few wrong test expectations fixed before running.
 - Borrow-checker redesigns: none.
+
+### 2026-12-19 - car parameters in a data file - delegated to a Sonnet coder agent
+- Done: new `engine::car_params` and `assets/cars/sedan.json` (mass, engine, brakes, steering, suspension, tyres, damage zones, parts, driving damage) with hot reload, validation, built-in defaults for a missing or broken file, and a status line in the editor panel. Model geometry, solver settings and obstacles stay in code.
+- Also: the owner added a reference sheet for a more detailed car model (kept outside the repository). The model is not started.
+- Time spent: about 11 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 149 tests pass; headless hashes unchanged at 1,000 ticks; resize, minimize/restore and close clean. Live hot reload was checked by the agent only.
+- Metrics (release, `--car --no-vsync --frames 300`, Intel UHD): average 2.9 ms, p95 4.9, p99 6.7.
+- Not verified: a change in handling felt while driving, saving from a real editor, reload with hanging parts in the window, all corners of the allowed ranges.
+- AI-agent mistakes (agent): repeated the earlier serde_json assumption about too large numbers in a test; one clippy failure; one over-long shell command.
+- Borrow-checker redesigns: none. New crates: none.

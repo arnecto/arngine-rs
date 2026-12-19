@@ -26,6 +26,7 @@ use rapier3d::prelude::{
 
 use crate::car_body::{self, PartKind, Section, Surface};
 use crate::car_model::CarModel;
+use crate::car_params::{CarParams, MassParams};
 use crate::damage::{CORE_MAX, Dent, DriveDamage, zone_for};
 use crate::parts::{Part, PartState, Parts, SCENE_GROUP};
 use crate::physics::integration_parameters;
@@ -34,13 +35,8 @@ use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT};
 
 /// Gravitational acceleration, downwards, in m/s^2.
 pub const GRAVITY: f32 = 9.81;
-pub const CAR_MASS: f32 = 1500.0;
 /// Height of the body centre above flat ground when the car rests on its wheels.
 pub const CAR_REST_HEIGHT: f32 = 0.875;
-/// Height of the centre of mass above the ground at rest (below the body centre).
-const CENTRE_OF_MASS_HEIGHT: f32 = 0.6;
-/// Principal inertia about x (roll), y (yaw) and z (pitch): a solid 4.5 x 1.4 x 1.8 box.
-const CAR_INERTIA: Vec3 = Vec3::new(650.0, 2936.0, 2776.0);
 /// The car starts here at rest, facing -x, towards the wall.
 pub const CAR_START: Vec3 = Vec3::new(50.0, CAR_REST_HEIGHT, 0.0);
 /// Half a turn about +y, so the car's front (+x) points along world -x.
@@ -50,10 +46,6 @@ const FRICTION: f32 = 0.6;
 /// Of the static boxes; the car's parts have none, so crushed metal does not bounce.
 const RESTITUTION: f32 = 0.1;
 
-/// A contact area at least this wide (m) meets the full strength of the structure; a
-/// narrower one (the pillar, a corner) goes through it more easily.
-const FULL_STRENGTH_WIDTH: f32 = 1.2;
-const POINT_STRENGTH: f32 = 0.6;
 /// Shallower crushing than this (m) in one step is ignored.
 const MIN_DENT: f32 = 0.002;
 /// Steps without crushing after which a hit counts as over.
@@ -233,6 +225,8 @@ fn face_of(direction: Vec3) -> usize {
 
 /// The car scene's simulation state.
 pub struct CarSim {
+    /// The car's data; `reset` builds with it.
+    params: CarParams,
     world: PhysicsWorld,
     car: RigidBodyHandle,
     vehicle: Vehicle,
@@ -277,7 +271,12 @@ impl CarSim {
 
     /// Same scene with the car's surface taken from a loaded model.
     pub fn with_model(model: Arc<CarModel>) -> Self {
-        Self::build(Layout::default(), Vec3::ZERO, Some(model))
+        Self::build(
+            Layout::default(),
+            Vec3::ZERO,
+            Some(model),
+            CarParams::default(),
+        )
     }
 
     /// Same scene with a different initial car velocity (used to test fast impacts).
@@ -289,10 +288,15 @@ impl CarSim {
     pub fn with_start(start_position: Vec3, start_velocity: Vec3) -> Self {
         let mut layout = Layout::default();
         layout.car.position = start_position;
-        Self::build(layout, start_velocity, None)
+        Self::build(layout, start_velocity, None, CarParams::default())
     }
 
-    fn build(layout: Layout, start_velocity: Vec3, model: Option<Arc<CarModel>>) -> Self {
+    fn build(
+        layout: Layout,
+        start_velocity: Vec3,
+        model: Option<Arc<CarModel>>,
+        params: CarParams,
+    ) -> Self {
         let mut world = PhysicsWorld {
             gravity: RapierVec3::new(0.0, -GRAVITY, 0.0),
             // The sphere scene's settings, plus continuous collision detection.
@@ -319,15 +323,10 @@ impl CarSim {
             .unwrap_or(0)
             .max(DEFAULT_PILLAR.0 + 1);
         // All mass belongs to the body, so reshaping a part changes no handling.
-        let centre_of_mass = RapierVec3::new(0.0, CENTRE_OF_MASS_HEIGHT - CAR_REST_HEIGHT, 0.0);
         let mut body = RigidBodyBuilder::dynamic()
             .translation(to_rapier(layout.car.position))
             .linvel(to_rapier(start_velocity))
-            .additional_mass_properties(MassProperties::new(
-                centre_of_mass,
-                CAR_MASS,
-                to_rapier(CAR_INERTIA),
-            ))
+            .additional_mass_properties(mass_properties(&params.mass))
             .ccd_enabled(true)
             .can_sleep(false)
             .build();
@@ -362,9 +361,10 @@ impl CarSim {
         };
         let detachable = Parts::new(&surface);
         Self {
+            params,
             world,
             car,
-            vehicle: Vehicle::new(car),
+            vehicle: Vehicle::new(car, &params.suspension),
             boxes,
             next_id,
             parts,
@@ -390,8 +390,44 @@ impl CarSim {
     pub fn reset(&mut self) {
         let model = self.model.take();
         let next_id = self.next_id;
-        *self = Self::build(self.layout.clone(), self.start_velocity, model);
+        *self = Self::build(self.layout.clone(), self.start_velocity, model, self.params);
         self.next_id = self.next_id.max(next_id);
+    }
+
+    /// The car's data in use.
+    pub fn params(&self) -> &CarParams {
+        &self.params
+    }
+
+    /// Changes the car's data while it runs, without repairing it. `params` must be
+    /// values that `CarParams::from_json` accepts.
+    ///
+    /// At once: mass, engine, brakes, steering, suspension, tyres, hinge stretch and the
+    /// bend of already damaged wheels. From the next crushing: damage zones, the loosen
+    /// and break-off depths and the engine damage (power already lost stays lost). Parts
+    /// that are already loose or off keep their mass until `reset`.
+    pub fn set_params(&mut self, params: CarParams) {
+        if params == self.params {
+            return;
+        }
+        if params.mass != self.params.mass {
+            self.world.bodies[self.car]
+                .set_additional_mass_properties(mass_properties(&params.mass), true);
+        }
+        self.params = params;
+        self.vehicle.set_suspension(&params.suspension);
+        self.apply_drive_damage();
+        self.reported.0 = self.wheel_toe();
+    }
+
+    /// Passes the engine and wheel damage on to the vehicle.
+    fn apply_drive_damage(&mut self) {
+        let damage = &self.params.driving_damage;
+        self.vehicle.set_damage(
+            self.drive.power,
+            self.drive.toe(damage),
+            self.drive.camber(damage),
+        );
     }
 
     /// Forgets all editing: the default layout with an undamaged car.
@@ -542,15 +578,17 @@ impl CarSim {
 
     /// Runs one fixed step of `DT` with the driver holding `input`.
     pub fn step(&mut self, input: CarInput) {
-        self.vehicle.update(input, &mut self.world);
+        self.vehicle.update(input, &mut self.world, &self.params);
         let velocity_before = from_rapier(self.world.bodies[self.car].linvel());
         self.world.step();
         self.ticks += 1;
         let events = &mut self.events;
-        self.detachable
-            .check_hinges(&mut self.world, self.car, |kind, state| {
-                events.push_back(CarEvent::Part(kind, state));
-            });
+        self.detachable.check_hinges(
+            &mut self.world,
+            self.car,
+            &self.params.parts,
+            |kind, state| events.push_back(CarEvent::Part(kind, state)),
+        );
         let version = self.damage_version;
         self.crush(velocity_before);
         if self.damage_version != version {
@@ -568,22 +606,22 @@ impl CarSim {
             .filter(|(_, rest)| rest.x > CORE_MAX.x)
             .map(|(point, rest)| rest.x - point.x)
             .fold(0.0, f32::max);
-        self.drive.front_crushed(front);
-        self.vehicle
-            .set_damage(self.drive.power, self.drive.toe(), self.drive.camber());
+        self.drive.front_crushed(front, &self.params.driving_damage);
+        self.apply_drive_damage();
         let events = &mut self.events;
         self.detachable.damage(
             &mut self.world,
             self.car,
             &self.surface,
             &self.rest,
+            &self.params.parts,
             |kind, state| events.push_back(CarEvent::Part(kind, state)),
         );
     }
 
     /// Queues what a finished hit did to the driving.
     fn report_drive_damage(&mut self) {
-        let toe = self.drive.toe();
+        let toe = self.wheel_toe();
         for (wheel, (&now, before)) in toe.iter().zip(self.reported.0).enumerate() {
             if now != before {
                 self.events
@@ -681,7 +719,9 @@ impl CarSim {
         let used = contacts()
             .map(|c| self.parts[c.part].used[face])
             .fold(0.0, f32::max);
-        let (zone, capacity) = zone_for(self.parts[strongest.part].section, direction, used);
+        let zones = &self.params.damage_zones;
+        let section = self.parts[strongest.part].section;
+        let (zone_name, zone, capacity) = zone_for(zones, section, direction, used);
         if capacity < MIN_DENT {
             return false;
         }
@@ -690,9 +730,9 @@ impl CarSim {
             |(low, high), c| (low.min(c.car_point), high.max(c.car_point)),
         );
         let width = (high - low).max_element();
-        let strength =
-            POINT_STRENGTH + (1.0 - POINT_STRENGTH) * (width / FULL_STRENGTH_WIDTH).min(1.0);
-        let excess = zone.softness * (total - zone.threshold * strength);
+        let narrow = zones.narrow_contact_strength;
+        let strength = narrow + (1.0 - narrow) * (width / zones.full_strength_width_m).min(1.0);
+        let excess = zone.softness * (total - zone.threshold_ns_per_step * strength);
         if excess <= 0.0 {
             return false;
         }
@@ -701,7 +741,7 @@ impl CarSim {
         // than the structure can still give (a very fast car would tunnel).
         let body = &mut self.world.bodies[self.car];
         let closing = from_rapier(body.linvel()).dot(normal);
-        let excess = excess.min(CAR_MASS * (capacity / DT - closing).max(0.0));
+        let excess = excess.min(self.params.mass.mass_kg * (capacity / DT - closing).max(0.0));
         let share = excess / total;
         let linear_before = body.linvel();
         for c in contacts_of(&self.contacts, obstacle) {
@@ -727,7 +767,7 @@ impl CarSim {
         self.car_points.clear();
         self.car_points
             .extend(contacts_of(&self.contacts, obstacle).map(|c| c.car_point));
-        let dent = Dent::new(direction, &self.car_points, depth, zone.radius);
+        let dent = Dent::new(direction, &self.car_points, depth, zone.radius_m);
         self.drive.hit(&dent);
         self.apply(dent, face);
 
@@ -740,7 +780,7 @@ impl CarSim {
             None => {
                 let report = HitReport {
                     speed: velocity_before.dot(normal),
-                    zone: zone.name,
+                    zone: zone_name,
                     depth,
                     steps: 1,
                 };
@@ -811,7 +851,7 @@ impl CarSim {
 
     /// Bent toe of each wheel in radians, positive to the left.
     pub fn wheel_toe(&self) -> [f32; WHEEL_COUNT] {
-        self.drive.toe()
+        self.drive.toe(&self.params.driving_damage)
     }
 
     /// The loaded model, if the car uses one.
@@ -912,6 +952,17 @@ pub fn scripted_input(tick: u64) -> CarInput {
         },
         _ => none,
     }
+}
+
+/// The mass of the car body; the collision parts have none of their own.
+fn mass_properties(mass: &MassParams) -> MassProperties {
+    let centre_of_mass = RapierVec3::new(0.0, mass.centre_of_mass_height_m - CAR_REST_HEIGHT, 0.0);
+    let inertia = Vec3::new(
+        mass.inertia_roll_kgm2,
+        mass.inertia_yaw_kgm2,
+        mass.inertia_pitch_kgm2,
+    );
+    MassProperties::new(centre_of_mass, mass.mass_kg, to_rapier(inertia))
 }
 
 /// Adds a fixed box of `shape`'s size at `pose`.
@@ -1213,7 +1264,12 @@ mod tests {
         let start = Vec3::new(2.6, CAR_REST_HEIGHT, 0.0);
         let mut layout = Layout::default();
         layout.car.position = start;
-        let mut sim = CarSim::build(layout, Vec3::NEG_X * (speed / 3.6), Some(model()));
+        let mut sim = CarSim::build(
+            layout,
+            Vec3::NEG_X * (speed / 3.6),
+            Some(model()),
+            CarParams::default(),
+        );
         run(&mut sim, NONE, 120);
         sim
     }
@@ -1393,7 +1449,8 @@ mod tests {
 
     #[test]
     fn repeated_hits_accumulate_and_stay_clamped() {
-        let limit = crate::damage::CRUMPLE.max_depth + crate::damage::CORE.max_depth;
+        let zones = CarParams::default().damage_zones;
+        let limit = zones.crumple.max_depth_m + zones.core.max_depth_m;
         let mut sim = CarSim::with_start(Vec3::new(2.6, CAR_REST_HEIGHT, 0.0), Vec3::ZERO);
         let mut noses = vec![car_body::HALF_LENGTH];
         for _ in 0..8 {
@@ -1687,7 +1744,7 @@ mod tests {
             },
             ..Layout::default()
         };
-        let mut sim = CarSim::build(layout, Vec3::ZERO, model);
+        let mut sim = CarSim::build(layout, Vec3::ZERO, model, CarParams::default());
         run(&mut sim, NONE, 240);
         sim
     }

@@ -8,6 +8,7 @@ use egui::{Align, DragValue, Layout, Panel, ScrollArea, Slider, TextEdit, Ui};
 use glam::Vec3;
 
 use crate::car::{CarSim, MAX_OBSTACLES, ObstacleKind};
+use crate::car_params;
 use crate::editor::{self, Direction, Editor, Object};
 use crate::scene_file::{self, SceneFiles};
 use crate::sun::{self, Sun};
@@ -23,6 +24,7 @@ pub fn show(
     sim: &mut CarSim,
     sun: &mut Sun,
     files: &mut SceneFiles,
+    car_data: &car_params::Status,
     spawn: Vec3,
 ) {
     if !editor.active() {
@@ -36,6 +38,8 @@ pub fn show(
                 scene(ui, editor, sim, sun, spawn);
                 ui.separator();
                 file_controls(ui, editor, sim, sun, files);
+                ui.separator();
+                car_data_status(ui, car_data);
             });
         });
     Panel::right("editor properties")
@@ -145,6 +149,17 @@ fn file_controls(
         };
         ui.colored_label(color, message.text.as_str());
     }
+}
+
+/// What the last reading of the car data file gave.
+fn car_data_status(ui: &mut Ui, status: &car_params::Status) {
+    ui.heading("Car data");
+    let color = if status.error {
+        ui.visuals().error_fg_color
+    } else {
+        ui.visuals().text_color()
+    };
+    ui.colored_label(color, status.text.as_str());
 }
 
 /// A labelled number in a two-column grid. Returns the new value only when the user
@@ -308,7 +323,20 @@ mod tests {
                 };
                 context
                     .run_ui(input, |ui| {
-                        show(ui, &mut editor, &mut sim, &mut sun, &mut files, Vec3::ZERO)
+                        let data = car_params::Status {
+                            text: String::new(),
+                            error: false,
+                        };
+                        let spawn = Vec3::ZERO;
+                        show(
+                            ui,
+                            &mut editor,
+                            &mut sim,
+                            &mut sun,
+                            &mut files,
+                            &data,
+                            spawn,
+                        )
                     })
                     .drop_without_applying_deltas();
             }

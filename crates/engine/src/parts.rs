@@ -6,7 +6,7 @@
 //! hold up the whole car). A free part collides with the static scene only, not with the
 //! car or with other parts.
 //!
-//! Thresholds and masses are in `spec_of`. Car frame: +x forward, +y up, +z right.
+//! Thresholds and masses are data (`car_params`). Car frame: +x forward, +y up, +z right.
 
 use glam::{Quat, Vec3};
 use rapier3d::prelude::{
@@ -17,36 +17,22 @@ use rapier3d::prelude::{
 
 use crate::car::{Pose, from_rapier, to_rapier, to_rapier_rotation};
 use crate::car_body::{PartKind, Surface};
+use crate::car_params::{PartParams, PartsParams};
 
 /// Collision membership of the static scene boxes, besides the default group.
 pub const SCENE_GROUP: Group = Group::GROUP_3;
 /// Collision membership of free parts.
 const PART_GROUP: Group = Group::GROUP_2;
 
-/// A hinge whose two sides are pulled further apart than this (m) tears off.
-const HINGE_BREAK_STRETCH: f32 = 0.3;
 /// Speed given to a part as it breaks off: away from the car and upwards, in m/s.
 const KICK_OUT: f32 = 1.0;
 const KICK_UP: f32 = 0.8;
 
-struct Spec {
-    mass: f32,
-    /// Displacement of a body point of the part (m) above which it comes loose.
-    loosen: f32,
-    /// And above which it breaks off.
-    detach: f32,
-}
-
-fn spec_of(kind: PartKind) -> Spec {
-    let (mass, loosen, detach) = match kind {
-        PartKind::FrontBumper | PartKind::RearBumper => (12.0, 0.08, 0.4),
-        PartKind::Hood => (18.0, 0.2, 0.52),
-        PartKind::LeftDoor | PartKind::RightDoor => (28.0, 0.08, 0.2),
-    };
-    Spec {
-        mass,
-        loosen,
-        detach,
+fn spec_of(params: &PartsParams, kind: PartKind) -> PartParams {
+    match kind {
+        PartKind::FrontBumper | PartKind::RearBumper => params.bumpers,
+        PartKind::Hood => params.hood,
+        PartKind::LeftDoor | PartKind::RightDoor => params.doors,
     }
 }
 
@@ -171,6 +157,7 @@ impl Parts {
         car: RigidBodyHandle,
         surface: &Surface,
         rest: &[Vec3],
+        params: &PartsParams,
         mut changed: impl FnMut(PartKind, PartState),
     ) {
         for (part, members) in self.parts.iter_mut().zip(&self.members) {
@@ -181,15 +168,15 @@ impl Parts {
                 .iter()
                 .map(|&i| surface.points[i].distance(rest[i]))
                 .fold(0.0, f32::max);
-            let spec = spec_of(part.kind);
-            if strain > spec.detach {
+            let spec = spec_of(params, part.kind);
+            if strain > spec.break_off_m {
                 if part.state == PartState::Attached {
-                    create_body(part, members, world, car, surface);
+                    create_body(part, members, world, car, surface, spec.mass_kg);
                 }
                 break_off(part, world);
                 changed(part.kind, part.state);
-            } else if strain > spec.loosen && part.state == PartState::Attached {
-                create_body(part, members, world, car, surface);
+            } else if strain > spec.loosen_m && part.state == PartState::Attached {
+                create_body(part, members, world, car, surface, spec.mass_kg);
                 attach_hinge(part, members, world, car, surface, rest);
                 changed(part.kind, part.state);
             }
@@ -201,6 +188,7 @@ impl Parts {
         &mut self,
         world: &mut PhysicsWorld,
         car: RigidBodyHandle,
+        params: &PartsParams,
         mut changed: impl FnMut(PartKind, PartState),
     ) {
         for part in &mut self.parts {
@@ -212,7 +200,9 @@ impl Parts {
                 from_rapier(body.translation())
                     + Quat::from_array(body.rotation().to_array()) * local
             };
-            if at(car, hinge.on_car).distance(at(handle, hinge.on_part)) > HINGE_BREAK_STRETCH {
+            if at(car, hinge.on_car).distance(at(handle, hinge.on_part))
+                > params.hinge_break_stretch_m
+            {
                 break_off(part, world);
                 changed(part.kind, part.state);
             }
@@ -248,6 +238,7 @@ fn create_body(
     world: &mut PhysicsWorld,
     car: RigidBodyHandle,
     surface: &Surface,
+    mass: f32,
 ) {
     let centre = centre_of(members, surface);
     part.points = surface.points.iter().map(|&p| p - centre).collect();
@@ -280,7 +271,7 @@ fn create_body(
         .build();
     body.set_rotation(RapierRotation::from_array(rotation.to_array()), false);
     let collider = ColliderBuilder::new(shape)
-        .mass(spec_of(part.kind).mass)
+        .mass(mass)
         .friction(0.7)
         .restitution(0.0)
         .collision_groups(InteractionGroups::none());

@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use engine::assets;
 use engine::car::{self, CarSim};
 use engine::car_model;
+use engine::car_params::{self, CarFile};
 use engine::renderer::RenderOptions;
 use engine::scene_file::{self, SceneData};
 use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
@@ -136,14 +137,20 @@ fn simulation(args: &Args) -> Simulation {
 }
 
 /// The car scene with the model from the assets; without one, with the generated body
-/// and one error line.
-fn car_simulation() -> CarSim {
-    let path = assets::find_assets_dir().map(|dir| dir.join(car_model::FILE));
-    let (sim, error) = car_model::sim_with_model_or_fallback(path.as_deref());
+/// and one error line. The car data comes from its file there, or else from the built-in
+/// defaults with one error line.
+fn car_simulation() -> (CarSim, CarFile) {
+    let dir = assets::find_assets_dir();
+    let model = dir.as_ref().map(|dir| dir.join(car_model::FILE));
+    let (mut sim, error) = car_model::sim_with_model_or_fallback(model.as_deref());
     if let Some(error) = error {
         eprintln!("error: {error}; using the generated car body");
     }
-    sim
+    let car_file = CarFile::start(dir.map(|dir| dir.join(car_params::FILE)), &mut sim);
+    if car_file.status().error {
+        eprintln!("error: {}", car_file.status().text);
+    }
+    (sim, car_file)
 }
 
 fn main() -> ExitCode {
@@ -173,7 +180,7 @@ fn main() -> ExitCode {
         // No window and no GPU: only the simulation runs.
         let ticks = args.ticks.unwrap_or(0);
         let hash = if args.car {
-            let mut sim = car_simulation();
+            let (mut sim, _) = car_simulation();
             if let Some(scene) = &scene {
                 scene.start(&mut sim);
             }
@@ -205,12 +212,12 @@ fn main() -> ExitCode {
         frame_limit: args.frames,
     };
     let result = if args.car {
-        let mut sim = car_simulation();
+        let (mut sim, car_file) = car_simulation();
         if let Some(scene) = &scene {
             scene.start(&mut sim);
         }
         let started = args.scene.as_deref().zip(scene.as_ref());
-        window::run_car(config, sim, started)
+        window::run_car(config, sim, started, car_file)
     } else {
         window::run(config, simulation(&args))
     };

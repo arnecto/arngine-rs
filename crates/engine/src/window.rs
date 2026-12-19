@@ -15,6 +15,7 @@ use winit::window::{Window, WindowId};
 
 use crate::assets;
 use crate::car::{CarEvent, CarSim};
+use crate::car_params::CarFile;
 use crate::car_renderer::{self, CarRenderer};
 use crate::editor::{self, Command, Editor};
 use crate::editor_ui;
@@ -168,6 +169,8 @@ enum Scene {
         editor: Editor,
         /// The file panel; also holds the sun the scene starts with.
         files: Box<SceneFiles>,
+        /// The car data file, hot reloaded.
+        car_file: Box<CarFile>,
     },
 }
 
@@ -258,6 +261,7 @@ impl Scene {
             renderer: Some(renderer),
             editor,
             files,
+            car_file,
         } = self
         else {
             return false;
@@ -267,7 +271,7 @@ impl Scene {
         let mut sun = *renderer.sun_mut();
         let spawn = renderer.look_point();
         layer.run(window, renderer.gpu(), |ui| {
-            editor_ui::show(ui, editor, sim, &mut sun, files, spawn);
+            editor_ui::show(ui, editor, sim, &mut sun, files, car_file.status(), spawn);
         });
         *renderer.sun_mut() = sun;
         editor.summary() != before
@@ -318,6 +322,7 @@ impl Scene {
             renderer,
             editor,
             files,
+            ..
         } = self
         else {
             return None;
@@ -463,6 +468,18 @@ fn log_car_event(event: CarEvent) {
     }
 }
 
+fn log_car_reload(car_file: &CarFile, first_change: Instant) {
+    let status = car_file.status();
+    if status.error {
+        eprintln!("error: {}", status.text);
+    } else {
+        eprintln!(
+            "info: car parameters reloaded ({} ms after change detected)",
+            first_change.elapsed().as_millis()
+        );
+    }
+}
+
 fn log_shader_reload(result: Result<(), String>, first_change: Instant) {
     match result {
         Ok(()) => eprintln!(
@@ -488,6 +505,12 @@ impl App {
     /// on the main thread. Each reload logs one line: `info:` with the latency from the
     /// first detected change to the resource being ready, or `error:`.
     fn hot_reload(&mut self, ready: ReadyChanges) {
+        if ready.changes.car
+            && let Scene::Car { sim, car_file, .. } = &mut self.scene
+        {
+            car_file.reload(sim);
+            log_car_reload(car_file, ready.first_change);
+        }
         let renderer = match &mut self.scene {
             Scene::Slice {
                 renderer: Some(renderer),
@@ -498,7 +521,7 @@ impl App {
                 ..
             } => {
                 // The car model is read at start only; the scene has no other mesh or
-                // texture files.
+                // texture files. The car data was handled above.
                 if ready.changes.shader {
                     log_shader_reload(renderer.reload_shader(), ready.first_change);
                 }
@@ -779,11 +802,13 @@ pub fn run(config: WindowConfig, sim: Simulation) -> Result<Vec<f64>, String> {
 
 /// Like `run`, for the car scene; R resets it. `scene` is the scene file given at start
 /// (`--scene`) and where it came from; `sim` must already be started with it
-/// (`SceneData::start`). Its launch setting and sun are taken over here.
+/// (`SceneData::start`). Its launch setting and sun are taken over here. `car_file` is
+/// where `sim` took its car data from.
 pub fn run_car(
     config: WindowConfig,
     sim: CarSim,
     scene: Option<(&Path, &SceneData)>,
+    car_file: CarFile,
 ) -> Result<Vec<f64>, String> {
     let (editor, sun) = match scene {
         Some((_, data)) => (
@@ -806,6 +831,7 @@ pub fn run_car(
             renderer: None,
             editor,
             files: Box::new(files),
+            car_file: Box::new(car_file),
         },
     )
 }
