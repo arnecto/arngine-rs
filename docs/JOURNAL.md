@@ -250,3 +250,8 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Known limits: hanging parts pass through wall and ground, free parts through the car and each other; loose parts take no more dents; a head-on hit bends both wheels equally (no pull). Not seen by eye: rear bumper, hanging hood, camber, swinging in motion.
 - AI-agent mistakes (agent): assumed colliders default to collision group 1 (they default to all groups), so a hood came to rest on the car; hanging parts colliding with the wall held the car up through the hinge; two test slips.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - Blender MCP connected (main session)
+- Done: the owner chose Blender for car models and installed the official Blender Lab MCP add-on (1.0.3, Blender 5.3). The server from the 1.0.3 bundle runs from its own venv in the user profile and is registered in Claude Code for this project only. Connection checked by reading the scene. No engine code.
+- Note: the server runs model-generated Python in Blender without guards; keep it on only while modelling. "Allow Online Access" must be on in Blender.
+- AI-agent mistakes: first suggested a desktop extension install that the owner could not do; registering the server directly in Claude Code worked.
