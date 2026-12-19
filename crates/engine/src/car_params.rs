@@ -21,12 +21,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::car::{CarSim, GRAVITY};
+use crate::debris::MAX_PIECES;
 use crate::vehicle::WHEEL_COUNT;
 
 /// Path of the file below the assets directory.
 pub const FILE: &str = "cars/sedan.json";
 /// The only version that can be read.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 /// Larger files are not read.
 const MAX_FILE_BYTES: u64 = 1 << 16;
 
@@ -43,6 +44,7 @@ pub struct CarParams {
     pub damage_zones: ZoneSet,
     pub parts: PartsParams,
     pub driving_damage: DriveDamageParams,
+    pub breakage: BreakageParams,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -190,6 +192,34 @@ pub struct DriveDamageParams {
     pub lowest_engine_power: f32,
 }
 
+/// Breaking glass and lamps and the debris. Looks only: none of it changes the driving.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BreakageParams {
+    /// A window cracks or shatters when a hit of this speed is felt at it. A hit is felt
+    /// less the further away it is, down to nothing at `glass_reach_m`.
+    pub glass_crack_speed_mps: f32,
+    pub glass_shatter_speed_mps: f32,
+    pub glass_reach_m: f32,
+    /// And when a point of the pane has been moved this far by dents.
+    pub glass_crack_strain_m: f32,
+    pub glass_shatter_strain_m: f32,
+    /// The same for the lamps, which break at once.
+    pub lamp_break_speed_mps: f32,
+    pub lamp_reach_m: f32,
+    pub lamp_break_strain_m: f32,
+    /// Most shards and chips on the ground and in the air; the oldest are used again.
+    pub max_pieces: u32,
+    pub shards_per_m2: f32,
+    pub lamp_shards: u32,
+    /// Chips of paint and plastic per metre of crushing.
+    pub body_pieces_per_m: f32,
+    /// Sparks fly where the body slides faster than this along something.
+    pub spark_scrape_speed_mps: f32,
+    /// Most sparks started in one step; 0 turns them off.
+    pub sparks_per_step: u32,
+}
+
 impl Default for CarParams {
     fn default() -> Self {
         Self {
@@ -298,6 +328,22 @@ impl Default for CarParams {
                 engine_damage_start_m: 0.08,
                 engine_damage_full_m: 0.65,
                 lowest_engine_power: 0.4,
+            },
+            breakage: BreakageParams {
+                glass_crack_speed_mps: 8.0,
+                glass_shatter_speed_mps: 15.0,
+                glass_reach_m: 4.5,
+                glass_crack_strain_m: 0.015,
+                glass_shatter_strain_m: 0.08,
+                lamp_break_speed_mps: 5.0,
+                lamp_reach_m: 1.2,
+                lamp_break_strain_m: 0.04,
+                max_pieces: 4000,
+                shards_per_m2: 350.0,
+                lamp_shards: 60,
+                body_pieces_per_m: 300.0,
+                spark_scrape_speed_mps: 4.0,
+                sparks_per_step: 4,
             },
         }
     }
@@ -535,6 +581,43 @@ impl CarParams {
         require(
             d.engine_damage_start_m < d.engine_damage_full_m,
             "engine_damage_start_m must be below engine_damage_full_m",
+        )?;
+
+        let b = &self.breakage;
+        for (key, speed) in [
+            ("glass_crack_speed_mps", b.glass_crack_speed_mps),
+            ("glass_shatter_speed_mps", b.glass_shatter_speed_mps),
+            ("lamp_break_speed_mps", b.lamp_break_speed_mps),
+        ] {
+            check(key, speed, 0.5, 200.0)?;
+        }
+        check("glass_reach_m", b.glass_reach_m, 0.1, 20.0)?;
+        check("lamp_reach_m", b.lamp_reach_m, 0.1, 20.0)?;
+        for (key, strain) in [
+            ("glass_crack_strain_m", b.glass_crack_strain_m),
+            ("glass_shatter_strain_m", b.glass_shatter_strain_m),
+            ("lamp_break_strain_m", b.lamp_break_strain_m),
+        ] {
+            check(key, strain, 0.001, 3.0)?;
+        }
+        check("max_pieces", b.max_pieces as f32, 0.0, MAX_PIECES as f32)?;
+        check("shards_per_m2", b.shards_per_m2, 0.0, 2000.0)?;
+        check("lamp_shards", b.lamp_shards as f32, 0.0, 500.0)?;
+        check("body_pieces_per_m", b.body_pieces_per_m, 0.0, 2000.0)?;
+        check(
+            "spark_scrape_speed_mps",
+            b.spark_scrape_speed_mps,
+            0.5,
+            200.0,
+        )?;
+        check("sparks_per_step", b.sparks_per_step as f32, 0.0, 32.0)?;
+        require(
+            b.glass_crack_speed_mps <= b.glass_shatter_speed_mps,
+            "glass_crack_speed_mps must not exceed glass_shatter_speed_mps",
+        )?;
+        require(
+            b.glass_crack_strain_m <= b.glass_shatter_strain_m,
+            "glass_crack_strain_m must not exceed glass_shatter_strain_m",
         )
     }
 }
@@ -671,8 +754,8 @@ mod tests {
         assert!(matches!(error(""), ParamsError::Json(_)));
         assert!(matches!(error("{}"), ParamsError::Json(_)));
         assert!(matches!(
-            error(&edited("\"version\": 2", "\"version\": 3")),
-            ParamsError::UnsupportedVersion(3)
+            error(&edited("\"version\": 3", "\"version\": 4")),
+            ParamsError::UnsupportedVersion(4)
         ));
         assert!(matches!(
             error(&edited("\"mass_kg\": 1500.0", "\"mass\": 1500.0")),

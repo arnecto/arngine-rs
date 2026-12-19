@@ -24,10 +24,12 @@ use rapier3d::prelude::{
     RigidBodyHandle, Rotation as RapierRotation, SharedShape, Vector as RapierVec3,
 };
 
+use crate::breakage::{Breakage, Impact, Pane, PaneKind, PaneState};
 use crate::car_body::{self, PART_COUNT, PartKind, Section, Surface};
 use crate::car_model::CarModel;
-use crate::car_params::{CarParams, MassParams};
+use crate::car_params::{BreakageParams, CarParams, MassParams};
 use crate::damage::{CORE_MAX, Dent, DriveDamage, zone_for};
+use crate::debris::{Debris, Material};
 use crate::parts::{Part, PartState, Parts, SCENE_GROUP};
 use crate::physics::integration_parameters;
 use crate::sim::{DT, Fnv1a64};
@@ -253,6 +255,13 @@ pub struct CarSim {
     /// Toe and engine power as last reported in an event.
     reported: ([f32; WHEEL_COUNT], f32),
     events: VecDeque<CarEvent>,
+    /// Windows and lamps, and the loose pieces. Looks only: not part of the hash.
+    breakage: Breakage,
+    debris: Debris,
+    /// Hits that have begun, to tell them apart.
+    hits: u32,
+    /// Share of a chip of paint that the crushing so far has not yet thrown off.
+    chips: f32,
     layout: Layout,
     start_velocity: Vec3,
     ticks: u64,
@@ -364,7 +373,12 @@ impl CarSim {
             None => car_body::surface(),
         };
         let detachable = Parts::new(&surface);
+        let breakage = Breakage::new(&surface);
         Self {
+            breakage,
+            debris: Debris::new(params.breakage.max_pieces),
+            hits: 0,
+            chips: 0.0,
             params,
             world,
             car,
@@ -419,6 +433,7 @@ impl CarSim {
                 .set_additional_mass_properties(mass_properties(&params.mass), true);
         }
         self.params = params;
+        self.debris.set_capacity(params.breakage.max_pieces);
         self.vehicle.set_suspension(&params.suspension);
         self.apply_drive_damage();
         self.reported.0 = self.wheel_toe();
@@ -597,6 +612,44 @@ impl CarSim {
         self.crush(velocity_before);
         if self.damage_version != version {
             self.damage_systems();
+        }
+        self.scrape_sparks();
+        self.move_debris();
+    }
+
+    fn move_debris(&mut self) {
+        let mut boxes = [(self.layout.car, Vec3::ZERO); MAX_OBSTACLES];
+        let count = self.layout.obstacles.len().min(MAX_OBSTACLES);
+        for (slot, obstacle) in boxes.iter_mut().zip(&self.layout.obstacles) {
+            *slot = (obstacle.pose, obstacle.kind.shape().half_extents);
+        }
+        self.debris.step(DT, &boxes[..count]);
+    }
+
+    /// Sparks where the body slides along the ground or an obstacle.
+    fn scrape_sparks(&mut self) {
+        let settings = self.params.breakage;
+        let body = &self.world.bodies[self.car];
+        let linear = from_rapier(body.linvel());
+        let angular = from_rapier(body.angvel());
+        let centre = from_rapier(body.center_of_mass());
+        let mut left = settings.sparks_per_step;
+        for c in &self.contacts {
+            if left == 0 {
+                break;
+            }
+            if c.impulse <= 0.0 {
+                continue;
+            }
+            let velocity = linear + angular.cross(c.world_point - centre);
+            let along = velocity - c.normal * velocity.dot(c.normal);
+            if along.length() < settings.spark_scrape_speed_mps {
+                continue;
+            }
+            let scatter = self.debris.rng.cube() * 1.5 - c.normal * self.debris.rng.range(0.5, 2.0);
+            let share = self.debris.rng.range(0.3, 0.8);
+            self.debris.spark(c.world_point, along * share + scatter);
+            left -= 1;
         }
     }
 
@@ -782,6 +835,15 @@ impl CarSim {
         let dent = Dent::new(direction, &self.car_points, depth, zone.radius_m);
         self.drive.hit(&dent);
         self.apply(dent, face);
+        let speed = match &self.hit {
+            Some((report, _)) => report.speed,
+            None => {
+                self.hits += 1;
+                velocity_before.dot(normal)
+            }
+        };
+        self.break_glass(speed);
+        self.throw_chips(depth, speed, normal, velocity_before);
 
         match &mut self.hit {
             Some((report, idle)) => {
@@ -800,6 +862,91 @@ impl CarSim {
             }
         }
         true
+    }
+
+    /// Cracks and breaks the windows and lamps that the dent in progress reaches.
+    fn break_glass(&mut self, speed: f32) {
+        let pose = self.car_pose();
+        let (velocity, _) = self.car_velocity();
+        let parts = self.detachable.all();
+        let (world, debris, surface) = (&self.world, &mut self.debris, &self.surface);
+        let settings = self.params.breakage;
+        let impact = Impact {
+            contacts: &self.car_points,
+            speed,
+            hit: self.hits,
+        };
+        let gone = |kind: PartKind| parts[kind as usize].state() == PartState::Off;
+        self.breakage.update(
+            surface,
+            &self.rest,
+            &impact,
+            &settings,
+            gone,
+            |pane: &Pane| {
+                // Where the pane is: on the car, or on its hanging part.
+                let hanging = pane.part.and_then(|kind| {
+                    let part = &parts[kind as usize];
+                    Some((part.pose(world)?, part.points()))
+                });
+                let (at, points) = hanging.unwrap_or((pose, &surface.points));
+                shed(debris, pane, at, points, velocity, &settings);
+            },
+        );
+    }
+
+    /// Throws chips of paint and plastic and sparks off the place of a dent.
+    fn throw_chips(&mut self, depth: f32, speed: f32, normal: Vec3, velocity: Vec3) {
+        let pose = self.car_pose();
+        let settings = self.params.breakage;
+        self.chips += depth * settings.body_pieces_per_m;
+        let count = self.chips as u32;
+        self.chips -= count as f32;
+        let speed = speed.max(0.0);
+        let sparks = if speed > settings.spark_scrape_speed_mps {
+            settings.sparks_per_step
+        } else {
+            0
+        };
+        for i in 0..count + sparks {
+            let rng = &mut self.debris.rng;
+            let pick = (rng.unit() * self.car_points.len() as f32) as usize;
+            let Some(&point) = self.car_points.get(pick) else {
+                return;
+            };
+            let position = pose.position + pose.rotation * point + rng.cube() * 0.15;
+            // Back off the obstacle and to all sides, with some of the car's speed.
+            let thrown = velocity * rng.range(0.1, 0.6) - normal * speed * rng.range(0.0, 0.25)
+                + rng.cube() * (1.0 + speed * 0.2)
+                + Vec3::Y * rng.range(0.5, 3.0);
+            if i >= count {
+                self.debris.spark(position, thrown);
+                continue;
+            }
+            let material = if rng.unit() < 0.55 {
+                Material::Paint
+            } else {
+                Material::Plastic
+            };
+            // Mostly crumbs and a few larger pieces.
+            let size = 0.03 + 0.14 * rng.unit().powi(3);
+            self.debris.throw(material, position, thrown, size);
+        }
+    }
+
+    /// The windows and lamps.
+    pub fn breakage(&self) -> &Breakage {
+        &self.breakage
+    }
+
+    /// The loose shards, chips and sparks.
+    pub fn debris(&self) -> &Debris {
+        &self.debris
+    }
+
+    /// Undamaged positions of the points of `body`.
+    pub fn body_rest(&self) -> &[Vec3] {
+        &self.rest
     }
 
     /// Deforms the visible body and the collision parts.
@@ -934,6 +1081,62 @@ impl CarSim {
             hasher.write(&value.to_bits().to_le_bytes());
         }
         hasher.finish()
+    }
+}
+
+/// The pieces of a pane that has just cracked or broken; the pane is at `pose`, its
+/// points are `points` and the car moves at `velocity`.
+fn shed(
+    debris: &mut Debris,
+    pane: &Pane,
+    pose: Pose,
+    points: &[Vec3],
+    velocity: Vec3,
+    settings: &BreakageParams,
+) {
+    let (material, count, size) = match (pane.kind, pane.state) {
+        (_, PaneState::Intact) => return,
+        (PaneKind::Window, state) => {
+            let all = pane.area * settings.shards_per_m2;
+            // A cracked pane loses a few crumbs only.
+            let share = if state == PaneState::Broken {
+                1.0
+            } else {
+                0.04
+            };
+            (Material::Glass, (all * share) as u32, 0.055)
+        }
+        (PaneKind::Headlight, _) => (Material::Headlight, settings.lamp_shards, 0.045),
+        (PaneKind::TailLamp, _) => (Material::TailLamp, settings.lamp_shards, 0.045),
+    };
+    let corners = |triangle: [u32; 3]| triangle.map(|i| points[i as usize]);
+    let area = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a).length() * 0.5;
+    let total: f32 = pane.triangles.iter().map(|&t| area(corners(t))).sum();
+    if total <= 0.0 || count == 0 {
+        return;
+    }
+    // Evenly over the area: one piece each time the running area passes a step.
+    let step = total / count as f32;
+    let mut next = step * 0.5;
+    let mut covered = 0.0;
+    for &triangle in &pane.triangles {
+        let [a, b, c] = corners(triangle);
+        covered += area([a, b, c]);
+        let out = pose.rotation * (b - a).cross(c - a).normalize_or_zero();
+        while next < covered {
+            next += step;
+            let rng = &mut debris.rng;
+            let (mut u, mut v) = (rng.unit(), rng.unit());
+            if u + v > 1.0 {
+                (u, v) = (1.0 - u, 1.0 - v);
+            }
+            let local = a + (b - a) * u + (c - a) * v;
+            let position = pose.position + pose.rotation * local;
+            let thrown =
+                velocity * rng.range(0.3, 0.9) + out * rng.range(0.2, 2.5) + rng.cube() * 1.2;
+            let size = size * rng.range(0.5, 1.5);
+            debris.throw(material, position, thrown, size);
+        }
     }
 }
 
@@ -1745,6 +1948,114 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Number of windows in each state: intact, cracked, broken.
+    fn windows(sim: &CarSim) -> [usize; 3] {
+        let mut counts = [0; 3];
+        for pane in sim.breakage().panes() {
+            if pane.kind == PaneKind::Window {
+                counts[pane.state as usize] += 1;
+            }
+        }
+        counts
+    }
+
+    fn broken(sim: &CarSim, kind: PaneKind) -> usize {
+        let panes = sim.breakage().panes().iter();
+        panes
+            .filter(|p| p.kind == kind && p.state == PaneState::Broken)
+            .count()
+    }
+
+    #[test]
+    fn glass_and_lamps_break_more_the_faster_the_hit() {
+        let slow = crash_model(8.0);
+        assert_eq!(slow.breakage().version(), 0, "{:?}", windows(&slow));
+        assert!(slow.debris().pieces().is_empty());
+        let medium = crash_model(45.0);
+        let fast = crash_model(100.0);
+        println!("45: {:?}, 100: {:?}", windows(&medium), windows(&fast));
+        assert!(windows(&medium)[1] > 0 && windows(&medium)[2] == 0);
+        assert!(windows(&fast)[2] > 0);
+        // A front hit breaks the headlights and spares the tail lamps.
+        assert_eq!(broken(&medium, PaneKind::Headlight), 2);
+        assert_eq!(broken(&fast, PaneKind::TailLamp), 0);
+        assert!(fast.debris().pieces().len() > medium.debris().pieces().len());
+        assert!(medium.debris().pieces().len() > 100);
+    }
+
+    #[test]
+    fn a_side_hit_shatters_the_windows_on_that_side() {
+        let start = Vec3::new(PILLAR.centre.x + 0.2, CAR_REST_HEIGHT, -2.8);
+        let mut layout = Layout::default();
+        layout.car.position = start;
+        let velocity = Vec3::NEG_Z * 14.0;
+        let mut sim = CarSim::build(layout, velocity, Some(model()), CarParams::default());
+        run(&mut sim, NONE, 90);
+        assert!(windows(&sim)[2] > 0, "{:?}", windows(&sim));
+    }
+
+    #[test]
+    fn reset_repairs_the_glass_and_removes_the_debris() {
+        let mut sim = crash_model(100.0);
+        assert!(sim.breakage().version() > 0 && !sim.debris().pieces().is_empty());
+        sim.reset();
+        assert_eq!(sim.breakage().version(), 0);
+        assert_eq!(windows(&sim), [8, 0, 0]);
+        assert!(sim.debris().pieces().is_empty() && sim.debris().sparks().is_empty());
+    }
+
+    #[test]
+    fn debris_is_the_same_on_every_run() {
+        let (mut a, b) = (crash_model(90.0), crash_model(90.0));
+        assert!(!a.debris().pieces().is_empty() && !a.debris().sparks().is_empty());
+        assert_eq!(a.debris().pieces(), b.debris().pieces());
+        assert_eq!(a.debris().sparks(), b.debris().sparks());
+        // After a reset the generator starts again: a used scene and a new one agree.
+        a.reset();
+        let mut fresh = crash_model(90.0);
+        fresh.reset();
+        for sim in [&mut a, &mut fresh] {
+            sim.launch(Vec3::NEG_X * 25.0);
+            run(sim, NONE, 120);
+        }
+        assert!(!a.debris().pieces().is_empty());
+        assert_eq!(a.debris().pieces(), fresh.debris().pieces());
+    }
+
+    #[test]
+    fn the_particle_limit_holds_in_a_crash() {
+        let mut sim = CarSim::with_model(model());
+        let mut params = CarParams::default();
+        params.breakage.max_pieces = 50;
+        sim.set_params(params);
+        sim.launch(Vec3::NEG_X * 30.0);
+        for tick in 0..600 {
+            sim.step(scripted_input(tick));
+        }
+        assert_eq!(sim.debris().pieces().len(), 50);
+    }
+
+    #[test]
+    fn breaking_does_not_change_the_car() {
+        let drive = |params: CarParams| {
+            let mut sim = CarSim::with_model(model());
+            sim.set_params(params);
+            for tick in 0..1000 {
+                sim.step(scripted_input(tick));
+            }
+            sim
+        };
+        let mut none = CarParams::default();
+        none.breakage.max_pieces = 0;
+        none.breakage.sparks_per_step = 0;
+        none.breakage.glass_reach_m = 0.1;
+        none.breakage.glass_crack_strain_m = 3.0;
+        none.breakage.glass_shatter_strain_m = 3.0;
+        let (all, nothing) = (drive(CarParams::default()), drive(none));
+        assert!(all.breakage().version() > nothing.breakage().version());
+        assert_eq!(all.state_hash(), nothing.state_hash());
     }
 
     #[test]

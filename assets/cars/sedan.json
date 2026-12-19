@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "mass": {
     "mass_kg": 1500.0,
     "centre_of_mass_height_m": 0.6,
@@ -78,5 +78,21 @@
     "engine_damage_start_m": 0.08,
     "engine_damage_full_m": 0.65,
     "lowest_engine_power": 0.4
+  },
+  "breakage": {
+    "glass_crack_speed_mps": 8.0,
+    "glass_shatter_speed_mps": 15.0,
+    "glass_reach_m": 4.5,
+    "glass_crack_strain_m": 0.015,
+    "glass_shatter_strain_m": 0.08,
+    "lamp_break_speed_mps": 5.0,
+    "lamp_reach_m": 1.2,
+    "lamp_break_strain_m": 0.04,
+    "max_pieces": 4000,
+    "shards_per_m2": 350.0,
+    "lamp_shards": 60,
+    "body_pieces_per_m": 300.0,
+    "spark_scrape_speed_mps": 4.0,
+    "sparks_per_step": 4
   }
 }

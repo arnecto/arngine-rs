@@ -10,8 +10,12 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3, camera};
 use winit::window::Window;
 
+use crate::breakage::{Breakage, PaneKind, PaneState};
 use crate::car::{CarSim, GROUND, MAX_OBSTACLES, ObstacleKind, PILLAR, Pose, WALL};
-use crate::car_body::{DARK, GLASS, LOOK_COUNT, PAINT, PartKind};
+use crate::car_body::{
+    DARK, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PartKind, Surface, TAILLIGHT, TRIM,
+};
+use crate::debris::{MAX_PIECES, MAX_SPARKS, Material, Particle};
 use crate::editor::{self, Object, Ray};
 use crate::fly_camera::{FlyCamera, FlyInput};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
@@ -47,19 +51,24 @@ const FLOATS_PER_VERTEX: usize = 6;
 /// Floats per box: model matrix (16) + colour (3) + checker cell size (1).
 const FLOATS_PER_INSTANCE: usize = 20;
 /// Floats in the uniform block; mirrors `Uniforms` in `car.wgsl`.
-const UNIFORM_FLOATS: usize = 40;
-/// Meshes of one detachable part: one per look and its dark inner side.
+const UNIFORM_FLOATS: usize = 52;
+/// Meshes of one detachable part: one per look, and its cracked glass and broken lamps.
 const PART_MESHES: usize = LOOK_COUNT + 1;
 /// The car body (one per look), ground, wall, pillar, the tyre and the hub discs of each
-/// wheel, hub bar, the dark surface under removable parts, and the meshes of each part.
-const MESH_COUNT: usize = INNER_MESH + 1 + PART_MESHES * PartKind::ALL.len();
+/// wheel, hub bar, the dark surface under removable parts, the seats, the
+/// cracked glass and broken lamps of the body, and the meshes of each part.
+const MESH_COUNT: usize = CRACK_MESH + 1 + PART_MESHES * PartKind::ALL.len();
 /// Index of the ground, which is left out of the shadow pass: nothing is below it, and at
 /// a low sun it would shade itself in stripes.
 const GROUND_MESH: usize = LOOK_COUNT;
 /// Index of the hub bar, after the wheels' own meshes.
 const BAR_MESH: usize = GROUND_MESH + 3 + 2 * WHEEL_COUNT;
-/// Index of the dark body mesh; the part meshes follow it.
+/// Index of the dark body mesh.
 const INNER_MESH: usize = BAR_MESH + 1;
+/// Index of the seats and dashboard, drawn once a window is gone.
+const CABIN_MESH: usize = INNER_MESH + 1;
+/// Index of the body's cracked glass and broken lamps; the part meshes follow it.
+const CRACK_MESH: usize = CABIN_MESH + 1;
 /// Indices of the wall and pillar meshes, drawn once per obstacle of their kind.
 const WALL_MESH: usize = GROUND_MESH + 1;
 const PILLAR_MESH: usize = WALL_MESH + 1;
@@ -85,6 +94,93 @@ const HUB_COLOUR: [f32; 3] = [0.6, 0.6, 0.62];
 const WHEEL_SEGMENTS: u32 = 24;
 /// The hub bar across a wheel shows that it turns; it sticks out of both faces.
 const HUB_HALF: Vec3 = Vec3::new(0.19, 0.035, WHEEL_WIDTH * 0.5 + 0.01);
+
+/// Seats and dashboard, as centre and half extents in the car frame. All inside the
+/// rigid core's footprint, which is never dented.
+const CABIN_BOXES: [(Vec3, Vec3); 4] = [
+    (Vec3::new(0.0, 0.14, -0.36), Vec3::new(0.07, 0.26, 0.21)),
+    (Vec3::new(0.0, 0.14, 0.36), Vec3::new(0.07, 0.26, 0.21)),
+    (Vec3::new(-0.72, 0.1, 0.0), Vec3::new(0.09, 0.22, 0.54)),
+    (Vec3::new(0.72, 0.14, 0.0), Vec3::new(0.12, 0.07, 0.55)),
+];
+/// Triangles of `CABIN_BOXES`.
+const CABIN_TRIANGLES: usize = 12 * CABIN_BOXES.len();
+/// Vertices of the shard drawn for every piece and spark.
+const SHARD_VERTICES: u32 = 6;
+/// Colours of the debris that does not take the car's own.
+const SHARD_COLOUR: [f32; 3] = [0.45, 0.66, 0.7];
+const SPARK_COLOUR: [f32; 3] = [1.0, 0.72, 0.22];
+
+/// Whether the mesh at `index` holds cracked glass and broken lamps.
+fn is_crack_mesh(index: usize) -> bool {
+    index >= CRACK_MESH && (index == CRACK_MESH || (index - CRACK_MESH).is_multiple_of(PART_MESHES))
+}
+
+/// Whether the mesh at `index` is the ground or an obstacle: closed boxes, whose back
+/// faces are culled. The car's meshes are drawn from both sides.
+fn is_scene_mesh(index: usize) -> bool {
+    (GROUND_MESH..=PILLAR_MESH).contains(&index)
+}
+
+/// The shard: an irregular triangle in the xz plane, one metre across, seen from both
+/// sides.
+fn shard_mesh() -> [f32; SHARD_VERTICES as usize * FLOATS_PER_VERTEX] {
+    let [a, b, c] = [[-0.5, -0.35], [0.5, -0.1], [-0.1, 0.5]];
+    let mut out = [0.0; SHARD_VERTICES as usize * FLOATS_PER_VERTEX];
+    let corners = [
+        (a, 1.0),
+        (c, 1.0),
+        (b, 1.0),
+        (a, -1.0),
+        (b, -1.0),
+        (c, -1.0),
+    ];
+    for (chunk, ([x, z], up)) in out
+        .as_chunks_mut::<FLOATS_PER_VERTEX>()
+        .0
+        .iter_mut()
+        .zip(corners)
+    {
+        *chunk = [x, 0.0, z, 0.0, up, 0.0];
+    }
+    out
+}
+
+/// Appends the cracked glass and broken lamps among the triangles of the parts passing
+/// `keep`, at `points`. Instead of a normal each vertex gets its place in its pane
+/// (metres) and a code: the kind of pane plus a fraction that varies the pattern.
+fn crack_vertices(
+    surface: &Surface,
+    points: &[Vec3],
+    rest: &[Vec3],
+    breakage: &Breakage,
+    keep: impl Fn(Option<PartKind>) -> bool,
+    out: &mut Vec<f32>,
+) {
+    for look in [GLASS, HEADLIGHT, TAILLIGHT] {
+        let faces = &surface.looks[look];
+        for (index, (triangle, &part)) in faces.triangles.iter().zip(&faces.parts).enumerate() {
+            let Some(pane) = breakage.pane_of(look, index) else {
+                continue;
+            };
+            let code = match (pane.kind, pane.state) {
+                (PaneKind::Window, PaneState::Cracked) => 0.0,
+                (PaneKind::Headlight, PaneState::Broken) => 1.0,
+                (PaneKind::TailLamp, PaneState::Broken) => 2.0,
+                _ => continue,
+            };
+            if !keep(part) {
+                continue;
+            }
+            let seed = (pane.area * 137.0).fract();
+            for &i in triangle {
+                let [u, v] = pane.plane_position(rest[i as usize]);
+                out.extend_from_slice(&points[i as usize].to_array());
+                out.extend_from_slice(&[u, v, code + seed * 0.9]);
+            }
+        }
+    }
+}
 
 /// Follows the car from behind, seen from where the player's orbit puts it. The position follows the car exactly; only the
 /// heading is smoothed, over simulation time, so it does not depend on the frame rate.
@@ -196,12 +292,13 @@ fn triangles_of<'a>(
     points: &'a [Vec3],
     list: &'a [[u32; 3]],
     parts: &'a [Option<PartKind>],
-    keep: impl Fn(Option<PartKind>) -> bool + 'a,
+    keep: impl Fn(usize, Option<PartKind>) -> bool + 'a,
 ) -> impl Iterator<Item = [Vec3; 3]> + 'a {
     list.iter()
         .zip(parts)
-        .filter(move |&(_, &part)| keep(part))
-        .map(|(triangle, _)| triangle.map(|i| points[i as usize]))
+        .enumerate()
+        .filter(move |&(index, (_, &part))| keep(index, part))
+        .map(|(_, (triangle, _))| triangle.map(|i| points[i as usize]))
 }
 
 /// A mesh with room for `triangles` unshared triangles, so far not drawn.
@@ -270,8 +367,14 @@ impl Mesh {
 }
 
 struct Pipelines {
+    /// Ground, obstacles and debris.
     main: wgpu::RenderPipeline,
+    /// The car's meshes, from both sides.
+    car: wgpu::RenderPipeline,
+    /// Cracked glass and broken lamps.
+    crack: wgpu::RenderPipeline,
     shadow: wgpu::RenderPipeline,
+    car_shadow: wgpu::RenderPipeline,
 }
 
 struct Layouts {
@@ -295,8 +398,13 @@ pub struct CarRenderer {
     pipelines: Option<Pipelines>,
     /// In instance order, as listed at `MESH_COUNT`.
     meshes: [Mesh; MESH_COUNT],
-    /// `CarSim::damage_version` of the uploaded body; `None` before the first upload.
-    body_version: Option<u64>,
+    /// `CarSim::damage_version` and `Breakage::version` of the uploaded body; `None`
+    /// before the first upload.
+    body_version: Option<(u64, u64)>,
+    shard_buffer: wgpu::Buffer,
+    debris_buffer: wgpu::Buffer,
+    /// Scratch space for the instances of the debris.
+    debris_instances: Vec<f32>,
     /// By look of the body surface.
     colours: [[f32; 3]; LOOK_COUNT],
     tyre_colour: [f32; 3],
@@ -406,6 +514,22 @@ impl CarRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let shard = shard_mesh();
+        let shard_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("car shard"),
+            size: size_of_val(&shard) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue
+            .write_buffer(&shard_buffer, 0, bytemuck::cast_slice(&shard));
+        let most_debris = MAX_PIECES as usize + MAX_SPARKS;
+        let debris_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("car debris instances"),
+            size: (most_debris * FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let surface = sim.body();
         let interior = surface.interior_points();
         let model = sim.model();
@@ -440,19 +564,30 @@ impl CarRenderer {
             None => surface.triangles().filter(|(_, p)| p.is_some()).count(),
         };
         meshes.push(empty_mesh(&gpu, under_parts));
+        meshes.push(empty_mesh(&gpu, CABIN_TRIANGLES));
+        let breakable = [GLASS, HEADLIGHT, TAILLIGHT];
+        let most_cracked = breakable.map(|look| surface.looks[look].triangles.len());
+        meshes.push(empty_mesh(&gpu, most_cracked.iter().sum()));
         for kind in PartKind::ALL {
             let counts = surface
                 .looks
                 .each_ref()
                 .map(|faces| faces.parts.iter().filter(|&&p| p == Some(kind)).count());
             meshes.extend(counts.map(|count| empty_mesh(&gpu, count)));
-            meshes.push(empty_mesh(&gpu, counts[PAINT] + counts[GLASS]));
+            meshes.push(empty_mesh(
+                &gpu,
+                breakable.iter().map(|&look| counts[look]).sum(),
+            ));
         }
         let meshes: [Mesh; MESH_COUNT] = meshes
             .try_into()
             .map_err(|_| "wrong number of car scene meshes")?;
         let largest = surface.looks.iter().map(|f| f.triangles.len()).max();
-        let body_vertices = Vec::with_capacity(largest.unwrap_or(0) * 3 * FLOATS_PER_VERTEX);
+        let most = largest
+            .unwrap_or(0)
+            .max(most_cracked.iter().sum())
+            .max(CABIN_TRIANGLES);
+        let body_vertices = Vec::with_capacity(most * 3 * FLOATS_PER_VERTEX);
         // The generated body has only paint, windows and the dark side of its parts.
         let mut colours = [PAINT_COLOUR; LOOK_COUNT];
         colours[GLASS] = GLASS_COLOUR;
@@ -481,6 +616,9 @@ impl CarRenderer {
             instance_buffer,
             instance_counts: MESH_INSTANCES,
             body_version: None,
+            shard_buffer,
+            debris_buffer,
+            debris_instances: Vec::with_capacity(most_debris * FLOATS_PER_INSTANCE),
             colours,
             tyre_colour,
             hub_colour,
@@ -615,6 +753,9 @@ impl CarRenderer {
         data[36] = AMBIENT;
         data[37] = self.shadow_normal_offset;
         data[38] = shadow::DEPTH_BIAS;
+        data[40..43].copy_from_slice(&eye.to_array());
+        data[44..47].copy_from_slice(&self.colours[HEADLIGHT]);
+        data[48..51].copy_from_slice(&self.colours[TAILLIGHT]);
         self.gpu
             .queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&data));
@@ -622,11 +763,19 @@ impl CarRenderer {
 
     /// Uploads the body and the parts if the shape differs from the uploaded one.
     fn update_body(&mut self, sim: &CarSim) {
-        if self.body_version == Some(sim.damage_version()) {
+        let breakage = sim.breakage();
+        let version = (sim.damage_version(), breakage.version());
+        if self.body_version == Some(version) {
             return;
         }
-        self.body_version = Some(sim.damage_version());
+        self.body_version = Some(version);
         let body = sim.body();
+        let rest = sim.body_rest();
+        let state = |look: usize, index: usize| {
+            breakage
+                .pane_of(look, index)
+                .map_or(PaneState::Intact, |pane| pane.state)
+        };
         let parts = sim.detachable_parts();
         let missing = |part: Option<PartKind>| {
             part.is_some_and(|kind| {
@@ -636,11 +785,14 @@ impl CarRenderer {
             })
         };
         let out = &mut self.body_vertices;
-        for (mesh, faces) in self.meshes.iter_mut().zip(&body.looks) {
+        for (look, (mesh, faces)) in self.meshes.iter_mut().zip(&body.looks).enumerate() {
             out.clear();
-            let kept = triangles_of(&body.points, &faces.triangles, &faces.parts, |part| {
-                !missing(part)
-            });
+            let kept = triangles_of(
+                &body.points,
+                &faces.triangles,
+                &faces.parts,
+                |index, part| !missing(part) && state(look, index) == PaneState::Intact,
+            );
             flat_vertices(kept, out);
             mesh.write(&self.gpu, out);
         }
@@ -670,20 +822,42 @@ impl CarRenderer {
         flat_vertices(sunk, out);
         self.meshes[INNER_MESH].write(&self.gpu, out);
 
-        let part_meshes = self.meshes[INNER_MESH + 1..]
+        // Seats and dashboard, seen once a window is gone. The inside of the shell needs no
+        // mesh: the car's triangles are drawn from both sides.
+        out.clear();
+        if breakage.any_window_broken() {
+            for (centre, half) in CABIN_BOXES {
+                let (vertices, indices) = box_mesh(half);
+                for &index in &indices {
+                    let at = index as usize * FLOATS_PER_VERTEX;
+                    let position = centre + Vec3::from_slice(&vertices[at..]);
+                    out.extend_from_slice(&position.to_array());
+                    out.extend_from_slice(&vertices[at + 3..at + 6]);
+                }
+            }
+        }
+        self.meshes[CABIN_MESH].write(&self.gpu, out);
+
+        out.clear();
+        let attached = |part| !missing(part);
+        crack_vertices(body, &body.points, rest, breakage, attached, out);
+        self.meshes[CRACK_MESH].write(&self.gpu, out);
+
+        let part_meshes = self.meshes[CRACK_MESH + 1..]
             .as_chunks_mut::<PART_MESHES>()
             .0;
         for (part, meshes) in parts.iter().zip(part_meshes) {
             let kind = Some(part.kind());
             // Empty while the part is attached; then it has no triangles of its own.
             let points = part.points();
+            // Those of one look in no cracked or broken pane.
             let own = |look: usize| {
                 let faces = &body.looks[look];
-                triangles_of(points, &faces.triangles, &faces.parts, move |p| {
-                    p == kind && !points.is_empty()
+                triangles_of(points, &faces.triangles, &faces.parts, move |index, p| {
+                    p == kind && !points.is_empty() && state(look, index) == PaneState::Intact
                 })
             };
-            let Some((back_mesh, look_meshes)) = meshes.split_last_mut() else {
+            let Some((crack_mesh, look_meshes)) = meshes.split_last_mut() else {
                 continue;
             };
             for (look, mesh) in look_meshes.iter_mut().enumerate() {
@@ -691,14 +865,11 @@ impl CarRenderer {
                 flat_vertices(own(look), out);
                 mesh.write(&self.gpu, out);
             }
-            // The back of the part: the body's triangles facing the other way. The pieces
-            // laid on them are closed and need none.
             out.clear();
-            let back = [PAINT, GLASS]
-                .into_iter()
-                .flat_map(|look| own(look).map(|[a, b, c]| [a, c, b]));
-            flat_vertices(back, out);
-            back_mesh.write(&self.gpu, out);
+            if !points.is_empty() {
+                crack_vertices(body, points, rest, breakage, |p| p == kind, out);
+            }
+            crack_mesh.write(&self.gpu, out);
         }
     }
 
@@ -746,7 +917,7 @@ impl CarRenderer {
             // An attached part has no triangles of its own to draw.
             let pose = sim.part_pose(part).unwrap_or(car);
             let looks = colours.map(|colour| (pose, colour, 0.0));
-            looks.into_iter().chain([(pose, inner, 0.0)])
+            looks.into_iter().chain([(pose, colours[GLASS], 0.0)])
         });
         let instances = body
             .into_iter()
@@ -755,7 +926,11 @@ impl CarRenderer {
             .chain(tyres)
             .chain(discs)
             .chain(bars)
-            .chain([(car, inner, 0.0)])
+            .chain([
+                (car, inner, 0.0),
+                (car, inner, 0.0),
+                (car, colours[GLASS], 0.0),
+            ])
             .chain(parts);
         let mut data = [0.0_f32; MAX_INSTANCES * FLOATS_PER_INSTANCE];
         for (chunk, (pose, colour, checker)) in data
@@ -774,6 +949,42 @@ impl CarRenderer {
             .write_buffer(&self.instance_buffer, 0, bytemuck::cast_slice(&data));
     }
 
+    /// Fills and uploads the instances of the debris; returns how many there are.
+    fn update_debris(&mut self, sim: &CarSim) -> u32 {
+        let out = &mut self.debris_instances;
+        out.clear();
+        let colours = &self.colours;
+        let mut push = |piece: &Particle| {
+            // A negative last value draws the colour as it is, without light.
+            let (colour, checker) = match piece.material {
+                Material::Paint => (colours[PAINT], 0.0),
+                Material::Plastic => (colours[TRIM], 0.0),
+                Material::Glass => (SHARD_COLOUR, 0.0),
+                Material::Headlight => (colours[HEADLIGHT], 0.0),
+                Material::TailLamp => (colours[TAILLIGHT], 0.0),
+                Material::Spark => (SPARK_COLOUR, -1.0),
+            };
+            let model =
+                Mat4::from_scale_rotation_translation(piece.size, piece.rotation, piece.position);
+            out.extend_from_slice(&model.to_cols_array());
+            out.extend_from_slice(&colour);
+            out.push(checker);
+        };
+        let debris = sim.debris();
+        debris.pieces().iter().for_each(&mut push);
+        debris
+            .sparks()
+            .iter()
+            .filter(|s| s.life > 0.0)
+            .for_each(&mut push);
+        if !out.is_empty() {
+            self.gpu
+                .queue
+                .write_buffer(&self.debris_buffer, 0, bytemuck::cast_slice(out));
+        }
+        (out.len() / FLOATS_PER_INSTANCE) as u32
+    }
+
     /// Renders one frame. Skips it when the surface is temporarily unavailable.
     /// The UI, if any, is drawn on top.
     pub fn render(&mut self, sim: &CarSim, ui: Option<&mut UiLayer>) {
@@ -784,6 +995,7 @@ impl CarRenderer {
         self.update_uniforms(sim, surface_texture.width(), surface_texture.height());
         self.update_instances(sim);
         self.update_body(sim);
+        let debris = self.update_debris(sim);
         let view = surface_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .gpu
@@ -809,7 +1021,9 @@ impl CarRenderer {
             });
             pass.set_pipeline(&pipelines.shadow);
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-            self.draw_meshes(&mut pass, Some(GROUND_MESH));
+            self.draw_meshes(&mut pass, |i| is_scene_mesh(i) && i != GROUND_MESH);
+            pass.set_pipeline(&pipelines.car_shadow);
+            self.draw_meshes(&mut pass, |i| !is_scene_mesh(i));
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -839,7 +1053,17 @@ impl CarRenderer {
                 pass.set_pipeline(&pipelines.main);
                 pass.set_bind_group(0, &self.uniform_bind_group, &[]);
                 pass.set_bind_group(1, &self.shadow_bind_group, &[]);
-                self.draw_meshes(&mut pass, None);
+                self.draw_meshes(&mut pass, is_scene_mesh);
+                pass.set_pipeline(&pipelines.car);
+                self.draw_meshes(&mut pass, |i| !is_scene_mesh(i) && !is_crack_mesh(i));
+                pass.set_pipeline(&pipelines.crack);
+                self.draw_meshes(&mut pass, is_crack_mesh);
+                if debris > 0 {
+                    pass.set_pipeline(&pipelines.main);
+                    pass.set_vertex_buffer(0, self.shard_buffer.slice(..));
+                    pass.set_vertex_buffer(1, self.debris_buffer.slice(..));
+                    pass.draw(0..SHARD_VERTICES, 0..debris);
+                }
             }
         }
         let size = (surface_texture.width(), surface_texture.height());
@@ -853,12 +1077,12 @@ impl CarRenderer {
     }
 
     /// One draw per mesh: each has its own vertex buffer.
-    fn draw_meshes(&self, pass: &mut wgpu::RenderPass<'_>, skipped: Option<usize>) {
+    fn draw_meshes(&self, pass: &mut wgpu::RenderPass<'_>, drawn: impl Fn(usize) -> bool) {
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
         let mut first = 0;
         for (index, (mesh, count)) in self.meshes.iter().zip(self.instance_counts).enumerate() {
             // Nothing to draw (and an empty buffer cannot be bound).
-            if count == 0 || mesh.index_count == 0 || skipped == Some(index) {
+            if count == 0 || mesh.index_count == 0 || !drawn(index) {
                 first += count;
                 continue;
             }
@@ -939,6 +1163,9 @@ fn build_pipelines(
         cull_mode: Some(wgpu::Face::Back),
         ..Default::default()
     };
+    // The body is a thin shell: seen from inside, and lit through its window openings,
+    // its far side must still be there.
+    let two_sided = wgpu::PrimitiveState::default();
     let depth_stencil = wgpu::DepthStencilState {
         format: DEPTH_FORMAT,
         depth_write_enabled: Some(true),
@@ -951,21 +1178,49 @@ fn build_pipelines(
     } else {
         &[("SHADOWS", 0.0)]
     };
-    let main = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("car pipeline"),
+    let lit = |label, primitive| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&main_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &buffers,
+            },
+            primitive,
+            depth_stencil: Some(depth_stencil.clone()),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: fragment_constants,
+                    ..Default::default()
+                },
+                targets: &[Some(gpu.config.format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let main = lit("car scene pipeline", primitive);
+    let car = lit("car pipeline", two_sided);
+    let crack = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("car crack pipeline"),
         layout: Some(&main_layout),
         vertex: wgpu::VertexState {
             module: &module,
-            entry_point: Some("vs_main"),
+            entry_point: Some("vs_crack"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &buffers,
         },
-        primitive,
+        primitive: two_sided,
         depth_stencil: Some(depth_stencil.clone()),
         multisample: wgpu::MultisampleState::default(),
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some("fs_main"),
+            entry_point: Some("fs_crack"),
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants: fragment_constants,
                 ..Default::default()
@@ -975,24 +1230,34 @@ fn build_pipelines(
         multiview_mask: None,
         cache: None,
     });
-    let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("car shadow pipeline"),
-        layout: Some(&shadow_layout),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs_shadow"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &buffers,
-        },
-        primitive,
-        depth_stencil: Some(depth_stencil),
-        multisample: wgpu::MultisampleState::default(),
-        fragment: None,
-        multiview_mask: None,
-        cache: None,
-    });
+    let cast = |label, primitive| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_shadow"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &buffers,
+            },
+            primitive,
+            depth_stencil: Some(depth_stencil.clone()),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let shadow = cast("car scene shadow pipeline", primitive);
+    let car_shadow = cast("car shadow pipeline", two_sided);
     gpu::check_shader(scope, &module, shader_file)?;
-    Ok(Pipelines { main, shadow })
+    Ok(Pipelines {
+        main,
+        car,
+        crack,
+        shadow,
+        car_shadow,
+    })
 }
 
 #[cfg(test)]

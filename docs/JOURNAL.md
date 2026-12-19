@@ -349,3 +349,13 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Not verified: real driving, hot reload of the version 2 file in the window, doors hanging or breaking off on screen, side hits and rollovers.
 - AI-agent mistakes (agent): collision bottom and roof profile first wrong; a lamp test against the undented surface reported false failures; small edit and compile slips.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - breaking glass, crash debris, two-sided car - delegated to a Sonnet coder agent
+- Done: 8 glass panes that crack and shatter, breaking lamps, paint and plastic chips, shards and sparks in an own seeded particle system (visual only, default cap 4000), dark interior behind missing glass, `breakage` settings in `assets/cars/sedan.json` (version 3). Fixed two bugs the owner reported with screenshots: the car was see-through from inside (car meshes are now drawn two-sided) and the shadow under a car without glass had holes (car shadows are cast two-sided).
+- Time spent: the agent was interrupted once by the API rate limit and resumed.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 161 tests pass (release); all four headless hashes unchanged; resize, minimize/restore and close clean; two of the agent's screenshots checked.
+- Metrics (release, `--car --no-vsync --frames 300`): average 3.2 ms, p95 5.0, p99 7.0. Agent's crash runs: 3.0-3.6 ms average. Which GPU was used was not checked.
+- Known limits: the crack pattern looks regular; a door that is already off keeps a cracked window; a side hit also cracks the far windows; debris passes through the car and casts no shadows; blocky shadow edges and triangle pattern on dents remain.
+- Not verified: broken tail lamps and sparks on screen, Enter replay and edit-mode pause by hand, hot reload of the `breakage` values, the fallback body with broken glass.
+- AI-agent mistakes (agent): left old back-face meshes so the game failed at start (no test builds the renderer); one screenshot round used the old executable; a determinism test compared different start layouts.
+- Borrow-checker redesigns: none. New crates: none.
