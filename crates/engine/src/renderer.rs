@@ -582,7 +582,6 @@ fn create_base_color_view(
         format: BASE_COLOR_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
-        texture_binding_view_dimension: None,
     });
     for (level, mip) in chain.iter().enumerate() {
         queue.write_texture(

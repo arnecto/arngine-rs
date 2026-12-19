@@ -220,6 +220,8 @@ Set A. It matches the experiment's question best and keeps comparison with a fut
 | 2026-12-18 | bytemuck 1.25.2 | Safe byte casting of GPU data | Keeps `unsafe` count low | manual `unsafe` casts |
 | 2026-12-18 | (no new crate) image 0.25.10, transitive through gltf | PNG/JPEG decoding of base-colour textures | Already in the tree via gltf's default `import`/`image` features; decoded through `gltf::image::Data::from_source` | a direct `image` or `png` dependency |
 | 2026-12-19 | rapier3d 0.36.1 (feature `enhanced-determinism`) | Rigid-body physics (spec 3.11) | Maintained, pure Rust, deterministic mode, approved by the owner; brings its own glam 0.33 (through glamx), so values cross as `[f32; 3]` | own sphere solver, Jolt via bindings (not pure Rust), avian (Bevy-centred) |
+| 2026-12-19 | wgpu 30.0.2 (was 31.0.1) | GPU rendering | `egui-wgpu` 0.38.1 requires wgpu 30; the downgrade removed one descriptor field in three places; approved by the owner, to be raised again when egui supports a newer wgpu | own egui painter on wgpu 31 |
+| 2026-12-19 | egui 0.38.1, egui-wgpu 0.38.1, egui-winit 0.38.1 | Editor panels (stage 2) | Immediate-mode UI that draws on wgpu and takes winit input; approved by the owner | own UI, imgui bindings |
 
 ### Open decisions
 - **Scripting language inside the engine: not decided yet.** Candidates discussed: Lua (`mlua`, leading suggestion: well known, easy to embed in C++ too), Rhai (`rhai`), Rust itself, WASM (`wasmtime`). Decide before the editor step; adding one needs the owner's approval and a row in the decision log.
