@@ -115,6 +115,30 @@ The third step of milestone 2 and the start of full physics: spheres collide wit
 - C++ comparison: the C++ version would use an equivalent library (for example Jolt) with the same body, material, wall and step settings, so the comparison measures libraries as well as languages. Exact hash equality across languages or libraries is not expected; compare bounds, energy behaviour and cost per step instead.
 - Not in this step: other shapes, gravity, joints, CCD, sleeping, multithreaded stepping, interpolation between physics states, physics-driven rotation in rendering.
 
+### 3.12 Draft spec: car crash prototype
+Status: **draft, not approved for implementation**. The owner expects changes. Numbers marked "start" are first guesses to be tuned by driving, and the final values get recorded here.
+
+Purpose: the physics core of the owner's planned game about car destruction, and a second comparison task for Rust and C++. Target feel: between GTA IV (heavy, weighted handling), The Matrix Awakens demo (spectacular crashes, parts coming off) and BeamNG (damage that follows the actual hit). A car must be **both hard and soft realistically**: not a near-rigid shell (as in GTA V) and not a car that is soft all over (as BeamNG can feel). No node-and-beam spring model.
+
+- Scope: flat ground, one wall, one pillar, one drivable car. No city, traffic, characters or editor. A separate mode behind the flag `--car`; everything in 3.1-3.11 is unchanged without it.
+- Controls: keyboard throttle, brake and reverse, steering, handbrake, reset. A chase camera follows the car.
+- Physics base: the rigid-body library of 3.11 with gravity 9.81 m/s^2 downwards, fixed step 1/60 s. Metres, kilograms, seconds.
+- Vehicle: one dynamic body (start: 1,500 kg, about 4.5 x 1.8 x 1.4 m) with four ray-cast wheels and soft, long-travel suspension, so body roll and pitch are clearly visible.
+- Stiffness zones. Every body vertex and collision part belongs to one zone:
+  - **Rigid core** (passenger cell, engine block, main frame rails): does not deform below a very hard hit, and then only slightly. It passes the force on.
+  - **Crumple zones** (front end, rear end): deform deeply and take up the energy of the hit.
+  - **Panels** (fenders, doors, roof, hood skin): dent from moderate hits, shallow.
+  Each zone has its own threshold, softness, radius and maximum depth.
+- Deformation: a contact whose impulse exceeds the zone threshold moves body vertices within the zone radius of the contact point, along the impact direction, with a smooth falloff. Depth grows with the excess impulse, adds up over repeated hits and is clamped to the zone maximum. Dents are permanent: no springing back.
+- Softness must be felt, not only seen: the collision parts give way together with the dent, spread over a few steps, so a hit on a crumple zone is longer and has less bounce than a hit on the rigid core at the same speed.
+- Detachable parts: front and rear bumpers, hood and doors are attached with joints. Above one threshold they come loose and hang; above a higher one they break off and become free bodies.
+- Damage affects driving: a hard hit on a wheel changes its alignment so the car pulls to one side; front-end damage reduces engine power.
+- Rendering: the car mesh is a simple placeholder model; its vertex buffer is updated when it deforms, and normals are recomputed.
+- Determinism: a scripted input sequence run headless gives a stable hash of body states and deformed vertex positions (same platform and build).
+- Done when: you can accelerate, hit the wall and the pillar, and see a dent where the hit landed; a front hit at about 50 km/h shortens the nose while the passenger cell keeps its shape; a light tap leaves no dent; at least one part can hang and break off; the cost per step and the frame time are recorded.
+- Implementation order: (1) ground, gravity, box shapes, camera; (2) drivable car; (3) deformation by zones and collision parts; (4) detachable parts and driving damage.
+- Not in this step: tyre model beyond the library's vehicle controller, bending of the frame or wrapping around obstacles, glass, car-to-car crashes, sound, effects, city.
+
 ## 4. Measurements
 
 Record every item in the journal and summarize it in the table at the end of this file.

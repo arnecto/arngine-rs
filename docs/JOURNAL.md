@@ -202,3 +202,6 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Surprises: physics barely changes the frame time at 10,000, probably because the CPU steps overlap the GPU-bound frame (inferred, not profiled). At about 70 ms per frame roughly 4 ticks run per frame, close to the cap of 5.
 - Not verified: clean release build time on this machine (metric 3), collisions judged by eye in motion, 100,000 bodies.
 - AI-agent mistakes: only the wrong section number above. Blockers, borrow-checker redesigns, `unsafe`, crashes: none.
+
+### 2026-12-19 - planning: scripting language and the car crash prototype
+- Done: discussed the scripting language (Lua via `mlua` is the leading suggestion, still undecided and not needed yet) and the owner's goal, a game about car destruction. Wrote draft spec 3.12 (car crash prototype: stiffness zones, plastic deformation, detachable parts; no spring-mass model). Draft only, the owner expects changes. No code, no new crates. Main session.
