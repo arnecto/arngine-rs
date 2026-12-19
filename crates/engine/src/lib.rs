@@ -1,7 +1,9 @@
 //! Engine library: window, renderer, assets, simulation, scene (filled in step by step).
 pub mod assets;
 pub mod car;
+pub mod car_body;
 pub mod car_renderer;
+pub mod damage;
 pub mod gpu;
 pub mod hot_reload;
 pub mod physics;

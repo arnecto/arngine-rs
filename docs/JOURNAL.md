@@ -224,3 +224,13 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Open: high-speed wall hits bounce back strongly (step 3 must absorb them); handling feel, roll/pitch and camera smoothness are not judged yet.
 - AI-agent mistakes (agent): `QueryFilter::exclude_rigid_body` used as a constructor (one compile error); first tuning had three failing tests, including a near-rollover; one test drove around the wall.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - car prototype step 3: zone-based deformation (spec 3.12) - delegated to a Sonnet coder agent
+- Done: new `engine::car_body` (car silhouette, about 2,600 triangles, 14 convex collision parts) and `engine::damage` (crumple, panel and core zones as constants, pure dent function). Contact impulses above a zone threshold dent the body and hull permanently and are partly handed back, so a crumple zone stops the car over several steps. One stderr line per hit. Planning notes added by the main session: camera control after step 3, the game editor goal, shadows following the sun. The owner accepted the step 2 handling.
+- Time spent: about 12 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 77 tests pass; no `unsafe`/`unwrap`; old hashes unchanged; car hash at 1,000 ticks `5ae08b4e552b4597`, stable; live crash at 17.9 m/s logged "crumple zone, crushed 0.72 m over 4 steps", screenshot (camera moved to the side only for this check) shows the crumpled front, R restores the car; resize, minimize/restore and close without errors.
+- Measured by the agent (wall): no dent at 3-5 km/h; 0.02 m at 15, 0.18 m at 30, 0.46 m at 50, 0.72 m at 80 km/h; bounce at most 0.06 m/s up to 80 km/h; crushing step 0.14 ms average, 0.69 ms worst.
+- Metrics (release, `--car --no-vsync --frames 300`, Intel UHD, undamaged): average 5.8 ms, p95 8.6, p99 11.1.
+- Known limits: the chase camera hides front damage; wheels do not deform or move and crushed metal can overlap them; creases are faceted; no wrapping around the pillar; a used-up zone is rigid. Not checked by eye: side and pillar dents, roof, frame time during a crash.
+- AI-agent mistakes (agent): first fold noise looked spiky and was replaced after a screenshot. No compile-error loops.
+- Borrow-checker redesigns: none. New crates: none.

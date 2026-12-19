@@ -1,6 +1,7 @@
-//! Renderer of the car scene (spec section 3.12): boxes and wheel cylinders generated in
-//! code, each with its own vertex buffer, transform and colour, lit and shadowed by the
-//! directional light, seen from a chase camera.
+//! Renderer of the car scene (spec section 3.12): the car body, boxes and wheel
+//! cylinders generated in code, each with its own vertex buffer, transform and colour, lit
+//! and shadowed by the directional light, seen from a chase camera. The body's buffers are
+//! rewritten only when its shape has changed.
 
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
@@ -9,7 +10,8 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3, camera};
 use winit::window::Window;
 
-use crate::car::{CAR_SIZE, CarSim, GROUND, PILLAR, Pose, WALL};
+use crate::car::{CarSim, GROUND, PILLAR, Pose, WALL};
+use crate::car_body::{self, Surface};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
 use crate::renderer::{AMBIENT, LIGHT_DIRECTION, RenderOptions};
 use crate::shadow;
@@ -43,11 +45,11 @@ const FLOATS_PER_VERTEX: usize = 6;
 const FLOATS_PER_INSTANCE: usize = 20;
 /// Floats in the uniform block; mirrors `Uniforms` in `car.wgsl`.
 const UNIFORM_FLOATS: usize = 40;
-/// Car body, ground, wall, pillar, wheel and hub bar.
-const MESH_COUNT: usize = 6;
+/// Car paint, car windows, ground, wall, pillar, wheel and hub bar.
+const MESH_COUNT: usize = 7;
 /// How often each mesh is drawn, in mesh order.
-const MESH_INSTANCES: [u32; MESH_COUNT] = [1, 1, 1, 1, WHEEL_COUNT as u32, WHEEL_COUNT as u32];
-const INSTANCE_COUNT: usize = 4 + 2 * WHEEL_COUNT;
+const MESH_INSTANCES: [u32; MESH_COUNT] = [1, 1, 1, 1, 1, WHEEL_COUNT as u32, WHEEL_COUNT as u32];
+const INSTANCE_COUNT: usize = 5 + 2 * WHEEL_COUNT;
 /// Sides of the wheel cylinder.
 const WHEEL_SEGMENTS: u32 = 24;
 /// The hub bar across a wheel shows that it turns; it sticks out of both faces.
@@ -149,8 +151,28 @@ fn cylinder_mesh(radius: f32, half_width: f32, segments: u32) -> (Vec<f32>, Vec<
     (vertices, indices)
 }
 
+/// Writes the triangles of the body into `out`, unshared and with their face normals, so
+/// that creases show.
+fn flat_vertices(points: &[Vec3], triangles: &[[u32; 3]], out: &mut Vec<f32>) {
+    out.clear();
+    for triangle in triangles {
+        let [a, b, c] = triangle.map(|i| points[i as usize]);
+        let normal = (b - a).cross(c - a).normalize_or_zero();
+        for position in [a, b, c] {
+            out.extend_from_slice(&position.to_array());
+            out.extend_from_slice(&normal.to_array());
+        }
+    }
+}
+
+fn body_mesh(points: &[Vec3], triangles: &[[u32; 3]]) -> (Vec<f32>, Vec<u32>) {
+    let mut vertices = Vec::with_capacity(triangles.len() * 3 * FLOATS_PER_VERTEX);
+    flat_vertices(points, triangles, &mut vertices);
+    (vertices, (0..3 * triangles.len() as u32).collect())
+}
+
 /// GPU buffers of one mesh. The vertex buffer is in metres in the mesh's own frame and is
-/// writable, so the car's can be rewritten when deformation arrives.
+/// writable, so the car's can be rewritten when it is dented.
 struct Mesh {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -209,8 +231,12 @@ pub struct CarRenderer {
     shadow_size: u32,
     /// `None` when the shader is missing or invalid; nothing is drawn then.
     pipelines: Option<Pipelines>,
-    /// In instance order: car, ground, wall, pillar, wheel, hub bar.
+    /// In instance order: car paint, car windows, ground, wall, pillar, wheel, hub bar.
     meshes: [Mesh; MESH_COUNT],
+    /// `CarSim::damage_version` of the uploaded body.
+    body_version: u64,
+    /// Scratch space for rebuilding the body's vertices.
+    body_vertices: Vec<f32>,
     instance_buffer: wgpu::Buffer,
     camera: ChaseCamera,
     assets_dir: Option<PathBuf>,
@@ -300,8 +326,14 @@ impl CarRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let Surface {
+            points,
+            paint,
+            glass,
+        } = car_body::surface();
         let meshes = [
-            box_mesh(CAR_SIZE * 0.5),
+            body_mesh(&points, &paint),
+            body_mesh(&points, &glass),
             box_mesh(GROUND.half_extents),
             box_mesh(WALL.half_extents),
             box_mesh(PILLAR.half_extents),
@@ -327,6 +359,8 @@ impl CarRenderer {
             pipelines,
             meshes,
             instance_buffer,
+            body_version: 0,
+            body_vertices: Vec::with_capacity(paint.len() * 3 * FLOATS_PER_VERTEX),
             camera: ChaseCamera::default(),
             assets_dir,
         })
@@ -385,14 +419,32 @@ impl CarRenderer {
             .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&data));
     }
 
+    /// Uploads the body if its shape differs from the uploaded one.
+    fn update_body(&mut self, sim: &CarSim) {
+        if self.body_version == sim.damage_version() {
+            return;
+        }
+        self.body_version = sim.damage_version();
+        let body = sim.body();
+        for (mesh, triangles) in self.meshes.iter().zip([&body.paint, &body.glass]) {
+            flat_vertices(&body.points, triangles, &mut self.body_vertices);
+            self.gpu.queue.write_buffer(
+                &mesh.vertex_buffer,
+                0,
+                bytemuck::cast_slice(&self.body_vertices),
+            );
+        }
+    }
+
     fn update_instances(&self, sim: &CarSim) {
         let fixed = |position| Pose {
             position,
             rotation: Quat::IDENTITY,
         };
         // Pose, colour and checker cell size (0 = plain), in mesh order.
-        let boxes: [(Pose, [f32; 3], f32); 4] = [
+        let boxes: [(Pose, [f32; 3], f32); 5] = [
             (sim.car_pose(), [0.75, 0.08, 0.05], 0.0),
+            (sim.car_pose(), [0.08, 0.12, 0.16], 0.0),
             (fixed(GROUND.centre), [0.35, 0.36, 0.34], 2.0),
             (fixed(WALL.centre), [0.55, 0.5, 0.42], 0.0),
             (fixed(PILLAR.centre), [0.85, 0.6, 0.1], 0.0),
@@ -425,6 +477,7 @@ impl CarRenderer {
         let surface_texture = &frame.texture.texture;
         self.update_uniforms(sim, surface_texture.width(), surface_texture.height());
         self.update_instances(sim);
+        self.update_body(sim);
         let view = surface_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .gpu

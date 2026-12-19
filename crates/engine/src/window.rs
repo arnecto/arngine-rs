@@ -139,7 +139,15 @@ impl Scene {
     fn step(&mut self, input: CarInput) {
         match self {
             Scene::Slice { sim, .. } => sim.step(),
-            Scene::Car { sim, .. } => sim.step(input),
+            Scene::Car { sim, .. } => {
+                sim.step(input);
+                if let Some(hit) = sim.take_hit_report() {
+                    eprintln!(
+                        "info: hit at {:.1} m/s, {} zone, crushed {:.2} m over {} steps",
+                        hit.speed, hit.zone, hit.depth, hit.steps
+                    );
+                }
+            }
         }
     }
 
