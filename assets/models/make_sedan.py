@@ -5,8 +5,11 @@ Run: blender --background --factory-startup --python assets/models/make_sedan.py
 It follows the conventions of make_car.py and crates/engine/src/car_model.rs: the car frame
 is +x forward, +y up, +z right with the origin at the body centre, parts are separate nodes,
 and the outer surface of all body parts is one closed surface when welded by position. Under
-every removable part, Body carries a sunk "Inner" copy of it. It has more parts and more
-materials than the engine reads today.
+the hood, the boot lid and the bumpers, Body carries a sunk "Inner" copy of the part. Under
+the doors it carries frames instead (jambs and B pillars), so that a missing door leaves an
+open doorway. Each door has a card on its inner side, and the cabin is a node of its own,
+"Interior", which the engine does not deform. The door frames and cards and the interior
+use materials of their own.
 
 The body is a box grid: columns along the car, rows up the side, and the same number of
 cells across the roof, the floor and the two end faces. Each row is a feature line given by
@@ -476,7 +479,7 @@ def add_gaps(points, faces):
 
 
 def inner_surfaces(points, faces):
-    """A sunk copy of every removable part, as engine-frame polygons."""
+    """A sunk copy of every removable part but the doors, as engine-frame polygons."""
     normals = vertex_normals(points, faces)
     owners = {}
     for quad, part, _ in faces:
@@ -484,7 +487,7 @@ def inner_surfaces(points, faces):
             owners.setdefault(i, set()).add(part)
     result = []
     for quad, part, look in faces:
-        if part == "Body" or look == "under":
+        if part == "Body" or part.startswith("Door") or look == "under":
             continue
         sunk = []
         for i in quad:
@@ -803,6 +806,263 @@ def wheel_faces(side, segments=40):
     return faces
 
 
+# Cabin. The frames and cards deform with the car; the rest is rigid. The driver sits on the
+# left (-z). Heights are above the ground, as everywhere in this file.
+
+JAMB_DEPTH, JAMB_FLANGE = 0.085, 0.045
+
+
+def door_frames(points, faces):
+    """Body pieces around the door openings: a jamb going inwards from the outline of the two
+    doors of each side, with a flange facing outwards, and the B pillar between them."""
+    normals = vertex_normals(points, faces)
+    result = []
+    for letter, side in (("L", -1), ("R", 1)):
+        doors = ("Door_" + letter, "Door_R" + letter)
+        edges = {}
+        for quad, part, _ in faces:
+            if part in doors:
+                corners = [points[i] for i in quad]
+                normal = (corners[2] - corners[0]).cross(corners[3] - corners[1]).normalized()
+                for n in range(4):
+                    edges[(quad[n], quad[(n + 1) % 4])] = normal
+        outline = {edge: normal for edge, normal in edges.items() if edge[::-1] not in edges}
+        # Across each outline vertex, the direction into the opening, in the side plane.
+        into = {}
+        for (a, b), normal in outline.items():
+            towards = normal.cross(points[b] - points[a])
+            towards.z = 0.0
+            for v in (a, b):
+                into[v] = into.get(v, Vector()) + towards.normalized()
+        rings = {}
+        for v, towards in into.items():
+            outer = points[v] - normals[v] * 0.012
+            deep = outer - Vector((0.0, 0.0, side * JAMB_DEPTH))
+            rings[v] = (outer, deep, deep + towards.normalized() * JAMB_FLANGE)
+        for a, b in outline:
+            jamb = [rings[a][0], rings[b][0], rings[b][1], rings[a][1]]
+            flange = [rings[a][1], rings[b][1], rings[b][2], rings[a][2]]
+            for quad, seen in ((jamb, into[a] + into[b]), (flange, Vector((0.0, 0.0, side)))):
+                normal = (quad[2] - quad[0]).cross(quad[3] - quad[1])
+                result.append((quad if normal.dot(seen) >= 0 else quad[::-1], "Jamb"))
+        result += b_pillar(side)
+    return result
+
+
+def column_x(grid, name, height, x):
+    """x of a key column of the body grid at a height; `x` is near that column."""
+    values = grid.columns[grid.key[name]]
+    lines = section(x)
+    pairs = [(lines[level][0], values[LEVEL_SLOT[level]]) for level in range(2, 7)]
+    if height <= pairs[0][0]:
+        return pairs[0][1]
+    for (h0, x0), (h1, x1) in zip(pairs, pairs[1:]):
+        if height <= h1:
+            return x0 + (x1 - x0) * (height - h0) / max(h1 - h0, 1e-6)
+    return pairs[-1][1]
+
+
+def b_pillar(side):
+    grid = Grid()
+    rings = []
+    low, high = H2(-.25) + .02, H6(-.25) - .025
+    for n in range(9):
+        h = low + (high - low) * n / 8
+        front = column_x(grid, "b_front", h, -.22) + .04
+        rear = column_x(grid, "b_rear", h, -.31) - .04
+        outer = surface_z((front + rear) / 2, h) - .055
+        rings.append([(front, h, side * outer), (rear, h, side * outer),
+                      (rear, h, side * (outer - .05)), (front, h, side * (outer - .05))])
+    return tube(rings, lambda r, s: "Lining")
+
+
+def door_strip(x_from, x_to, height, rise, outer, inner, side, material, count=6):
+    """A bar along the door of `side`, between the depths `outer` and `inner` under the body."""
+    rings = []
+    for n in range(count + 1):
+        x = x_from + (x_to - x_from) * n / count
+        taper = .6 if n in (0, count) else 1.0
+        rings.append([(x, height + dh * taper, side * (surface_z(x, height + dh) - depth))
+                      for dh, depth in ((-rise, outer), (rise, outer), (rise * .6, inner), (-rise, inner))])
+    return tube(rings, lambda r, s: material)
+
+
+def door_card(grid, front, rear, x_front, x_rear, side):
+    """The trim panel of one door with its armrest, handle and pocket, below the window."""
+    across, up = 10, 6
+    layers = []
+    for depth in (.072, .045):
+        layer = []
+        for v in range(up + 1):
+            for u in range(across + 1):
+                x = x_rear + (x_front - x_rear) * u / across
+                low, high = H2(x) + .06, H5(x) - .035
+                h = low + (high - low) * v / up
+                a = column_x(grid, rear, h, x_rear) + .065
+                b = column_x(grid, front, h, x_front) - .065
+                x = a + (b - a) * u / across
+                layer.append(Vector((x, h, side * (surface_z(x, h) - depth))))
+        layers += layer
+    size = (across + 1) * (up + 1)
+    polygons = []
+
+    def at(u, v):
+        return v * (across + 1) + u
+
+    for v in range(up):
+        for u in range(across):
+            quad = [at(u, v), at(u + 1, v), at(u + 1, v + 1), at(u, v + 1)]
+            polygons.append((quad, "Lining"))
+            polygons.append(([n + size for n in quad[::-1]], "Lining"))
+    border = ([at(u, 0) for u in range(across)] + [at(across, v) for v in range(up)]
+              + [at(u, up) for u in range(across, 0, -1)] + [at(0, v) for v in range(up, 0, -1)])
+    for a, b in zip(border, border[1:] + border[:1]):
+        polygons.append(([b, a, a + size, b + size], "Lining"))
+    faces = oriented(layers, polygons)
+    length = x_front - x_rear
+    middle = (x_front + x_rear) / 2
+    # Armrest, a pull handle above it, the window sill roll and the map pocket.
+    for x_from, x_to, height, rise, outer, inner, material in (
+            (middle - .26 * length, middle + .22 * length, .70, .032, .065, .13, "Dash"),
+            (middle + .14 * length, middle + .30 * length, .80, .014, .070, .095, "Floor"),
+            (x_rear + .14, x_front - .14, H5(middle) - .065, .020, .065, .095, "Dash"),
+            (middle - .30 * length, middle + .30 * length, .45, .050, .065, .092, "Dash")):
+        faces += door_strip(x_from, x_to, height, rise, outer, inner, side, material)
+    return faces
+
+
+def door_cards():
+    """The card of each door, by node name."""
+    grid = Grid()
+    result = {}
+    for letter, side in (("L", -1), ("R", 1)):
+        result["Door_" + letter] = door_card(grid, "cowl", "b_front", .95, -.21, side)
+        result["Door_R" + letter] = door_card(grid, "b_rear", "door_r", -.29, -1.0, side)
+    return result
+
+
+def pad(centre, half, material, tilt=0.0, segments=16):
+    """A rounded block: `half` are its half sizes along its x, up and z; `tilt` leans its up
+    axis towards the rear (radians)."""
+    (cx, ch, cz), (hx, hh, hz) = centre, half
+    sin, cos = math.sin(tilt), math.cos(tilt)
+    rings = []
+    for up, scale in ((-1.0, .78), (-.78, 1.0), (.0, 1.04), (.78, 1.0), (1.0, .78)):
+        rings.append([(cx + u * scale * cos - up * hh * sin, ch + u * scale * sin + up * hh * cos, cz + w * scale)
+                      for u, w in superellipse(hx, hz, segments, 4.0)])
+    return tube(rings, lambda r, s: material)
+
+
+def rod(start, end, radius, material, segments=8):
+    start, end = Vector(start), Vector(end)
+    along = (end - start).normalized()
+    first = along.orthogonal().normalized()
+    second = along.cross(first)
+    rings = [[tuple(p + (first * math.cos(a) + second * math.sin(a)) * radius)
+              for a in (2 * math.pi * s / segments for s in range(segments))] for p in (start, end)]
+    return tube(rings, lambda r, s: material)
+
+
+def box(x, h, z, material):
+    """A box between two values of each coordinate."""
+    rings = [[(a, h[0], z[0]), (a, h[1], z[0]), (a, h[1], z[1]), (a, h[0], z[1])] for a in x]
+    return tube(rings, lambda r, s: material)
+
+
+def floor():
+    """Floor pan with the transmission tunnel, firewall, rear seat base, rear bulkhead and
+    parcel shelf."""
+    top = ((-.74, .31), (-.19, .30), (-.10, .43), (.10, .43), (.19, .30), (.74, .31))
+    outline = list(top) + [(z, h - .02) for z, h in reversed(top)]
+    faces = tube([[(x, h, z) for z, h in outline] for x in (-.86, .99)], lambda r, s: "Floor")
+    faces += box((.97, 1.0), (.29, .90), (-.72, .72), "Floor")
+    faces += box((-.88, -.56), (.31, .43), (-.53, .53), "Floor")
+    faces += box((-1.23, -1.19), (.31, .71), (-.52, .52), "Floor")  # between the wheel wells
+    faces += box((-1.23, -1.19), (.70, .99), (-.62, .62), "Floor")
+    faces += box((-1.46, -1.19), (.975, 1.0), (-.66, .66), "Dash")
+    return faces
+
+
+def front_seat(z):
+    faces = pad((.08, .49, z), (.25, .065, .17), "Seat")
+    for edge in (-.20, .20):
+        faces += pad((.08, .525, z + edge), (.25, .065, .05), "Seat", segments=12)
+        faces += pad((-.22, .79, z + edge), (.06, .25, .045), "Seat", .24, segments=12)
+    faces += pad((-.22, .78, z), (.065, .29, .17), "Seat", .24)
+    faces += pad((-.335, 1.145, z), (.05, .075, .115), "Seat", .12)
+    for edge in (-.055, .055):
+        faces += rod((-.29, 1.02, z + edge), (-.325, 1.11, z + edge), .009, "Lining")
+    faces += box((-.14, .28), (.30, .43), (z - .17, z + .17), "Dash")
+    return faces
+
+
+def seats():
+    """Two front seats with headrests and the rear bench."""
+    faces = front_seat(-.38) + front_seat(.38)
+    faces += pad((-.70, .49, 0.0), (.21, .065, .58), "Seat", segments=20)
+    faces += pad((-1.07, .745, 0.0), (.07, .27, .54), "Seat", .24, segments=20)
+    for z in (-.48, -.11, .11, .48):
+        faces += pad((-.70, .53, z), (.20, .045, .055), "Seat", segments=12)
+        faces += pad((-1.035, .75, z), (.045, .24, .055), "Seat", .24, segments=12)
+    for z in (-.38, .38):
+        faces += pad((-1.19, 1.045, z), (.04, .055, .11), "Seat", .2, segments=12)
+    return faces
+
+
+def dashboard():
+    """The dashboard with its instrument hood, vents and screen, and the centre console."""
+    profile = ((.70, .69), (.63, .80), (.62, .90), (.66, .945), (.76, .975), (.985, .965), (.985, .69))
+    rings = [[(x, h - drop, z) for x, h in profile]
+             for z, drop in ((-.71, .02), (-.66, 0.0), (.66, 0.0), (.71, .02))]
+    faces = tube(rings, lambda r, s: "Dash")
+    faces += pad((.70, .985, -.38), (.09, .04, .17), "Dash")
+    faces += box((.612, .622), (.955, 1.0), (-.50, -.26), "Floor")  # instrument glass
+    faces += box((.60, .63), (.80, .93), (-.14, .14), "Floor")  # screen
+    for z in (-.60, -.20, .20, .60):
+        faces += box((.605, .635), (.855, .885), (z - .055, z + .055), "Floor")
+    faces += box((.612, .618), (.775, .79), (.24, .62), "Lining")  # glovebox seam
+    # Centre stack, console, gear lever and armrest.
+    faces += box((.60, .80), (.43, .72), (-.11, .11), "Dash")
+    faces += box((.05, .66), (.40, .52), (-.095, .095), "Dash")
+    faces += box((.20, .50), (.515, .53), (-.06, .06), "Floor")
+    faces += rod((.36, .52, 0.0), (.34, .62, 0.0), .014, "Lining")
+    faces += pad((.335, .635, 0.0), (.028, .025, .028), "Floor", segments=10)
+    faces += pad((.02, .565, 0.0), (.14, .045, .09), "Seat")
+    return faces
+
+
+def steering_wheel():
+    """The wheel with its hub, spokes and column."""
+    centre = Vector((.47, .885, -.38))
+    lean = math.radians(20)
+    axis = Vector((-math.cos(lean), math.sin(lean), 0.0))
+    up, right = Vector((math.sin(lean), math.cos(lean), 0.0)), Vector((0.0, 0.0, 1.0))
+    major, minor, around, round_ = .175, .019, 28, 8
+    points, polygons = [], []
+    for i in range(around):
+        angle = 2 * math.pi * i / around
+        out = right * math.cos(angle) + up * math.sin(angle)
+        for j in range(round_):
+            turn = 2 * math.pi * j / round_
+            points.append(centre + out * (major + minor * math.cos(turn)) + axis * (minor * math.sin(turn)))
+    for i in range(around):
+        for j in range(round_):
+            a, b = i * round_ + j, i * round_ + (j + 1) % round_
+            c, d = (a + round_) % len(points), (b + round_) % len(points)
+            polygons.append(([a, c, d, b], "Floor"))
+    faces = oriented(points, polygons)
+    faces += rod(tuple(centre - axis * .03), tuple(centre + axis * .02), .055, "Dash", 14)
+    faces += rod(tuple(centre - right * major), tuple(centre + right * major), .015, "Dash")
+    faces += rod(tuple(centre - up * .01), tuple(centre - up * major), .015, "Dash")
+    faces += rod(tuple(centre - axis * .02), (.72, .82, -.38), .032, "Dash", 10)
+    return faces
+
+
+def interior():
+    """The rigid cabin."""
+    return floor() + seats() + dashboard() + steering_wheel()
+
+
 # Blender side.
 
 MATERIALS = {  # linear colour, roughness, metallic
@@ -815,6 +1075,12 @@ MATERIALS = {  # linear colour, roughness, metallic
     "Taillight": ((0.22, 0.004, 0.004), 0.12, 0.0),
     "Tyre": ((0.012, 0.012, 0.012), 0.85, 0.0),
     "Hub": ((0.42, 0.43, 0.45), 0.3, 0.7),
+    # The cabin, in shadow most of the time.
+    "Jamb": ((0.34, 0.015, 0.012), 0.35, 0.15),
+    "Lining": ((0.34, 0.32, 0.28), 0.8, 0.0),
+    "Seat": ((0.30, 0.17, 0.085), 0.75, 0.0),
+    "Dash": ((0.075, 0.08, 0.092), 0.6, 0.0),
+    "Floor": ((0.024, 0.022, 0.02), 0.9, 0.0),
 }
 
 
@@ -945,11 +1211,15 @@ def build():
     node_faces["Body"] += inner
     for name, extra in details(points, shell).items():
         node_faces[name] += extra
+    node_faces["Body"] += door_frames(SKIN[0], shell)
+    for name, card in door_cards().items():
+        node_faces[name] += card
 
     objects = {}
     for name, origin in origins().items():
         objects[name] = add_object(collection, root, name, origin, node_faces[name], materials,
                                    node_sharp[name])
+    add_object(collection, root, "Interior", (0.0, GROUND, 0.0), interior(), materials)
     for letter, sign in (("L", -1), ("R", 1)):
         add_object(collection, objects["Door_" + letter], "Mirror_" + letter,
                    (.76, 1.05, sign * .86), mirror(sign), materials)

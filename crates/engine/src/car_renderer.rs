@@ -13,7 +13,8 @@ use winit::window::Window;
 use crate::breakage::{Breakage, PaneKind, PaneState};
 use crate::car::{CarSim, GROUND, MAX_OBSTACLES, ObstacleKind, PILLAR, Pose, WALL};
 use crate::car_body::{
-    DARK, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PartKind, Surface, TAILLIGHT, TRIM,
+    CABIN_COLOUR_COUNT, DARK, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PartKind, Surface, TAILLIGHT,
+    TRIM,
 };
 use crate::debris::{MAX_PIECES, MAX_SPARKS, Material, Particle};
 use crate::editor::{self, Object, Ray};
@@ -52,10 +53,12 @@ const FLOATS_PER_VERTEX: usize = 6;
 const FLOATS_PER_INSTANCE: usize = 20;
 /// Floats in the uniform block; mirrors `Uniforms` in `car.wgsl`.
 const UNIFORM_FLOATS: usize = 52;
-/// Meshes of one detachable part: one per look, and its cracked glass and broken lamps.
-const PART_MESHES: usize = LOOK_COUNT + 1;
+/// Meshes of one detachable part: one per look, one per cabin colour (a door's card), and
+/// last its cracked glass and broken lamps.
+const PART_MESHES: usize = LOOK_COUNT + CABIN_COLOUR_COUNT + 1;
 /// The car body (one per look), ground, wall, pillar, the tyre and the hub discs of each
-/// wheel, hub bar, the dark surface under removable parts, the seats, the
+/// wheel, hub bar, the dark surface under removable parts, the generated body's seats, the
+/// door jambs and the model's interior (one per cabin colour), the
 /// cracked glass and broken lamps of the body, and the meshes of each part.
 const MESH_COUNT: usize = CRACK_MESH + 1 + PART_MESHES * PartKind::ALL.len();
 /// Index of the ground, which is left out of the shadow pass: nothing is below it, and at
@@ -65,10 +68,13 @@ const GROUND_MESH: usize = LOOK_COUNT;
 const BAR_MESH: usize = GROUND_MESH + 3 + 2 * WHEEL_COUNT;
 /// Index of the dark body mesh.
 const INNER_MESH: usize = BAR_MESH + 1;
-/// Index of the seats and dashboard, drawn once a window is gone.
+/// Index of the generated body's seats and dashboard, drawn once a window is gone.
 const CABIN_MESH: usize = INNER_MESH + 1;
+/// Indices of the body's lining and of the model's interior, one mesh per cabin colour.
+const LINING_MESH: usize = CABIN_MESH + 1;
+const INTERIOR_MESH: usize = LINING_MESH + CABIN_COLOUR_COUNT;
 /// Index of the body's cracked glass and broken lamps; the part meshes follow it.
-const CRACK_MESH: usize = CABIN_MESH + 1;
+const CRACK_MESH: usize = INTERIOR_MESH + CABIN_COLOUR_COUNT;
 /// Indices of the wall and pillar meshes, drawn once per obstacle of their kind.
 const WALL_MESH: usize = GROUND_MESH + 1;
 const PILLAR_MESH: usize = WALL_MESH + 1;
@@ -95,7 +101,7 @@ const WHEEL_SEGMENTS: u32 = 24;
 /// The hub bar across a wheel shows that it turns; it sticks out of both faces.
 const HUB_HALF: Vec3 = Vec3::new(0.19, 0.035, WHEEL_WIDTH * 0.5 + 0.01);
 
-/// Seats and dashboard, as centre and half extents in the car frame. All inside the
+/// Seats and dashboard of the generated body, as centre and half extents in the car frame. All inside the
 /// rigid core's footprint, which is never dented.
 const CABIN_BOXES: [(Vec3, Vec3); 4] = [
     (Vec3::new(0.0, 0.14, -0.36), Vec3::new(0.07, 0.26, 0.21)),
@@ -409,6 +415,9 @@ pub struct CarRenderer {
     colours: [[f32; 3]; LOOK_COUNT],
     tyre_colour: [f32; 3],
     hub_colour: [f32; 3],
+    cabin_colours: [[f32; 3]; CABIN_COLOUR_COUNT],
+    /// Indices of each interior mesh when it is drawn.
+    interior_indices: [u32; CABIN_COLOUR_COUNT],
     /// Scratch space for rebuilding the body's vertices.
     body_vertices: Vec<f32>,
     /// For each body point, the part it lies inside of (see `Surface::interior_points`).
@@ -565,6 +574,21 @@ impl CarRenderer {
         };
         meshes.push(empty_mesh(&gpu, under_parts));
         meshes.push(empty_mesh(&gpu, CABIN_TRIANGLES));
+        meshes.extend(
+            surface
+                .lining
+                .each_ref()
+                .map(|faces| empty_mesh(&gpu, faces.triangles.len())),
+        );
+        // The interior is rigid: uploaded once, and drawn only while it can be seen.
+        let interior_meshes: [Mesh; CABIN_COLOUR_COUNT] = std::array::from_fn(|i| {
+            static_mesh(&gpu, model.map_or(&[], |m| m.interior[i].as_slice()))
+        });
+        let interior_indices = interior_meshes.each_ref().map(|mesh| mesh.index_count);
+        meshes.extend(interior_meshes.map(|mut mesh| {
+            mesh.index_count = 0;
+            mesh
+        }));
         let breakable = [GLASS, HEADLIGHT, TAILLIGHT];
         let most_cracked = breakable.map(|look| surface.looks[look].triangles.len());
         meshes.push(empty_mesh(&gpu, most_cracked.iter().sum()));
@@ -574,6 +598,10 @@ impl CarRenderer {
                 .each_ref()
                 .map(|faces| faces.parts.iter().filter(|&&p| p == Some(kind)).count());
             meshes.extend(counts.map(|count| empty_mesh(&gpu, count)));
+            meshes.extend(surface.lining.each_ref().map(|faces| {
+                let count = faces.parts.iter().filter(|&&p| p == Some(kind)).count();
+                empty_mesh(&gpu, count)
+            }));
             meshes.push(empty_mesh(
                 &gpu,
                 breakable.iter().map(|&look| counts[look]).sum(),
@@ -582,7 +610,12 @@ impl CarRenderer {
         let meshes: [Mesh; MESH_COUNT] = meshes
             .try_into()
             .map_err(|_| "wrong number of car scene meshes")?;
-        let largest = surface.looks.iter().map(|f| f.triangles.len()).max();
+        let largest = surface
+            .looks
+            .iter()
+            .chain(&surface.lining)
+            .map(|f| f.triangles.len())
+            .max();
         let most = largest
             .unwrap_or(0)
             .max(most_cracked.iter().sum())
@@ -596,6 +629,7 @@ impl CarRenderer {
             .map_or((colours, TYRE_COLOUR, HUB_COLOUR), |m| {
                 (m.colours.looks, m.colours.tyre, m.colours.hub)
             });
+        let cabin_colours = model.map_or([INNER_COLOUR; CABIN_COLOUR_COUNT], |m| m.colours.cabin);
         let pipelines = assets_dir.as_deref().and_then(|dir| {
             build_pipelines(&gpu, &layouts, &shader_path(dir), shadows_enabled)
                 .map_err(|err| eprintln!("error: {err}"))
@@ -622,6 +656,8 @@ impl CarRenderer {
             colours,
             tyre_colour,
             hub_colour,
+            cabin_colours,
+            interior_indices,
             body_vertices,
             interior,
             camera: ChaseCamera::default(),
@@ -822,10 +858,28 @@ impl CarRenderer {
         flat_vertices(sunk, out);
         self.meshes[INNER_MESH].write(&self.gpu, out);
 
-        // Seats and dashboard, seen once a window is gone. The inside of the shell needs no
+        // The cabin shows once a window is gone or a part hangs or is missing (the windows
+        // are opaque): the jambs and door cards, and the rigid interior.
+        let cabin_seen =
+            breakage.any_window_broken() || parts.iter().any(|p| p.state() != PartState::Attached);
+        let lining_meshes = &mut self.meshes[LINING_MESH..INTERIOR_MESH];
+        for (mesh, faces) in lining_meshes.iter_mut().zip(&body.lining) {
+            out.clear();
+            let kept = triangles_of(&body.points, &faces.triangles, &faces.parts, |_, part| {
+                cabin_seen && !missing(part)
+            });
+            flat_vertices(kept, out);
+            mesh.write(&self.gpu, out);
+        }
+        let interior_meshes = &mut self.meshes[INTERIOR_MESH..CRACK_MESH];
+        for (mesh, &indices) in interior_meshes.iter_mut().zip(&self.interior_indices) {
+            mesh.index_count = if cabin_seen { indices } else { 0 };
+        }
+
+        // The generated body's seats and dashboard. The inside of the shell needs no
         // mesh: the car's triangles are drawn from both sides.
         out.clear();
-        if breakage.any_window_broken() {
+        if sim.model().is_none() && breakage.any_window_broken() {
             for (centre, half) in CABIN_BOXES {
                 let (vertices, indices) = box_mesh(half);
                 for &index in &indices {
@@ -860,9 +914,18 @@ impl CarRenderer {
             let Some((crack_mesh, look_meshes)) = meshes.split_last_mut() else {
                 continue;
             };
+            let (look_meshes, lining_meshes) = look_meshes.split_at_mut(LOOK_COUNT);
             for (look, mesh) in look_meshes.iter_mut().enumerate() {
                 out.clear();
                 flat_vertices(own(look), out);
+                mesh.write(&self.gpu, out);
+            }
+            for (mesh, faces) in lining_meshes.iter_mut().zip(&body.lining) {
+                out.clear();
+                let kept = triangles_of(points, &faces.triangles, &faces.parts, |_, p| {
+                    p == kind && !points.is_empty()
+                });
+                flat_vertices(kept, out);
                 mesh.write(&self.gpu, out);
             }
             out.clear();
@@ -892,6 +955,7 @@ impl CarRenderer {
         let inner = colours[DARK];
         let tyre = tint(Object::Car, self.tyre_colour);
         let hub = tint(Object::Car, self.hub_colour);
+        let cabin = self.cabin_colours.map(|c| (car, tint(Object::Car, c), 0.0));
         // Pose, colour and checker cell size (0 = plain), in mesh order.
         let body = colours.map(|colour| (car, colour, 0.0));
         let scene = [(ground, [0.35, 0.36, 0.34], 2.0)];
@@ -917,7 +981,11 @@ impl CarRenderer {
             // An attached part has no triangles of its own to draw.
             let pose = sim.part_pose(part).unwrap_or(car);
             let looks = colours.map(|colour| (pose, colour, 0.0));
-            looks.into_iter().chain([(pose, colours[GLASS], 0.0)])
+            let lining = cabin.map(|(_, colour, checker)| (pose, colour, checker));
+            looks
+                .into_iter()
+                .chain(lining)
+                .chain([(pose, colours[GLASS], 0.0)])
         });
         let instances = body
             .into_iter()
@@ -926,11 +994,11 @@ impl CarRenderer {
             .chain(tyres)
             .chain(discs)
             .chain(bars)
-            .chain([
-                (car, inner, 0.0),
-                (car, inner, 0.0),
-                (car, colours[GLASS], 0.0),
-            ])
+            .chain([(car, inner, 0.0), (car, inner, 0.0)])
+            // The body's lining, then the interior.
+            .chain(cabin)
+            .chain(cabin)
+            .chain([(car, colours[GLASS], 0.0)])
             .chain(parts);
         let mut data = [0.0_f32; MAX_INSTANCES * FLOATS_PER_INSTANCE];
         for (chunk, (pose, colour, checker)) in data

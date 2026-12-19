@@ -3,7 +3,8 @@
 //! detachable parts become one welded `Surface`, so that dents leave no cracks; parts are
 //! identified by node name. The largest connected piece of it is the body itself; the
 //! other pieces (lamps, grilles, handles, mirrors, the dark faces underneath) follow it
-//! when it is dented. No window or GPU dependency; `car` is handed the result.
+//! when it is dented, and so do the door jambs and cards (`Surface::lining`). The rigid
+//! cabin is the node `Interior`, which may be absent. No window or GPU dependency; `car` is handed the result.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -12,7 +13,9 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3};
 
 use crate::car::CarSim;
-use crate::car_body::{DARK, Follower, LOOK_COUNT, PART_COUNT, PartKind, Surface};
+use crate::car_body::{
+    CABIN_COLOUR_COUNT, DARK, Follower, LOOK_COUNT, PART_COUNT, PartKind, Surface,
+};
 use crate::vehicle::WHEEL_COUNT;
 
 /// Path of the model below the assets directory.
@@ -47,8 +50,9 @@ const HINGE_NODES: [(&str, PartKind); 6] = [
 ];
 /// Node names of the wheels, in the wheel order of `vehicle`.
 const WHEEL_NODES: [&str; WHEEL_COUNT] = ["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"];
-/// The first `LOOK_COUNT` are the looks of the surface, in the order of `car_body`.
-const MATERIALS: [&str; LOOK_COUNT + 2] = [
+/// The first `LOOK_COUNT` are the looks of the surface, in the order of `car_body`; the
+/// last `CABIN_COLOUR_COUNT` are the cabin's.
+const MATERIALS: [&str; CABIN + CABIN_COLOUR_COUNT] = [
     "Paint",
     "Glass",
     "Trim",
@@ -58,9 +62,17 @@ const MATERIALS: [&str; LOOK_COUNT + 2] = [
     "Inner",
     "Tyre",
     "Hub",
+    "Jamb",
+    "Lining",
+    "Seat",
+    "Dash",
+    "Floor",
 ];
 const TYRE: usize = LOOK_COUNT;
 const HUB: usize = LOOK_COUNT + 1;
+const CABIN: usize = LOOK_COUNT + 2;
+/// Node of the rigid cabin.
+const INTERIOR_NODE: &str = "Interior";
 /// Size of the cells that the body's triangles are sorted into to find the nearest one.
 const SEARCH_CELL: f32 = 0.1;
 
@@ -82,11 +94,14 @@ pub struct Colours {
     pub looks: [[f32; 3]; LOOK_COUNT],
     pub tyre: [f32; 3],
     pub hub: [f32; 3],
+    pub cabin: [[f32; 3]; CABIN_COLOUR_COUNT],
 }
 
 pub struct CarModel {
     pub surface: Surface,
     pub wheels: [WheelMesh; WHEEL_COUNT],
+    /// The rigid cabin in the car frame, by cabin colour; empty if the model has none.
+    pub interior: [Vec<[Vec3; 3]>; CABIN_COLOUR_COUNT],
     pub colours: Colours,
 }
 
@@ -290,6 +305,7 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
         points: Vec::new(),
         looks: Default::default(),
         inner: Vec::new(),
+        lining: Default::default(),
         followers: Vec::new(),
         hinges: [None; PART_COUNT],
     };
@@ -309,6 +325,12 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
             // The body carries the dark faces that show where a part is missing.
             if material == DARK && name == "Body" {
                 surface.inner.push(triangle);
+                continue;
+            }
+            if let Some(colour) = material.checked_sub(CABIN) {
+                let faces = &mut surface.lining[colour];
+                faces.triangles.push(triangle);
+                faces.parts.push(part);
                 continue;
             }
             let Some(faces) = surface.looks.get_mut(material) else {
@@ -346,13 +368,29 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
         }
         wheels.push(wheel);
     }
+    let mut interior: [Vec<[Vec3; 3]>; CABIN_COLOUR_COUNT] = Default::default();
+    if document
+        .nodes()
+        .any(|node| node.name() == Some(INTERIOR_NODE))
+    {
+        let (triangles, _) = node_triangles(document, buffers, INTERIOR_NODE, &mut colours)?;
+        for (material, corners) in triangles {
+            let faces = material
+                .checked_sub(CABIN)
+                .and_then(|colour| interior.get_mut(colour))
+                .ok_or_else(|| format!("node `{INTERIOR_NODE}` has an unexpected material"))?;
+            faces.push(corners);
+        }
+    }
     Ok(CarModel {
         surface,
+        interior,
         wheels: wheels.try_into().map_err(|_| "wrong number of wheels")?,
         colours: Colours {
             looks: std::array::from_fn(|i| colours[i]),
             tyre: colours[TYRE],
             hub: colours[HUB],
+            cabin: std::array::from_fn(|i| colours[CABIN + i]),
         },
     })
 }
@@ -447,8 +485,10 @@ impl Skin {
             done[index as usize] = true;
         }
         let others = surface.triangles().map(|(triangle, _)| triangle);
+        let lining = surface.lining.iter().flat_map(|faces| &faces.triangles);
+        let dark = surface.inner.iter().chain(lining).copied();
         let mut followers = Vec::new();
-        for index in others.chain(surface.inner.iter().copied()).flatten() {
+        for index in others.chain(dark).flatten() {
             if std::mem::replace(&mut done[index as usize], true) {
                 continue;
             }
@@ -607,10 +647,13 @@ mod tests {
             .iter()
             .map(|w| w.tyre.len() + w.hub.len())
             .sum();
+        let lining: usize = surface.lining.iter().map(|f| f.triangles.len()).sum();
+        let cabin: usize = model.interior.iter().map(Vec::len).sum();
         assert_eq!(
-            surface.triangles().count() + surface.inner.len() + in_wheels,
+            surface.triangles().count() + surface.inner.len() + lining + cabin + in_wheels,
             in_file
         );
+        assert!(model.interior.iter().skip(1).all(|faces| !faces.is_empty()));
         for (i, wheel) in model.wheels.iter().enumerate() {
             assert!(!wheel.tyre.is_empty() && !wheel.hub.is_empty(), "wheel {i}");
             let mut volume = 0.0;
@@ -697,8 +740,16 @@ mod tests {
         let in_skin: HashSet<u32> = skin.triangles.iter().copied().flatten().collect();
         let followers: HashMap<u32, Follower> =
             surface.followers.iter().map(|f| (f.point, *f)).collect();
+        let lining: HashSet<u32> = surface
+            .lining
+            .iter()
+            .flat_map(|faces| &faces.triangles)
+            .copied()
+            .flatten()
+            .collect();
         let outer = surface.triangles().flat_map(|(t, _)| t);
-        for index in outer.chain(surface.inner.iter().copied().flatten()) {
+        let dark = surface.inner.iter().copied().flatten();
+        for index in outer.chain(dark).chain(lining.iter().copied()) {
             assert!(in_skin.contains(&index) != followers.contains_key(&index));
         }
         let inner: HashSet<u32> = surface.inner.iter().copied().flatten().collect();
@@ -709,14 +760,62 @@ mod tests {
                 .map(|i| surface.points[follower.anchors[i] as usize] * follower.weights[i])
                 .sum();
             let gap = surface.points[follower.point as usize].distance(on);
-            // The sunk faces lie 0.05 m under the body; only a mirror stands far out.
+            // The sunk faces lie 0.05 m under the body, the jambs and door cards up to
+            // 0.13 m; only a mirror stands far out.
             let limit = if inner.contains(&follower.point) {
                 0.0705
+            } else if lining.contains(&follower.point) {
+                0.16
             } else {
                 0.23
             };
             assert!(gap < limit, "gap {gap}");
         }
+    }
+
+    #[test]
+    fn a_missing_door_leaves_nothing_of_it_behind() {
+        const DOORS: [PartKind; 4] = [
+            PartKind::LeftDoor,
+            PartKind::RightDoor,
+            PartKind::LeftRearDoor,
+            PartKind::RightRearDoor,
+        ];
+        let surface = load(&shipped()).expect("loads").surface;
+        let skin = Skin::new(&surface);
+        // No dark copy of a door stays in the body: none lies under a door's skin.
+        let owner: HashMap<[u32; 3], Option<PartKind>> = surface.triangles().collect();
+        for triangle in &surface.inner {
+            let centre = triangle
+                .map(|i| surface.points[i as usize])
+                .into_iter()
+                .sum::<Vec3>()
+                / 3.0;
+            let (under, _) = skin.nearest(&surface.points, centre).expect("a skin");
+            assert!(
+                !owner[&under].is_some_and(|kind| DOORS.contains(&kind)),
+                "{centre}"
+            );
+        }
+        // Each door has a card, and the body has the frames of the openings.
+        for part in DOORS.map(Some).into_iter().chain([None]) {
+            assert!(surface.lining.iter().any(|f| f.parts.contains(&part)));
+        }
+    }
+
+    #[test]
+    fn a_model_without_an_interior_loads() {
+        let mut bytes = std::fs::read(shipped()).expect("read");
+        let name = b"\"Interior\"";
+        while let Some(at) = bytes.windows(name.len()).position(|w| w == name) {
+            bytes[at + 1] = b'X';
+        }
+        let path = std::env::temp_dir().join(format!("arngine-bare-{}.glb", std::process::id()));
+        std::fs::write(&path, bytes).expect("write");
+        let model = load(&path);
+        let _ = std::fs::remove_file(&path);
+        let model = model.expect("loads without a cabin");
+        assert!(model.interior.iter().all(Vec::is_empty));
     }
 
     #[test]

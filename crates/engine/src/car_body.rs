@@ -92,6 +92,8 @@ pub const TAILLIGHT: usize = 5;
 /// Dark surfaces that belong to the look of the car (bars of an intake).
 pub const DARK: usize = 6;
 pub const LOOK_COUNT: usize = 7;
+/// The number of flat colours of the cabin (door jambs, lining, seats, plastic, floor).
+pub const CABIN_COLOUR_COUNT: usize = 5;
 
 /// How far the dark surface under a missing part is sunk into the body, and the thickness
 /// of a part's collision shape, in metres.
@@ -183,7 +185,11 @@ pub struct Surface {
     /// The dark faces under the removable parts. Empty for the generated body, whose
     /// renderer makes them when a part is missing.
     pub inner: Vec<[u32; 3]>,
-    /// The points of `inner` and of the pieces laid on the body (lamps, grilles,
+    /// The door jambs, B pillars and door cards, by cabin colour. They deform with the body
+    /// and go with their parts, but are not part of the visible surface: they add nothing to
+    /// the physics of a part. Empty for the generated body.
+    pub lining: [Faces; CABIN_COLOUR_COUNT],
+    /// The points of `inner`, of `lining` and of the pieces laid on the body (lamps, grilles,
     /// handles, mirrors).
     pub followers: Vec<Follower>,
     /// Where each part is hinged: a surface point, by `PartKind`. `None` for a part
@@ -242,6 +248,7 @@ pub fn surface() -> Surface {
         points: Vec::new(),
         looks: Default::default(),
         inner: Vec::new(),
+        lining: Default::default(),
         followers: Vec::new(),
         hinges: [None; PART_COUNT],
     };

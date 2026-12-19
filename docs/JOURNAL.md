@@ -359,3 +359,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Not verified: broken tail lamps and sparks on screen, Enter replay and edit-mode pause by hand, hot reload of the `breakage` values, the fallback body with broken glass.
 - AI-agent mistakes (agent): left old back-face meshes so the game failed at start (no test builds the renderer); one screenshot round used the old executable; a determinism test compared different start layouts.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - sedan interior and open doorways - delegated to a Sonnet coder agent
+- Done: the sunk copy of each door (the black shape that filled an opening after the door came off) is gone. The body has door jambs and B pillars, each door a card, and the model a rigid `Interior` node (floor, seats, bench, shelf, dashboard, console, steering wheel) in five flat colours, drawn once a window is broken or a part hangs or is missing. 44,068 triangles (38,692 before).
+- Verification: fmt, clippy `-D warnings`, 163 tests pass (release). Sphere and physics hashes unchanged. Car hash at 1,000 ticks is now `137d8d74d96687af` (also with `scenes/default.json`): the hash covers every body point, and the set of points that are not visible surface changed (16,458 to 16,872 points). A temporary probe hashing pose, velocities, wheels, drive, parts and the visible surface points gave the same value before and after. Side hit on the pillar at 70 km/h: screenshots show the open doorway with the cabin. Resize, maximize, minimize/restore and close clean, also with the model file absent.
+- Metrics (release, `--car --no-vsync --frames 300`): average 2.8 to 3.1 ms, p95 4.2 to 4.8, p99 5.6 to 7.0 (one first run 4.6 / 7.3 / 28.8); crash scene 4.8 / 6.9 / 20.7. GPU not checked.
+- Known limits: the interior is rigid, so deep side dents can show floor, firewall or dashboard ends through the body (estimated from the dimensions, not tested); no headliner; a deep roof dent reaches the front headrests.
+- AI-agent mistakes: two steering wheel spokes shared an end cap (invalid mesh); the first rear bench, bulkhead and floor reached into the rear wheel wells (found by a ray test); a temporary screenshot probe shifted the instance data and garbled one screenshot.
+- Borrow-checker redesigns: none. New crates: none.
