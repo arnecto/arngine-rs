@@ -120,6 +120,7 @@ Status: **draft, not approved for implementation**. The owner expects changes. N
 
 Purpose: the physics core of the owner's planned game about car destruction, and a second comparison task for Rust and C++. Target feel: between GTA IV (heavy, weighted handling), The Matrix Awakens demo (spectacular crashes, parts coming off) and BeamNG (damage that follows the actual hit). A car must be **both hard and soft realistically**: not a near-rigid shell (as in GTA V) and not a car that is soft all over (as BeamNG can feel). No node-and-beam spring model.
 
+- Priority and limit: crashes should **look** believably like real life; physical exactness is not the goal. It must run on the reference machine, so where realism and frame rate conflict, use the cheaper method that still looks right. Performance target (start): 30 frames per second with one car during a crash.
 - Scope: flat ground, one wall, one pillar, one drivable car. No city, traffic, characters or editor. A separate mode behind the flag `--car`; everything in 3.1-3.11 is unchanged without it.
 - Controls: keyboard throttle, brake and reverse, steering, handbrake, reset. A chase camera follows the car.
 - Physics base: the rigid-body library of 3.11 with gravity 9.81 m/s^2 downwards, fixed step 1/60 s. Metres, kilograms, seconds.
