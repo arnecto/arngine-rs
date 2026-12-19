@@ -20,6 +20,16 @@ const GEARS: [f32; 5] = [9.0, 17.0, 26.0, 36.0, 48.0];
 const REVS_AFTER_SHIFT: f32 = 0.4;
 /// Revs with the pedal down and the car not yet moving.
 const REVS_PEDAL: f32 = 0.3;
+/// Playback rate of the engine loop at idle (revs 0). The loop is an idle recording, so it
+/// plays at its own speed there.
+const ENGINE_PITCH_IDLE: f32 = 1.0;
+/// Playback rate of the engine loop at the top of a gear (revs 1). Much higher than this
+/// one idle recording starts to sound sped up rather than revved.
+const ENGINE_PITCH_TOP: f32 = 2.2;
+/// Loudest volume of the tyre and scrape loops (full slide). The recordings are quieter
+/// than the old synthesized loops, so these are higher than before (0.7 and 1.0).
+const TYRE_GAIN: f32 = 1.0;
+const SCRAPE_GAIN: f32 = 1.3;
 
 struct Sounds {
     impact_light: SoundId,
@@ -118,7 +128,7 @@ impl SoundBinding {
             } => match (kind, state) {
                 (_, PaneState::Intact) => return,
                 (PaneKind::Window, PaneState::Cracked) => {
-                    (s.glass_crack, PlayParams::new(0.8, 1.0).at(position))
+                    (s.glass_crack, PlayParams::new(1.0, 1.0).at(position))
                 }
                 (PaneKind::Window, PaneState::Broken) => {
                     (s.glass_shatter, PlayParams::new(1.0, 1.0).at(position))
@@ -183,7 +193,7 @@ impl CarHooks for SoundBinding {
         };
         self.audio.set_loop(
             self.tyre,
-            PlayParams::new(0.7 * tyre, 0.9 + 0.25 * tyre).at(at),
+            PlayParams::new(TYRE_GAIN * tyre, 0.9 + 0.25 * tyre).at(at),
         );
 
         let scrape = ((status.scrape_speed - 0.3) / 8.0).clamp(0.0, 1.0);
@@ -194,7 +204,7 @@ impl CarHooks for SoundBinding {
         };
         self.audio.set_loop(
             self.scrape,
-            PlayParams::new(scrape, 0.8 + 0.4 * scrape).at(at),
+            PlayParams::new(SCRAPE_GAIN * scrape, 0.8 + 0.4 * scrape).at(at),
         );
     }
 
@@ -234,7 +244,10 @@ fn revs_for(speed: f32, pedal: bool) -> f32 {
 
 /// Volume and pitch of the engine loop for the smoothed revs and pedal.
 fn engine_params(revs: f32, pedal: f32) -> PlayParams {
-    PlayParams::new(0.3 + 0.25 * pedal + 0.15 * revs, 0.7 + 1.3 * revs)
+    PlayParams::new(
+        0.3 + 0.25 * pedal + 0.15 * revs,
+        ENGINE_PITCH_IDLE + (ENGINE_PITCH_TOP - ENGINE_PITCH_IDLE) * revs,
+    )
 }
 
 #[cfg(test)]
@@ -259,6 +272,21 @@ mod tests {
         }
         assert_eq!(shifts, GEARS.len() - 1);
         assert_eq!(revs_for(100.0, false), 1.0);
+    }
+
+    #[test]
+    fn engine_pitch_rises_from_the_recorded_idle_to_the_top() {
+        let idle = engine_params(0.0, 0.0);
+        let top = engine_params(1.0, 1.0);
+        assert_eq!(idle.pitch, ENGINE_PITCH_IDLE);
+        assert_eq!(top.pitch, ENGINE_PITCH_TOP);
+        let mut last = 0.0;
+        for step in 0..=100 {
+            let pitch = engine_params(step as f32 / 100.0, 0.0).pitch;
+            assert!(pitch > last && (1.0..=2.2).contains(&pitch), "{pitch}");
+            last = pitch;
+        }
+        assert!(idle.volume < top.volume && top.volume <= 1.0);
     }
 
     #[test]

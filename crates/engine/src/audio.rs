@@ -670,7 +670,7 @@ mod tests {
         assert!(decode(Path::new("no/such/file.wav")).is_err());
     }
 
-    /// The files `assets/sounds/make_sounds.py` writes.
+    /// The sounds in `assets/sounds` (sources in `assets/sounds/SOURCES.md`).
     pub(super) const SHIPPED: [&str; 8] = [
         "impact_light.wav",
         "impact_heavy.wav",
