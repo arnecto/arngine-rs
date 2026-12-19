@@ -210,13 +210,6 @@ impl Breakage {
         self.version
     }
 
-    /// Whether some window is gone, so that the inside shows.
-    pub fn any_window_broken(&self) -> bool {
-        self.panes
-            .iter()
-            .any(|p| p.kind == PaneKind::Window && p.state == PaneState::Broken)
-    }
-
     /// Cracks and breaks panes after a step that dented the body. `rest` are the
     /// undamaged positions of `surface.points`; panes of the parts for which `gone` is
     /// true are no longer on the car and are left as they are. Every change is passed to

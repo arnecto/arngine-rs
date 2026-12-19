@@ -113,10 +113,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     return vec4<f32>(albedo * (u.params.x + diffuse * shadow), 1.0);
 }
 
-// Cracked glass and broken lamps. Their vertices carry, in place of a normal, the
-// position in the pane (metres from where the cracks start) and a code: the kind of pane
-// (0 window, 1 headlight, 2 tail lamp) plus a fraction that varies the pattern.
-struct CrackOutput {
+// Windows and broken lamps. Their vertices carry, in place of a normal, the position in
+// the pane (metres from where the cracks start) and a code: what to draw (0 cracked
+// window, 1 broken headlight, 2 broken tail lamp, 3 intact window) plus a fraction that
+// varies the crack pattern.
+struct PaneOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) pane: vec3<f32>,
     @location(1) world_position: vec3<f32>,
@@ -124,8 +125,8 @@ struct CrackOutput {
 }
 
 @vertex
-fn vs_crack(in: VertexInput, inst: InstanceInput) -> CrackOutput {
-    var out: CrackOutput;
+fn vs_pane(in: VertexInput, inst: InstanceInput) -> PaneOutput {
+    var out: PaneOutput;
     let world = model_matrix(inst) * vec4<f32>(in.position, 1.0);
     out.clip_position = u.view_proj * world;
     out.pane = in.normal;
@@ -199,41 +200,83 @@ fn crack_lines(p: vec2<f32>, seed: f32, pixel: f32) -> f32 {
     return cover;
 }
 
+// The face normal from the neighbouring pixels, turned towards the camera.
+fn pane_normal(world: vec3<f32>) -> vec3<f32> {
+    let n = normalize(cross(dpdx(world), dpdy(world)));
+    return select(-n, n, dot(n, u.eye.xyz - world) >= 0.0);
+}
+
+// Share of the light behind that clear glass keeps back, seen head on.
+const GLASS_OPACITY: f32 = 0.3;
+// What the glass mirrors.
+const SKY_ZENITH: vec3<f32> = vec3<f32>(0.22, 0.34, 0.55);
+const SKY_HORIZON: vec3<f32> = vec3<f32>(0.55, 0.62, 0.7);
+const GROUND_SEEN: vec3<f32> = vec3<f32>(0.08, 0.085, 0.08);
+
+// Windows, blended with premultiplied alpha: the tint covers part of what is behind, and
+// the reflection of the sky and the sun is added on top, stronger at grazing angles.
 @fragment
-fn fs_crack(in: CrackOutput) -> @location(0) vec4<f32> {
-    // The face normal from the neighbouring pixels, turned towards the camera.
-    var n = normalize(cross(dpdx(in.world_position), dpdy(in.world_position)));
-    if (dot(n, u.eye.xyz - in.world_position) < 0.0) {
-        n = -n;
-    }
+fn fs_glass(in: PaneOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let n = pane_normal(in.world_position);
     let p = in.pane.xy;
-    let kind = floor(in.pane.z + 0.01);
+    let code = floor(in.pane.z + 0.01);
     let seed = fract(in.pane.z + 0.01);
     let pixel = max(length(fwidth(p)) * 0.7, 0.0005);
+    let to_light = normalize(u.light_dir.xyz);
+    let diffuse = max(dot(n, to_light), 0.0);
+    var shadow = 1.0;
+    if (SHADOWS) {
+        shadow = shadow_factor(in.world_position, n);
+    }
+    let light = u.params.x + diffuse * shadow;
+
+    let view = normalize(u.eye.xyz - in.world_position);
+    let mirrored = reflect(-view, n);
+    let sky = mix(SKY_HORIZON, SKY_ZENITH, clamp(mirrored.y, 0.0, 1.0));
+    let seen = mix(GROUND_SEEN, sky, smoothstep(-0.1, 0.1, mirrored.y));
+    // Schlick's approximation. A pane seen from inside mirrors little of the outdoors.
+    let strength = select(0.25, 1.0, front);
+    let fresnel = (0.04 + 0.96 * pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 5.0)) * strength;
+    let glint = pow(max(dot(mirrored, to_light), 0.0), 300.0) * shadow * strength;
+
+    var tint = in.colour.rgb * light;
+    var opacity = GLASS_OPACITY;
+    var cover = 0.0;
+    if (code < 0.5) {
+        // Hazed around the hit, with bright cracks.
+        let haze = 0.08 + 0.22 * (1.0 - smoothstep(0.0, 0.35, length(p)));
+        tint = mix(in.colour.rgb, vec3<f32>(0.45, 0.52, 0.56), haze) * light;
+        opacity += haze;
+        cover = crack_lines(p, seed, pixel);
+    }
+    var colour = tint * opacity * (1.0 - fresnel) + seen * fresnel + vec3<f32>(glint);
+    var alpha = 1.0 - (1.0 - opacity) * (1.0 - fresnel);
+    let crack = vec3<f32>(0.82, 0.88, 0.9) * (0.55 + 0.45 * light);
+    colour = mix(colour, crack, cover);
+    alpha = mix(alpha, 1.0, cover);
+    return vec4<f32>(colour, alpha);
+}
+
+// A broken lamp: a dark hollow with jagged remains of its lens.
+@fragment
+fn fs_lamp(in: PaneOutput) -> @location(0) vec4<f32> {
+    let n = pane_normal(in.world_position);
+    let p = in.pane.xy;
+    let code = floor(in.pane.z + 0.01);
+    let seed = fract(in.pane.z + 0.01);
     let diffuse = max(dot(n, normalize(u.light_dir.xyz)), 0.0);
     var shadow = 1.0;
     if (SHADOWS) {
         shadow = shadow_factor(in.world_position, n);
     }
     let light = u.params.x + diffuse * shadow;
-    var colour: vec3<f32>;
-    if (kind < 0.5) {
-        // Glass, hazed around the hit, with bright cracks.
-        let haze = 0.08 + 0.22 * (1.0 - smoothstep(0.0, 0.35, length(p)));
-        let glass = mix(in.colour.rgb, vec3<f32>(0.45, 0.52, 0.56), haze) * light;
-        let cover = crack_lines(p, seed, pixel);
-        colour = mix(glass, vec3<f32>(0.82, 0.88, 0.9) * (0.55 + 0.45 * light), cover);
-    } else {
-        // A lamp: a dark hollow with jagged remains of its lens.
-        let lens = select(u.taillight.rgb, u.headlight.rgb, kind < 1.5);
-        let cell = cells(p * 24.0 + seed * 100.0);
-        if (cell.y > 0.62) {
-            colour = lens * light;
-            if (cell.x < 0.12) {
-                colour = mix(colour, vec3<f32>(0.8, 0.85, 0.88), 0.6);
-            }
-        } else {
-            colour = vec3<f32>(0.035, 0.035, 0.04) * light * (0.5 + cell.y);
+    let lens = select(u.taillight.rgb, u.headlight.rgb, code < 1.5);
+    let cell = cells(p * 24.0 + seed * 100.0);
+    var colour = vec3<f32>(0.035, 0.035, 0.04) * light * (0.5 + cell.y);
+    if (cell.y > 0.62) {
+        colour = lens * light;
+        if (cell.x < 0.12) {
+            colour = mix(colour, vec3<f32>(0.8, 0.85, 0.88), 0.6);
         }
     }
     return vec4<f32>(colour, 1.0);

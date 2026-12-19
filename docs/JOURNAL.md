@@ -372,3 +372,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Done: the owner saw faces fighting at the parcel shelf. The shelf front shared a plane with the bulkhead, and the rear headrests sank into the shelf; both are separated now.
 - Verification: a script found no coplanar overlapping faces of different materials in the `Interior` node; release tests pass; car hash unchanged (`137d8d74d96687af`). Looked at in Blender, not in the game.
 - AI-agent mistakes: the interior was delivered and reviewed with these overlaps.
+
+### 2026-12-19 - transparent car windows - Sonnet coder agent
+- Done: intact and cracked windows are blended after the opaque geometry (tint, Fresnel sky reflection, sun glint), far panes before near ones by two cull modes, no depth writes, no shadow. Lamps stay opaque. The cabin, lining and interior are always drawn. The generated body's dashboard box stuck out of the windscreen once it was always visible; moved inside.
+- Verification (agent, Windows): fmt, clippy `-D warnings`, 164 tests pass (release); sphere, physics and car hashes unchanged. Screenshots of the intact, cracked and shattered car and of the generated body; resize, maximize, minimize/restore, close clean; reload with a broken shader kept the old one, a changed one applied.
+- Metrics (release, `--car --no-vsync --frames 300`, four alternated runs): before 2.8 to 3.7 ms average, after 2.9 to 3.1 ms; no difference beyond noise. GPU not checked.
+- Not verified: real driving, the free camera inside the cabin, edit-mode highlight on glass.
+- AI-agent mistakes: a PowerShell helper named like a built-in alias and a too early window handle in the screenshot script (both test-only).
+- Borrow-checker redesigns: none. New crates: none.
