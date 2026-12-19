@@ -13,6 +13,7 @@ use winit::window::Window;
 use crate::car::{CarSim, GROUND, PILLAR, Pose, WALL};
 use crate::car_body::{self, Surface};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
+use crate::orbit_camera::OrbitCamera;
 use crate::renderer::{AMBIENT, LIGHT_DIRECTION, RenderOptions};
 use crate::shadow;
 use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
@@ -31,9 +32,6 @@ const FOV_Y_DEGREES: f32 = 60.0;
 const NEAR_PLANE: f32 = 0.1;
 const FAR_PLANE: f32 = 500.0;
 
-/// Horizontal distance of the camera from the car, and its height above the car centre.
-const CHASE_DISTANCE: f32 = 9.0;
-const CHASE_HEIGHT: f32 = 3.5;
 /// The camera sits this far to the side of straight behind, so the impact stays visible.
 const CHASE_SIDE_DEGREES: f32 = -25.0;
 /// How fast the camera swings after the car's heading, per second.
@@ -55,7 +53,7 @@ const WHEEL_SEGMENTS: u32 = 24;
 /// The hub bar across a wheel shows that it turns; it sticks out of both faces.
 const HUB_HALF: Vec3 = Vec3::new(0.24, 0.045, WHEEL_WIDTH * 0.5 + 0.01);
 
-/// Follows the car from behind and above. The position follows the car exactly; only the
+/// Follows the car from behind, seen from where the player's orbit puts it. The position follows the car exactly; only the
 /// heading is smoothed, over simulation time, so it does not depend on the frame rate.
 #[derive(Default)]
 struct ChaseCamera {
@@ -65,7 +63,7 @@ struct ChaseCamera {
 
 impl ChaseCamera {
     /// Returns the eye and the look-at point for the car at `pose` at time `time`.
-    fn update(&mut self, pose: Pose, time: f32) -> (Vec3, Vec3) {
+    fn update(&mut self, pose: Pose, time: f32, orbit: &OrbitCamera) -> (Vec3, Vec3) {
         let forward = pose.rotation * Vec3::X;
         // A car standing on its nose or tail has no usable heading.
         let heading = (forward.x.hypot(forward.z) > 0.3).then(|| f32::atan2(forward.z, forward.x));
@@ -79,9 +77,7 @@ impl ChaseCamera {
         };
         self.state = Some((yaw, time));
         let angle = yaw + CHASE_SIDE_DEGREES.to_radians();
-        let behind = -Vec3::new(angle.cos(), 0.0, angle.sin());
-        let eye = pose.position + behind * CHASE_DISTANCE + Vec3::Y * CHASE_HEIGHT;
-        (eye, pose.position)
+        (pose.position + orbit.eye_offset(angle), pose.position)
     }
 }
 
@@ -239,6 +235,7 @@ pub struct CarRenderer {
     body_vertices: Vec<f32>,
     instance_buffer: wgpu::Buffer,
     camera: ChaseCamera,
+    orbit: OrbitCamera,
     assets_dir: Option<PathBuf>,
 }
 
@@ -362,8 +359,14 @@ impl CarRenderer {
             body_version: 0,
             body_vertices: Vec::with_capacity(paint.len() * 3 * FLOATS_PER_VERTEX),
             camera: ChaseCamera::default(),
+            orbit: OrbitCamera::default(),
             assets_dir,
         })
+    }
+
+    /// The player's view, changed by mouse and keyboard.
+    pub fn orbit_mut(&mut self) -> &mut OrbitCamera {
+        &mut self.orbit
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -388,7 +391,7 @@ impl CarRenderer {
     }
 
     fn update_uniforms(&mut self, sim: &CarSim, width: u32, height: u32) {
-        let (eye, target) = self.camera.update(sim.car_pose(), sim.time());
+        let (eye, target) = self.camera.update(sim.car_pose(), sim.time(), &self.orbit);
         let view = camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
         let aspect = width as f32 / height.max(1) as f32;
         let projection = camera::rh::proj::directx::perspective(
@@ -714,8 +717,9 @@ mod tests {
     #[test]
     fn camera_is_behind_and_above_and_snaps_on_reset() {
         let mut camera = ChaseCamera::default();
+        let orbit = OrbitCamera::default();
         let start = CarSim::new().car_pose();
-        let (eye, target) = camera.update(start, 0.0);
+        let (eye, target) = camera.update(start, 0.0, &orbit);
         assert_eq!(target, start.position);
         // The car faces -x, so "behind" is towards +x.
         assert!(eye.x > target.x + 5.0 && eye.y > target.y + 2.0 && eye.z < target.z);
@@ -723,9 +727,9 @@ mod tests {
             rotation: Quat::IDENTITY,
             ..start
         };
-        let (partial, _) = camera.update(turned, 0.1);
+        let (partial, _) = camera.update(turned, 0.1, &orbit);
         assert!(partial.distance(eye) > 0.1 && partial.x > start.position.x);
-        let (reset, _) = camera.update(start, 0.0);
+        let (reset, _) = camera.update(start, 0.0, &orbit);
         assert!(reset.distance(eye) < 1e-4);
     }
 }

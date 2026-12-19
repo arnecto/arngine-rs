@@ -20,7 +20,9 @@ usage: slice [options]
   --physics                   rigid-body sphere physics (rapier3d) instead of the simple bounce
   --car                       car crash prototype scene; not with --entities, --physics
                               or --no-textures. Keys: W/Up throttle, S/Down brake and
-                              reverse, A/D or Left/Right steer, Space handbrake, R reset
+                              reverse, A/D or Left/Right steer, Space handbrake, R reset.
+                              Camera: drag with the left or right mouse button to orbit,
+                              wheel to zoom, C for the chase view
   --frames <n>                render n frames, print frame-time stats, exit
   --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
   --help                      print this message";

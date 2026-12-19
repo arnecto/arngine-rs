@@ -234,3 +234,10 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Known limits: the chase camera hides front damage; wheels do not deform or move and crushed metal can overlap them; creases are faceted; no wrapping around the pillar; a used-up zone is rigid. Not checked by eye: side and pillar dents, roof, frame time during a crash.
 - AI-agent mistakes (agent): first fold noise looked spiky and was replaced after a screenshot. No compile-error loops.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - mouse camera for the car scene - delegated to a Sonnet coder agent
+- Done: new `engine::orbit_camera` (orbit, zoom, drag state, unit tested). Left or right drag orbits, wheel zooms (3.5 to 30 m), C restores the chase view. The camera does not collide with geometry.
+- Time spent: about 4 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 82 tests pass; no `unsafe`/`unwrap`; car and physics hashes unchanged; resize, minimize/restore and close without errors. Drag, wheel and focus loss were checked by the agent with synthetic input and screenshots, not by the main session.
+- AI-agent mistakes (agent, test harness): a PowerShell type error left a mouse button held until the next run; one run sent 34 synthetic wheel notches to whatever window was at the top of the owner's screen because only focus, not the window under the cursor, was checked. Future briefs that use mouse input must require that check.
+- Borrow-checker redesigns: none. New crates: none.

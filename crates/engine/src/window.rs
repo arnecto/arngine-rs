@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -17,9 +17,13 @@ use crate::assets;
 use crate::car::CarSim;
 use crate::car_renderer::{self, CarRenderer};
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
+use crate::orbit_camera::{MouseDrag, OrbitCamera};
 use crate::renderer::{RenderOptions, Renderer};
 use crate::sim::{Accumulator, Simulation};
 use crate::vehicle::CarInput;
+
+/// Touchpad pixels that zoom as much as one wheel notch.
+const PIXELS_PER_SCROLL_LINE: f64 = 40.0;
 
 /// Window creation settings.
 pub struct WindowConfig {
@@ -46,6 +50,8 @@ struct App {
     watcher: Option<AssetWatcher>,
     /// Driving keys held right now (car scene).
     keys: HeldKeys,
+    /// Mouse buttons and cursor for orbiting the camera (car scene).
+    mouse: MouseDrag,
 }
 
 /// The driving keys, one flag per physical key, so that releasing one of two keys with
@@ -176,6 +182,17 @@ impl Scene {
                 ..
             } => renderer.resize(width, height),
             _ => {}
+        }
+    }
+
+    /// The player's camera, in the car scene once its renderer exists.
+    fn orbit_mut(&mut self) -> Option<&mut OrbitCamera> {
+        match self {
+            Scene::Car {
+                renderer: Some(renderer),
+                ..
+            } => Some(renderer.orbit_mut()),
+            _ => None,
         }
     }
 
@@ -352,14 +369,58 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
+                        physical_key: PhysicalKey::Code(KeyCode::KeyC),
+                        state: ElementState::Pressed,
+                        ..
+                    },
+                ..
+            } => {
+                if let Some(orbit) = self.scene.orbit_mut() {
+                    orbit.reset();
+                }
+            }
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
                         physical_key: PhysicalKey::Code(key),
                         state,
                         ..
                     },
                 ..
             } => self.keys.set(key, state == ElementState::Pressed),
-            // Releases may never arrive once another window has the keyboard.
-            WindowEvent::Focused(false) => self.keys = HeldKeys::default(),
+            // winit captures the mouse while a button is down, so a drag goes on, and
+            // its release arrives, outside the window too.
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = state == ElementState::Pressed;
+                match button {
+                    MouseButton::Left => self.mouse.set_left(pressed),
+                    MouseButton::Right => self.mouse.set_right(pressed),
+                    _ => {}
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some((dx, dy)) = self.mouse.cursor_moved(position.x, position.y)
+                    && let Some(orbit) = self.scene.orbit_mut()
+                {
+                    orbit.drag(dx, dy);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(pixels) => {
+                        (pixels.y / PIXELS_PER_SCROLL_LINE) as f32
+                    }
+                };
+                if let Some(orbit) = self.scene.orbit_mut() {
+                    orbit.zoom(lines);
+                }
+            }
+            // Releases may never arrive once another window has the input.
+            WindowEvent::Focused(false) => {
+                self.keys = HeldKeys::default();
+                self.mouse = MouseDrag::default();
+            }
             WindowEvent::Resized(size) => self.scene.resize(size.width, size.height),
             WindowEvent::RedrawRequested => self.frame(event_loop),
             _ => {}
@@ -442,6 +503,7 @@ fn run_scene(config: WindowConfig, scene: Scene) -> Result<Vec<f64>, String> {
         assets_dir,
         watcher,
         keys: HeldKeys::default(),
+        mouse: MouseDrag::default(),
     };
     event_loop
         .run_app(&mut app)
