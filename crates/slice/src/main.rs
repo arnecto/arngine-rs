@@ -3,7 +3,7 @@
 
 use std::process::ExitCode;
 
-use engine::car::CarSim;
+use engine::car::{self, CarSim};
 use engine::renderer::RenderOptions;
 use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::sim::{DEFAULT_ENTITIES, Simulation};
@@ -18,8 +18,9 @@ usage: slice [options]
   --shadow-size <n>           shadow map side length in texels (default 2048)
   --no-textures               use a white texture instead of the mesh's base-colour texture
   --physics                   rigid-body sphere physics (rapier3d) instead of the simple bounce
-  --car                       car crash prototype scene (R resets); not with --entities,
-                              --physics or --no-textures
+  --car                       car crash prototype scene; not with --entities, --physics
+                              or --no-textures. Keys: W/Up throttle, S/Down brake and
+                              reverse, A/D or Left/Right steer, Space handbrake, R reset
   --frames <n>                render n frames, print frame-time stats, exit
   --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
   --help                      print this message";
@@ -129,8 +130,8 @@ fn main() -> ExitCode {
         let ticks = args.ticks.unwrap_or(0);
         let hash = if args.car {
             let mut sim = CarSim::new();
-            for _ in 0..ticks {
-                sim.step();
+            for tick in 0..ticks {
+                sim.step(car::scripted_input(tick));
             }
             sim.state_hash()
         } else {

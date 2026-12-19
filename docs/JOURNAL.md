@@ -214,3 +214,13 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes (agent): refactor script missed a `self.device` split across lines, then its `sed` fix doubled `.gpu` once (two compile errors); one clippy round; first smoke script grabbed the wrong window.
 - Not verified: the sphere scene is not pixel-compared after the `Gpu` refactor; smoothness of motion and camera by eye. Shadows use a fixed 35 m area at the origin and must follow the car in step 2; the car's own shadow is barely visible from the chase camera.
 - Borrow-checker redesigns: none. New crates: none.
+
+### 2026-12-19 - car prototype step 2: drivable car (spec 3.12) - delegated to a Sonnet coder agent
+- Done: new `engine::vehicle` (four ray-cast wheels on rapier's vehicle controller, rear-wheel drive, front steering, brakes, reverse, handbrake, constants in one place), keyboard input cleared on focus loss, wheel meshes, shadow area follows the car, scripted input for the headless hash. The spec's handling reference was changed from GTA IV to GTA VI (owner's correction) while the agent worked; its values were tuned to the GTA IV description and will be retuned from the owner's driving.
+- Time spent: about 8 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 63 tests pass; no `unsafe`/`unwrap`; old hashes unchanged; car hash at 1,000 ticks `a413702e5c32b883`, stable; screenshot while driving shows wheels and shadow; resize, minimize/restore and close without errors.
+- Metrics (release, `--car --no-vsync --frames 300`, Intel UHD): average 5.8 ms, p95 8.6, p99 12.2.
+- Library behaviour found: rapier's vehicle controller hard-codes a 10 % rolling moment from tyre side forces (extra torque added to show body roll); wheel rotation follows ground speed, so wheels spin with the handbrake on; a resting car reports about -0.06 m/s vertical velocity without moving (inferred: ordering of wheel impulses and gravity).
+- Open: high-speed wall hits bounce back strongly (step 3 must absorb them); handling feel, roll/pitch and camera smoothness are not judged yet.
+- AI-agent mistakes (agent): `QueryFilter::exclude_rigid_body` used as a constructor (one compile error); first tuning had three failing tests, including a near-rollover; one test drove around the wall.
+- Borrow-checker redesigns: none. New crates: none.

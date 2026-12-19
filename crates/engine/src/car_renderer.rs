@@ -1,6 +1,6 @@
-//! Renderer of the car scene (spec section 3.12, step 1): boxes generated in code, each
-//! with its own vertex buffer, transform and colour, lit and shadowed by the directional
-//! light, seen from a chase camera.
+//! Renderer of the car scene (spec section 3.12): boxes and wheel cylinders generated in
+//! code, each with its own vertex buffer, transform and colour, lit and shadowed by the
+//! directional light, seen from a chase camera.
 
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
@@ -13,13 +13,14 @@ use crate::car::{CAR_SIZE, CarSim, GROUND, PILLAR, Pose, WALL};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
 use crate::renderer::{AMBIENT, LIGHT_DIRECTION, RenderOptions};
 use crate::shadow;
+use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 
 /// File name of the car scene's shader in `assets/shaders/`.
 pub const SHADER_FILE: &str = "car.wgsl";
 
-/// Radius of the sphere around the origin covered by the shadow map; holds the whole
-/// crash area (ground beyond it is lit).
-const SHADOW_RADIUS: f32 = 35.0;
+/// Radius of the sphere around the car covered by the shadow map (ground beyond it is
+/// lit).
+const SHADOW_RADIUS: f32 = 40.0;
 /// Normal offset of the shadow lookup, in texels. Larger than the slice's one texel,
 /// which left visible acne on the large flat faces here.
 const SHADOW_OFFSET_TEXELS: f32 = 2.5;
@@ -32,7 +33,7 @@ const FAR_PLANE: f32 = 500.0;
 const CHASE_DISTANCE: f32 = 9.0;
 const CHASE_HEIGHT: f32 = 3.5;
 /// The camera sits this far to the side of straight behind, so the impact stays visible.
-const CHASE_SIDE_DEGREES: f32 = 25.0;
+const CHASE_SIDE_DEGREES: f32 = -25.0;
 /// How fast the camera swings after the car's heading, per second.
 const CHASE_TURN_RATE: f32 = 3.0;
 
@@ -42,8 +43,15 @@ const FLOATS_PER_VERTEX: usize = 6;
 const FLOATS_PER_INSTANCE: usize = 20;
 /// Floats in the uniform block; mirrors `Uniforms` in `car.wgsl`.
 const UNIFORM_FLOATS: usize = 40;
-/// Car, ground, wall and pillar.
-const BOX_COUNT: usize = 4;
+/// Car body, ground, wall, pillar, wheel and hub bar.
+const MESH_COUNT: usize = 6;
+/// How often each mesh is drawn, in mesh order.
+const MESH_INSTANCES: [u32; MESH_COUNT] = [1, 1, 1, 1, WHEEL_COUNT as u32, WHEEL_COUNT as u32];
+const INSTANCE_COUNT: usize = 4 + 2 * WHEEL_COUNT;
+/// Sides of the wheel cylinder.
+const WHEEL_SEGMENTS: u32 = 24;
+/// The hub bar across a wheel shows that it turns; it sticks out of both faces.
+const HUB_HALF: Vec3 = Vec3::new(0.24, 0.045, WHEEL_WIDTH * 0.5 + 0.01);
 
 /// Follows the car from behind and above. The position follows the car exactly; only the
 /// heading is smoothed, over simulation time, so it does not depend on the frame rate.
@@ -101,17 +109,56 @@ fn box_mesh(half: Vec3) -> (Vec<f32>, Vec<u32>) {
     (vertices, indices)
 }
 
-/// GPU buffers of one box. The vertex buffer is in metres in the box's own frame and is
+/// Vertex data and indices of a closed cylinder centred at its local origin, with its
+/// axis along z and counter-clockwise front faces.
+fn cylinder_mesh(radius: f32, half_width: f32, segments: u32) -> (Vec<f32>, Vec<u32>) {
+    let vertex_count = (4 * segments + 2) as usize;
+    let mut vertices = Vec::with_capacity(vertex_count * FLOATS_PER_VERTEX);
+    let mut indices = Vec::with_capacity(12 * segments as usize);
+    let mut push = |position: Vec3, normal: Vec3| {
+        vertices.extend_from_slice(&position.to_array());
+        vertices.extend_from_slice(&normal.to_array());
+    };
+    let rim = |i: u32| {
+        let angle = TAU * i as f32 / segments as f32;
+        Vec3::new(angle.cos(), angle.sin(), 0.0)
+    };
+    let side = Vec3::Z * half_width;
+    // Side: a pair of vertices per rim point, with a radial normal.
+    for i in 0..segments {
+        push(rim(i) * radius - side, rim(i));
+        push(rim(i) * radius + side, rim(i));
+        let (a, b) = (2 * i, 2 * ((i + 1) % segments));
+        indices.extend([a, b, b + 1, a, b + 1, a + 1]);
+    }
+    // Two caps: a centre and its own rim, with the axis as normal.
+    for (cap, sign) in [(0, -1.0_f32), (1, 1.0)] {
+        let centre = 2 * segments + cap * (segments + 1);
+        let normal = Vec3::Z * sign;
+        push(side * sign, normal);
+        for i in 0..segments {
+            push(rim(i) * radius + side * sign, normal);
+            let (a, b) = (centre + 1 + i, centre + 1 + (i + 1) % segments);
+            if sign > 0.0 {
+                indices.extend([centre, a, b]);
+            } else {
+                indices.extend([centre, b, a]);
+            }
+        }
+    }
+    (vertices, indices)
+}
+
+/// GPU buffers of one mesh. The vertex buffer is in metres in the mesh's own frame and is
 /// writable, so the car's can be rewritten when deformation arrives.
-struct BoxMesh {
+struct Mesh {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     index_count: u32,
 }
 
-impl BoxMesh {
-    fn new(gpu: &Gpu, half: Vec3) -> Self {
-        let (vertices, indices) = box_mesh(half);
+impl Mesh {
+    fn new(gpu: &Gpu, (vertices, indices): (Vec<f32>, Vec<u32>)) -> Self {
         let buffer = |label, data: &[u8], usage| {
             let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -124,12 +171,12 @@ impl BoxMesh {
         };
         Self {
             vertex_buffer: buffer(
-                "box vertices",
+                "car scene vertices",
                 bytemuck::cast_slice(&vertices),
                 wgpu::BufferUsages::VERTEX,
             ),
             index_buffer: buffer(
-                "box indices",
+                "car scene indices",
                 bytemuck::cast_slice(&indices),
                 wgpu::BufferUsages::INDEX,
             ),
@@ -159,17 +206,18 @@ pub struct CarRenderer {
     shadow_bind_group: wgpu::BindGroup,
     shadows_enabled: bool,
     shadow_normal_offset: f32,
+    shadow_size: u32,
     /// `None` when the shader is missing or invalid; nothing is drawn then.
     pipelines: Option<Pipelines>,
-    /// In instance order: car, ground, wall, pillar.
-    meshes: [BoxMesh; BOX_COUNT],
+    /// In instance order: car, ground, wall, pillar, wheel, hub bar.
+    meshes: [Mesh; MESH_COUNT],
     instance_buffer: wgpu::Buffer,
     camera: ChaseCamera,
     assets_dir: Option<PathBuf>,
 }
 
 impl CarRenderer {
-    /// Creates the GPU device and the box meshes and loads the shader. A missing or
+    /// Creates the GPU device and the meshes and loads the shader. A missing or
     /// broken shader is logged and never fails construction.
     pub fn new(
         window: Arc<Window>,
@@ -247,18 +295,20 @@ impl CarRenderer {
             ],
         });
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("box instances"),
-            size: (BOX_COUNT * FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
+            label: Some("car scene instances"),
+            size: (INSTANCE_COUNT * FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let meshes = [
-            CAR_SIZE * 0.5,
-            GROUND.half_extents,
-            WALL.half_extents,
-            PILLAR.half_extents,
+            box_mesh(CAR_SIZE * 0.5),
+            box_mesh(GROUND.half_extents),
+            box_mesh(WALL.half_extents),
+            box_mesh(PILLAR.half_extents),
+            cylinder_mesh(WHEEL_RADIUS, WHEEL_WIDTH * 0.5, WHEEL_SEGMENTS),
+            box_mesh(HUB_HALF),
         ]
-        .map(|half| BoxMesh::new(&gpu, half));
+        .map(|data| Mesh::new(&gpu, data));
         let pipelines = assets_dir.as_deref().and_then(|dir| {
             build_pipelines(&gpu, &layouts, &shader_path(dir), shadows_enabled)
                 .map_err(|err| eprintln!("error: {err}"))
@@ -273,6 +323,7 @@ impl CarRenderer {
             shadow_bind_group,
             shadows_enabled,
             shadow_normal_offset: SHADOW_OFFSET_TEXELS * 2.0 * SHADOW_RADIUS / shadow_size as f32,
+            shadow_size,
             pipelines,
             meshes,
             instance_buffer,
@@ -312,8 +363,16 @@ impl CarRenderer {
             NEAR_PLANE,
             FAR_PLANE,
         );
-        let light_view_proj =
-            shadow::light_view_proj_sphere(Vec3::from(LIGHT_DIRECTION), Vec3::ZERO, SHADOW_RADIUS);
+        // The shadow map follows the car over the ground.
+        let car = sim.car_pose().position;
+        let light_view_proj = texel_snapped(
+            shadow::light_view_proj_sphere(
+                Vec3::from(LIGHT_DIRECTION),
+                Vec3::new(car.x, 0.0, car.z),
+                SHADOW_RADIUS,
+            ),
+            self.shadow_size,
+        );
         let mut data = [0.0_f32; UNIFORM_FLOATS];
         data[0..16].copy_from_slice(&(projection * view).to_cols_array());
         data[16..32].copy_from_slice(&light_view_proj.to_cols_array());
@@ -332,18 +391,21 @@ impl CarRenderer {
             rotation: Quat::IDENTITY,
         };
         // Pose, colour and checker cell size (0 = plain), in mesh order.
-        let boxes: [(Pose, [f32; 3], f32); BOX_COUNT] = [
+        let boxes: [(Pose, [f32; 3], f32); 4] = [
             (sim.car_pose(), [0.75, 0.08, 0.05], 0.0),
             (fixed(GROUND.centre), [0.35, 0.36, 0.34], 2.0),
             (fixed(WALL.centre), [0.55, 0.5, 0.42], 0.0),
             (fixed(PILLAR.centre), [0.85, 0.6, 0.1], 0.0),
         ];
-        let mut data = [0.0_f32; BOX_COUNT * FLOATS_PER_INSTANCE];
+        let wheels = sim.wheel_poses();
+        let tyres = wheels.map(|pose| (pose, [0.03, 0.03, 0.035], 0.0));
+        let hubs = wheels.map(|pose| (pose, [0.6, 0.6, 0.62], 0.0));
+        let mut data = [0.0_f32; INSTANCE_COUNT * FLOATS_PER_INSTANCE];
         for (chunk, (pose, colour, checker)) in data
             .as_chunks_mut::<FLOATS_PER_INSTANCE>()
             .0
             .iter_mut()
-            .zip(boxes)
+            .zip(boxes.into_iter().chain(tyres).chain(hubs))
         {
             let model = Mat4::from_rotation_translation(pose.rotation, pose.position);
             chunk[0..16].copy_from_slice(&model.to_cols_array());
@@ -388,7 +450,7 @@ impl CarRenderer {
             });
             pass.set_pipeline(&pipelines.shadow);
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
-            self.draw_boxes(&mut pass);
+            self.draw_meshes(&mut pass);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -418,22 +480,33 @@ impl CarRenderer {
                 pass.set_pipeline(&pipelines.main);
                 pass.set_bind_group(0, &self.uniform_bind_group, &[]);
                 pass.set_bind_group(1, &self.shadow_bind_group, &[]);
-                self.draw_boxes(&mut pass);
+                self.draw_meshes(&mut pass);
             }
         }
         self.gpu.queue.submit([encoder.finish()]);
         self.gpu.present(frame);
     }
 
-    /// One draw per box: each has its own vertex buffer.
-    fn draw_boxes(&self, pass: &mut wgpu::RenderPass<'_>) {
+    /// One draw per mesh: each has its own vertex buffer.
+    fn draw_meshes(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-        for (instance, mesh) in (0..).zip(&self.meshes) {
+        let mut first = 0;
+        for (mesh, count) in self.meshes.iter().zip(MESH_INSTANCES) {
             pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
             pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
+            pass.draw_indexed(0..mesh.index_count, 0, first..first + count);
+            first += count;
         }
     }
+}
+
+/// Shifts a light projection by less than a texel so that the world origin lands on a
+/// whole texel; shadow edges then do not crawl while the covered area moves.
+fn texel_snapped(light_view_proj: Mat4, size: u32) -> Mat4 {
+    let texel = 2.0 / size.max(1) as f32;
+    let origin = light_view_proj.w_axis.truncate().truncate();
+    let shift = (origin / texel).round() * texel - origin;
+    Mat4::from_translation(shift.extend(0.0)) * light_view_proj
 }
 
 fn shader_path(assets_dir: &Path) -> PathBuf {
@@ -567,13 +640,32 @@ mod tests {
     }
 
     #[test]
+    fn cylinder_triangles_face_outwards() {
+        let (vertices, indices) = cylinder_mesh(0.5, 0.2, 8);
+        assert_eq!(
+            (vertices.len(), indices.len()),
+            (34 * FLOATS_PER_VERTEX, 96)
+        );
+        let read = |index: u32, offset: usize| {
+            Vec3::from_slice(&vertices[index as usize * FLOATS_PER_VERTEX + offset..])
+        };
+        for triangle in indices.as_chunks::<3>().0 {
+            let [a, b, c] = [0, 1, 2].map(|i| read(triangle[i], 0));
+            let face = (b - a).cross(c - a);
+            for i in triangle {
+                assert!(face.dot(read(*i, 3)) > 0.0);
+            }
+        }
+    }
+
+    #[test]
     fn camera_is_behind_and_above_and_snaps_on_reset() {
         let mut camera = ChaseCamera::default();
         let start = CarSim::new().car_pose();
         let (eye, target) = camera.update(start, 0.0);
         assert_eq!(target, start.position);
         // The car faces -x, so "behind" is towards +x.
-        assert!(eye.x > target.x + 5.0 && eye.y > target.y + 2.0 && eye.z > 0.0);
+        assert!(eye.x > target.x + 5.0 && eye.y > target.y + 2.0 && eye.z < target.z);
         let turned = Pose {
             rotation: Quat::IDENTITY,
             ..start

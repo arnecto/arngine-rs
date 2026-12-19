@@ -10,4 +10,5 @@ pub mod shadow;
 pub mod sim;
 pub mod stats;
 pub mod texture;
+pub mod vehicle;
 pub mod window;

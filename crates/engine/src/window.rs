@@ -19,6 +19,7 @@ use crate::car_renderer::{self, CarRenderer};
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::renderer::{RenderOptions, Renderer};
 use crate::sim::{Accumulator, Simulation};
+use crate::vehicle::CarInput;
 
 /// Window creation settings.
 pub struct WindowConfig {
@@ -43,6 +44,52 @@ struct App {
     assets_dir: Option<PathBuf>,
     /// `None` when hot reload is unavailable (no assets directory, watcher failed).
     watcher: Option<AssetWatcher>,
+    /// Driving keys held right now (car scene).
+    keys: HeldKeys,
+}
+
+/// The driving keys, one flag per physical key, so that releasing one of two keys with
+/// the same meaning keeps the other in effect.
+#[derive(Clone, Copy, Debug, Default)]
+struct HeldKeys {
+    w: bool,
+    up: bool,
+    s: bool,
+    down: bool,
+    a: bool,
+    left: bool,
+    d: bool,
+    right: bool,
+    space: bool,
+}
+
+impl HeldKeys {
+    /// Records a press or release; other keys are ignored.
+    fn set(&mut self, key: KeyCode, pressed: bool) {
+        let flag = match key {
+            KeyCode::KeyW => &mut self.w,
+            KeyCode::ArrowUp => &mut self.up,
+            KeyCode::KeyS => &mut self.s,
+            KeyCode::ArrowDown => &mut self.down,
+            KeyCode::KeyA => &mut self.a,
+            KeyCode::ArrowLeft => &mut self.left,
+            KeyCode::KeyD => &mut self.d,
+            KeyCode::ArrowRight => &mut self.right,
+            KeyCode::Space => &mut self.space,
+            _ => return,
+        };
+        *flag = pressed;
+    }
+
+    fn input(self) -> CarInput {
+        CarInput {
+            throttle: self.w || self.up,
+            reverse: self.s || self.down,
+            left: self.a || self.left,
+            right: self.d || self.right,
+            handbrake: self.space,
+        }
+    }
 }
 
 /// What the window shows. Each renderer is created once the window exists.
@@ -88,10 +135,11 @@ impl Scene {
         Ok(())
     }
 
-    fn step(&mut self) {
+    /// Runs one fixed step; only the car scene uses `input`.
+    fn step(&mut self, input: CarInput) {
         match self {
             Scene::Slice { sim, .. } => sim.step(),
-            Scene::Car { sim, .. } => sim.step(),
+            Scene::Car { sim, .. } => sim.step(input),
         }
     }
 
@@ -225,7 +273,7 @@ impl App {
             .accumulator
             .advance(elapsed.map_or(0.0, |d| d.as_secs_f32()));
         for _ in 0..steps {
-            self.scene.step();
+            self.scene.step(self.keys.input());
         }
         self.scene.render();
         self.frames_rendered += 1;
@@ -293,6 +341,17 @@ impl ApplicationHandler for App {
                     },
                 ..
             } => self.scene.reset(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(key),
+                        state,
+                        ..
+                    },
+                ..
+            } => self.keys.set(key, state == ElementState::Pressed),
+            // Releases may never arrive once another window has the keyboard.
+            WindowEvent::Focused(false) => self.keys = HeldKeys::default(),
             WindowEvent::Resized(size) => self.scene.resize(size.width, size.height),
             WindowEvent::RedrawRequested => self.frame(event_loop),
             _ => {}
@@ -374,6 +433,7 @@ fn run_scene(config: WindowConfig, scene: Scene) -> Result<Vec<f64>, String> {
         frames_rendered: 0,
         assets_dir,
         watcher,
+        keys: HeldKeys::default(),
     };
     event_loop
         .run_app(&mut app)
@@ -381,5 +441,28 @@ fn run_scene(config: WindowConfig, scene: Scene) -> Result<Vec<f64>, String> {
     match app.error {
         Some(err) => Err(err),
         None => Ok(app.frame_ms),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn either_key_of_a_pair_holds_the_control() {
+        let mut keys = HeldKeys::default();
+        keys.set(KeyCode::KeyW, true);
+        keys.set(KeyCode::ArrowUp, true);
+        keys.set(KeyCode::KeyW, false);
+        keys.set(KeyCode::KeyQ, true);
+        assert_eq!(
+            keys.input(),
+            CarInput {
+                throttle: true,
+                ..CarInput::default()
+            }
+        );
+        keys.set(KeyCode::ArrowUp, false);
+        assert_eq!(keys.input(), CarInput::default());
     }
 }
