@@ -170,6 +170,9 @@ Set A. It matches the experiment's question best and keeps comparison with a fut
 | 2026-12-18 | bytemuck 1.25.2 | Safe byte casting of GPU data | Keeps `unsafe` count low | manual `unsafe` casts |
 | 2026-12-18 | (no new crate) image 0.25.10, transitive through gltf | PNG/JPEG decoding of base-colour textures | Already in the tree via gltf's default `import`/`image` features; decoded through `gltf::image::Data::from_source` | a direct `image` or `png` dependency |
 
+### Open decisions
+- **Scripting language inside the engine: not decided yet.** Candidates discussed: Lua (`mlua`, leading suggestion: well known, easy to embed in C++ too), Rhai (`rhai`), Rust itself, WASM (`wasmtime`). Decide before the editor step; adding one needs the owner's approval and a row in the decision log.
+
 ## 7. Results summary
 
 Filled in at the end.
