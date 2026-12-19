@@ -1,4 +1,4 @@
-//! Rigid-body sphere physics through rapier3d (spec section 4, "Milestone 2 spec: physics").
+//! Rigid-body sphere physics through rapier3d (spec section 3.11, "Milestone 2 spec: physics").
 //!
 //! Like `sim`, this module has no window, GPU or wall-clock dependency, so it runs headless.
 //! The ECS stays the source of truth for rendering and for the state hash: after every step
