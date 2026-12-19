@@ -424,3 +424,8 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Surprises: Freesound gives the original uploads only to signed-in users, so the files come from its high-quality MP3 previews. Several "CC0" search results on OpenGameArt were CC-BY or GPL on their own pages.
 - Verification (Linux, container): fmt, clippy `-D warnings`, 184 release tests pass (173 engine, 11 binary). Headless hashes at 1,000 ticks: sphere `d3a9a58b38f4fb59`, physics (10,000) `616b5caecf5dbdfd` unchanged; the car hash on Linux is `8d3bd130fe77ea18` both before and after this change (the Windows value is `aca84ae83ffaa5df`), so the sounds do not touch it. The car window under Xvfb with a null ALSA device loaded all eight files without an error line (a removed file gave one).
 - Not verified: anything by ear (no speakers here): realism, the balance between the sounds, how the engine sounds at the top of its pitch range, the loops on speakers; the scrape loop is short (0.73 s) and may be heard repeating. Windows not run.
+
+### 2026-12-19 - review of the Claude Duet sound patch - main session
+- Done: applied the patch (recorded CC0 sounds); the licence on each source page was checked. The owner accepts the sounds for now and may want them tuned later.
+- Verification (Windows): fmt, clippy `-D warnings`, 184 tests pass; car hash `aca84ae83ffaa5df`.
+- Finding: the car hash on Linux is `8d3bd130fe77ea18`, with and without the patch (reported by Claude Duet, not reproduced here). The car simulation is therefore not bit-identical across platforms; the cause has not been looked into.
