@@ -15,6 +15,7 @@
 //! cross to rapier's own `glam` version as arrays.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 use rapier3d::prelude::{
@@ -24,6 +25,7 @@ use rapier3d::prelude::{
 };
 
 use crate::car_body::{self, PartKind, Section, Surface};
+use crate::car_model::CarModel;
 use crate::damage::{CORE_MAX, Dent, DriveDamage, zone_for};
 use crate::parts::{Part, PartState, Parts, SCENE_GROUP};
 use crate::physics::integration_parameters;
@@ -156,6 +158,8 @@ pub struct CarSim {
     obstacles: [ColliderHandle; 3],
     parts: Vec<CollisionPart>,
     surface: Surface,
+    /// The loaded model the surface came from; `None` for the generated body.
+    model: Option<Arc<CarModel>>,
     /// Undamaged positions of `surface.points`.
     rest: Vec<Vec3>,
     /// Counts the changes of the body shape; 0 is undamaged.
@@ -187,6 +191,11 @@ impl CarSim {
         Self::with_start(CAR_START, Vec3::ZERO)
     }
 
+    /// Same scene with the car's surface taken from a loaded model.
+    pub fn with_model(model: Arc<CarModel>) -> Self {
+        Self::build(CAR_START, Vec3::ZERO, Some(model))
+    }
+
     /// Same scene with a different initial car velocity (used to test fast impacts).
     pub fn with_start_velocity(start_velocity: Vec3) -> Self {
         Self::with_start(CAR_START, start_velocity)
@@ -194,6 +203,10 @@ impl CarSim {
 
     /// Same scene with a different initial car position and velocity.
     pub fn with_start(start_position: Vec3, start_velocity: Vec3) -> Self {
+        Self::build(start_position, start_velocity, None)
+    }
+
+    fn build(start_position: Vec3, start_velocity: Vec3, model: Option<Arc<CarModel>>) -> Self {
         let mut world = PhysicsWorld {
             gravity: RapierVec3::new(0.0, -GRAVITY, 0.0),
             // The sphere scene's settings, plus continuous collision detection.
@@ -257,7 +270,10 @@ impl CarSim {
                 }
             })
             .collect();
-        let surface = car_body::surface();
+        let surface = match &model {
+            Some(model) => model.surface.clone(),
+            None => car_body::surface(),
+        };
         let detachable = Parts::new(&surface);
         Self {
             world,
@@ -267,6 +283,7 @@ impl CarSim {
             parts,
             rest: surface.points.clone(),
             surface,
+            model,
             damage_version: 0,
             contacts: Vec::with_capacity(128),
             car_points: Vec::with_capacity(128),
@@ -284,7 +301,8 @@ impl CarSim {
 
     /// Puts the scene back to its initial state, with an undamaged car.
     pub fn reset(&mut self) {
-        *self = Self::with_start(self.start_position, self.start_velocity);
+        let model = self.model.take();
+        *self = Self::build(self.start_position, self.start_velocity, model);
     }
 
     /// Runs one fixed step of `DT` with the driver holding `input`.
@@ -495,6 +513,13 @@ impl CarSim {
         for (point, &rest) in self.surface.points.iter_mut().zip(&self.rest) {
             *point = dent.crumple(*point, rest);
         }
+        // Not dented by themselves: their own wrinkles could carry them through the
+        // surface a few millimetres in front of them.
+        for &(follower, anchor) in &self.surface.followers {
+            let (follower, anchor) = (follower as usize, anchor as usize);
+            let moved = self.surface.points[anchor] - self.rest[anchor];
+            self.surface.points[follower] = self.rest[follower] + moved;
+        }
         for part in &mut self.parts {
             let mut moved = 0.0_f32;
             for point in &mut part.points {
@@ -545,6 +570,11 @@ impl CarSim {
     /// Bent toe of each wheel in radians, positive to the left.
     pub fn wheel_toe(&self) -> [f32; WHEEL_COUNT] {
         self.drive.toe()
+    }
+
+    /// The loaded model, if the car uses one.
+    pub fn model(&self) -> Option<&CarModel> {
+        self.model.as_deref()
     }
 
     /// The body surface in the car frame, as currently dented.
@@ -902,6 +932,71 @@ mod tests {
         b.reset();
         assert_eq!(b.state_hash(), CarSim::new().state_hash());
         drive(&mut b);
+        assert_eq!(a.state_hash(), b.state_hash());
+    }
+
+    fn model() -> Arc<CarModel> {
+        let model = crate::car_model::load(&crate::car_model::shipped()).expect("loads");
+        Arc::new(model)
+    }
+
+    /// The loaded model, driving into the wall nose first at `speed` km/h.
+    fn crash_model(speed: f32) -> CarSim {
+        let start = Vec3::new(2.6, CAR_REST_HEIGHT, 0.0);
+        let mut sim = CarSim::build(start, Vec3::NEG_X * (speed / 3.6), Some(model()));
+        run(&mut sim, NONE, 120);
+        sim
+    }
+
+    #[test]
+    fn the_loaded_model_dents_and_its_inner_faces_follow() {
+        let sim = crash_model(50.0);
+        let (tail, nose) = extent(&sim);
+        assert!((0.3..0.85).contains(&(2.25 - nose)), "{nose}");
+        assert_eq!(tail, -car_body::HALF_LENGTH);
+        for (p, rest) in sim.body().points.iter().zip(&sim.rest) {
+            assert!(p.is_finite());
+            if rest.x.abs() <= 0.9 && rest.z.abs() <= 0.55 && rest.y <= 0.25 {
+                assert_eq!(p, rest, "the passenger cell moved");
+            }
+        }
+        let mut moved = 0;
+        for &(follower, anchor) in &sim.body().followers {
+            let gap = |points: &[Vec3]| points[follower as usize] - points[anchor as usize];
+            assert!(gap(&sim.body().points).distance(gap(&sim.rest)) < 1e-5);
+            moved +=
+                usize::from(sim.body().points[follower as usize] != sim.rest[follower as usize]);
+        }
+        assert!(moved > 50, "{moved}");
+    }
+
+    #[test]
+    fn the_loaded_model_loses_parts_and_reset_repairs_it() {
+        let mut light = crash_model(30.0);
+        assert_eq!(state_of(&light, PartKind::FrontBumper), PartState::Loose);
+        assert_eq!(state_of(&light, PartKind::RearBumper), PartState::Attached);
+        assert!(!events(&mut light).is_empty());
+        let mut sim = crash_model(70.0);
+        assert_eq!(state_of(&sim, PartKind::FrontBumper), PartState::Off);
+        assert_ne!(state_of(&sim, PartKind::Hood), PartState::Attached);
+        run(&mut sim, NONE, 240);
+        sim.reset();
+        assert!(sim.model().is_some() && all_attached(&sim));
+        assert_eq!(sim.damage_version(), 0);
+        assert_eq!(deepest_dent(&sim), 0.0);
+    }
+
+    #[test]
+    fn the_scripted_run_with_the_model_has_a_stable_hash() {
+        let drive = || {
+            let mut sim = CarSim::with_model(model());
+            for tick in 0..1000 {
+                sim.step(scripted_input(tick));
+            }
+            sim
+        };
+        let (a, b) = (drive(), drive());
+        assert!(deepest_dent(&a) > 0.2);
         assert_eq!(a.state_hash(), b.state_hash());
     }
 

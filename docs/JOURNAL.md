@@ -259,3 +259,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 ### 2026-12-19 - placeholder car model in Blender (main session, through Blender MCP)
 - Done: `assets/models/make_car.py` builds the car in Blender from the same side profile as `car_body.rs`, plus wheel arches and a finer 0.1 m grid. Separate objects with hinge origins: body (with a dark inner surface under removable parts), hood, two front doors, two bumpers, four wheels; about 7,000 triangles. Exported to `car.glb`, scene saved as `car.blend`. The engine does not load it yet. Running the script again replaces the "Car" collection, including hand edits.
 - AI-agent mistakes: the first inner surface coincided with the part edges and flickered at the corners (seen in a screenshot, fixed).
+
+### 2026-12-19 - the car scene loads the Blender model - delegated to a Sonnet coder agent
+- Done: new `engine::car_model` (loads `assets/models/car.glb`, welds by position, parts by node name, wheel meshes, material colours, falls back to the generated body with one error line). Deformation, detaching, driving damage and reset work on the loaded meshes; inner faces follow the nearest part vertex. No hot reload of the model.
+- Time spent: about 8 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 96 tests pass; no `unsafe`/`unwrap`; sphere and physics hashes unchanged; car hash at 1,000 ticks now `45b5cd73ed666e0e` (model), stable; screenshots of the intact and crashed car (side camera only for this check); resize, minimize/restore and close without errors.
+- Metrics (release, `--car --no-vsync --frames 300`, Intel UHD, undamaged): average 6.0 ms, p95 9.4, p99 13.2.
+- Known limits: detached panels look almost black from their back side; no side walls in the recess; wheels do not deform; model read once at start.
+- AI-agent mistakes (agent): two test-harness slips only. Borrow-checker redesigns: none. New crates: none.

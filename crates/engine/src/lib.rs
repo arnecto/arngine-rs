@@ -2,6 +2,7 @@
 pub mod assets;
 pub mod car;
 pub mod car_body;
+pub mod car_model;
 pub mod car_renderer;
 pub mod damage;
 pub mod gpu;

@@ -3,7 +3,9 @@
 
 use std::process::ExitCode;
 
+use engine::assets;
 use engine::car::{self, CarSim};
+use engine::car_model;
 use engine::renderer::RenderOptions;
 use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::sim::{DEFAULT_ENTITIES, Simulation};
@@ -115,6 +117,17 @@ fn simulation(args: &Args) -> Simulation {
     }
 }
 
+/// The car scene with the model from the assets; without one, with the generated body
+/// and one error line.
+fn car_simulation() -> CarSim {
+    let path = assets::find_assets_dir().map(|dir| dir.join(car_model::FILE));
+    let (sim, error) = car_model::sim_with_model_or_fallback(path.as_deref());
+    if let Some(error) = error {
+        eprintln!("error: {error}; using the generated car body");
+    }
+    sim
+}
+
 fn main() -> ExitCode {
     let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
@@ -131,7 +144,7 @@ fn main() -> ExitCode {
         // No window and no GPU: only the simulation runs.
         let ticks = args.ticks.unwrap_or(0);
         let hash = if args.car {
-            let mut sim = CarSim::new();
+            let mut sim = car_simulation();
             for tick in 0..ticks {
                 sim.step(car::scripted_input(tick));
             }
@@ -160,7 +173,7 @@ fn main() -> ExitCode {
         frame_limit: args.frames,
     };
     let result = if args.car {
-        window::run_car(config, CarSim::new())
+        window::run_car(config, car_simulation())
     } else {
         window::run(config, simulation(&args))
     };

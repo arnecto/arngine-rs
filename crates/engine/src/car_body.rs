@@ -135,6 +135,7 @@ fn part_of(axis: usize, max_side: bool, cell: [usize; 3]) -> Option<PartKind> {
 
 /// The surface of the undamaged body: welded points and counter-clockwise triangles,
 /// painted panels and windows separately.
+#[derive(Clone)]
 pub struct Surface {
     pub points: Vec<Vec3>,
     pub paint: Vec<[u32; 3]>,
@@ -142,6 +143,12 @@ pub struct Surface {
     /// The detachable part of each triangle of `paint` and of `glass`.
     pub paint_part: Vec<Option<PartKind>>,
     pub glass_part: Vec<Option<PartKind>>,
+    /// The dark faces under the removable parts. Empty for the generated body, whose
+    /// renderer makes them when a part is missing.
+    pub inner: Vec<[u32; 3]>,
+    /// (point of `inner`, point of a part): the first moves exactly as the second, so the
+    /// inner faces stay behind the surface when dented.
+    pub followers: Vec<(u32, u32)>,
 }
 
 impl Surface {
@@ -195,6 +202,8 @@ pub fn surface() -> Surface {
         glass: Vec::new(),
         paint_part: Vec::new(),
         glass_part: Vec::new(),
+        inner: Vec::new(),
+        followers: Vec::new(),
     };
     for axis in 0..3 {
         // (u, v, axis) is a right-handed frame, and the grid keeps its orientation.

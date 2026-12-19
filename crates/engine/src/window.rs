@@ -134,8 +134,8 @@ impl Scene {
                 let new = Renderer::new(window, options, capacity, assets_dir)?;
                 *renderer = Some(Box::new(new));
             }
-            Scene::Car { renderer, .. } => {
-                let new = CarRenderer::new(window, options, assets_dir)?;
+            Scene::Car { sim, renderer } => {
+                let new = CarRenderer::new(window, options, assets_dir, sim)?;
                 *renderer = Some(Box::new(new));
             }
         }
@@ -252,7 +252,8 @@ impl App {
                 renderer: Some(renderer),
                 ..
             } => {
-                // The car scene has no mesh or texture files.
+                // The car model is read at start only; the scene has no other mesh or
+                // texture files.
                 if ready.changes.shader {
                     log_shader_reload(renderer.reload_shader(), ready.first_change);
                 }
