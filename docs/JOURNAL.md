@@ -255,3 +255,7 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Done: the owner chose Blender for car models and installed the official Blender Lab MCP add-on (1.0.3, Blender 5.3). The server from the 1.0.3 bundle runs from its own venv in the user profile and is registered in Claude Code for this project only. Connection checked by reading the scene. No engine code.
 - Note: the server runs model-generated Python in Blender without guards; keep it on only while modelling. "Allow Online Access" must be on in Blender.
 - AI-agent mistakes: first suggested a desktop extension install that the owner could not do; registering the server directly in Claude Code worked.
+
+### 2026-12-19 - placeholder car model in Blender (main session, through Blender MCP)
+- Done: `assets/models/make_car.py` builds the car in Blender from the same side profile as `car_body.rs`, plus wheel arches and a finer 0.1 m grid. Separate objects with hinge origins: body (with a dark inner surface under removable parts), hood, two front doors, two bumpers, four wheels; about 7,000 triangles. Exported to `car.glb`, scene saved as `car.blend`. The engine does not load it yet. Running the script again replaces the "Car" collection, including hand edits.
+- AI-agent mistakes: the first inner surface coincided with the part edges and flickered at the corners (seen in a screenshot, fixed).
