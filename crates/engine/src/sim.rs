@@ -6,6 +6,8 @@
 use glam::Vec3;
 use hecs::World;
 
+use crate::physics::Physics;
+
 /// Fixed simulation timestep: 1/60 s.
 pub const DT: f32 = 1.0 / 60.0;
 /// At most this many steps run per rendered frame; excess accumulated time is dropped.
@@ -64,6 +66,8 @@ pub struct Simulation {
     pub world: World,
     ticks: u64,
     entity_count: u32,
+    /// Rigid-body physics (`--physics`). `None` keeps the original kinematic bounce.
+    physics: Option<Physics>,
 }
 
 impl Simulation {
@@ -103,7 +107,20 @@ impl Simulation {
             world,
             ticks: 0,
             entity_count,
+            physics: None,
         }
+    }
+
+    /// Same spawn as `new`, then each entity becomes a rapier ball (see `physics`).
+    pub fn with_physics(entity_count: u32) -> Self {
+        let mut sim = Self::new(entity_count);
+        sim.physics = Some(Physics::new(&sim.world));
+        sim
+    }
+
+    /// The physics world, if `--physics` is on.
+    pub fn physics(&self) -> Option<&Physics> {
+        self.physics.as_ref()
     }
 
     pub fn entity_count(&self) -> u32 {
@@ -122,7 +139,10 @@ impl Simulation {
 
     /// Runs one fixed step.
     pub fn step(&mut self) {
-        movement_system(&mut self.world, DT);
+        match &mut self.physics {
+            Some(physics) => physics.step(&mut self.world),
+            None => movement_system(&mut self.world, DT),
+        }
         self.ticks += 1;
     }
 

@@ -16,6 +16,7 @@ usage: slice [options]
   --no-shadows                disable the shadow pass and the shadow lookup
   --shadow-size <n>           shadow map side length in texels (default 2048)
   --no-textures               use a white texture instead of the mesh's base-colour texture
+  --physics                   rigid-body sphere physics (rapier3d) instead of the simple bounce
   --frames <n>                render n frames, print frame-time stats, exit
   --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
   --help                      print this message";
@@ -27,6 +28,7 @@ struct Args {
     no_shadows: bool,
     shadow_size: Option<u32>,
     no_textures: bool,
+    physics: bool,
     frames: Option<u32>,
     ticks: Option<u64>,
     headless_hash: bool,
@@ -51,6 +53,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             "--no-vsync" => parsed.no_vsync = true,
             "--no-shadows" => parsed.no_shadows = true,
             "--no-textures" => parsed.no_textures = true,
+            "--physics" => parsed.physics = true,
             "--shadow-size" => {
                 let size: u32 = parse_value(&arg, iter.next())?;
                 if size == 0 {
@@ -103,7 +106,12 @@ fn main() -> ExitCode {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let mut sim = Simulation::new(args.entities.unwrap_or(DEFAULT_ENTITIES));
+    let entities = args.entities.unwrap_or(DEFAULT_ENTITIES);
+    let mut sim = if args.physics {
+        Simulation::with_physics(entities)
+    } else {
+        Simulation::new(entities)
+    };
 
     if args.headless_hash {
         // No window and no GPU: only the simulation runs.
@@ -197,6 +205,15 @@ mod tests {
         let defaults = parse(&[]).expect("valid");
         assert!(!defaults.no_shadows);
         assert_eq!(defaults.shadow_size, None);
+    }
+
+    #[test]
+    fn physics_option() {
+        assert!(parse(&["--physics"]).expect("valid").physics);
+        assert!(!parse(&[]).expect("valid").physics);
+        let headless = parse(&["--physics", "--ticks", "300", "--headless-hash"]).expect("valid");
+        assert!(headless.physics && headless.headless_hash);
+        assert!(parse(&["--physic"]).is_err());
     }
 
     #[test]
