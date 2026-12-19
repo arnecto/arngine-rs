@@ -276,3 +276,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Known limits: objects can be placed overlapping (physics pushes them apart and may dent the car); detached parts cannot be selected; the highlight tint hides dents until deselected; roof dents are shallow and hard to see from the default camera.
 - AI-agent mistakes: none in code; main-session test harness missed the car twice because of 125 % display scaling.
 - Borrow-checker redesigns: none.
+
+### 2026-12-19 - free camera in edit mode; layering principle - delegated to a Sonnet coder agent
+- Done: new `engine::fly_camera`. In edit mode: W/A/S/D fly, Space up, Ctrl down, Shift faster, right drag looks, wheel moves, C centres on the selection or the car; entering starts at the current view, leaving returns to the chase view. R and Backspace no longer move the camera while editing. The owner tried editor stage 1 and said it works. Recorded the agreed layering principle in the spec (core / data files / game rules), to apply after the editor.
+- Time spent: about 11 minutes for the agent, plus main-session review.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 114 tests pass; no `unsafe`/`unwrap`; all headless hashes unchanged; live: enter edit mode, fly, resize, minimize/restore, Esc, clean stderr.
+- Not verified by hand: wheel, focus loss with keys held, picking wall and pillar from the free camera, speed and sensitivity.
+- AI-agent mistakes (agent): one unused parameter rejected by clippy; two test-script slips.
+- Borrow-checker redesigns: none. New crates: none.
+- Next (new session): owner's feedback on the free camera; editor stage 2 (object list, fields, sun with dynamic shadows, Play button; `egui` needs the owner's approval), then stage 3; then move car parameters into data files.

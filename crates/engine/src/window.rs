@@ -17,8 +17,9 @@ use crate::assets;
 use crate::car::{CarEvent, CarSim};
 use crate::car_renderer::{self, CarRenderer};
 use crate::editor::{self, Command, Editor};
+use crate::fly_camera::FlyInput;
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
-use crate::orbit_camera::{MouseDrag, OrbitCamera};
+use crate::orbit_camera::MouseDrag;
 use crate::parts::PartState;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::sim::{Accumulator, Simulation};
@@ -50,13 +51,13 @@ struct App {
     assets_dir: Option<PathBuf>,
     /// `None` when hot reload is unavailable (no assets directory, watcher failed).
     watcher: Option<AssetWatcher>,
-    /// Driving keys held right now (car scene).
+    /// Driving and camera keys held right now (car scene).
     keys: HeldKeys,
-    /// Mouse buttons and cursor for orbiting the camera (car scene).
+    /// Mouse buttons and cursor for turning the camera (car scene).
     mouse: MouseDrag,
 }
 
-/// The driving keys, one flag per physical key, so that releasing one of two keys with
+/// The driving and camera keys, one flag per physical key, so that releasing one of two keys with
 /// the same meaning keeps the other in effect.
 #[derive(Clone, Copy, Debug, Default)]
 struct HeldKeys {
@@ -69,6 +70,10 @@ struct HeldKeys {
     d: bool,
     right: bool,
     space: bool,
+    left_shift: bool,
+    right_shift: bool,
+    left_ctrl: bool,
+    right_ctrl: bool,
 }
 
 impl HeldKeys {
@@ -84,6 +89,10 @@ impl HeldKeys {
             KeyCode::KeyD => &mut self.d,
             KeyCode::ArrowRight => &mut self.right,
             KeyCode::Space => &mut self.space,
+            KeyCode::ShiftLeft => &mut self.left_shift,
+            KeyCode::ShiftRight => &mut self.right_shift,
+            KeyCode::ControlLeft => &mut self.left_ctrl,
+            KeyCode::ControlRight => &mut self.right_ctrl,
             _ => return,
         };
         *flag = pressed;
@@ -96,6 +105,19 @@ impl HeldKeys {
             left: self.a || self.left,
             right: self.d || self.right,
             handbrake: self.space,
+        }
+    }
+
+    /// The free camera's keys. The arrows are editor commands, not flying keys.
+    fn fly_input(self) -> FlyInput {
+        FlyInput {
+            forward: self.w,
+            back: self.s,
+            left: self.a,
+            right: self.d,
+            up: self.space,
+            down: self.left_ctrl || self.right_ctrl,
+            fast: self.left_shift || self.right_shift,
         }
     }
 }
@@ -176,7 +198,7 @@ impl Scene {
                 renderer: Some(renderer),
                 editor,
             } => {
-                renderer.set_edit_view(editor.focus(), editor.highlight());
+                renderer.set_edit_view(editor.active(), editor.highlight());
                 renderer.render(sim);
             }
             _ => {}
@@ -197,13 +219,13 @@ impl Scene {
         }
     }
 
-    /// The player's camera, in the car scene once its renderer exists.
-    fn orbit_mut(&mut self) -> Option<&mut OrbitCamera> {
+    /// The car scene's renderer, which holds the cameras, once it exists.
+    fn car_renderer_mut(&mut self) -> Option<&mut CarRenderer> {
         match self {
             Scene::Car {
                 renderer: Some(renderer),
                 ..
-            } => Some(renderer.orbit_mut()),
+            } => Some(renderer),
             _ => None,
         }
     }
@@ -228,7 +250,7 @@ impl Scene {
         };
         match key {
             KeyCode::KeyE if !repeat => {
-                editor.toggle(sim);
+                editor.toggle();
                 if editor.active() {
                     eprintln!("info: edit mode; {}", editor::KEYS);
                 }
@@ -239,9 +261,8 @@ impl Scene {
             }
             KeyCode::Backspace if !repeat => editor.restore_default(sim),
             KeyCode::KeyC => {
-                editor.refocus(sim);
                 if let Some(renderer) = renderer {
-                    renderer.orbit_mut().reset();
+                    renderer.centre_view(editor.centre(sim));
                 }
             }
             _ => {
@@ -427,13 +448,19 @@ impl App {
         let now = Instant::now();
         let elapsed = self.last_frame.map(|last| now.duration_since(last));
         self.last_frame = Some(now);
-        let steps = self
-            .accumulator
-            .advance(elapsed.map_or(0.0, |d| d.as_secs_f32()));
+        let seconds = elapsed.map_or(0.0, |d| d.as_secs_f32());
+        let steps = self.accumulator.advance(seconds);
         for _ in 0..steps {
             self.scene.step(self.keys.input());
         }
+        if let Some(renderer) = self.scene.car_renderer_mut() {
+            renderer.fly(self.keys.fly_input(), seconds);
+        }
         self.scene.render();
+        // A grabbed object stays under a still cursor while the camera moves.
+        if let Some(cursor) = self.mouse.cursor() {
+            self.scene.drag(cursor);
+        }
         self.frames_rendered += 1;
         if let Some(limit) = self.config.frame_limit {
             if let Some(elapsed) = elapsed {
@@ -540,9 +567,9 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.scene.drag((position.x, position.y));
                 if let Some((dx, dy)) = self.mouse.cursor_moved(position.x, position.y)
-                    && let Some(orbit) = self.scene.orbit_mut()
+                    && let Some(renderer) = self.scene.car_renderer_mut()
                 {
-                    orbit.drag(dx, dy);
+                    renderer.look(dx, dy);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -552,8 +579,8 @@ impl ApplicationHandler for App {
                         (pixels.y / PIXELS_PER_SCROLL_LINE) as f32
                     }
                 };
-                if let Some(orbit) = self.scene.orbit_mut() {
-                    orbit.zoom(lines);
+                if let Some(renderer) = self.scene.car_renderer_mut() {
+                    renderer.scroll(lines);
                 }
             }
             // Releases may never arrive once another window has the input.
@@ -676,5 +703,26 @@ mod tests {
         );
         keys.set(KeyCode::ArrowUp, false);
         assert_eq!(keys.input(), CarInput::default());
+    }
+
+    #[test]
+    fn flying_keys_leave_the_arrows_to_the_editor() {
+        let mut keys = HeldKeys::default();
+        for key in [KeyCode::ArrowUp, KeyCode::ArrowLeft] {
+            keys.set(key, true);
+        }
+        assert_eq!(keys.fly_input(), FlyInput::default());
+        keys.set(KeyCode::ControlRight, true);
+        keys.set(KeyCode::ShiftLeft, true);
+        keys.set(KeyCode::ShiftRight, true);
+        keys.set(KeyCode::ShiftLeft, false);
+        assert_eq!(
+            keys.fly_input(),
+            FlyInput {
+                down: true,
+                fast: true,
+                ..FlyInput::default()
+            }
+        );
     }
 }

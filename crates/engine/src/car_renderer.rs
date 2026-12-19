@@ -1,7 +1,7 @@
 //! Renderer of the car scene (spec section 3.12): the car body and wheels (from the loaded
 //! model, or generated in code) and the boxes, each mesh with its own vertex buffer,
 //! transform and colour, lit and shadowed by the directional light, seen from a chase
-//! camera. The body's buffers are rewritten only when its shape has changed.
+//! camera, or from a free camera in edit mode. The body's buffers are rewritten only when its shape has changed.
 
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,7 @@ use winit::window::Window;
 use crate::car::{CarSim, GROUND, PILLAR, Pose, WALL};
 use crate::car_body::PartKind;
 use crate::editor::{Object, Ray};
+use crate::fly_camera::{FlyCamera, FlyInput};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
 use crate::orbit_camera::OrbitCamera;
 use crate::parts::PartState;
@@ -295,10 +296,12 @@ pub struct CarRenderer {
     instance_buffer: wgpu::Buffer,
     camera: ChaseCamera,
     orbit: OrbitCamera,
-    /// Eye and target of the last frame, for picking.
-    view: (Vec3, Vec3),
-    /// Looked at instead of the car while the editor holds the camera still.
-    focus: Option<Vec3>,
+    /// Eye and target of the last frame, for picking; `None` before the first one.
+    view: Option<(Vec3, Vec3)>,
+    /// Whether the editor is in edit mode.
+    editing: bool,
+    /// The free camera of edit mode, from its first frame on.
+    fly: Option<FlyCamera>,
     highlight: Option<Object>,
     assets_dir: Option<PathBuf>,
 }
@@ -463,29 +466,71 @@ impl CarRenderer {
             interior,
             camera: ChaseCamera::default(),
             orbit: OrbitCamera::default(),
-            view: (Vec3::ZERO, Vec3::X),
-            focus: None,
+            view: None,
+            editing: false,
+            fly: None,
             highlight: None,
             assets_dir,
         })
     }
 
-    /// The player's view, changed by mouse and keyboard.
-    pub fn orbit_mut(&mut self) -> &mut OrbitCamera {
-        &mut self.orbit
+    /// A mouse drag in pixels: looks around with the free camera, else orbits the car.
+    pub fn look(&mut self, dx: f32, dy: f32) {
+        match &mut self.fly {
+            Some(fly) => fly.look(dx, dy),
+            None => self.orbit.drag(dx, dy),
+        }
     }
 
-    /// What the editor wants to see: a fixed point to look at instead of the car, and
-    /// the object to highlight.
-    pub fn set_edit_view(&mut self, focus: Option<Vec3>, highlight: Option<Object>) {
-        self.focus = focus;
+    /// Wheel notches: moves the free camera, else zooms the orbit.
+    pub fn scroll(&mut self, lines: f32) {
+        match &mut self.fly {
+            Some(fly) => fly.scroll(lines),
+            None => self.orbit.zoom(lines),
+        }
+    }
+
+    /// Flies the free camera for a frame of `seconds`; does nothing outside edit mode.
+    pub fn fly(&mut self, input: FlyInput, seconds: f32) {
+        if let Some(fly) = &mut self.fly {
+            fly.advance(input, seconds);
+        }
+    }
+
+    /// C: the free camera centres on `point`; outside edit mode, back to the chase view.
+    pub fn centre_view(&mut self, point: Vec3) {
+        match &mut self.fly {
+            Some(fly) => fly.centre_on(point),
+            None => self.orbit.reset(),
+        }
+    }
+
+    /// What the editor wants to see: the free camera (`editing`) instead of the chase
+    /// camera, and the object to highlight.
+    pub fn set_edit_view(&mut self, editing: bool, highlight: Option<Object>) {
+        self.editing = editing;
         self.highlight = highlight;
+    }
+
+    /// The eye and the look-at point of this frame. The free camera starts from the view
+    /// of the frame before, so entering edit mode does not jump.
+    fn view(&mut self, sim: &CarSim) -> (Vec3, Vec3) {
+        if self.editing
+            && let Some((eye, target)) = self.view
+        {
+            let fly = self
+                .fly
+                .get_or_insert_with(|| FlyCamera::from_view(eye, target));
+            return fly.view();
+        }
+        self.fly = None;
+        self.camera.update(sim.car_pose(), sim.time(), &self.orbit)
     }
 
     /// The ray from the camera of the last frame through the window pixel `cursor`.
     pub fn cursor_ray(&self, cursor: (f64, f64)) -> Ray {
         let size = (self.gpu.config.width as f32, self.gpu.config.height as f32);
-        let (eye, target) = self.view;
+        let (eye, target) = self.view.unwrap_or((Vec3::ZERO, Vec3::X));
         Ray::through_cursor(eye, target, FOV_Y_DEGREES.to_radians(), size, cursor)
     }
 
@@ -511,10 +556,8 @@ impl CarRenderer {
     }
 
     fn update_uniforms(&mut self, sim: &CarSim, width: u32, height: u32) {
-        let mut followed = sim.car_pose();
-        followed.position = self.focus.unwrap_or(followed.position);
-        let (eye, target) = self.camera.update(followed, sim.time(), &self.orbit);
-        self.view = (eye, target);
+        let (eye, target) = self.view(sim);
+        self.view = Some((eye, target));
         let view = camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
         let aspect = width as f32 / height.max(1) as f32;
         let projection = camera::rh::proj::directx::perspective(

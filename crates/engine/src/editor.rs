@@ -272,8 +272,6 @@ pub struct Editor {
     grab: Option<Grab>,
     /// Where a left press on empty space happened.
     empty_press: Option<(f64, f64)>,
-    /// What the camera looks at while editing; it must not follow a dragged car.
-    focus: Vec3,
     speed_kmh: u32,
     direction: Direction,
 }
@@ -289,21 +287,15 @@ impl Editor {
         self.selected.filter(|_| self.active)
     }
 
-    /// The fixed point of the camera while editing.
-    pub fn focus(&self) -> Option<Vec3> {
-        self.active.then_some(self.focus)
-    }
-
     /// Enters or leaves edit mode. Nothing in the scene changes.
-    pub fn toggle(&mut self, sim: &CarSim) {
+    pub fn toggle(&mut self) {
         self.active = !self.active;
         self.release(None);
-        self.focus = sim.car_pose().position;
     }
 
-    /// Centres the camera on the selected object, or else on the car.
-    pub fn refocus(&mut self, sim: &CarSim) {
-        self.focus = self.selected.unwrap_or(Object::Car).pose(sim).position;
+    /// What C centres the camera on: the selected object, or else the car.
+    pub fn centre(&self, sim: &CarSim) -> Vec3 {
+        self.selected.unwrap_or(Object::Car).pose(sim).position
     }
 
     /// The left button went down at `cursor`. Returns whether an object was grabbed;
@@ -361,11 +353,10 @@ impl Editor {
         }
     }
 
-    /// R: back to the edited layout, with the camera on it.
+    /// R: back to the edited layout.
     pub fn reset(&mut self, sim: &mut CarSim) {
         self.release(None);
         sim.reset();
-        self.refocus(sim);
     }
 
     /// Whether a key command does anything in the current mode: only the launch settings
@@ -413,7 +404,7 @@ impl Editor {
     /// edited layout and runs that again. Either way the car gets the launch speed.
     pub fn start(&mut self, sim: &mut CarSim) {
         if self.active {
-            self.toggle(sim);
+            self.toggle();
         } else {
             sim.reset();
         }
@@ -427,7 +418,6 @@ impl Editor {
         sim.restore_default();
         *self = Self {
             active: self.active,
-            focus: sim.car_pose().position,
             ..Self::default()
         };
     }
@@ -451,8 +441,9 @@ impl Editor {
 /// The keys of the editor, for the stderr line.
 pub const KEYS: &str = "E edit/resume, Enter start with launch, R restore edited layout, \
 Backspace default scene, +/- launch speed, T launch direction; in edit mode: left click/drag \
-select and move, right drag orbit, wheel zoom, C centre on selection, Up/Down height, \
-Left/Right yaw, Z/X roll, F/V pitch";
+select and move; camera: W/A/S/D fly, Space up, Ctrl down, Shift faster, right drag look, \
+wheel forward/back, C centre on selection; Up/Down height, Left/Right yaw, Z/X roll, \
+F/V pitch";
 
 #[cfg(test)]
 mod tests {
@@ -469,9 +460,9 @@ mod tests {
         }
     }
 
-    fn editing(sim: &CarSim) -> Editor {
+    fn editing() -> Editor {
         let mut editor = Editor::default();
-        editor.toggle(sim);
+        editor.toggle();
         editor
     }
 
@@ -532,7 +523,7 @@ mod tests {
     #[test]
     fn dragging_keeps_the_grabbed_point_under_the_cursor() {
         let mut sim = CarSim::new();
-        let mut editor = editing(&sim);
+        let mut editor = editing();
         let eye = Vec3::new(60.0, 10.0, 8.0);
         let towards = |point: Vec3| Ray {
             origin: eye,
@@ -565,7 +556,7 @@ mod tests {
     #[test]
     fn a_click_on_empty_ground_deselects_and_an_orbit_drag_does_not() {
         let sim = CarSim::new();
-        let mut editor = editing(&sim);
+        let mut editor = editing();
         select(&mut editor, &sim, Object::Pillar);
         assert!(!editor.press(&sim, &down(30.0, 30.0), (10.0, 10.0)));
         editor.release(Some((90.0, 10.0)));
@@ -578,7 +569,7 @@ mod tests {
     #[test]
     fn keys_move_and_turn_above_the_ground() {
         let mut sim = CarSim::new();
-        let mut editor = editing(&sim);
+        let mut editor = editing();
         select(&mut editor, &sim, Object::Car);
         press(&mut editor, &mut sim, Command::Lower, 10);
         assert!((sim.car_pose().position.y - CAR_REST_HEIGHT).abs() < 1e-5);
@@ -608,9 +599,9 @@ mod tests {
     #[test]
     fn nothing_moves_outside_edit_mode() {
         let mut sim = CarSim::new();
-        let mut editor = editing(&sim);
+        let mut editor = editing();
         select(&mut editor, &sim, Object::Car);
-        editor.toggle(&sim);
+        editor.toggle();
         press(&mut editor, &mut sim, Command::Raise, 1);
         assert!(!editor.press(&sim, &down(50.0, 0.0), (0.0, 0.0)));
         assert_eq!(sim.car_pose().position.y, CAR_REST_HEIGHT);
@@ -645,7 +636,7 @@ mod tests {
     fn start_launches_reset_restores_the_layout_and_default_restores_the_scene() {
         let mut sim = CarSim::new();
         let default = sim.state_hash();
-        let mut editor = editing(&sim);
+        let mut editor = editing();
         select(&mut editor, &sim, Object::Pillar);
         press(&mut editor, &mut sim, Command::YawLeft, 3);
         select(&mut editor, &sim, Object::Car);
@@ -660,8 +651,8 @@ mod tests {
         let first = sim.state_hash();
         assert!(sim.car_pose().position.distance(car.position) > 3.0);
         // Pausing and resuming changes nothing.
-        editor.toggle(&sim);
-        editor.toggle(&sim);
+        editor.toggle();
+        editor.toggle();
         assert_eq!(sim.state_hash(), first);
         // Enter while running replays.
         editor.start(&mut sim);
@@ -704,7 +695,7 @@ mod tests {
             car.rotation.inverse() * (pose.position - car.position)
         };
         let before = hanging(&sim);
-        let mut editor = editing(&sim);
+        let mut editor = editing();
         select(&mut editor, &sim, Object::Car);
         press(&mut editor, &mut sim, Command::Raise, 8);
         press(&mut editor, &mut sim, Command::YawLeft, 4);
