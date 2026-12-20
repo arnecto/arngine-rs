@@ -1551,7 +1551,7 @@ fn contacts_of(contacts: &[Contact], obstacle: usize) -> impl Iterator<Item = &C
 
 /// The convex hull of points in the car frame.
 fn hull(points: &[Vec3]) -> Option<SharedShape> {
-    let mut converted = [RapierVec3::ZERO; 16];
+    let mut converted = [RapierVec3::ZERO; 32];
     let converted = converted.get_mut(..points.len())?;
     for (out, &p) in converted.iter_mut().zip(points) {
         *out = to_rapier(p);
@@ -2040,6 +2040,30 @@ mod tests {
         let (with, without) = (coast(air), coast(still));
         // About 0.5 * 1.2 * 0.66 * 900 / 1500 = 0.24 m/s^2 at 30 m/s.
         assert!((0.15..0.35).contains(&(without - with)), "{with} {without}");
+    }
+
+    /// The car's nose direction after it was let go standing still on its nose (`nose`
+    /// true) or its tail, leaning by `lean` degrees about its z axis, and four seconds.
+    fn let_go_on_end(nose: bool, lean: f32) -> Vec3 {
+        let mut layout = Layout::default();
+        let lean = lean.to_radians();
+        let turn = if nose { -1.0 } else { 1.0 } * (std::f32::consts::FRAC_PI_2 - lean);
+        layout.car.position = Vec3::new(20.0, car_body::HALF_LENGTH + 0.1, 0.0);
+        layout.car.rotation = Quat::from_rotation_z(turn);
+        let mut sim = CarSim::build(layout, Vec3::ZERO, Some(model()), CarParams::default());
+        run(&mut sim, NONE, 240);
+        sim.car_pose().rotation * Vec3::X
+    }
+
+    #[test]
+    fn a_car_does_not_stay_standing_on_a_bumper() {
+        // The flat ends of before held the car up to about 5 degrees either way.
+        for nose in [true, false] {
+            for lean in [-1.0, 1.0] {
+                let forward = let_go_on_end(nose, lean);
+                assert!(forward.y.abs() < 0.7, "nose down {nose}, {lean}: {forward}");
+            }
+        }
     }
 
     /// Points of the front bumper deeper than 5 cm inside a front wheel, after a nose-first
@@ -2696,9 +2720,11 @@ mod tests {
                 for &p in &sim.body().points {
                     let at = pose.position + pose.rotation * p - PILLAR.centre;
                     let depth = (PILLAR.half_extents - at.abs()).min_element();
-                    // 5 mm held at exactly 30, 50 and 80 km/h before air drag, but not at
-                    // 78, 79.5, 80.5 or 81 km/h (up to 10.8 mm, measured on 1595433).
-                    assert!(depth < 0.012, "{speed} km/h: {depth} inside");
+                    // 5 mm held at exactly 30, 50 and 80 km/h before air drag and the
+                    // rounded collision ends, but not at 78, 79.5, 80.5 or 81 km/h (up to
+                    // 10.8 mm on 1595433); the rounded ends let the top and bottom edges of
+                    // the nose reach up to 4 cm past the collision body (15.6 mm at 80).
+                    assert!(depth < 0.02, "{speed} km/h: {depth} inside");
                 }
             }
             // The front of the hood and bumper, in the middle and at the corners.

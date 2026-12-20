@@ -512,9 +512,19 @@ fn block(
     low: fn(f32) -> f32,
     high: fn(f32) -> f32,
 ) -> Part {
-    let mut points = Vec::with_capacity(stations.len() * 4);
+    let mut points = Vec::with_capacity(stations.len() * 4 + END_ROUNDING.len() * 2);
     for &x in stations {
-        for y in [low(x), high(x)] {
+        // The end of the car is rounded from bottom to top, so the car cannot stand on it.
+        let heights: &[f32] = if x.abs() == HALF_LENGTH {
+            &END_ROUNDING
+        } else {
+            &[0.0, 1.0]
+        };
+        for &along in heights {
+            let (bottom, top) = (low(x), high(x));
+            let y = bottom + (top - bottom) * along;
+            let middle = 2.0 * along - 1.0;
+            let x = x - x.signum() * END_BULGE * middle * middle;
             for fraction in across {
                 points.push(Vec3::new(x, y, fraction * (profile.half_width)(x, y)));
             }
@@ -522,6 +532,12 @@ fn block(
     }
     Part { section, points }
 }
+
+/// How far the bottom and top edges of each end of the collision body are set back from
+/// its middle height, in metres.
+const END_BULGE: f32 = 0.04;
+/// Heights between the bottom and the top of an end at which the rounding has points.
+const END_ROUNDING: [f32; 7] = [0.0, 0.15, 0.32, 0.5, 0.68, 0.85, 1.0];
 
 /// The collision parts of the undamaged body: three across each end, six in the cabin
 /// (three per side) and two for the roof.
@@ -609,7 +625,7 @@ mod tests {
     fn parts_stay_within_the_body() {
         for (profile, floor, roof) in [(&GENERATED, -0.45, 0.56), (&SEDAN, -0.52, 0.65)] {
             for part in collision_parts(profile) {
-                assert!(part.points.len() <= 16);
+                assert!(part.points.len() <= 32);
                 for p in part.points {
                     assert!(p.x.abs() <= HALF_LENGTH && p.z.abs() <= HALF_WIDTH);
                     assert!((floor..=roof).contains(&p.y), "{p}");
