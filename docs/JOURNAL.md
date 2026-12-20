@@ -559,3 +559,10 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Time spent: agent about 5 minutes. Borrow-checker redesigns: none. `unsafe` added: none. New crates: none. Panics: none.
 - AI-agent mistakes: none noted.
 - Verification (main session, Windows): fmt, clippy `-D warnings`, 214 release tests pass; car `276e08dc97feacdd`, sphere and physics hashes unchanged; side and front pole screenshots looked at. A red body piece still crosses a front wheel after a front pole hit (looks like the known broken-off bumper; not confirmed).
+
+### 2026-12-20 - body lattice: stronger bend - Sonnet coder agent (delegated)
+- Done: higher gains, a curved side profile and a speed factor above 50 km/h (spec 3.12). Drawing only; car hash now `5bd21644df5e3049` (without the lattice part still `c67e620f6a8937f8`).
+- Time spent: agent about 13 minutes. Borrow-checker redesigns: none. `unsafe` added: none. New crates: none. Panics: none.
+- AI-agent mistakes: none noted. The first frame-time series of the main session was too noisy to use (something else loading the machine) and was repeated.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 214 release tests pass; sphere and physics hashes unchanged; window resize, maximize, minimize, restore, close clean; four screenshots looked at; frame times as in spec 3.12. Not verified: the owner's view in the game, rear and angled hits, a second hit in the window.
+- Surprises: crash-frame p99 now reaches 31 to 43 ms, at or above the 33 ms of the 30 fps target.

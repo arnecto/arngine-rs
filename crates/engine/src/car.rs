@@ -1016,7 +1016,8 @@ impl CarSim {
                 into_car * block.pose.rotation,
                 block.kind.shape().half_extents,
             );
-            self.lattice.hit(direction, depth, &shape);
+            let closing = velocity_before.dot(normal);
+            self.lattice.hit(direction, depth, closing, &shape);
             dent = dent.against(shape);
         }
         self.drive.hit(&dent);

@@ -22,15 +22,21 @@ const NY: usize = 4;
 const NZ: usize = 5;
 const NODES: usize = NX * NY * NZ;
 
+/// The impact speed (m/s, 50 km/h) up to which the bend follows the dent depth alone; a
+/// faster step bends more in proportion, at most this many times. (The dents of a very
+/// fast hit are no deeper: the zones give only so much.)
+const FULL_SPEED_MPS: f32 = 50.0 / 3.6;
+const MAX_SPEED_FACTOR: f32 = 1.5;
 /// Hit on a side: how far the ends move per metre of dent depth, and the distance along
-/// the car from the obstacle's outline (m) at which they move that far.
-const SIDE_GAIN: f32 = 0.75;
-const SIDE_REACH_M: f32 = 1.6;
+/// the car from the obstacle's outline (m) at which they move that far. In between they
+/// follow the distance to the power of 1.5, which curves the car.
+const SIDE_GAIN: f32 = 1.4;
+const SIDE_REACH_M: f32 = 1.85;
 /// A hit nearer to an end than this (m) bends the car less, in proportion.
 const SIDE_ARM_M: f32 = 1.5;
 /// Hit on a side: how far the roof above the hit sinks and is drawn inwards, per metre of
 /// dent depth; it fades out this far along the car from the obstacle (m).
-const SAG_DOWN: f32 = 0.3;
+const SAG_DOWN: f32 = 0.45;
 const SAG_IN: f32 = 0.08;
 const SAG_REACH_M: f32 = 1.0;
 /// The share of the sag taken by each layer of nodes, from the sill up to the roof.
@@ -38,9 +44,9 @@ const SAG_LAYER: [f32; NY] = [0.0, 0.0, 0.35, 1.0];
 /// Hit on an end: how far the corners move on and in towards the obstacle per metre of
 /// dent depth, the distance beside the obstacle's outline (m) at which they move that
 /// far, and the distance from the middle of the car (m) where the bending begins.
-const END_GAIN: f32 = 0.34;
-const END_IN: f32 = 0.18;
-const END_REACH_M: f32 = 0.5;
+const END_GAIN: f32 = 0.58;
+const END_IN: f32 = 0.34;
+const END_REACH_M: f32 = 0.45;
 const END_START_M: f32 = 0.6;
 /// Stiffness of a link between neighbouring nodes against the pull of a node towards its
 /// own target, and the fixed number of relaxation sweeps.
@@ -61,7 +67,7 @@ const ARCH_Z_M: f32 = 0.85;
 const GEAR_BODY_Z_M: f32 = 0.25;
 const GEAR_WHEEL_Z_M: f32 = 0.6;
 /// The most a node is ever moved (m).
-const MAX_OFFSET_M: f32 = 0.35;
+const MAX_OFFSET_M: f32 = 0.55;
 
 fn index(i: usize, j: usize, k: usize) -> usize {
     (i * NY + j) * NZ + k
@@ -110,8 +116,9 @@ impl Lattice {
 
     /// Bends the car for one crushing step of `depth` metres along the unit vector
     /// `direction` (from the car into the obstacle) against `obstacle`, both in the car
-    /// frame.
-    pub fn hit(&mut self, direction: Vec3, depth: f32, obstacle: &ObstacleShape) {
+    /// frame, closing on it at `speed` m/s.
+    pub fn hit(&mut self, direction: Vec3, depth: f32, speed: f32, obstacle: &ObstacleShape) {
+        let depth = depth * (speed / FULL_SPEED_MPS).clamp(1.0, MAX_SPEED_FACTOR);
         #[cfg(test)]
         if self.off {
             return;
@@ -139,7 +146,8 @@ impl Lattice {
                     let beside_z = (low_z - at.z).max(at.z - high_z).max(0.0);
                     let along = smooth((sx * at.x - END_START_M) / (nose - END_START_M).max(0.1));
 
-                    let ends = (beside_x / SIDE_REACH_M).min(1.0) * central;
+                    let reach = (beside_x / SIDE_REACH_M).min(1.0);
+                    let ends = reach * reach.sqrt() * central;
                     let sag = layer * (1.0 - smooth(beside_x / SAG_REACH_M)) * central;
                     let from_side =
                         Vec3::new(0.0, -SAG_DOWN * sag, sz * (SIDE_GAIN * ends - SAG_IN * sag));
@@ -302,7 +310,7 @@ mod tests {
             Quat::IDENTITY,
             Vec3::new(0.5, 1.5, 8.0),
         );
-        lattice.hit(Vec3::X, 0.5, &wall);
+        lattice.hit(Vec3::X, 0.5, 14.0, &wall);
         assert_eq!(lattice.version(), 0);
         assert!(lattice.state().all(|v| v == 0.0));
     }
@@ -310,7 +318,7 @@ mod tests {
     #[test]
     fn a_pillar_in_the_side_draws_the_ends_on_and_leaves_the_contact() {
         let mut lattice = lattice();
-        lattice.hit(Vec3::Z, 0.4, &pillar(0.0, 1.2));
+        lattice.hit(Vec3::Z, 0.4, 14.0, &pillar(0.0, 1.2));
         let sill = |x| lattice.offset(Vec3::new(x, -0.5, 0.9));
         for end in [-2.25, 2.25] {
             assert!(sill(end).z > 0.08, "{}", sill(end));
@@ -323,7 +331,7 @@ mod tests {
         assert!(lattice.offset(Vec3::new(0.0, 0.8, 0.6)).y < -0.02);
         // The other side is the mirror image.
         let mut mirrored = self::lattice();
-        mirrored.hit(Vec3::NEG_Z, 0.4, &pillar(0.0, -1.2));
+        mirrored.hit(Vec3::NEG_Z, 0.4, 14.0, &pillar(0.0, -1.2));
         let other = mirrored.offset(Vec3::new(2.25, -0.5, -0.9));
         assert!((other.z + sill(2.25).z).abs() < 1e-5, "{other}");
     }
@@ -331,7 +339,7 @@ mod tests {
     #[test]
     fn a_pillar_in_the_nose_draws_the_corners_on_and_in_but_not_the_tail() {
         let mut lattice = lattice();
-        lattice.hit(Vec3::X, 0.5, &pillar(2.6, 0.0));
+        lattice.hit(Vec3::X, 0.5, 14.0, &pillar(2.6, 0.0));
         for side in [-0.9, 0.9] {
             let corner = lattice.offset(Vec3::new(2.25, 0.0, side));
             assert!(corner.x > 0.06, "{corner}");
@@ -348,7 +356,7 @@ mod tests {
         let front = Vec3::new(FRONT_AXLE_X, -0.5, WHEEL_Z);
         let rear = Vec3::new(REAR_AXLE_X, -0.5, -WHEEL_Z);
         assert_eq!(lattice.wheel_offset(front), Vec3::ZERO);
-        lattice.hit(Vec3::Z, 0.4, &pillar(0.0, 1.2));
+        lattice.hit(Vec3::Z, 0.4, 14.0, &pillar(0.0, 1.2));
         for wheel in [front, rear] {
             let moved = lattice.wheel_offset(wheel);
             let arch = lattice.offset(Vec3::new(wheel.x, -0.3, wheel.z));
@@ -361,7 +369,7 @@ mod tests {
             assert_eq!(lattice.gear_offset(middle), lattice.offset(middle));
         }
         let mut nose = self::lattice();
-        nose.hit(Vec3::X, 0.5, &pillar(2.6, 0.0));
+        nose.hit(Vec3::X, 0.5, 14.0, &pillar(2.6, 0.0));
         assert!(nose.wheel_offset(front).x > 0.02);
         assert!(nose.wheel_offset(rear).length() < 1e-3);
     }
@@ -371,7 +379,7 @@ mod tests {
         let bent = |times| {
             let mut lattice = lattice();
             for _ in 0..times {
-                lattice.hit(Vec3::Z, 0.4, &pillar(0.3, 1.2));
+                lattice.hit(Vec3::Z, 0.4, 14.0, &pillar(0.3, 1.2));
             }
             lattice.state().map(f32::to_bits).collect::<Vec<_>>()
         };
