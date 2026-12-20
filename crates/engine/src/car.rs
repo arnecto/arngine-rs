@@ -299,6 +299,11 @@ pub struct DriveStatus {
     pub scrape_position: Vec3,
 }
 
+/// How fast the collision hulls take on a new bend (m/s at a node), and the least change
+/// of a hull point (m) worth a new shape.
+const HULL_BEND_SPEED: f32 = 0.6;
+const HULL_BEND_STEP_M: f32 = 0.001;
+
 /// One point of a contact between a car part and a static box.
 #[derive(Clone, Copy)]
 struct Contact {
@@ -317,8 +322,16 @@ struct Contact {
 struct CollisionPart {
     collider: ColliderHandle,
     section: Section,
-    /// Current hull points in the car frame.
+    /// Current hull points in the car frame, dented but not bent.
     points: Vec<Vec3>,
+    /// The same points of the undamaged car, where the bend is taken.
+    rest: Vec<Vec3>,
+    /// The bend of each point in the collider's present shape.
+    bend: Vec<Vec3>,
+    /// The points of the collider's present shape; kept to reuse the allocation.
+    shape_points: Vec<Vec3>,
+    /// Dented since the collider was last shaped.
+    dented: bool,
     /// Depth already given, per direction: +x, -x, +y, -y, +z, -z.
     used: [f32; 6],
 }
@@ -364,10 +377,11 @@ pub struct CarSim {
     creases: Creases,
     /// Height of the hood's crease; 0 while it is flat.
     hood_height: f32,
-    /// The bending of the whole body, which only what is drawn takes, and the body
-    /// points with it.
+    /// The bending of the whole body, and the drawn body points with it.
     lattice: Lattice,
     shown: Vec<Vec3>,
+    /// The bend the collision hulls have: it follows `lattice` at `HULL_BEND_SPEED`.
+    hull_bend: Lattice,
     /// Counts the changes of the body shape; 0 is undamaged.
     damage_version: u64,
     /// Contacts of the last step; kept to reuse the allocation.
@@ -497,6 +511,10 @@ impl CarSim {
                 CollisionPart {
                     collider: world.insert_collider(collider, Some(car)),
                     section: part.section,
+                    rest: part.points.clone(),
+                    bend: vec![Vec3::ZERO; part.points.len()],
+                    shape_points: part.points.clone(),
+                    dented: false,
                     points: part.points,
                     used: [0.0; 6],
                 }
@@ -556,6 +574,7 @@ impl CarSim {
             creases,
             hood_height: 0.0,
             lattice: Lattice::new(&surface.points),
+            hull_bend: Lattice::new(&surface.points),
             shown: surface.points.clone(),
             surface,
             model,
@@ -819,13 +838,51 @@ impl CarSim {
         );
         let version = self.damage_version;
         self.crush(velocity_before);
+        // Before the parts get bodies of their own: the order in which colliders change
+        // is part of the run.
+        self.shape_hulls();
         if self.damage_version != version {
             self.damage_systems();
         }
-        self.detachable.bend(&self.lattice, &self.rest);
+        self.detachable
+            .bend(&mut self.world, &self.lattice, &self.rest);
         self.detect_impacts(velocity_before, spin_before, centre_before);
         self.scrape_sparks();
         self.move_debris();
+    }
+
+    /// Gives the collision parts their dented and bent shapes, where either has changed.
+    /// The bend comes in over several steps: a shape that grew into an obstacle at once
+    /// would be thrown out of it.
+    fn shape_hulls(&mut self) {
+        let bent = self.hull_bend.follow(&self.lattice, HULL_BEND_SPEED * DT);
+        for part in &mut self.parts {
+            let moved = bent
+                && part.rest.iter().zip(&part.bend).any(|(&rest, &given)| {
+                    self.hull_bend.offset(rest).distance(given) > HULL_BEND_STEP_M
+                });
+            if !(moved || part.dented) {
+                continue;
+            }
+            part.dented = false;
+            for (((out, given), &point), &rest) in part
+                .shape_points
+                .iter_mut()
+                .zip(&mut part.bend)
+                .zip(&part.points)
+                .zip(&part.rest)
+            {
+                *given = self.hull_bend.offset(rest);
+                *out = point + *given;
+            }
+            // A hull that cannot be built keeps its previous shape.
+            if let (Some(shape), Some(collider)) = (
+                hull(&part.shape_points),
+                self.world.colliders.get_mut(part.collider),
+            ) {
+                collider.set_shape(shape);
+            }
+        }
     }
 
     /// Air drag for one step and, in flight, the moment that turns the car's leading end
@@ -1149,16 +1206,23 @@ impl CarSim {
         if depth < MIN_DENT {
             return false;
         }
+        // The damage works on the unbent body: where the contacts are on it, and how far
+        // the bend has carried that place (nothing while the car is straight).
         self.car_points.clear();
-        self.car_points
-            .extend(contacts_of(&self.contacts, obstacle).map(|c| c.car_point));
+        let mut carried = Vec3::ZERO;
+        for c in contacts_of(&self.contacts, obstacle) {
+            let unbent = self.hull_bend.unbend(c.car_point);
+            carried += c.car_point - unbent;
+            self.car_points.push(unbent);
+        }
+        carried /= self.car_points.len().max(1) as f32;
         let mut dent = Dent::new(direction, &self.car_points, depth, zone.radius_m);
         // The first box is the ground, which leaves no imprint of its own.
         if let Some(index) = obstacle.checked_sub(1) {
             let block = &self.layout.obstacles[index];
             let into_car = rotation.inverse();
             let shape = ObstacleShape::new(
-                into_car * (block.pose.position - position),
+                into_car * (block.pose.position - position) - carried,
                 into_car * block.pose.rotation,
                 block.kind.shape().half_extents,
             );
@@ -1259,7 +1323,8 @@ impl CarSim {
             let Some(&point) = self.car_points.get(pick) else {
                 return;
             };
-            let position = pose.position + pose.rotation * point + rng.cube() * 0.15;
+            let bent = point + self.hull_bend.offset(point);
+            let position = pose.position + pose.rotation * bent + rng.cube() * 0.15;
             // Back off the obstacle and to all sides, with some of the car's speed.
             let thrown = velocity * rng.range(0.1, 0.6) - normal * speed * rng.range(0.0, 0.25)
                 + rng.cube() * (1.0 + speed * 0.2)
@@ -1332,13 +1397,7 @@ impl CarSim {
                 continue;
             }
             part.used[face] += moved;
-            // A hull that cannot be built keeps its previous shape.
-            if let (Some(shape), Some(collider)) = (
-                hull(&part.points),
-                self.world.colliders.get_mut(part.collider),
-            ) {
-                collider.set_shape(shape);
-            }
+            part.dented = true;
         }
         self.lattice
             .bend(&self.surface.points, &self.rest, &mut self.shown);
@@ -1420,8 +1479,7 @@ impl CarSim {
         &self.surface
     }
 
-    /// The points of `body` as they are drawn: with the whole-body bending, which of
-    /// the rest only the wheels take.
+    /// The points of `body` as they are drawn: with the whole-body bending.
     pub fn body_shown(&self) -> &[Vec3] {
         &self.shown
     }
@@ -3311,5 +3369,223 @@ mod tests {
         let other = deepest(&sim, |rest| rest.x > 1.8 && rest.z < -0.4);
         println!("offset hit: struck side {struck:.3} m, other {other:.3} m");
         assert!(struck > 1.5 * other, "{struck} {other}");
+    }
+
+    /// The loaded model driven at `speed` km/h into the pillar standing ahead of it.
+    fn front_pole(speed: f32) -> CarSim {
+        let mut layout = Layout {
+            car: Pose {
+                position: Vec3::new(10.0, CAR_REST_HEIGHT, 0.0),
+                rotation: Quat::IDENTITY,
+            },
+            ..Layout::default()
+        };
+        layout.obstacles[0].pose.position = Vec3::new(-50.0, 1.5, 0.0);
+        layout.obstacles[1].pose.position = Vec3::new(13.5, 2.0, 0.0);
+        let velocity = Vec3::X * (speed / 3.6);
+        CarSim::build(layout, velocity, Some(model()), CarParams::default())
+    }
+
+    /// Whether the point `at` of the car frame is inside a collision hull of the body.
+    fn in_hulls(sim: &CarSim, at: Vec3) -> bool {
+        sim.parts.iter().any(|part| {
+            let shape = sim.world.colliders[part.collider].shape();
+            shape.contains_local_point(to_rapier(at))
+        })
+    }
+
+    /// The drawn point of an end of the car that reaches furthest to the right.
+    fn bent_tail(sim: &CarSim) -> Vec3 {
+        let points = sim.body_shown().iter().zip(sim.body_rest());
+        points
+            .filter(|&(_, rest)| rest.x < -1.5)
+            .map(|(&shown, _)| shown)
+            .max_by(|a, b| a.z.total_cmp(&b.z))
+            .expect("the body has a tail")
+    }
+
+    #[test]
+    fn the_collision_hulls_take_the_bend_of_the_drawn_body() {
+        let mut sim = side_pole(50.0, 1.0, true);
+        run(&mut sim, NONE, 120);
+        assert!(sim.hull_bend.state().eq(sim.lattice.state()));
+        for part in &sim.parts {
+            for (&point, &rest) in part.points.iter().zip(&part.rest) {
+                let given = part
+                    .rest
+                    .iter()
+                    .position(|&r| r == rest)
+                    .map(|i| part.shape_points[i])
+                    .expect("its own point");
+                let wanted = point + sim.lattice.offset(rest);
+                assert!(given.distance(wanted) < 0.005, "{given} {wanted}");
+            }
+        }
+        // How far right the hulls reach beside the drawn tail: as much further as the
+        // drawn tail itself does (the hulls are coarser than the body, bent or not).
+        let straight = side_pole(50.0, 1.0, false);
+        let reach = |sim: &CarSim| {
+            let tail = bent_tail(sim);
+            let mut z = 2.0;
+            while z > 0.0 && !in_hulls(sim, tail.with_z(z)) {
+                z -= 0.005;
+            }
+            (tail.z, z)
+        };
+        let ((drawn, hulls), (was_drawn, was_hulls)) = (reach(&sim), reach(&straight));
+        println!("tail: drawn {was_drawn} to {drawn}, hulls {was_hulls} to {hulls}");
+        assert!(drawn - was_drawn > 0.2, "{drawn} {was_drawn}");
+        assert!(
+            ((drawn - was_drawn) - (hulls - was_hulls)).abs() < 0.08,
+            "{hulls} {was_hulls}"
+        );
+        assert!((0.0..0.12).contains(&(drawn - hulls)), "{drawn} {hulls}");
+        // Reset gives the original hulls back.
+        sim.reset();
+        let fresh = CarSim::with_model(model());
+        for (part, new) in sim.parts.iter().zip(&fresh.parts) {
+            let aabb = |sim: &CarSim, p: &CollisionPart| {
+                sim.world.colliders[p.collider].shape().compute_local_aabb()
+            };
+            assert_eq!(aabb(&sim, part), aabb(&fresh, new));
+            assert_eq!(part.shape_points, new.rest);
+        }
+        assert!(sim.hull_bend.state().all(|v| v == 0.0));
+    }
+
+    #[test]
+    fn a_second_obstacle_touches_the_bent_end_where_it_is_drawn() {
+        for (gap, touches) in [(-0.12, true), (0.06, false)] {
+            let mut sim = side_pole(50.0, 1.0, true);
+            move_to_a_long_run(&mut sim);
+            let pose = sim.car_pose();
+            let tail = bent_tail(&sim);
+            let at = pose.position + pose.rotation * tail;
+            // A wall along x, its near face `gap` beyond the drawn tail.
+            let wall = Pose {
+                position: Vec3::new(at.x, 1.5, at.z + gap + 0.5),
+                rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            };
+            let bend: Vec<f32> = sim.lattice.state().collect();
+            sim.add_obstacle(ObstacleKind::Wall, wall)
+                .expect("there is room for a wall");
+            let index = sim.boxes.len() - 1;
+            let mut touched = false;
+            for _ in 0..3 {
+                run(&mut sim, NONE, 1);
+                touched |= contacts_of(&sim.contacts, index).any(|c| c.impulse > 0.0);
+            }
+            assert_eq!(touched, touches, "gap {gap}");
+            assert!(sim.lattice.state().eq(bend.iter().copied()));
+        }
+    }
+
+    #[test]
+    fn pushing_on_against_a_prop_bends_the_car_no_further() {
+        for mut sim in [front_pole(50.0), front_pole(30.0)] {
+            run(&mut sim, NONE, 300);
+            run(&mut sim, THROTTLE, 120);
+            let (hits, bend): (u32, Vec<f32>) = (sim.hits, sim.lattice.state().collect());
+            run(&mut sim, THROTTLE, 600);
+            assert_eq!(sim.hits, hits);
+            assert!(sim.lattice.state().eq(bend.iter().copied()));
+            let (linear, _) = sim.car_velocity();
+            assert!(linear.with_y(0.0).length() < 0.1, "{linear}");
+        }
+    }
+
+    #[test]
+    fn a_part_that_came_off_collides_as_it_is_drawn() {
+        let mut off = 0;
+        for mut sim in [front_pole(88.0), side_pole(88.0, 1.0, true)] {
+            run(&mut sim, NONE, 120);
+            for part in sim.detachable_parts() {
+                if part.state() != PartState::Off {
+                    continue;
+                }
+                off += 1;
+                let members = sim.detachable.members(part.kind());
+                let (low, high) = members.iter().map(|&i| part.drawn()[i]).fold(
+                    (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+                    |(low, high), p| (low.min(p), high.max(p)),
+                );
+                let body = &sim.world.bodies[part.body().expect("a part that is off")];
+                let aabb = sim.world.colliders[body.colliders()[0]]
+                    .shape()
+                    .compute_local_aabb();
+                // The shape also reaches as far inwards as the part is thick.
+                let thick = part.kind().inward().abs() + Vec3::splat(0.001);
+                let (min, max) = (from_rapier(aabb.mins), from_rapier(aabb.maxs));
+                assert!((min - low).abs().cmple(thick).all(), "{min} {low}");
+                assert!((max - high).abs().cmple(thick).all(), "{max} {high}");
+            }
+        }
+        assert!(off > 0);
+    }
+
+    /// Runs `sim` for 10 s: the speed stays bounded, the state finite, and at the end the
+    /// car rests and its bend no longer grows.
+    fn assert_calm(name: &str, mut sim: CarSim) {
+        let start = sim.car_velocity().0.length();
+        let (mut fastest, mut spin, mut rise) = (0.0_f32, 0.0_f32, 0.0_f32);
+        let mut after = 0.0_f32;
+        for _ in 0..600 {
+            run(&mut sim, NONE, 1);
+            let (linear, angular) = sim.car_velocity();
+            assert!(linear.is_finite() && angular.is_finite(), "{name}");
+            assert!(sim.car_pose().position.is_finite(), "{name}");
+            fastest = fastest.max(linear.length());
+            spin = spin.max(angular.length());
+            rise = rise.max(linear.y);
+            if sim.hit.is_none() && sim.hits > 0 {
+                after = after.max(linear.length());
+            }
+        }
+        let bend: Vec<f32> = sim.lattice.state().collect();
+        let rested = sim.car_pose().position;
+        run(&mut sim, NONE, 300);
+        let (linear, angular) = sim.car_velocity();
+        println!(
+            "{name}: fastest {fastest:.2} of {start:.2}, spin {spin:.2}, rise {rise:.2}, after              the hit {after:.2}, end {:.3} and {:.3}, hits {}, bend {}, at {}",
+            linear.length(),
+            angular.length(),
+            sim.hits,
+            sim.lattice.version(),
+            sim.car_pose().position,
+        );
+        assert!(fastest < start + 1.0, "{name}: {fastest}");
+        // The suspension leaves a small vertical velocity on a car at rest, so height is
+        // judged by the position.
+        assert!(
+            linear.with_y(0.0).length() < 0.05 && angular.length() < 0.05,
+            "{name}: {linear} {angular}"
+        );
+        let drift = sim.car_pose().position.distance(rested);
+        assert!(drift < 0.05, "{name}: {drift}");
+        assert!(sim.lattice.state().eq(bend.iter().copied()), "{name}");
+        assert!(sim.hull_bend.state().eq(sim.lattice.state()), "{name}");
+    }
+
+    #[test]
+    fn bent_hulls_stay_calm_after_hits() {
+        for name in [
+            "test-thin-side",
+            "test-thin-front",
+            "test-offset-front",
+            "test-low-side",
+        ] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../scenes/{name}.json"));
+            let scene = crate::scene_file::load_file(&path).expect("the scene loads");
+            let mut sim = CarSim::with_model(model());
+            scene.start(&mut sim);
+            assert_calm(name, sim);
+        }
+        for speed in [30.0, 50.0, 88.0] {
+            let mut side = side_pole(speed, 1.0, true);
+            side.reset();
+            assert_calm(&format!("side pillar {speed}"), side);
+            assert_calm(&format!("front pillar {speed}"), front_pole(speed));
+        }
     }
 }

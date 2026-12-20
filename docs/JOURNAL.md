@@ -641,3 +641,9 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: none noted.
 - Verification (agent, Windows): fmt, clippy `-D warnings`, 231 release tests pass (220 engine, 11 binary); the three headless hashes unchanged; one screenshot per scene looked at. Not verified: the add buttons and Load in the window by hand.
 - Surprises: the 0.35 m block does not just dent the sill; a car sliding into it at 50 km/h tips up and stays leaning on it.
+
+### 2026-12-20 - collision hulls follow the body bend - coder agent (delegated)
+- Done: the body's collision hulls take the lattice bend, at a limited rate; damage logic stays on the unbent body; parts that come off collide as drawn (spec 3.12).
+- Time spent: not timed. Borrow-checker redesigns: none. `unsafe` added: none. New crates: none. Panics: none.
+- AI-agent mistakes (agent): first tests assumed the hulls reach the drawn surface (they are up to 10 cm inside it, bent or not) and that a resting car reports zero vertical velocity (it reports -0.06 m/s).
+- Verification (agent, Windows): fmt, clippy `-D warnings`, 237 release tests pass (226 engine, 11 binary); sphere and physics hashes unchanged; car `6badf3cf6249af1c` (`a6a4ebb53aac3254` with the hulls' follower stopped); frame times as in spec 3.12. Not verified: driving by hand, the view in the window.

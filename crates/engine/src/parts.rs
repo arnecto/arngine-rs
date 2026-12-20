@@ -95,6 +95,11 @@ impl Part {
         &self.drawn
     }
 
+    #[cfg(test)]
+    pub fn body(&self) -> Option<RigidBodyHandle> {
+        self.body
+    }
+
     /// World pose of a loose or free part.
     pub fn pose(&self, world: &PhysicsWorld) -> Option<Pose> {
         self.body.map(|handle| {
@@ -154,8 +159,8 @@ impl Parts {
 
     /// Brings the drawn points up to date. A hanging part bends on with the car it hangs
     /// on. A part that comes off keeps the bent shape it has then, without its mean
-    /// movement, so that it is drawn where its collision shape is.
-    pub fn bend(&mut self, lattice: &Lattice, rest: &[Vec3]) {
+    /// movement, and its collision shape takes it too.
+    pub fn bend(&mut self, world: &mut PhysicsWorld, lattice: &Lattice, rest: &[Vec3]) {
         for (part, members) in self.parts.iter_mut().zip(&self.members) {
             let now = (lattice.version(), part.state);
             let done = match part.state {
@@ -176,6 +181,9 @@ impl Parts {
             lattice.bend(&part.points, rest, &mut part.drawn);
             for point in &mut part.drawn {
                 *point -= mean;
+            }
+            if part.state == PartState::Off && lattice.version() > 0 {
+                reshape(world, part, members);
             }
             self.version += 1;
         }
@@ -330,6 +338,38 @@ fn outline(members: &[usize], points: &[Vec3]) -> Vec<usize> {
     kept
 }
 
+/// The collision shape of a part whose points (in its frame) are `points`.
+fn shape_of(kind: PartKind, members: &[usize], points: &[Vec3]) -> SharedShape {
+    // The outer points and the same ones sunk in: a slab that is never flat.
+    let hull: Vec<_> = outline(members, points)
+        .into_iter()
+        .flat_map(|i| {
+            let p = points[i];
+            [to_rapier(p), to_rapier(p + kind.inward())]
+        })
+        .collect();
+    SharedShape::convex_hull(&hull).unwrap_or_else(|| {
+        let half = members
+            .iter()
+            .map(|&i| points[i].abs())
+            .fold(Vec3::splat(0.05), Vec3::max);
+        SharedShape::cuboid(half.x, half.y, half.z)
+    })
+}
+
+/// Gives a part that is off the collision shape of its drawn points.
+fn reshape(world: &mut PhysicsWorld, part: &Part, members: &[usize]) {
+    let Some(body) = part.body.and_then(|handle| world.bodies.get(handle)) else {
+        return;
+    };
+    let shape = shape_of(part.kind, members, &part.drawn);
+    for &collider in body.colliders() {
+        if let Some(collider) = world.colliders.get_mut(collider) {
+            collider.set_shape(shape.clone());
+        }
+    }
+}
+
 /// Turns an attached part into a rigid body where it is, moving with the car.
 fn create_body(
     part: &mut Part,
@@ -342,21 +382,7 @@ fn create_body(
     let centre = centre_of(members, surface);
     part.points = surface.points.iter().map(|&p| p - centre).collect();
     part.drawn.clone_from(&part.points);
-    // The outer points and the same ones sunk in: a slab that is never flat.
-    let hull: Vec<_> = outline(members, &part.points)
-        .into_iter()
-        .flat_map(|i| {
-            let p = part.points[i];
-            [to_rapier(p), to_rapier(p + part.kind.inward())]
-        })
-        .collect();
-    let shape = SharedShape::convex_hull(&hull).unwrap_or_else(|| {
-        let half = members
-            .iter()
-            .map(|&i| part.points[i].abs())
-            .fold(Vec3::splat(0.05), Vec3::max);
-        SharedShape::cuboid(half.x, half.y, half.z)
-    });
+    let shape = shape_of(part.kind, members, &part.points);
 
     let car_body = &world.bodies[car];
     let rotation = *car_body.rotation();

@@ -2,8 +2,9 @@
 //! coarse lattice over the car's undamaged bounding box whose nodes keep a permanent
 //! displacement, so that a hit on a narrow obstacle bends the silhouette, sill and roof.
 //! It is not a node-beam model: no masses, velocities or time; it changes only on a
-//! crushing step. It moves what is drawn and, through `wheel_bend`, shifts and turns the
-//! wheels (`damage::DriveDamage`); the collision hulls stay unbent.
+//! crushing step. It moves what is drawn, through `wheel_bend` shifts and turns the wheels
+//! (`damage::DriveDamage`), and bends the collision hulls, which follow it at a limited
+//! rate (`follow`). The damage logic works on the unbent body (`unbend`).
 //! Only exact arithmetic (+ - * / and square roots), so it is deterministic.
 //! Car frame: +x forward, +y up, +z right.
 //!
@@ -211,6 +212,31 @@ impl Lattice {
         let line = |i, j| node(i, j, k).lerp(node(i, j, k + 1), t.z);
         let face = |i| line(i, j).lerp(line(i, j + 1), t.y);
         face(i).lerp(face(i + 1), t.x)
+    }
+
+    /// The place on the unbent body of the point `bent` of the bent one, to within the
+    /// change of the bend over a small distance.
+    pub fn unbend(&self, bent: Vec3) -> Vec3 {
+        bent - self.offset(bent - self.offset(bent))
+    }
+
+    /// Moves every node towards that of `target` by at most `most` metres. Returns whether
+    /// anything moved.
+    pub fn follow(&mut self, target: &Lattice, most: f32) -> bool {
+        if self.nodes == target.nodes {
+            return false;
+        }
+        for (node, &to) in self.nodes.iter_mut().zip(&target.nodes) {
+            let by = to - *node;
+            let length = by.length();
+            *node = if length > most {
+                *node + by * (most / length)
+            } else {
+                to
+            };
+        }
+        self.version = target.version;
+        true
     }
 
     /// Writes into `out` the body `points` (undamaged: `rest`) as bent.
@@ -728,6 +754,25 @@ mod tests {
         // A reset straightens the car.
         turns.update(&lattice(), &points, Moved::WithBody);
         assert!(turns.get().is_empty());
+    }
+
+    #[test]
+    fn a_follower_arrives_in_steps_and_unbend_undoes_the_bend() {
+        let mut bent = lattice();
+        bent.hit(Vec3::Z, 0.4, 14.0, &pillar(0.0, 1.2));
+        let mut follower = lattice();
+        assert!(follower.follow(&bent, 0.01));
+        assert!(follower.state().all(|v| v.abs() <= 0.01));
+        let mut steps = 1;
+        while follower.follow(&bent, 0.01) {
+            steps += 1;
+        }
+        assert!((2..=56).contains(&steps), "{steps}");
+        assert!(follower.state().eq(bent.state()));
+        for rest in [Vec3::new(2.0, 0.3, 0.8), Vec3::new(-2.2, -0.4, -0.9)] {
+            let back = follower.unbend(rest + follower.offset(rest));
+            assert!(back.distance(rest) < 0.05, "{rest} {back}");
+        }
     }
 
     #[test]
