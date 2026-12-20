@@ -80,6 +80,23 @@ pub const PILLAR: StaticBox = StaticBox {
     half_extents: Vec3::new(0.4, 2.0, 0.4),
 };
 
+/// Thin post, to crease the body along a narrow line. Like the other props added with it,
+/// its centre is not used: none stands in the default scene.
+pub const THIN_PILLAR: StaticBox = StaticBox {
+    centre: Vec3::ZERO,
+    half_extents: Vec3::new(0.125, 2.0, 0.125),
+};
+/// Narrow solid block, for hits on a part of the car's width; 0.6 m wide along z.
+pub const NARROW_BARRIER: StaticBox = StaticBox {
+    centre: Vec3::ZERO,
+    half_extents: Vec3::new(0.25, 0.5, 0.3),
+};
+/// Long low block, to hit the sill and the lower body; 2 m long along z.
+pub const LOW_BLOCK: StaticBox = StaticBox {
+    centre: Vec3::ZERO,
+    half_extents: Vec3::new(0.2, 0.175, 1.0),
+};
+
 /// A launch ramp: a thin plank, which the editor puts down tilted by `RAMP_ANGLE_DEG`.
 /// Its centre is not used: no ramp stands in the default scene.
 pub const RAMP: StaticBox = StaticBox {
@@ -96,7 +113,7 @@ pub struct Pose {
     pub rotation: Quat,
 }
 
-/// The most walls and pillars a layout can hold together.
+/// The most obstacles a layout can hold.
 pub const MAX_OBSTACLES: usize = 32;
 
 /// The kinds of static obstacle that can stand in the scene.
@@ -105,15 +122,31 @@ pub enum ObstacleKind {
     Wall,
     Pillar,
     Ramp,
+    ThinPillar,
+    NarrowBarrier,
+    LowBlock,
 }
 
 impl ObstacleKind {
+    /// Every kind, in declaration order (the renderer keeps its meshes in this order).
+    pub const ALL: [Self; 6] = [
+        Self::Wall,
+        Self::Pillar,
+        Self::Ramp,
+        Self::ThinPillar,
+        Self::NarrowBarrier,
+        Self::LowBlock,
+    ];
+
     /// The box of this kind; its centre is where the default scene has it.
     pub fn shape(self) -> StaticBox {
         match self {
             Self::Wall => WALL,
             Self::Pillar => PILLAR,
             Self::Ramp => RAMP,
+            Self::ThinPillar => THIN_PILLAR,
+            Self::NarrowBarrier => NARROW_BARRIER,
+            Self::LowBlock => LOW_BLOCK,
         }
     }
 
@@ -122,6 +155,9 @@ impl ObstacleKind {
             Self::Wall => "wall",
             Self::Pillar => "pillar",
             Self::Ramp => "ramp",
+            Self::ThinPillar => "thin pillar",
+            Self::NarrowBarrier => "narrow barrier",
+            Self::LowBlock => "low block",
         }
     }
 }
@@ -3210,5 +3246,70 @@ mod tests {
             [Default::default(); WHEEL_COUNT]
         );
         assert_eq!(bent.state_hash(), straight.state_hash());
+    }
+    /// The shipped scene `scenes/<name>.json`, started and run for 300 ticks.
+    fn prop_scene(name: &str, kind: Option<ObstacleKind>) -> CarSim {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../scenes/{name}.json"));
+        let mut scene = crate::scene_file::load_file(&path).expect("the scene loads");
+        if let Some(kind) = kind {
+            scene.obstacles[0].kind = kind;
+        }
+        let mut sim = CarSim::with_model(model());
+        scene.start(&mut sim);
+        run(&mut sim, NONE, 300);
+        sim
+    }
+
+    /// The deepest movement of the dented body among the points whose rest place `at` takes.
+    fn deepest(sim: &CarSim, at: impl Fn(Vec3) -> bool) -> f32 {
+        let points = sim.body().points.iter().zip(sim.body_rest());
+        points
+            .filter(|&(_, &rest)| at(rest))
+            .map(|(point, &rest)| point.distance(rest))
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn each_prop_scene_dents_the_car_and_stops_it() {
+        for name in [
+            "test-thin-side",
+            "test-thin-front",
+            "test-offset-front",
+            "test-low-side",
+        ] {
+            let sim = prop_scene(name, None);
+            let block = sim.layout().obstacles[0].pose.position;
+            let car = sim.car_pose().position;
+            let dent = deepest(&sim, |_| true);
+            println!("{name}: dent {dent:.3} m, car at {car}, {:?}", sim.report);
+            assert!(sim.hits >= 1 && dent > 0.2, "{name}: {dent}");
+            if name.ends_with("front") {
+                assert!(car.x < block.x - 1.0, "{name}: {car}");
+            } else {
+                // The low block tips the car onto itself but does not let it across.
+                assert!(car.z < block.z + 0.5, "{name}: {car}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_thin_pillar_leaves_a_narrower_dent_than_the_pillar() {
+        let thin = prop_scene("test-thin-side", None);
+        let thick = prop_scene("test-thin-side", Some(ObstacleKind::Pillar));
+        // Beside the thin post, where the thick one still presses.
+        let beside = |rest: Vec3| rest.z > 0.75 && (0.35..0.5).contains(&rest.x.abs());
+        let (thin, thick) = (deepest(&thin, beside), deepest(&thick, beside));
+        println!("beside the post: thin {thin:.3} m, pillar {thick:.3} m");
+        assert!(thin < 0.8 * thick, "{thin} {thick}");
+    }
+
+    #[test]
+    fn the_narrow_barrier_crushes_its_side_of_the_nose_more() {
+        let sim = prop_scene("test-offset-front", None);
+        let struck = deepest(&sim, |rest| rest.x > 1.8 && rest.z > 0.4);
+        let other = deepest(&sim, |rest| rest.x > 1.8 && rest.z < -0.4);
+        println!("offset hit: struck side {struck:.3} m, other {other:.3} m");
+        assert!(struck > 1.5 * other, "{struck} {other}");
     }
 }

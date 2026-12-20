@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "car": {
+    "position": [10.0, 0.845, 0.0],
+    "rotation": [0.0, 0.0, 0.0, 1.0]
+  },
+  "launch": {
+    "speed_kmh": 50,
+    "direction": "forward"
+  },
+  "sun": null,
+  "obstacles": [
+    {
+      "kind": "thin-pillar",
+      "number": 1,
+      "position": [13.5, 2.0, 0.0],
+      "rotation": [0.0, 0.0, 0.0, 1.0]
+    }
+  ]
+}

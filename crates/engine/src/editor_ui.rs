@@ -87,6 +87,9 @@ fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun, spaw
         ("Add wall", ObstacleKind::Wall),
         ("Add pillar", ObstacleKind::Pillar),
         ("Add ramp", ObstacleKind::Ramp),
+        ("Add thin pillar", ObstacleKind::ThinPillar),
+        ("Add narrow barrier", ObstacleKind::NarrowBarrier),
+        ("Add low block", ObstacleKind::LowBlock),
     ] {
         if ui.add_enabled(room, egui::Button::new(label)).clicked() {
             editor.add(sim, kind, spawn);

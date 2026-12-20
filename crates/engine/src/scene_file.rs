@@ -114,11 +114,14 @@ struct ObstacleV1 {
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 enum KindV1 {
     Wall,
     Pillar,
     Ramp,
+    ThinPillar,
+    NarrowBarrier,
+    LowBlock,
 }
 
 /// Only the version, read first so that a newer file gets a clear message.
@@ -155,6 +158,9 @@ impl From<ObstacleKind> for KindV1 {
             ObstacleKind::Wall => Self::Wall,
             ObstacleKind::Pillar => Self::Pillar,
             ObstacleKind::Ramp => Self::Ramp,
+            ObstacleKind::ThinPillar => Self::ThinPillar,
+            ObstacleKind::NarrowBarrier => Self::NarrowBarrier,
+            ObstacleKind::LowBlock => Self::LowBlock,
         }
     }
 }
@@ -165,6 +171,9 @@ impl From<KindV1> for ObstacleKind {
             KindV1::Wall => Self::Wall,
             KindV1::Pillar => Self::Pillar,
             KindV1::Ramp => Self::Ramp,
+            KindV1::ThinPillar => Self::ThinPillar,
+            KindV1::NarrowBarrier => Self::NarrowBarrier,
+            KindV1::LowBlock => Self::LowBlock,
         }
     }
 }
@@ -1282,6 +1291,29 @@ mod tests {
         assert_eq!(elsewhere.name, "crash");
         assert_eq!(elsewhere.current, None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_kind_of_obstacle_is_saved_and_read_back() {
+        let pose = |x: f32| Pose {
+            position: Vec3::new(x, 2.5, 0.0),
+            rotation: Quat::IDENTITY,
+        };
+        let mut scene = edited_scene();
+        scene.obstacles = ObstacleKind::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| SceneObstacle {
+                kind,
+                number: 1,
+                pose: pose(i as f32 * 5.0),
+            })
+            .collect();
+        let text = scene.to_json().expect("writes");
+        for name in ["thin-pillar", "narrow-barrier", "low-block"] {
+            assert!(text.contains(&format!("\"kind\": \"{name}\"")), "{text}");
+        }
+        assert_eq!(SceneData::from_json(&text).expect("reads"), scene);
     }
 
     #[test]

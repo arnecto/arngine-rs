@@ -549,7 +549,11 @@ impl Editor {
                 let yaw = Quat::from_rotation_y((-forward.z).atan2(forward.x));
                 yaw * Quat::from_rotation_z(car::RAMP_ANGLE_DEG.to_radians())
             }
-            ObstacleKind::Wall | ObstacleKind::Pillar => Quat::IDENTITY,
+            ObstacleKind::Wall
+            | ObstacleKind::Pillar
+            | ObstacleKind::ThinPillar
+            | ObstacleKind::NarrowBarrier
+            | ObstacleKind::LowBlock => Quat::IDENTITY,
         };
         let upright = Pose {
             position: Vec3::new(at.x, 0.0, at.z),
@@ -810,7 +814,7 @@ impl Editor {
 /// The keys of the editor, for the stderr line.
 pub const KEYS: &str = "E edit/resume, Enter start with launch, R restore edited layout, \
 Backspace default scene, +/- launch speed, T launch direction; in edit mode: left click/drag \
-select and move, Delete removes the selected wall, pillar or ramp, Ctrl+Z undo, Ctrl+Y or \
+select and move, Delete removes the selected obstacle, Ctrl+Z undo, Ctrl+Y or \
 Ctrl+Shift+Z redo, Ctrl+S save the scene file; camera: W/A/S/D fly, Space up, Ctrl down, Shift faster, right drag look, \
 wheel forward/back, C centre on selection; Up/Down height, Left/Right yaw, Z/X roll, \
 F/V pitch";

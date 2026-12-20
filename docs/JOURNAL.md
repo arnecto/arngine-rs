@@ -634,3 +634,10 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Time spent: agent about 10 minutes. Borrow-checker redesigns: none. `unsafe` added: none. New crates: none. Panics: none.
 - AI-agent mistakes (agent): first tune twice too strong (20 m drift); an acceleration assertion that passed trivially; a missing import.
 - Verification (main session, Windows): fmt, clippy `-D warnings`, 227 release tests pass (216 engine, 11 binary); the three headless hashes unchanged; window smoke test clean; top view of the turned wheels looked at. Not verified: driving by hand, hot reload of the new keys, a bent car on the ramp or in flight, frame time.
+
+### 2026-12-20 - deformation test props - coder agent (delegated)
+- Done: thin pillar, narrow barrier and low block as obstacle kinds, and four 50 km/h test scenes in `scenes/` (spec 3.12).
+- Time spent: not timed. Borrow-checker redesigns: none. `unsafe` added: none. New crates: none. Panics: none.
+- AI-agent mistakes: none noted.
+- Verification (agent, Windows): fmt, clippy `-D warnings`, 231 release tests pass (220 engine, 11 binary); the three headless hashes unchanged; one screenshot per scene looked at. Not verified: the add buttons and Load in the window by hand.
+- Surprises: the 0.35 m block does not just dent the sill; a car sliding into it at 50 km/h tips up and stays leaning on it.
