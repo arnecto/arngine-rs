@@ -851,7 +851,8 @@ pub fn run_car(
 ) -> Result<Vec<f64>, String> {
     let (editor, sun) = match scene {
         Some((_, data)) => (
-            Editor::with_launch(data.launch_speed_kmh, data.launch_direction),
+            Editor::with_launch(data.launch_speed_kmh, data.launch_direction)
+                .with_spin(data.launch_spin_dps),
             data.sun,
         ),
         None => (Editor::default(), Sun::default()),

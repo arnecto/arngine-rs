@@ -27,6 +27,8 @@ const MAX_DRAG_DISTANCE: f32 = 150.0;
 const CLICK_SLOP: f64 = 4.0;
 const SPEED_STEP_KMH: u32 = 10;
 pub const MAX_SPEED_KMH: u32 = 150;
+/// Largest launch spin about each axis, in degrees per second.
+pub const MAX_SPIN_DPS: i32 = 720;
 /// The most undo steps that are kept.
 const HISTORY_LIMIT: usize = 100;
 /// How far ahead a new object is placed when the camera does not look at the ground.
@@ -100,6 +102,7 @@ struct Snapshot {
     layout: Layout,
     speed_kmh: u32,
     direction: Direction,
+    spin_dps: Spin,
     /// Only in a step that also changed the sun (loading a scene file); other steps leave
     /// the sun alone.
     sun: Option<Sun>,
@@ -350,6 +353,16 @@ pub fn launch_velocity(speed_kmh: u32, direction: Direction, rotation: Quat) -> 
 }
 
 /// An object being dragged.
+/// The launch spin in degrees per second: pitch (positive raises the nose), roll
+/// (positive to the right) and yaw (positive to the left), about the car's own axes.
+pub type Spin = [i32; 3];
+
+/// The spin of `spin` as rad/s about the car's own x, y and z axes.
+pub fn spin_rad(spin: Spin) -> Vec3 {
+    let [pitch, roll, yaw] = spin.map(|v| (v as f32).to_radians());
+    Vec3::new(roll, yaw, pitch)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Grab {
     object: Object,
@@ -369,6 +382,7 @@ pub struct Editor {
     empty_press: Option<(f64, f64)>,
     speed_kmh: u32,
     direction: Direction,
+    spin_dps: Spin,
     history: History,
 }
 
@@ -380,6 +394,12 @@ impl Editor {
             direction,
             ..Self::default()
         }
+    }
+
+    /// The same editor with the launch spin `spin`, limited to `MAX_SPIN_DPS`.
+    pub fn with_spin(mut self, spin: Spin) -> Self {
+        self.spin_dps = spin.map(|v| v.clamp(-MAX_SPIN_DPS, MAX_SPIN_DPS));
+        self
     }
 
     /// Whether edit mode is on; the simulation is paused then.
@@ -409,6 +429,7 @@ impl Editor {
             layout: sim.layout().clone(),
             speed_kmh: self.speed_kmh,
             direction: self.direction,
+            spin_dps: self.spin_dps,
             sun: None,
         }
     }
@@ -421,7 +442,8 @@ impl Editor {
         if let Some(before) = before
             && (before.layout != *sim.layout()
                 || before.speed_kmh != self.speed_kmh
-                || before.direction != self.direction)
+                || before.direction != self.direction
+                || before.spin_dps != self.spin_dps)
         {
             self.history.push(before);
             self.history.redo.clear();
@@ -493,6 +515,7 @@ impl Editor {
         sim.set_layout(&snapshot.layout);
         self.speed_kmh = snapshot.speed_kmh;
         self.direction = snapshot.direction;
+        self.spin_dps = snapshot.spin_dps;
         self.selected = self.selected.filter(|object| object.pose(sim).is_some());
     }
 
@@ -505,6 +528,7 @@ impl Editor {
         scene.apply(sim);
         self.speed_kmh = scene.launch_speed_kmh.min(MAX_SPEED_KMH);
         self.direction = scene.launch_direction;
+        self.spin_dps = scene.launch_spin_dps;
         *sun = scene.sun;
         self.selected = None;
         self.history.push(before);
@@ -581,6 +605,20 @@ impl Editor {
 
     pub fn speed_kmh(&self) -> u32 {
         self.speed_kmh
+    }
+
+    /// The launch spin (see `Spin`).
+    pub fn spin_dps(&self) -> Spin {
+        self.spin_dps
+    }
+
+    /// Sets the launch spin, limited to `MAX_SPIN_DPS` about each axis. Part of the current
+    /// undo step, like the speed.
+    pub fn set_spin_dps(&mut self, sim: &mut CarSim, spin: Spin) {
+        let spin = spin.map(|v| v.clamp(-MAX_SPIN_DPS, MAX_SPIN_DPS));
+        if spin != self.spin_dps {
+            self.edit(sim, |editor, _| editor.spin_dps = spin);
+        }
     }
 
     pub fn set_speed_kmh(&mut self, sim: &mut CarSim, speed: u32) {
@@ -726,8 +764,9 @@ impl Editor {
         } else {
             sim.reset();
         }
-        if self.speed_kmh > 0 {
-            sim.launch(self.launch_velocity(sim.car_pose().rotation));
+        if self.speed_kmh > 0 || self.spin_dps != [0; 3] {
+            let velocity = self.launch_velocity(sim.car_pose().rotation);
+            sim.launch_spinning(velocity, spin_rad(self.spin_dps));
         }
     }
 
@@ -739,6 +778,7 @@ impl Editor {
             editor.selected = None;
             editor.speed_kmh = 0;
             editor.direction = Direction::default();
+            editor.spin_dps = [0; 3];
         });
         self.commit();
     }
@@ -753,8 +793,14 @@ impl Editor {
         } else {
             "RUN (E edit, Enter replay, R restore, Backspace default)".to_string()
         };
+        let [pitch, roll, yaw] = self.spin_dps;
+        let spin = if self.spin_dps == [0; 3] {
+            String::new()
+        } else {
+            format!(", spin pitch {pitch} roll {roll} yaw {yaw} deg/s")
+        };
         format!(
-            "{mode} | launch {} km/h {}",
+            "{mode} | launch {} km/h {}{spin}",
             self.speed_kmh,
             self.direction.name()
         )
@@ -1071,6 +1117,30 @@ mod tests {
         assert_eq!(sim.state_hash(), default);
         assert_eq!(pillar(&sim).rotation, Quat::IDENTITY);
         assert_eq!(editor.speed_kmh, 0);
+    }
+
+    #[test]
+    fn the_launch_spins_the_car_and_can_be_undone() {
+        let mut sim = CarSim::new();
+        run(&mut sim, 30);
+        let mut editor = editing();
+        editor.set_spin_dps(&mut sim, [-180, 0, 1000]);
+        assert_eq!(editor.spin_dps(), [-180, 0, MAX_SPIN_DPS]);
+        editor.set_spin_dps(&mut sim, [-180, 0, 0]);
+        // Lift the car, so that the ground does not stop the spin at once.
+        editor.select(Some(Object::Car));
+        editor.set_position(&mut sim, Vec3::new(50.0, 15.0, 0.0));
+        editor.start(&mut sim);
+        let (_, spin) = sim.car_velocity();
+        let local = sim.car_pose().rotation.inverse() * spin;
+        assert!(local.distance(Vec3::new(0.0, 0.0, -PI)) < 1e-4, "{local}");
+        run(&mut sim, 20);
+        let nose = sim.car_pose().rotation * Vec3::X;
+        assert!(nose.y < -0.5, "{nose}");
+        editor.toggle();
+        editor.undo(&mut sim, &mut Sun::default());
+        editor.undo(&mut sim, &mut Sun::default());
+        assert_eq!(editor.spin_dps(), [0; 3]);
     }
 
     #[test]

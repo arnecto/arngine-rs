@@ -584,3 +584,13 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: the first yaw for the ramp used `Quat::from_rotation_arc` from +x to the heading, which has no unique axis for the default heading (-x, opposite) and could have turned the ramp upside down; replaced with a yaw angle before it was run.
 - Surprises: none. A wedge would look better than a plank but needs a new obstacle shape in `damage.rs`, which this branch does not touch.
 - Verification (Linux): fmt, clippy `-D warnings`, 212 release tests pass (201 engine, 11 binary). Hashes unchanged (car `78733009bde77af6`, sphere, physics): no ramp in the default scene. Game screenshots of a 70 km/h launch over a ramp from a scene file. Not verified: Windows, the "Add ramp" button clicked in the window (the same `Editor::add` as in the test), the owner's view in the game.
+
+### 2026-12-20 - world physics 5: launch spin in the editor - Claude Duet (done by Claude Duet, not delegated)
+- Done: launch spin (pitch, roll, yaw in deg/s, within 720) in the editor's car properties, kept in the undo history, applied by Enter and `--scene` with the launch velocity (`CarSim::launch_spinning`), saved in scene files as an optional `launch.spin_dps` (left out when 0, so `scenes/default.json` and older files are unchanged, no new format version). Spec 3.12 updated. Tests: the editor limits the spin, the car leaves with the expected angular velocity in its own frame and turns its nose down, undo brings the spin back; the edited test scene (now also with a ramp and a spin) round-trips bit for bit and runs the same; a spin above 720 in a file is an error.
+- Time spent: about 35 min.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes: the first field labels ("Spin pitch, deg/s (+ nose up)") were so wide that they pushed every value of the properties grid out of the right panel, seen only in a window screenshot; now short labels ("Spin pitch, °/s") with the sign explained in hover text.
+- Surprises: none.
+- Verification (Linux, Xvfb): fmt, clippy `-D warnings`, 214 release tests pass (203 engine, 11 binary). Hashes unchanged (car `78733009bde77af6` also with `scenes/default.json`, sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`): nothing spins in the default scene or the scripted run. Window screenshots of the editor panel with the new fields, of "Add ramp" clicked, and of a car launched at 50 km/h from 12 m with 240 deg/s of roll. Not verified: Windows, typing into the spin fields in the window (set through the same `Editor::set_spin_dps` in the tests), the owner's view in the game.

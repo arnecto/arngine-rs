@@ -736,9 +736,16 @@ impl CarSim {
 
     /// Gives the car the velocity `velocity` without any spin.
     pub fn launch(&mut self, velocity: Vec3) {
+        self.launch_spinning(velocity, Vec3::ZERO);
+    }
+
+    /// Gives the car the velocity `velocity` and the spin `spin` (rad/s about the car's
+    /// own x, y and z axes: roll to the right, yaw to the left, pitch nose up).
+    pub fn launch_spinning(&mut self, velocity: Vec3, spin: Vec3) {
+        let rotation = self.car_pose().rotation;
         let body = &mut self.world.bodies[self.car];
         body.set_linvel(to_rapier(velocity), true);
-        body.set_angvel(RapierVec3::ZERO, true);
+        body.set_angvel(to_rapier(rotation * spin), true);
     }
 
     /// Runs one fixed step of `DT` with the driver holding `input`.

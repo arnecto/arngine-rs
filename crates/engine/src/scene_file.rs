@@ -75,6 +75,14 @@ struct PoseV1 {
 struct LaunchV1 {
     speed_kmh: u32,
     direction: DirectionV1,
+    /// Degrees per second: pitch (nose up), roll (to the right), yaw (to the left). Left
+    /// out when all are 0, so files without it read as before.
+    #[serde(default, skip_serializing_if = "is_still")]
+    spin_dps: [i32; 3],
+}
+
+fn is_still(spin: &[i32; 3]) -> bool {
+    *spin == [0; 3]
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -256,6 +264,8 @@ pub struct SceneData {
     pub obstacles: Vec<SceneObstacle>,
     pub launch_speed_kmh: u32,
     pub launch_direction: Direction,
+    /// See `editor::Spin`.
+    pub launch_spin_dps: editor::Spin,
     pub sun: Sun,
 }
 
@@ -276,8 +286,15 @@ impl SceneData {
                 .collect(),
             launch_speed_kmh: speed_kmh,
             launch_direction: direction,
+            launch_spin_dps: [0; 3],
             sun,
         }
+    }
+
+    /// The same scene with the launch spin `spin`.
+    pub fn with_spin(mut self, spin: editor::Spin) -> Self {
+        self.launch_spin_dps = spin;
+        self
     }
 
     /// Puts the layout into `sim` (an undamaged car at rest, new obstacle ids); the launch
@@ -293,13 +310,12 @@ impl SceneData {
     /// Used for `--scene`, in the window and headless alike.
     pub fn start(&self, sim: &mut CarSim) {
         self.apply(sim);
-        if self.launch_speed_kmh > 0 {
+        if self.launch_speed_kmh > 0 || self.launch_spin_dps != [0; 3] {
             let rotation = sim.car_pose().rotation;
-            sim.launch(editor::launch_velocity(
-                self.launch_speed_kmh,
-                self.launch_direction,
-                rotation,
-            ));
+            sim.launch_spinning(
+                editor::launch_velocity(self.launch_speed_kmh, self.launch_direction, rotation),
+                editor::spin_rad(self.launch_spin_dps),
+            );
         }
     }
 
@@ -316,6 +332,7 @@ impl SceneData {
             launch: LaunchV1 {
                 speed_kmh: self.launch_speed_kmh,
                 direction: self.launch_direction.into(),
+                spin_dps: self.launch_spin_dps,
             },
             sun: self
                 .sun
@@ -399,6 +416,20 @@ fn checked(file: FileV1) -> Result<SceneData, SceneError> {
             ),
         });
     }
+    if file
+        .launch
+        .spin_dps
+        .iter()
+        .any(|v| v.abs() > editor::MAX_SPIN_DPS)
+    {
+        return Err(SceneError::OutOfRange {
+            what: "launch".to_string(),
+            detail: format!(
+                "spin must be within {} degrees per second about each axis",
+                editor::MAX_SPIN_DPS
+            ),
+        });
+    }
     let mut sun = Sun::default();
     if let Some(angles) = &file.sun {
         let (azimuth, elevation) = (angles.azimuth_deg, angles.elevation_deg);
@@ -426,6 +457,7 @@ fn checked(file: FileV1) -> Result<SceneData, SceneError> {
         obstacles,
         launch_speed_kmh: file.launch.speed_kmh,
         launch_direction: file.launch.direction.into(),
+        launch_spin_dps: file.launch.spin_dps,
         sun,
     })
 }
@@ -730,7 +762,8 @@ impl SceneFiles {
                 true,
             );
         }
-        let scene = SceneData::capture(sim.layout(), editor.speed_kmh(), editor.direction(), sun);
+        let scene = SceneData::capture(sim.layout(), editor.speed_kmh(), editor.direction(), sun)
+            .with_spin(editor.spin_dps());
         let saved = self
             .dir
             .as_ref()
@@ -813,11 +846,32 @@ mod tests {
         );
         editor.command(&mut sim, editor::Command::YawLeft);
         editor.add(&mut sim, ObstacleKind::Wall, Vec3::new(60.5, 0.0, -0.1));
+        editor.add(&mut sim, ObstacleKind::Ramp, Vec3::new(20.0, 0.0, 5.0));
         editor.set_speed_kmh(&mut sim, 77);
         editor.set_direction(&mut sim, Direction::Left);
+        editor.set_spin_dps(&mut sim, [-90, 45, 0]);
         let mut sun = Sun::default();
         sun.set_angles(123.456, 17.3);
         SceneData::capture(sim.layout(), editor.speed_kmh(), editor.direction(), sun)
+            .with_spin(editor.spin_dps())
+    }
+
+    #[test]
+    fn a_ramp_and_a_launch_spin_are_saved_and_checked() {
+        let text = edited_scene().to_json().expect("serializes");
+        assert!(text.contains("\"kind\": \"ramp\"") && text.contains("\"spin_dps\": [-90, 45, 0]"));
+        // A still launch leaves the key out, so older files read as before.
+        assert!(
+            !default_scene()
+                .to_json()
+                .expect("serializes")
+                .contains("spin")
+        );
+        let fast = text.replace("[-90, 45, 0]", "[-90, 45, 721]");
+        assert!(matches!(
+            SceneData::from_json(&fast),
+            Err(SceneError::OutOfRange { .. })
+        ));
     }
 
     fn assert_bits_equal(a: &SceneData, b: &SceneData) {
@@ -923,7 +977,8 @@ mod tests {
             b.step(CarInput::default());
         }
         assert_eq!(a.state_hash(), b.state_hash());
-        assert_eq!(b.layout().obstacles.len(), 4);
+        // The default wall and pillar, and the added pillar, wall and ramp.
+        assert_eq!(b.layout().obstacles.len(), 5);
     }
 
     /// The default scene's text with one replacement, which must apply.
