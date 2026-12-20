@@ -443,3 +443,8 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Done: after the owner's review, rounded the tail corners (a ridge crossed the lamps), drew both tail lamp pieces from one outline, rebuilt the upper grille and badge, and stopped the plate builder from moving outline points (cause of the ragged slats and toothed edges).
 - AI-agent mistakes: the first round left the 3 mm merge of plate points and the ridge at the tail corner unnoticed in its own renders; here the first two corner fixes left folded cells.
 - Verification (agent, Windows): fmt, clippy `-D warnings`, 184 release tests pass; sphere and physics hashes unchanged, car hash `831c42819408a669`; `--car --frames 300` clean; renders from the front and both rear quarters. Not verified: the view in the game, a crash seen on screen.
+
+### 2026-12-20 - tail lamp split on the boot gap - coder agent (delegated)
+- Done: the edges of the two tail lamp pieces now follow the boot gap's own line instead of a straight slanted one, so the gap runs on from the paint through the lamp.
+- AI-agent mistakes: approximated the gap by a straight line in the earlier two rounds and did not check it square on.
+- Verification (agent, Windows): fmt, clippy `-D warnings`, 184 release tests pass; car hash `6c84ef06f18814d1`, other hashes unchanged; `--car --frames 300` clean; renders square on to each lamp. Not verified: the view in the game.

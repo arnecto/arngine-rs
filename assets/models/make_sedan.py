@@ -880,7 +880,8 @@ def front_details(tree, pieces):
 
 
 def boot_gap():
-    """z of the boot lid's side gap (the +z one) by height, on the end face."""
+    """The boot lid's side gap (the +z one) on the end face, the centre line of the groove in
+    the paint: a lookup of z by height and the (height, z) points it runs through."""
     points, faces, _ = SKIN
     used = {part: {i for quad, owner, _ in faces if owner == part for i in quad}
             for part in ("Body", "Trunk")}
@@ -893,7 +894,7 @@ def boot_gap():
                 return z0 + (z1 - z0) * (height - h0) / (h1 - h0)
         raise RuntimeError(f"no boot gap at height {height}")
 
-    return at
+    return at, line
 
 
 # The top and bottom edge of a whole tail lamp: height by z. The boot gap cuts across.
@@ -902,6 +903,7 @@ LAMP_TOP = curve([(.375, .900), (.41, .932), (.47, .962), (.55, .975), (.68, .97
 LAMP_BOTTOM = curve([(.375, .872), (.41, .842), (.47, .822), (.55, .815), (.68, .818), (.73, .838),
                      (.75, .864), (.76, .890)])
 LAMP_ENDS = (.375, .76)
+GAP_EDGE = .0031  # from the centre of the boot gap to a lamp's edge: where the paint ends (m)
 
 
 def left_of(polygon, a, b):
@@ -910,21 +912,27 @@ def left_of(polygon, a, b):
     return [(p.z, p.y) for p, _ in clip(flat, Vector(a), Vector(b))]
 
 
-def lamp_regions(gap, inner, inset, steps=9):
-    """Convex strips of the inner (boot lid) or outer piece of the +z tail lamp, shrunk by
-    `inset` all round."""
+def lamp_regions(line, inner, inset, clearance, steps=6):
+    """Convex pieces of the inner (boot lid) or outer part of the +z tail lamp, shrunk by
+    `inset` except along the boot gap. There the edge runs `clearance` from the centre line
+    of the gap, through the same points as the gap itself."""
     first, last = LAMP_ENDS[0] + inset, LAMP_ENDS[1] - inset
-    low, high = (gap(.815) - .004 - inset, .80), (gap(.975) - .004 - inset, .99)
-    if not inner:
-        low, high = (gap(.815) + .004 + inset, .80), (gap(.975) + .004 + inset, .99)
+    side = -1 if inner else 1
+    low, high = .80, .99
+    bends = [(h, z) for h, z in line if low - .05 < h < high + .05]
     result = []
     for n in range(steps * 2):
         a, b = (first + (last - first) * (1 - math.cos(math.pi * m / (steps * 2))) / 2 for m in (n, n + 1))
         strip = [(a, LAMP_BOTTOM(a) + inset), (b, LAMP_BOTTOM(b) + inset),
                  (b, LAMP_TOP(b) - inset), (a, LAMP_TOP(a) - inset)]
-        strip = left_of(strip, low, high) if inner else left_of(strip, high, low)
-        if len(strip) >= 3:
-            result.append(strip)
+        # One band of heights for each straight run of the gap.
+        for (h0, z0), (h1, z1) in zip(bends, bends[1:]):
+            piece = left_of(strip, (0.0, h0), (1.0, h0))
+            piece = left_of(piece, (1.0, h1), (0.0, h1))
+            ends = (z0 + side * clearance, h0), (z1 + side * clearance, h1)
+            piece = left_of(piece, *(ends if inner else ends[::-1]))
+            if len(piece) >= 3:
+                result.append(piece)
     return result
 
 
@@ -932,19 +940,19 @@ def rear_details(tree, pieces):
     pieces["Bumper_R"] = slab(False, ((-.70, .285), (.70, .285), (.68, .405), (-.68, .405)),
                               "Trim", .006)
     lamps, outer = [], []
-    gap = boot_gap()
+    gap, line = boot_gap()
     for side in (-1, 1):
         pieces["Bumper_R"] += slab(False, mirrored(((.64, .455), (.80, .460), (.80, .500), (.65, .495)), side),
                                    "Taillight", .010)
         # Split by the boot gap: the outer piece stays on the body, the inner one is on the
-        # boot lid.
+        # boot lid. Their edges along the gap continue the edges of the groove in the paint.
         for target, inner in ((lamps, True), (outer, False)):
-            frame = [mirrored(region, side) for region in lamp_regions(gap, inner, 0.0)]
-            lens = [mirrored(region, side) for region in lamp_regions(gap, inner, .005)]
+            frame = [mirrored(region, side) for region in lamp_regions(line, inner, 0.0, GAP_EDGE)]
+            lens = [mirrored(region, side) for region in lamp_regions(line, inner, .005, GAP_EDGE + .0002)]
             target += plate(False, frame, "Trim", 0.0, FLUSH)
             target += plate(False, lens, "Taillight", .0015, FLUSH)
-        lamps += slab(False, mirrored(((.44, .868), (.555, .865), (.557, .893), (.44, .896)), side),
-                      "Chrome", .003, FLUSH)
+        lamps += slab(False, mirrored(((.44, .868), (gap(.868) - .03, .865), (gap(.893) - .03, .893),
+                                       (.44, .896)), side), "Chrome", .003, FLUSH)
     pieces["Body"] += outer
     # Number plate field between the lamps.
     lamps += slab(False, ((-.32, .745), (.32, .745), (.34, .895), (-.34, .895)), "Paint", .008)
