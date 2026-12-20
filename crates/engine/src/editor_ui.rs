@@ -86,6 +86,7 @@ fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun, spaw
     for (label, kind) in [
         ("Add wall", ObstacleKind::Wall),
         ("Add pillar", ObstacleKind::Pillar),
+        ("Add ramp", ObstacleKind::Ramp),
     ] {
         if ui.add_enabled(room, egui::Button::new(label)).clicked() {
             editor.add(sim, kind, spawn);
@@ -257,6 +258,34 @@ fn car_fields(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
         editor.set_speed_kmh(sim, speed);
     }
     ui.end_row();
+    // Pitch, roll and yaw, as in `editor::Spin`.
+    let mut spin = editor.spin_dps();
+    let range = -editor::MAX_SPIN_DPS..=editor::MAX_SPIN_DPS;
+    let mut changed = false;
+    for (value, (label, hint)) in spin.iter_mut().zip([
+        (
+            "Spin pitch, °/s",
+            "Launch spin about the car's side axis; + raises the nose",
+        ),
+        (
+            "Spin roll, °/s",
+            "Launch spin about the car's length; + rolls to the right",
+        ),
+        (
+            "Spin yaw, °/s",
+            "Launch spin about the car's vertical; + turns to the left",
+        ),
+    ]) {
+        ui.label(label).on_hover_text(hint);
+        changed |= ui
+            .add(DragValue::new(value).range(range.clone()).speed(5.0))
+            .on_hover_text(hint)
+            .changed();
+        ui.end_row();
+    }
+    if changed {
+        editor.set_spin_dps(sim, spin);
+    }
 }
 
 /// Azimuth and elevation of the sun.

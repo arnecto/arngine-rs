@@ -14,7 +14,7 @@ use winit::window::Window;
 
 use crate::breakage::{Breakage, PaneKind, PaneState};
 use crate::car::{
-    CAR_REST_HEIGHT, CarSim, GROUND, MAX_OBSTACLES, ObstacleKind, PILLAR, Pose, WALL,
+    CAR_REST_HEIGHT, CarSim, GROUND, MAX_OBSTACLES, ObstacleKind, PILLAR, Pose, RAMP, WALL,
 };
 use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Faces, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PART_COUNT, PartKind,
@@ -141,7 +141,7 @@ const UNIFORM_FLOATS: usize = 92;
 /// Meshes of one detachable part: one per look, one per cabin colour (a door's card), its
 /// broken lamps, and last its windows.
 const PART_MESHES: usize = LOOK_COUNT + CABIN_COLOUR_COUNT + 2;
-/// The car body (one per look), ground, wall, pillar, the tyre, the hub and the brake disc
+/// The car body (one per look), ground, wall, pillar, ramp, the tyre, the hub and the brake disc
 /// of each wheel, hub bar, the dark surface under removable parts, the generated body's seats, the
 /// door jambs and the model's interior (one per cabin colour), the engine bay and the engine
 /// (one per bay colour), the underbody, the running gear and each wheel's caliper (again
@@ -152,7 +152,7 @@ const MESH_COUNT: usize = WINDOW_MESH + 1 + PART_MESHES * PartKind::ALL.len();
 /// a low sun it would shade itself in stripes.
 const GROUND_MESH: usize = LOOK_COUNT;
 /// Index of the hub bar, after the wheels' own meshes.
-const BAR_MESH: usize = GROUND_MESH + 3 + 3 * WHEEL_COUNT;
+const BAR_MESH: usize = GROUND_MESH + 4 + 3 * WHEEL_COUNT;
 /// Index of the dark body mesh.
 const INNER_MESH: usize = BAR_MESH + 1;
 /// Index of the generated body's seats and dashboard.
@@ -170,9 +170,10 @@ const CALIPER_MESH: usize = GEAR_MESH + BAY_COLOUR_COUNT;
 /// Indices of the body's broken lamps and of its windows; the part meshes follow them.
 const CRACK_MESH: usize = CALIPER_MESH + WHEEL_COUNT * BAY_COLOUR_COUNT;
 const WINDOW_MESH: usize = CRACK_MESH + 1;
-/// Indices of the wall and pillar meshes, drawn once per obstacle of their kind.
+/// Indices of the wall, pillar and ramp meshes, drawn once per obstacle of their kind.
 const WALL_MESH: usize = GROUND_MESH + 1;
 const PILLAR_MESH: usize = WALL_MESH + 1;
+const RAMP_MESH: usize = PILLAR_MESH + 1;
 /// How often each mesh is drawn, in mesh order: once, except the hub bar and the
 /// obstacles, whose numbers follow the layout.
 const MESH_INSTANCES: [u32; MESH_COUNT] = {
@@ -180,8 +181,8 @@ const MESH_INSTANCES: [u32; MESH_COUNT] = {
     instances[BAR_MESH] = WHEEL_COUNT as u32;
     instances
 };
-/// Room for every instance: the two obstacle meshes share `MAX_OBSTACLES`.
-const MAX_INSTANCES: usize = MESH_COUNT - 2 + MAX_OBSTACLES + WHEEL_COUNT - 1;
+/// Room for every instance: the three obstacle meshes share `MAX_OBSTACLES`.
+const MAX_INSTANCES: usize = MESH_COUNT - 3 + MAX_OBSTACLES + WHEEL_COUNT - 1;
 /// The selected object's colours are mixed this far towards the highlight colour.
 const HIGHLIGHT_COLOUR: [f32; 3] = [1.0, 0.9, 0.15];
 const HIGHLIGHT_SHARE: f32 = 0.45;
@@ -226,7 +227,7 @@ fn is_window_mesh(index: usize) -> bool {
 /// Whether the mesh at `index` is the ground or an obstacle: closed boxes, whose back
 /// faces are culled. The car's meshes are drawn from both sides.
 fn is_scene_mesh(index: usize) -> bool {
-    (GROUND_MESH..=PILLAR_MESH).contains(&index)
+    (GROUND_MESH..=RAMP_MESH).contains(&index)
 }
 
 /// The shard: an irregular triangle in the xz plane, one metre across, seen from both
@@ -853,7 +854,9 @@ impl CarRenderer {
             .iter()
             .map(|faces| empty_mesh(&gpu, faces.triangles.len()))
             .collect();
-        meshes.extend([GROUND, WALL, PILLAR].map(|b| Mesh::new(&gpu, box_mesh(b.half_extents))));
+        meshes.extend(
+            [GROUND, WALL, PILLAR, RAMP].map(|b| Mesh::new(&gpu, box_mesh(b.half_extents))),
+        );
         match model {
             Some(model) => {
                 meshes.extend(model.wheels.iter().map(|w| static_mesh(&gpu, &w.tyre)));
@@ -1482,12 +1485,14 @@ impl CarRenderer {
         for (mesh, kind) in [
             (WALL_MESH, ObstacleKind::Wall),
             (PILLAR_MESH, ObstacleKind::Pillar),
+            (RAMP_MESH, ObstacleKind::Ramp),
         ] {
             self.instance_counts[mesh] = of_kind(kind).count() as u32;
         }
         let obstacles = [
             (ObstacleKind::Wall, [0.55, 0.5, 0.42]),
             (ObstacleKind::Pillar, [0.85, 0.6, 0.1]),
+            (ObstacleKind::Ramp, [0.45, 0.32, 0.2]),
         ]
         .into_iter()
         .flat_map(|(kind, colour)| {

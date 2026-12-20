@@ -32,7 +32,7 @@ usage: slice [options]
                               Camera: drag with the left or right mouse button to orbit,
                               wheel to zoom, C for the chase view.
                               Editor: E edit mode (paused): left click/drag selects and
-                              moves the car, wall or pillar. Free camera: W/A/S/D fly,
+                              moves the car or an obstacle. Free camera: W/A/S/D fly,
                               Space up, Ctrl down, Shift faster, right drag look, wheel
                               forward/back, C centres on the selection. Up/Down height,
                               Left/Right yaw, Z/X roll and F/V pitch (car). +/- launch

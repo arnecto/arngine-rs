@@ -318,6 +318,15 @@ impl Vehicle {
         slide
     }
 
+    /// How many wheels touched the ground in the last update.
+    pub fn wheels_on_ground(&self) -> usize {
+        self.controller
+            .wheels()
+            .iter()
+            .filter(|wheel| wheel.raycast_info().is_in_contact)
+            .count()
+    }
+
     /// Suspension length, rolling angle and steering angle of each wheel, for the hash.
     pub fn wheel_state(&self) -> impl Iterator<Item = f32> + '_ {
         self.controller.wheels().iter().flat_map(|wheel| {

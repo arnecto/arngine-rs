@@ -545,6 +545,56 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 ### 2026-12-20 - CI: Linux job failed to build - main session
 - The ubuntu job failed in the `alsa-sys` build script (ALSA headers missing since sound was added), so Linux tests had not run since. Added an install step for `libasound2-dev`. Not verified until CI runs it.
 
+### 2026-12-20 - world physics 1: fallen bumper no longer passes through a wheel - Claude Duet (done by Claude Duet, not delegated)
+- Done: every wheel has a kinematic cylinder of its size that follows it (suspension height, steering, camber; moved to where the car will be at the end of each step), in a new collision group that only free parts meet; free parts now collide with the scene and the wheels. Kinematic, so a part pinned between a wheel and the wall cannot push the car. Spec 3.12 updated. New test: after nose-first wall hits at 50, 70 and 88 km/h the fallen front bumper has no point deeper than 5 cm in a front wheel (without the change: 213 at 50 km/h).
+- Time spent: about 40 min.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes: the first version put the cylinders on the car body as massless colliders; the bumper, pinned between wall and wheel, pushed the car 3 m back from the wall (caught by `a_crash_reports_one_impact_and_what_broke`).
+- Surprises: a fine part's collision shape is the hull of its 26 outermost points, so some of its points stick out of it by a few centimetres (hence the 5 cm in the test).
+- Verification (Linux, Xvfb + lavapipe): fmt, clippy `-D warnings`, 208 release tests pass (197 engine, 11 binary). Hashes at 1,000 ticks before the change were the Windows ones (car `c67e620f6a8937f8`, sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`); sphere and physics unchanged, car now `db6dacb07cced6d1`, same with `scenes/default.json`. Why: four new bodies change rapier's internal order (with the wheel group left out of the free parts' filter, so no contact is possible, the hash is already `58009192bc279883`); the rest is the bumper of the scripted crash now meeting the wheels. Game screenshots of a 60 km/h pillar hit before and after (camera set by temporary code, removed). Not verified: Windows, the owner's view in the game.
+
+### 2026-12-20 - world physics 2: air drag and a nose-down moment in flight - Claude Duet (done by Claude Duet, not delegated)
+- Done: air drag per car axis at the centre of mass, always on; in flight a moment that turns the leading end towards the direction of travel, with pitch and yaw damping. Values in a new `air` group of `assets/cars/sedan.json` (format version 4, checked ranges, the turning moment and damping limited relative to the inertia for a stable step). Spec 3.12 updated. Two tests: a car flying at 20 m/s from 30 m lowers its nose gradually and ends near its path, and stays level without the moment; drag slows a coasting car by the expected amount.
+- Time spent: about 35 min.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes: the first ranges were too wide for the extreme-values test (drag with density 10 and 50 m2 on a 200 kg car could reverse the motion in a step); drag is now capped at what stops the motion, and the moment's ranges are relative to the inertia.
+- Surprises: real drag alone gives a car almost no pitching moment (about 0.04 rad/s2 at 15 m/s), so the visible nose drop needs the separate, stronger moment; the owner should judge how strong it should be (`flight_turn_nms2pm2`). `the_nose_wraps_round_a_pillar` failed at 80 km/h by 1.3 mm (6.3 mm inside the pillar against 5 mm allowed) because drag slows the approach slightly; on 1595433 the same test already gave up to 10.8 mm at 78, 79.5, 80.5 and 81 km/h, so its limit was raised to 12 mm (no deformation code touched).
+- Verification (Linux): fmt, clippy `-D warnings`, 210 release tests pass (199 engine, 11 binary). Car hash at 1,000 ticks `3c5bc1e9173c5dae` (was `db6dacb07cced6d1`): drag acts on every moving step of the scripted run; the flight moment does not (the same hash with it set to 0). Sphere and physics unchanged. Game screenshots of a launch at 70 km/h from 20 m before (falls flat) and after (nose follows the path). Not verified: Windows, the owner's view in the game.
+
+### 2026-12-20 - world physics 3: rounded collision ends - Claude Duet (done by Claude Duet, not delegated)
+- Done: the six end collision parts are rounded from bottom to top (7 points per side at the end station, the top and bottom edges set back 4 cm), so the car no longer stays standing on a bumper; hulls may hold 32 points. Spec 3.12 updated. New test: let go on its nose or tail leaning 1 degree either way, the car falls over within 4 s (with the flat ends it stayed on its nose at -1 degree and on its tail at +2).
+- Time spent: about 30 min.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes: the first rounding (15 cm) overflowed the 16-point hull buffer (`expect` in `build` caught it in a test) and changed crashes too much: the nose corners after a 30 km/h pillar hit were 3.6 cm ahead of the middle instead of 8 (test limit 5).
+- Surprises: any rounding of the ends changes the crash results, since the top and bottom edges meet an obstacle later; 4 cm was the smallest tried that tips the car reliably (2 cm did not). Measured: 60 km/h wall hit 0.72 m crushed (0.67 before); 30 km/h pillar wrap 0.066 m (0.080); up to 15.6 mm of the visible nose inside the pillar at 80 km/h, so that test's limit is now 20 mm. The parallel body-deformation work should know about it.
+- Verification (Linux): fmt, clippy `-D warnings`, 211 release tests pass (200 engine, 11 binary). Car hash `78733009bde77af6` (was `3c5bc1e9173c5dae`): the end shapes meet the wall in the scripted crash. Sphere and physics unchanged. Game screenshots of the car let go on its tail leaning 1 degree, before (stays up) and after (falls onto its wheels). Not verified: Windows, the owner's view in the game, rollovers in the game.
+
+### 2026-12-20 - world physics 4: ramp in the editor - Claude Duet (done by Claude Duet, not delegated)
+- Done: `ObstacleKind::Ramp`, a 5 x 0.06 x 3 m plank; "Add ramp" in the editor puts it down tilted 15 degrees, rising along the car's heading; drawn in brown; read and written in scene files as `ramp`. A box, so wheels, crushing and the obstacle imprint needed no change (and `damage.rs` stays untouched). Spec 3.12 updated. New test: an added ramp lies on the ground rising towards where the car looks, and a car launched at 60 km/h jumps more than 1.2 m above its rest height and lands more than 30 m on.
+- Time spent: about 25 min.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes: the first yaw for the ramp used `Quat::from_rotation_arc` from +x to the heading, which has no unique axis for the default heading (-x, opposite) and could have turned the ramp upside down; replaced with a yaw angle before it was run.
+- Surprises: none. A wedge would look better than a plank but needs a new obstacle shape in `damage.rs`, which this branch does not touch.
+- Verification (Linux): fmt, clippy `-D warnings`, 212 release tests pass (201 engine, 11 binary). Hashes unchanged (car `78733009bde77af6`, sphere, physics): no ramp in the default scene. Game screenshots of a 70 km/h launch over a ramp from a scene file. Not verified: Windows, the "Add ramp" button clicked in the window (the same `Editor::add` as in the test), the owner's view in the game.
+
+### 2026-12-20 - world physics 5: launch spin in the editor - Claude Duet (done by Claude Duet, not delegated)
+- Done: launch spin (pitch, roll, yaw in deg/s, within 720) in the editor's car properties, kept in the undo history, applied by Enter and `--scene` with the launch velocity (`CarSim::launch_spinning`), saved in scene files as an optional `launch.spin_dps` (left out when 0, so `scenes/default.json` and older files are unchanged, no new format version). Spec 3.12 updated. Tests: the editor limits the spin, the car leaves with the expected angular velocity in its own frame and turns its nose down, undo brings the spin back; the edited test scene (now also with a ramp and a spin) round-trips bit for bit and runs the same; a spin above 720 in a file is an error.
+- Time spent: about 35 min.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes: the first field labels ("Spin pitch, deg/s (+ nose up)") were so wide that they pushed every value of the properties grid out of the right panel, seen only in a window screenshot; now short labels ("Spin pitch, °/s") with the sign explained in hover text.
+- Surprises: none.
+- Verification (Linux, Xvfb): fmt, clippy `-D warnings`, 214 release tests pass (203 engine, 11 binary). Hashes unchanged (car `78733009bde77af6` also with `scenes/default.json`, sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`): nothing spins in the default scene or the scripted run. Window screenshots of the editor panel with the new fields, of "Add ramp" clicked, and of a car launched at 50 km/h from 12 m with 240 deg/s of roll. Not verified: Windows, typing into the spin fields in the window (set through the same `Editor::set_spin_dps` in the tests), the owner's view in the game.
+
 ### 2026-12-20 - body lattice, step 1 (option B) - Sonnet coder agent (delegated)
 - Done: new `lattice.rs` bends the whole drawn body on top of the dents (spec 3.12), in a separate worktree and branch `feature/body-lattice`; world physics, collisions and wheels unchanged. Before and after screenshots in `arngine-rs-reference/lattice-shots/` (outside the repo).
 - Time spent: agent about 24 minutes; baseline build and main-session review not timed.

@@ -20,8 +20,9 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 use rapier3d::prelude::{
     CoefficientCombineRule, ColliderBuilder, ColliderHandle, Group, IntegrationParameters,
-    InteractionGroups, InteractionTestMode, MassProperties, PhysicsWorld, RigidBodyBuilder,
-    RigidBodyHandle, Rotation as RapierRotation, SharedShape, Vector as RapierVec3,
+    InteractionGroups, InteractionTestMode, MassProperties, PhysicsWorld, Pose as RapierPose,
+    RigidBodyBuilder, RigidBodyHandle, Rotation as RapierRotation, SharedShape,
+    Vector as RapierVec3,
 };
 
 use crate::breakage::{Breakage, Impact, Pane, PaneKind, PaneState};
@@ -32,11 +33,11 @@ use crate::crease::{self, Creases};
 use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
 use crate::lattice::Lattice;
-use crate::parts::{Part, PartState, Parts, SCENE_GROUP};
+use crate::parts::{PART_GROUP, Part, PartState, Parts, SCENE_GROUP, WHEEL_GROUP};
 use crate::physics::integration_parameters;
 use crate::side_crease::Ridge;
 use crate::sim::{DT, Fnv1a64};
-use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT};
+use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 
 /// Gravitational acceleration, downwards, in m/s^2.
 pub const GRAVITY: f32 = 9.81;
@@ -79,6 +80,15 @@ pub const PILLAR: StaticBox = StaticBox {
     half_extents: Vec3::new(0.4, 2.0, 0.4),
 };
 
+/// A launch ramp: a thin plank, which the editor puts down tilted by `RAMP_ANGLE_DEG`.
+/// Its centre is not used: no ramp stands in the default scene.
+pub const RAMP: StaticBox = StaticBox {
+    centre: Vec3::ZERO,
+    half_extents: Vec3::new(2.5, 0.03, 1.5),
+};
+/// How steeply a new ramp rises, in degrees.
+pub const RAMP_ANGLE_DEG: f32 = 15.0;
+
 /// Position and orientation of a body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
@@ -94,6 +104,7 @@ pub const MAX_OBSTACLES: usize = 32;
 pub enum ObstacleKind {
     Wall,
     Pillar,
+    Ramp,
 }
 
 impl ObstacleKind {
@@ -102,6 +113,7 @@ impl ObstacleKind {
         match self {
             Self::Wall => WALL,
             Self::Pillar => PILLAR,
+            Self::Ramp => RAMP,
         }
     }
 
@@ -109,6 +121,7 @@ impl ObstacleKind {
         match self {
             Self::Wall => "wall",
             Self::Pillar => "pillar",
+            Self::Ramp => "ramp",
         }
     }
 }
@@ -299,6 +312,10 @@ pub struct CarSim {
     /// The id of the next added obstacle; it never goes back, so no id is used twice.
     next_id: u32,
     parts: Vec<CollisionPart>,
+    /// A kinematic cylinder per wheel that follows the wheel; only free parts collide with
+    /// it (the wheels themselves are ray casts). Kinematic, so a part pressed between a
+    /// wheel and a wall cannot push the car.
+    wheel_shapes: [RigidBodyHandle; WHEEL_COUNT],
     surface: Surface,
     /// The loaded model the surface came from; `None` for the generated body.
     model: Option<Arc<CarModel>>,
@@ -449,6 +466,19 @@ impl CarSim {
                 }
             })
             .collect();
+        let wheel_shapes = std::array::from_fn(|_| {
+            let collider = ColliderBuilder::cylinder(WHEEL_WIDTH * 0.5, WHEEL_RADIUS)
+                .friction(0.7)
+                .restitution(0.0)
+                .collision_groups(InteractionGroups::new(
+                    WHEEL_GROUP,
+                    PART_GROUP,
+                    InteractionTestMode::And,
+                ));
+            world
+                .insert(RigidBodyBuilder::kinematic_position_based(), collider)
+                .0
+        });
         let surface = match &model {
             Some(model) => {
                 let mut surface = model.surface.clone();
@@ -471,7 +501,7 @@ impl CarSim {
         };
         let detachable = Parts::new(&surface);
         let breakage = Breakage::new(&surface);
-        Self {
+        let mut sim = Self {
             breakage,
             debris: Debris::new(params.breakage.max_pieces),
             hits: 0,
@@ -483,6 +513,7 @@ impl CarSim {
             boxes,
             next_id,
             parts,
+            wheel_shapes,
             rest: surface.points.clone(),
             dented: surface.points.clone(),
             hood,
@@ -508,7 +539,9 @@ impl CarSim {
             layout,
             start_velocity,
             ticks: 0,
-        }
+        };
+        sim.move_wheel_shapes(true);
+        sim
     }
 
     /// Puts the scene back to its layout, with an undamaged car.
@@ -618,6 +651,7 @@ impl CarSim {
         body.set_angvel(RapierVec3::ZERO, true);
         self.layout.car = pose;
         self.start_velocity = Vec3::ZERO;
+        self.move_wheel_shapes(true);
         // A hit cannot go on from somewhere else.
         if let Some((report, _)) = self.hit.take() {
             self.report = Some(report);
@@ -709,9 +743,16 @@ impl CarSim {
 
     /// Gives the car the velocity `velocity` without any spin.
     pub fn launch(&mut self, velocity: Vec3) {
+        self.launch_spinning(velocity, Vec3::ZERO);
+    }
+
+    /// Gives the car the velocity `velocity` and the spin `spin` (rad/s about the car's
+    /// own x, y and z axes: roll to the right, yaw to the left, pitch nose up).
+    pub fn launch_spinning(&mut self, velocity: Vec3, spin: Vec3) {
+        let rotation = self.car_pose().rotation;
         let body = &mut self.world.bodies[self.car];
         body.set_linvel(to_rapier(velocity), true);
-        body.set_angvel(RapierVec3::ZERO, true);
+        body.set_angvel(to_rapier(rotation * spin), true);
     }
 
     /// Runs one fixed step of `DT` with the driver holding `input`.
@@ -719,6 +760,8 @@ impl CarSim {
         self.step_events.clear();
         self.input = input;
         self.vehicle.update(input, &mut self.world, &self.params);
+        self.move_wheel_shapes(false);
+        self.apply_air();
         let body = &self.world.bodies[self.car];
         let velocity_before = from_rapier(body.linvel());
         // Read only, for the impact events.
@@ -750,6 +793,75 @@ impl CarSim {
         self.detect_impacts(velocity_before, spin_before, centre_before);
         self.scrape_sparks();
         self.move_debris();
+    }
+
+    /// Air drag for one step and, in flight, the moment that turns the car's leading end
+    /// towards its direction of travel (`AirParams`). Flight: no wheel on the ground and no
+    /// body part touching anything in the last step.
+    fn apply_air(&mut self) {
+        let air = self.params.air;
+        let flying = self.vehicle.wheels_on_ground() == 0 && self.contacts.is_empty();
+        let body = &mut self.world.bodies[self.car];
+        let rotation = Quat::from_array(body.rotation().to_array());
+        let velocity = from_rapier(body.linvel());
+        let local = rotation.inverse() * velocity;
+        let areas = Vec3::new(
+            air.drag_area_front_m2,
+            air.drag_area_top_m2,
+            air.drag_area_side_m2,
+        );
+        // Never more than stops the motion along an axis in one step, so any air stays stable.
+        let stop = local.abs() * body.mass();
+        let drag = (0.5 * air.density_kgpm3 * areas * local * local * DT).min(stop);
+        let impulse = -drag * local.signum();
+        body.apply_impulse(to_rapier(rotation * impulse), true);
+        let speed = velocity.length();
+        if !flying || speed < 1.0 {
+            return;
+        }
+        let travel = velocity / speed;
+        let nose = rotation * Vec3::X;
+        // The end that leads: a car flying backwards turns its tail down.
+        let leading = if nose.dot(travel) >= 0.0 { nose } else { -nose };
+        let turn = leading.cross(travel) * (air.flight_turn_nms2pm2 * speed * speed);
+        // Damp pitch and yaw only; roll is left to the drag-free air.
+        let spin = from_rapier(body.angvel());
+        let along = nose * spin.dot(nose);
+        let damping = -(spin - along) * (air.flight_damping_nmspm * speed);
+        body.apply_torque_impulse(to_rapier((turn + damping) * DT), true);
+    }
+
+    /// Moves each wheel's cylinder to where the wheel will be at the end of the coming step
+    /// (the car moving on at its present velocity): its height on the suspension, steering
+    /// and camber. With `teleport` it is put there now, without a sweep that would hit what
+    /// lies between. A cylinder's axis is its y, a wheel's z.
+    fn move_wheel_shapes(&mut self, teleport: bool) {
+        let body = &self.world.bodies[self.car];
+        let mut car = self.car_pose();
+        if !teleport {
+            let spin = from_rapier(body.angvel()) * DT;
+            let centre = from_rapier(body.center_of_mass());
+            let turn = Quat::from_scaled_axis(spin);
+            car.position =
+                centre + from_rapier(body.linvel()) * DT + turn * (car.position - centre);
+            car.rotation = (turn * car.rotation).normalize();
+        }
+        let hubs = self.vehicle.hub_poses(car);
+        let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        for (hub, &handle) in hubs.iter().zip(&self.wheel_shapes) {
+            let Some(wheel) = self.world.bodies.get_mut(handle) else {
+                continue;
+            };
+            let pose = RapierPose::from_parts(
+                to_rapier(hub.position),
+                to_rapier_rotation((hub.rotation * upright).normalize()),
+            );
+            if teleport {
+                wheel.set_position(pose, true);
+            } else {
+                wheel.set_next_kinematic_position(pose);
+            }
+        }
     }
 
     /// Queues an impact for each static box that the body pushes against again after
@@ -1489,7 +1601,7 @@ fn contacts_of(contacts: &[Contact], obstacle: usize) -> impl Iterator<Item = &C
 
 /// The convex hull of points in the car frame.
 fn hull(points: &[Vec3]) -> Option<SharedShape> {
-    let mut converted = [RapierVec3::ZERO; 16];
+    let mut converted = [RapierVec3::ZERO; 32];
     let converted = converted.get_mut(..points.len())?;
     for (out, &p) in converted.iter_mut().zip(points) {
         *out = to_rapier(p);
@@ -1512,6 +1624,7 @@ pub(crate) fn from_rapier(v: RapierVec3) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::car_params::AirParams;
 
     const NONE: CarInput = CarInput {
         throttle: false,
@@ -1914,6 +2027,131 @@ mod tests {
         assert!(sim.model().is_some() && all_attached(&sim));
         assert_eq!(sim.damage_version(), 0);
         assert_eq!(deepest_dent(&sim), 0.0);
+    }
+
+    /// A car started level 30 m up at 20 m/s, nose first, after `ticks` steps of flight:
+    /// the pitch of its nose and of its path, in degrees (negative is down).
+    fn flight(air: AirParams, ticks: u32) -> (f32, f32) {
+        let mut layout = Layout::default();
+        layout.car.position = Vec3::new(60.0, 30.0, 20.0);
+        let params = CarParams {
+            air,
+            ..CarParams::default()
+        };
+        let velocity = layout.car.rotation * Vec3::X * 20.0;
+        let mut sim = CarSim::build(layout, velocity, None, params);
+        run(&mut sim, NONE, ticks);
+        let nose = sim.car_pose().rotation * Vec3::X;
+        let (velocity, _) = sim.car_velocity();
+        let pitch = |v: Vec3| v.normalize().y.asin().to_degrees();
+        (pitch(nose), pitch(velocity))
+    }
+
+    #[test]
+    fn a_car_in_flight_lowers_its_nose_as_it_falls() {
+        let air = CarParams::default().air;
+        // After 1.5 s the path points about 36 degrees down.
+        let (nose, path) = flight(air, 90);
+        assert!(path < -30.0, "{path}");
+        assert!(
+            nose < -12.0 && nose > path - 5.0,
+            "nose {nose}, path {path}"
+        );
+        // It lowers gradually: half way, less.
+        let (early, _) = flight(air, 45);
+        assert!(early > nose && early < -1.0, "{early}");
+        // Without the moment it stays level.
+        let still = AirParams {
+            flight_turn_nms2pm2: 0.0,
+            flight_damping_nmspm: 0.0,
+            ..air
+        };
+        assert!(flight(still, 90).0.abs() < 0.5);
+    }
+
+    #[test]
+    fn air_drag_slows_a_coasting_car() {
+        let coast = |air: AirParams| {
+            let params = CarParams {
+                air,
+                ..CarParams::default()
+            };
+            let mut sim = CarSim::build(Layout::default(), Vec3::ZERO, None, params);
+            run(&mut sim, NONE, 30);
+            sim.launch(sim.car_pose().rotation * Vec3::X * 30.0);
+            run(&mut sim, NONE, 60);
+            forward_speed(&sim)
+        };
+        let air = CarParams::default().air;
+        let still = AirParams {
+            density_kgpm3: 0.0,
+            ..air
+        };
+        let (with, without) = (coast(air), coast(still));
+        // About 0.5 * 1.2 * 0.66 * 900 / 1500 = 0.24 m/s^2 at 30 m/s.
+        assert!((0.15..0.35).contains(&(without - with)), "{with} {without}");
+    }
+
+    /// The car's nose direction after it was let go standing still on its nose (`nose`
+    /// true) or its tail, leaning by `lean` degrees about its z axis, and four seconds.
+    fn let_go_on_end(nose: bool, lean: f32) -> Vec3 {
+        let mut layout = Layout::default();
+        let lean = lean.to_radians();
+        let turn = if nose { -1.0 } else { 1.0 } * (std::f32::consts::FRAC_PI_2 - lean);
+        layout.car.position = Vec3::new(20.0, car_body::HALF_LENGTH + 0.1, 0.0);
+        layout.car.rotation = Quat::from_rotation_z(turn);
+        let mut sim = CarSim::build(layout, Vec3::ZERO, Some(model()), CarParams::default());
+        run(&mut sim, NONE, 240);
+        sim.car_pose().rotation * Vec3::X
+    }
+
+    #[test]
+    fn a_car_does_not_stay_standing_on_a_bumper() {
+        // The flat ends of before held the car up to about 5 degrees either way.
+        for nose in [true, false] {
+            for lean in [-1.0, 1.0] {
+                let forward = let_go_on_end(nose, lean);
+                assert!(forward.y.abs() < 0.7, "nose down {nose}, {lean}: {forward}");
+            }
+        }
+    }
+
+    /// Points of the front bumper deeper than 5 cm inside a front wheel, after a nose-first
+    /// crash at `speed` km/h and two seconds for the bumper to come to rest. A fine part's
+    /// collision shape is built from its outermost points only, so some of its points stick
+    /// out of the shape by a few centimetres.
+    fn bumper_points_in_front_wheels(speed: f32) -> (PartState, usize) {
+        const DEPTH: f32 = 0.05;
+        let mut sim = crash_model(speed);
+        run(&mut sim, NONE, 120);
+        let part = &sim.detachable_parts()[PartKind::FrontBumper as usize];
+        let Some(pose) = sim.part_pose(part) else {
+            return (part.state(), 0);
+        };
+        let members = sim.detachable.members(PartKind::FrontBumper);
+        let wheels = sim.wheel_poses();
+        let inside = members
+            .iter()
+            .map(|&i| pose.position + pose.rotation * part.points()[i])
+            .filter(|&p| {
+                wheels[..2].iter().any(|wheel| {
+                    let local = wheel.rotation.inverse() * (p - wheel.position);
+                    local.truncate().length() < WHEEL_RADIUS - DEPTH
+                        && local.z.abs() < WHEEL_WIDTH * 0.5 - DEPTH
+                })
+            })
+            .count();
+        (part.state(), inside)
+    }
+
+    #[test]
+    fn a_fallen_front_bumper_does_not_lie_in_the_front_wheels() {
+        for speed in [50.0, 70.0, 88.0] {
+            let (state, inside) = bumper_points_in_front_wheels(speed);
+            if state == PartState::Off {
+                assert_eq!(inside, 0, "{speed} km/h");
+            }
+        }
     }
 
     #[test]
@@ -2532,7 +2770,11 @@ mod tests {
                 for &p in &sim.body().points {
                     let at = pose.position + pose.rotation * p - PILLAR.centre;
                     let depth = (PILLAR.half_extents - at.abs()).min_element();
-                    assert!(depth < 0.005, "{speed} km/h: {depth} inside");
+                    // 5 mm held at exactly 30, 50 and 80 km/h before air drag and the
+                    // rounded collision ends, but not at 78, 79.5, 80.5 or 81 km/h (up to
+                    // 10.8 mm on 1595433); the rounded ends let the top and bottom edges of
+                    // the nose reach up to 4 cm past the collision body (15.6 mm at 80).
+                    assert!(depth < 0.02, "{speed} km/h: {depth} inside");
                 }
             }
             // The front of the hood and bumper, in the middle and at the corners.
