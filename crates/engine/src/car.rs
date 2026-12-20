@@ -1236,6 +1236,11 @@ impl CarSim {
         self.vehicle.wheel_poses(self.car_pose())
     }
 
+    /// World poses of what stands still on each wheel: `wheel_poses` without the rolling.
+    pub fn hub_poses(&self) -> [Pose; WHEEL_COUNT] {
+        self.vehicle.hub_poses(self.car_pose())
+    }
+
     /// FNV-1a 64-bit hash of the car's state: the little-endian bytes of the f32 bits of
     /// position x, y, z, rotation x, y, z, w, linear and angular velocity x, y, z, then
     /// per wheel the suspension length, rolling angle and steering angle, then x, y, z of
@@ -1487,6 +1492,31 @@ mod tests {
         assert_eq!(pose.position, CAR_START);
         assert!((pose.rotation * Vec3::X - Vec3::NEG_X).length() < 1e-6);
         assert_eq!(sim.car_velocity(), (Vec3::ZERO, Vec3::ZERO));
+    }
+
+    #[test]
+    fn hubs_travel_and_steer_with_the_wheels_but_do_not_roll() {
+        let mut sim = CarSim::new();
+        run(&mut sim, NONE, 120);
+        let input = CarInput {
+            throttle: true,
+            left: true,
+            ..CarInput::default()
+        };
+        run(&mut sim, input, 90);
+        let forward = sim.car_pose().rotation * Vec3::X;
+        let up = sim.car_pose().rotation * Vec3::Y;
+        let mut rolled = false;
+        for (i, (hub, wheel)) in sim.hub_poses().iter().zip(sim.wheel_poses()).enumerate() {
+            assert_eq!(hub.position, wheel.position);
+            let turned = hub.rotation * Vec3::X;
+            assert!((hub.rotation * Vec3::Y).dot(up) > 0.999, "wheel {i} rolled");
+            // Only the front hubs steer.
+            assert_eq!(turned.dot(forward) < 0.999, i < 2, "wheel {i}: {turned}");
+            assert!((hub.rotation * Vec3::Z).distance(wheel.rotation * Vec3::Z) < 1e-5);
+            rolled |= (wheel.rotation * Vec3::Y).dot(up) < 0.9;
+        }
+        assert!(rolled, "no wheel had turned");
     }
 
     #[test]

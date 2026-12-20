@@ -257,6 +257,16 @@ impl Vehicle {
     /// World poses of the wheels on a car body at `car`. A wheel's local z is its axle;
     /// it includes steering and rolling.
     pub fn wheel_poses(&self, car: Pose) -> [Pose; WHEEL_COUNT] {
+        let mut poses = self.hub_poses(car);
+        for (pose, wheel) in poses.iter_mut().zip(self.controller.wheels()) {
+            pose.rotation *= Quat::from_rotation_z(-wheel.rotation);
+        }
+        poses
+    }
+
+    /// The same without the rolling: the poses of what turns and travels with a wheel but
+    /// stands still while it spins, as a brake caliper.
+    pub fn hub_poses(&self, car: Pose) -> [Pose; WHEEL_COUNT] {
         let wheels = self.controller.wheels();
         std::array::from_fn(|i| {
             let wheel = &wheels[i];
@@ -270,8 +280,7 @@ impl Vehicle {
                 position: car.position + car.rotation * local,
                 rotation: car.rotation
                     * Quat::from_rotation_y(wheel.steering)
-                    * Quat::from_rotation_x(self.camber[i])
-                    * Quat::from_rotation_z(-wheel.rotation),
+                    * Quat::from_rotation_x(self.camber[i]),
             }
         })
     }

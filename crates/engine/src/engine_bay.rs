@@ -50,6 +50,24 @@ fn moved(follower: &Follower, body: &[Vec3], rest: &[Vec3]) -> Vec3 {
         .sum()
 }
 
+/// Writes the points of `mesh`, tied to the body at `rest` by `followers`, for the body at
+/// `body` into `out`, which holds as many points as `mesh`. Along the car they give way
+/// `give` times as far as the body.
+pub fn bend(
+    mesh: &BayMesh,
+    followers: &[Follower],
+    (body, rest): (&[Vec3], &[Vec3]),
+    give: f32,
+    out: &mut [Vec3],
+) {
+    for follower in followers {
+        let point = follower.point as usize;
+        let mut by = moved(follower, body, rest);
+        by.x *= give;
+        out[point] = mesh.points[point] + by;
+    }
+}
+
 impl EngineBay {
     /// Whether the model has a bay at all.
     pub fn is_empty(&self) -> bool {
@@ -59,12 +77,7 @@ impl EngineBay {
     /// Writes the points of `soft` for the body at `body` (undamaged: `rest`) into `out`,
     /// which holds as many points as `soft`.
     pub fn bend(&self, body: &[Vec3], rest: &[Vec3], out: &mut [Vec3]) {
-        for follower in &self.followers {
-            let point = follower.point as usize;
-            let mut by = moved(follower, body, rest);
-            by.x *= YIELD;
-            out[point] = self.soft.points[point] + by;
-        }
+        bend(&self.soft, &self.followers, (body, rest), YIELD, out);
     }
 
     /// How far the engine has been pushed, by the movement in front of it: backwards only.

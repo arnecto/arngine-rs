@@ -9,7 +9,9 @@ the hood, the boot lid and the bumpers, Body carries a sunk "Inner" copy of the 
 the doors it carries frames instead (jambs and B pillars), so that a missing door leaves an
 open doorway. Each door has a card on its inner side, and the cabin is a node of its own,
 "Interior", which the engine does not deform. The door frames and cards and the interior
-use materials of their own.
+use materials of their own. The underside is the nodes "Underbody" (arch liners, exhaust,
+tank; bends with the body), "RunningGear" (subframes, arms, springs, shafts; rigid) and
+"Caliper_*" (follow their wheel without rolling); the brake discs belong to the wheels.
 
 The body is a box grid: columns along the car, rows up the side, and the same number of
 cells across the roof, the floor and the two end faces. Each row is a feature line given by
@@ -1004,14 +1006,15 @@ def wheel_faces(side, segments=40):
     rings = [ring(r, z) for r, z in profile]
     for a, b in zip(rings, rings[1:]):
         band(b, a, "Tyre")
-    # Rim lip and barrel, the brake disc behind the spokes, and the closed inner side.
+    # Rim lip and a deep barrel, which leaves room for the brake behind the spokes, and
+    # the closed inner side.
     lip = [ring(RIM_RADIUS, half - .022), ring(RIM_RADIUS - .006, half - .012),
-           ring(RIM_RADIUS - .028, half - .018), ring(RIM_RADIUS - .034, half - .075)]
+           ring(RIM_RADIUS - .028, half - .018), ring(RIM_RADIUS - .034, half - .075),
+           ring(RIM_RADIUS - .034, -half + .05)]
     for a, b in zip(lip, lip[1:]):
         band(a, b, "Hub")
-    back = ring(.15, half - .08)
-    band(lip[-1], back, "Tyre")
-    faces.append((back[:] if side > 0 else back[::-1], "Tyre"))
+    faces.append((lip[-1][:] if side > 0 else lip[-1][::-1], "Tyre"))
+    faces.extend(brake_disc(side))
     inner = ring(RIM_RADIUS * .7, -half + .035)
     band(inner, rings[-1], "Hub")
     faces.append((inner[::-1] if side > 0 else inner[:], "Hub"))
@@ -1040,6 +1043,19 @@ def wheel_faces(side, segments=40):
                 for a in (2 * math.pi * s / 8 for s in range(8))]
                for r, z in ((.012, half - .03), (.010, half - .008))]
         faces.extend(tube(nut, lambda r, s: "Tyre"))
+    return faces
+
+
+def brake_disc(side):
+    """A vented disc with its hat, around the wheel's centre; it turns with the wheel."""
+    def turned(z0, z1, profile, material):
+        return lathe((0.0, 0.0, z0 * side), (0.0, 0.0, z1 * side), profile, material, 32)
+
+    # The two friction rings, the dark vanes between them and the hat.
+    faces = turned(.001, .009, ((0, .172), (.15, .175), (.85, .175), (1, .172)), "Disc")
+    faces += turned(.017, .025, ((0, .172), (.15, .175), (.85, .175), (1, .172)), "Disc")
+    faces += turned(.008, .018, ((0, .150), (1, .150)), "Tyre")
+    faces += turned(.022, .049, ((0, .084), (.2, .078), (.9, .076), (1, .070)), "Disc")
     return faces
 
 
@@ -1654,6 +1670,275 @@ def engine_bay(points, faces):
     return bay_walls(under, over) + cooling() + ancillaries(), engine()
 
 
+# Underside. "Underbody" lies close under the body and bends with it; "RunningGear" stands
+# between the body and the wheels, which a crash does not move, so it is rigid. Under the
+# floor everything stays above LOWEST.
+
+LOWEST = 0.12
+LINER_GAP = 0.012  # from the body surface to an arch liner (m)
+
+
+def sweep(path, radius, material, segments=8):
+    """A round tube along the points of `path`."""
+    path = [Vector(p) for p in path]
+    across = None
+    rings = []
+    for n, centre in enumerate(path):
+        along = (path[min(n + 1, len(path) - 1)] - path[max(n - 1, 0)]).normalized()
+        # Carried along the path, so that the tube does not twist.
+        across = along.orthogonal() if across is None else across - along * across.dot(along)
+        across.normalize()
+        other = along.cross(across)
+        rings.append([tuple(centre + (across * math.cos(a) + other * math.sin(a)) * radius)
+                      for a in (2 * math.pi * s / segments for s in range(segments))])
+    return tube(rings, lambda r, s: material)
+
+
+def smooth_path(points, step=0.07):
+    """A Catmull-Rom curve through the points, in steps of about `step`."""
+    p = [Vector(q) for q in points]
+    p = [p[0] * 2 - p[1]] + p + [p[-1] * 2 - p[-2]]
+    result = [p[1]]
+    for a, b, c, d in zip(p, p[1:], p[2:], p[3:]):
+        count = max(1, math.ceil((c - b).length / step))
+        for n in range(1, count + 1):
+            t = n / count
+            result.append((b * 2 + (c - a) * t + (a * 2 - b * 5 + c * 4 - d) * t * t
+                           + (b * 3 - a - c * 3 + d) * t**3) / 2)
+    return result
+
+
+def coil(start, end, radius, wire, turns):
+    """A coil spring round the line start -> end."""
+    start, end = Vector(start), Vector(end)
+    along = end - start
+    first = along.normalized().orthogonal().normalized()
+    second = along.normalized().cross(first)
+    count = int(turns * 12)
+    path = []
+    for n in range(count + 1):
+        t = n / count
+        a = 2 * math.pi * turns * t
+        path.append(start + along * t + (first * math.cos(a) + second * math.sin(a)) * radius)
+    return sweep(path, wire, "Iron", 6)
+
+
+def arch_liner(tree, axle, side):
+    """The lining of one wheel well: a half round under its ceiling and the wall towards
+    the middle of the car, both LINER_GAP inside the well."""
+    radius = ARCH_RADIUS - LINER_GAP
+    around, across = 24, 3
+    first = math.asin((.34 - WHEEL_RADIUS) / radius)
+
+    def wall(x, h):
+        hit = tree.ray_cast(Vector((x, h, side * .76)), Vector((0.0, 0.0, -side)))[0]
+        if hit is None:
+            raise RuntimeError(f"no wall of the wheel well at x {x}, height {h}")
+        return abs(hit.z) + LINER_GAP
+
+    def rim(u):
+        angle = first + (math.pi - 2 * first) * u
+        return axle + radius * math.cos(angle), WHEEL_RADIUS + radius * math.sin(angle)
+
+    def ceiling(u, v):
+        x, h = rim(u)
+        inner = wall(x, h)
+        outer = section(x)[1][1] - .03
+        return (x, h, side * (inner + (outer - inner) * v))
+
+    def inner_wall(u, v):
+        x, top = rim(u)
+        low = .235
+        h = low + (top - low) * v
+        return (x, h, side * wall(x, h))
+
+    faces = sheet(ceiling, around, across, (0.0, -.004, 0.0), "Plastic")
+    faces += sheet(inner_wall, around, 5, (0.0, 0.0, side * .004), "Plastic")
+    # Stiffening ribs across the ceiling.
+    for u in (.18, .39, .61, .82):
+        faces += sweep([Vector(ceiling(u, .02 + .95 * v / 3)) + Vector((0.0, -.007, 0.0)) for v in range(4)],
+                       .006, "Rubber", 6)
+    return faces
+
+
+def exhaust_line():
+    """From the manifold under the engine to the two tailpipes."""
+    pipe = ((1.33, .325, .06), (1.24, .235, .06), (1.10, .172, .06), (.80, .166, .06),
+            (.20, .166, .06), (-.20, .166, .04), (-.70, .160, -.08), (-1.05, .150, -.25),
+            (-1.30, .145, -.36), (-1.50, .155, -.44), (-1.68, .166, -.46))
+    faces = sweep(smooth_path(pipe), .024, "Aluminium", 10)
+    # Flange, flexible joint, catalytic converter and resonator.
+    faces += lathe((1.105, .172, .06), (1.04, .170, .06), ((0, .030), (1, .030)), "Iron", 14)
+    faces += lathe((.98, .166, .06), (.76, .166, .06), ((0, .025), (.15, .034), (.85, .034), (1, .025)),
+                   "Iron", 18)
+    faces += lathe((-.06, .166, .045), (-.42, .163, -.015),
+                   ((0, .025), (.1, .033), (.9, .033), (1, .025)), "Aluminium", 18)
+    # The rear muffler, a flat oval across the car's left side.
+    rings = []
+    for z, scale in ((-.64, .72), (-.61, .97), (-.44, 1.0), (-.27, .97), (-.24, .72)):
+        rings.append([(-1.80 + u * scale, .168 + v * scale, z)
+                      for u, v in superellipse(.140, .043, 20, 3.0)])
+    faces += tube(rings, lambda r, s: "Aluminium")
+    for z in (-.555, -.33):  # pressed seams
+        faces += sweep([(-1.80 + u, .168 + v, z) for u, v in superellipse(.141, .044, 20, 3.0)]
+                       + [(-1.80 + .141, .168, z)], .004, "Iron", 6)
+    for z in (-.50, -.61):
+        faces += sweep(smooth_path(((-1.92, .172, z), (-1.99, .197, z), (-2.05, .262, z),
+                                    (-2.12, .285, z)), .04), .022, "Aluminium", 10)
+    # Hangers.
+    for x, h, z in ((.30, .185, .06), (-1.05, .172, -.25), (-1.90, .210, -.58), (-1.70, .210, -.31)):
+        faces += rod((x, h - .02, z), (x, h + .022, z), .009, "Rubber", 8)
+    return faces
+
+
+def tank():
+    """The fuel tank ahead of the rear axle, on the side the exhaust does not use, with its
+    straps and filler hose."""
+    faces = pad((-.70, .161, .28), (.25, .037, .24), "Iron", segments=28)
+    faces += pad((-.70, .150, .28), (.14, .028, .13), "Iron", segments=20)
+    for x in (-.84, -.56):
+        faces += beam((x - .022, x + .022), (.121, .128), (.03, .53), "Aluminium")
+        for z in (.033, .527):
+            faces += rod((x, .123, z), (x, .202, z), .008, "Aluminium", 8)
+    faces += sweep(smooth_path(((-.90, .175, .46), (-1.02, .185, .52), (-1.12, .24, .50)), .04), .022,
+                   "Rubber", 10)
+    return faces
+
+
+def underbody(tree):
+    """The faces of the "Underbody" node."""
+    faces = []
+    for axle in (FRONT_AXLE, REAR_AXLE):
+        for side in (-1, 1):
+            faces += arch_liner(tree, axle, side)
+    faces += exhaust_line() + tank()
+    # Stiffening rails along the floor and the heat shields over the exhaust.
+    for z in (-.46, .16):
+        faces += beam((-.40, .98), (.180, .198), (z - .03, z + .03), "Iron")
+    faces += beam((.72, 1.02), (.192, .195), (-.02, .14), "Aluminium")
+    return faces
+
+
+def front_gear(side):
+    """One side of the front suspension: MacPherson strut, lower arm, drive shaft."""
+    def at(x, h, z):
+        return (x, h, side * z)
+
+    ball = at(FRONT_AXLE, .200, .648)
+    faces = []
+    # The pressed lower arm: two legs from the subframe to the ball joint and a web.
+    for root in (at(1.50, .168, .43), at(1.13, .170, .43)):
+        faces += rod(root, ball, .022, "Iron", 10)
+        faces += rod((root[0] - .03, root[1], root[2]), (root[0] + .03, root[1], root[2]), .032, "Rubber", 12)
+    faces += rod(at(1.447, .178, .53), at(1.29, .180, .53), .016, "Iron", 8)
+    faces += rod((ball[0], ball[1] - .025, ball[2]), (ball[0], ball[1] + .02, ball[2]), .024,
+                 "Aluminium", 12)
+    # Damper, its rod up into the tower and the spring round it.
+    low, mid, top = at(1.397, .40, .648), at(1.397, .54, .640), at(1.397, .74, .595)
+    faces += rod(low, mid, .026, "Iron", 14)
+    faces += rod(at(1.397, .532, .6405), top, .011, "Aluminium", 10)
+    faces += lathe(at(1.397, .488, .643), at(1.397, .500, .642), ((0, .050), (1, .050)), "Iron", 18)
+    faces += coil(at(1.397, .506, .640), at(1.397, .648, .610), .036, .0075, 3.5)
+    faces += lathe(at(1.397, .648, .610), at(1.397, .668, .606), ((0, .050), (1, .042)), "Iron", 18)
+    # Drive shaft: flat under the floor, then up to the hub, with the boots of both joints.
+    inner, bend, hub = at(1.397, .160, .11), at(1.397, .162, .48), at(1.397, .318, .655)
+    faces += rod(inner, bend, .019, "Aluminium", 12)
+    faces += rod(bend, hub, .019, "Aluminium", 12)
+    # The inner joint's boot, and a smaller one where the shaft turns up.
+    for start, end, size in ((at(1.397, .160, .104), at(1.397, .1605, .21), 1.0),
+                             (at(1.397, .1618, .462), at(1.397, .193, .515), .66)):
+        profile = ((0, .040), (.3, .038), (.45, .029), (.6, .035), (.75, .026), (1, .022))
+        faces += lathe(start, end, [(t, r * size) for t, r in profile], "Rubber", 14)
+    faces += lathe(at(1.397, .272, .606), at(1.397, .312, .649), ((0, .024), (.4, .040), (1, .044)),
+                   "Rubber", 14)
+    # Tie rod from the steering rack.
+    faces += rod(at(1.27, .178, .34), at(1.285, .30, .652), .012, "Aluminium", 8)
+    faces += rod(at(1.27, .178, .24), at(1.27, .178, .36), .024, "Rubber", 12)
+    return faces
+
+
+def rear_gear(side):
+    """One side of the rear multi-link axle: three links, spring and damper."""
+    def at(x, h, z):
+        return (x, h, side * z)
+
+    faces = []
+    # Trailing arm, upper lateral link and the lower link that carries the spring.
+    faces += rod(at(-.90, .168, .52), at(-1.27, .210, .650), .027, "Iron", 10)
+    faces += rod(at(-.93, .168, .52), at(-.87, .168, .52), .036, "Rubber", 12)
+    faces += rod(at(-1.18, .178, .43), at(-1.30, .275, .652), .017, "Iron", 8)
+    faces += rod(at(-1.42, .175, .30), at(-1.415, .190, .645), .026, "Iron", 10)
+    faces += rod(at(-1.415, .190, .645), at(-1.33, .215, .655), .022, "Iron", 10)
+    faces += lathe(at(-1.418, .195, .640), at(-1.418, .222, .640), ((0, .046), (1, .044)), "Iron", 18)
+    faces += coil(at(-1.418, .228, .640), at(-1.418, .452, .640), .030, .0075, 5.5)
+    faces += lathe(at(-1.418, .452, .638), at(-1.418, .478, .636), ((0, .040), (1, .030)), "Rubber", 18)
+    # Damper.
+    faces += rod(at(-1.21, .215, .645), at(-1.195, .38, .645), .022, "Aluminium", 14)
+    faces += rod(at(-1.196, .372, .645), at(-1.18, .56, .640), .010, "Iron", 8)
+    faces += rod(at(-1.30, .25, .655), at(-1.21, .215, .645), .018, "Iron", 8)
+    return faces
+
+
+def running_gear():
+    """The faces of the "RunningGear" node."""
+    faces = []
+    for side in (-1, 1):
+        faces += front_gear(side) + rear_gear(side)
+        # Side members of the two subframes.
+        z = sorted((side * .385, side * .455))
+        faces += beam((1.094, 1.536), (.188, .2025), z, "Iron")
+        z = sorted((side * .27, side * .33))
+        faces += beam((-1.45, -1.14), (.180, .198), z, "Iron")
+    # Crossmembers.
+    faces += beam((1.09, 1.17), (.150, .192), (-.46, .46), "Iron")
+    faces += beam((1.49, 1.55), (.158, .196), (-.46, .46), "Iron")
+    faces += beam((-1.22, -1.14), (.182, .196), (-.47, .47), "Iron")
+    faces += beam((-1.47, -1.40), (.176, .197), (-.33, .33), "Iron")
+    # Differential under the gearbox, the steering rack and the anti-roll bar.
+    faces += pad((1.397, .166, 0.0), (.085, .036, .125), "Aluminium", segments=20)
+    faces += rod((1.27, .178, -.26), (1.27, .178, .26), .017, "Aluminium", 10)
+    faces += sweep(smooth_path(((1.397, .180, -.56), (1.48, .145, -.50), (1.53, .140, -.30),
+                                (1.53, .140, .30), (1.48, .145, .50), (1.397, .180, .56))), .011,
+                   "Aluminium", 8)
+    return faces
+
+
+def caliper(x, side):
+    """The caliper and the hub carrier of the wheel at `x`, standing still while it turns."""
+    centre = Vector((x, WHEEL_RADIUS, side * WHEEL_Z))
+
+    def at(dx, up, outwards):
+        return tuple(centre + Vector((dx, up, outwards * side)))
+
+    # Over the rear side of the front discs and the front side of the rear ones.
+    middle = math.radians(168 if x > 0 else 12)
+    rings = []
+    for n in range(9):
+        angle = middle + math.radians(-34 + 68 * n / 8)
+        grow = .7 if n in (0, 8) else 1.0
+        low, high = .155 - .034 * grow, .155 + .037 * grow
+        near, far = .013 - .028 * grow, .013 + .033 * grow
+        section_ = ((low, near + .006), (low, far - .006), (low + .008, far), (high - .008, far),
+                    (high, far - .008), (high, near + .008), (high - .008, near), (low + .008, near))
+        rings.append([at(r * math.cos(angle), r * math.sin(angle), z) for r, z in section_])
+    faces = tube(rings, lambda r, s: "Paint")
+    for turn in (-18, 18):  # piston housings and their pins
+        a = middle + math.radians(turn)
+        dx, up = .158 * math.cos(a), .158 * math.sin(a)
+        faces += rod(at(dx, up, -.040), at(dx, up, -.012), .026, "Aluminium", 14)
+        faces += rod(at(dx, up, .044), at(dx, up, .050), .010, "Aluminium", 8)
+    # Carrier: the bearing housing with its flange and arms to the caliper, the ball joint
+    # and the strut or links.
+    faces += lathe(at(0, 0, -.135), at(0, 0, -.001), ((0, .040), (.5, .052), (.8, .052), (.81, .068),
+                                                      (1, .068)), "Iron", 20)
+    for turn in (-24, 24):
+        a = middle + math.radians(turn)
+        faces += rod(at(0, 0, -.045), at(.14 * math.cos(a), .14 * math.sin(a), -.022), .016, "Iron", 8)
+    faces += rod(at(0, 0, -.105), at(0, -.118, -.125), .022, "Iron", 10)
+    faces += rod(at(0, 0, -.108), at(0, .095, -.128), .022, "Iron", 10)
+    return faces
+
+
 # Blender side.
 
 MATERIALS = {  # linear colour, roughness, metallic
@@ -1666,6 +1951,7 @@ MATERIALS = {  # linear colour, roughness, metallic
     "Taillight": ((0.22, 0.004, 0.004), 0.12, 0.0),
     "Tyre": ((0.012, 0.012, 0.012), 0.85, 0.0),
     "Hub": ((0.42, 0.43, 0.45), 0.3, 0.7),
+    "Disc": ((0.20, 0.19, 0.18), 0.45, 0.8),  # brake discs
     # The cabin, in shadow most of the time.
     "Jamb": ((0.34, 0.015, 0.012), 0.35, 0.15),
     "Lining": ((0.34, 0.32, 0.28), 0.8, 0.0),
@@ -1822,6 +2108,9 @@ def build():
     bay, block = engine_bay(SKIN[0], shell)
     add_object(collection, root, "EngineBay", (0.0, GROUND, 0.0), bay, materials)
     add_object(collection, root, "Engine", (0.0, GROUND, 0.0), block, materials)
+    tree = BVHTree.FromPolygons(SKIN[0], [f[0] for f in shell])
+    add_object(collection, root, "Underbody", (0.0, GROUND, 0.0), underbody(tree), materials)
+    add_object(collection, root, "RunningGear", (0.0, GROUND, 0.0), running_gear(), materials)
     for letter, sign in (("L", -1), ("R", 1)):
         add_object(collection, objects["Door_" + letter], "Mirror_" + letter,
                    (.76, 1.05, sign * .86), mirror(sign), materials)
@@ -1831,6 +2120,7 @@ def build():
         centre = Vector((x, WHEEL_RADIUS, sign * WHEEL_Z))
         placed = [([p + centre for p in polygon], mat) for polygon, mat in wheel_faces(sign)]
         add_object(collection, root, name, centre, placed, materials)
+        add_object(collection, root, "Caliper" + name[5:], centre, caliper(x, sign), materials)
     return collection
 
 

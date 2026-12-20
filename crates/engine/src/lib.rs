@@ -28,5 +28,6 @@ pub mod stats;
 pub mod sun;
 pub mod texture;
 pub mod ui_layer;
+pub mod underside;
 pub mod vehicle;
 pub mod window;

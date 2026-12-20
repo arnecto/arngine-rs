@@ -5,7 +5,8 @@
 //! other pieces (lamps, grilles, handles, mirrors, the dark faces underneath) follow it
 //! when it is dented, and so do the door jambs and cards (`Surface::lining`). The rigid
 //! cabin is the node `Interior`, which may be absent, and the engine bay the nodes `EngineBay`
-//! and `Engine` (`engine_bay`), which may be absent too. No window or GPU dependency; `car` is
+//! and `Engine` (`engine_bay`), and the underside the nodes `Underbody`, `RunningGear` and
+//! `Caliper_*` (`underside`), which may be absent too. No window or GPU dependency; `car` is
 //! handed the result.
 
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Follower, LOOK_COUNT, PAINT, PART_COUNT, PartKind, Surface,
 };
 use crate::engine_bay::{BAY_COLOUR_COUNT, BayMesh, EngineBay};
+use crate::underside::Underside;
 use crate::vehicle::WHEEL_COUNT;
 
 /// Path of the model below the assets directory.
@@ -54,8 +56,9 @@ const HINGE_NODES: [(&str, PartKind); 6] = [
 /// Node names of the wheels, in the wheel order of `vehicle`.
 const WHEEL_NODES: [&str; WHEEL_COUNT] = ["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"];
 /// The first `LOOK_COUNT` are the looks of the surface, in the order of `car_body`, then
-/// come the wheel's two, the cabin's and the engine bay's (which also uses the paint).
-const MATERIALS: [&str; BAY + BAY_COLOUR_COUNT - 1] = [
+/// come the wheel's tyre and hub, the cabin's, the engine bay's (which also uses the
+/// paint, and whose colours the underside shares) and the brake discs.
+const MATERIALS: [&str; DISC + 1] = [
     "Paint",
     "Glass",
     "Trim",
@@ -77,16 +80,23 @@ const MATERIALS: [&str; BAY + BAY_COLOUR_COUNT - 1] = [
     "Battery",
     "Reservoir",
     "Accent",
+    "Disc",
 ];
 const TYRE: usize = LOOK_COUNT;
 const HUB: usize = LOOK_COUNT + 1;
 const CABIN: usize = LOOK_COUNT + 2;
 const BAY: usize = CABIN + CABIN_COLOUR_COUNT;
+const DISC: usize = BAY + BAY_COLOUR_COUNT - 1;
 /// Node of the rigid cabin.
 const INTERIOR_NODE: &str = "Interior";
 /// Nodes of the engine bay: what bends with the body, and the engine.
 const BAY_NODE: &str = "EngineBay";
 const ENGINE_NODE: &str = "Engine";
+/// Nodes of the underside: what bends with the body, what does not, and by wheel what
+/// stands still on it.
+const UNDERBODY_NODE: &str = "Underbody";
+const GEAR_NODE: &str = "RunningGear";
+const CALIPER_NODES: [&str; WHEEL_COUNT] = ["Caliper_FL", "Caliper_FR", "Caliper_RL", "Caliper_RR"];
 /// Size of the cells that the body's triangles are sorted into to find the nearest one.
 const SEARCH_CELL: f32 = 0.06;
 
@@ -99,6 +109,8 @@ const LIMIT: f32 = 10.0;
 pub struct WheelMesh {
     pub tyre: Vec<[Vec3; 3]>,
     pub hub: Vec<[Vec3; 3]>,
+    /// The brake disc; empty if the model has none.
+    pub disc: Vec<[Vec3; 3]>,
 }
 
 /// Linear base colours of the model's materials.
@@ -108,6 +120,7 @@ pub struct Colours {
     pub looks: [[f32; 3]; LOOK_COUNT],
     pub tyre: [f32; 3],
     pub hub: [f32; 3],
+    pub disc: [f32; 3],
     pub cabin: [[f32; 3]; CABIN_COLOUR_COUNT],
     /// The engine bay's; the first is the paint.
     pub bay: [[f32; 3]; BAY_COLOUR_COUNT],
@@ -120,6 +133,8 @@ pub struct CarModel {
     pub interior: [Vec<[Vec3; 3]>; CABIN_COLOUR_COUNT],
     /// Empty if the model has none.
     pub bay: EngineBay,
+    /// Empty if the model has none.
+    pub underside: Underside,
     pub colours: Colours,
 }
 
@@ -378,12 +393,14 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
         let mut wheel = WheelMesh {
             tyre: Vec::new(),
             hub: Vec::new(),
+            disc: Vec::new(),
         };
         for (material, corners) in triangles {
             let corners = corners.map(|p| p - origin);
             match material {
                 TYRE => wheel.tyre.push(corners),
                 HUB => wheel.hub.push(corners),
+                DISC => wheel.disc.push(corners),
                 _ => return Err(format!("node `{name}` has an unexpected material")),
             }
         }
@@ -404,40 +421,54 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
         }
     }
     let mut bay = EngineBay {
-        soft: bay_mesh(document, buffers, BAY_NODE, &mut colours)?,
-        block: bay_mesh(document, buffers, ENGINE_NODE, &mut colours)?,
+        soft: bay_mesh(document, buffers, BAY_NODE, &mut colours)?.0,
+        block: bay_mesh(document, buffers, ENGINE_NODE, &mut colours)?.0,
         ..EngineBay::default()
     };
     if !bay.is_empty() {
         tie_bay(&mut bay, &surface, &skin);
     }
+    let mut underside = Underside {
+        soft: bay_mesh(document, buffers, UNDERBODY_NODE, &mut colours)?.0,
+        gear: bay_mesh(document, buffers, GEAR_NODE, &mut colours)?.0,
+        ..Underside::default()
+    };
+    underside.followers = skin.tie(&surface.points, &underside.soft.points);
+    for (name, caliper) in CALIPER_NODES.into_iter().zip(&mut underside.calipers) {
+        let (mut mesh, origin) = bay_mesh(document, buffers, name, &mut colours)?;
+        mesh.points.iter_mut().for_each(|p| *p -= origin);
+        *caliper = mesh;
+    }
     Ok(CarModel {
         surface,
         interior,
         bay,
+        underside,
         wheels: wheels.try_into().map_err(|_| "wrong number of wheels")?,
         colours: Colours {
             looks: std::array::from_fn(|i| colours[i]),
             tyre: colours[TYRE],
             hub: colours[HUB],
+            disc: colours[DISC],
             cabin: std::array::from_fn(|i| colours[CABIN + i]),
             bay: std::array::from_fn(|i| colours[if i == 0 { PAINT } else { BAY + i - 1 }]),
         },
     })
 }
 
-/// The welded triangles of a node of the engine bay; empty if the model has no such node.
+/// The welded triangles of a node in the colours of the engine bay, and the node's origin;
+/// empty if the model has no such node.
 fn bay_mesh(
     document: &gltf::Document,
     buffers: &[gltf::buffer::Data],
     name: &str,
     colours: &mut [[f32; 3]; MATERIALS.len()],
-) -> Result<BayMesh, String> {
+) -> Result<(BayMesh, Vec3), String> {
     let mut mesh = BayMesh::default();
     if !document.nodes().any(|node| node.name() == Some(name)) {
-        return Ok(mesh);
+        return Ok((mesh, Vec3::ZERO));
     }
-    let (triangles, _) = node_triangles(document, buffers, name, colours)?;
+    let (triangles, origin) = node_triangles(document, buffers, name, colours)?;
     let mut weld = Weld::default();
     for (material, corners) in triangles {
         let colour = match material {
@@ -450,7 +481,7 @@ fn bay_mesh(
         faces.push(corners.map(|p| weld.index(p)));
     }
     mesh.points = weld.points;
-    Ok(mesh)
+    Ok((mesh, origin))
 }
 
 /// Ties the bay to the skin of the body and marks the dark faces under the hood.
@@ -463,10 +494,7 @@ fn tie_bay(bay: &mut EngineBay, surface: &Surface, skin: &Skin) {
                 weights,
             })
     };
-    bay.followers = (0..)
-        .zip(&bay.soft.points)
-        .filter_map(|(i, &p)| tie(i, p))
-        .collect();
+    bay.followers = skin.tie(&surface.points, &bay.soft.points);
     // The corners of the box round the engine.
     let points = &bay.block.points;
     let low = points.iter().copied().reduce(Vec3::min);
@@ -573,6 +601,20 @@ impl Skin {
             }
         }
         best
+    }
+
+    /// Ties each of `loose` to the skin next to it; `point` indexes `loose`.
+    fn tie(&self, points: &[Vec3], loose: &[Vec3]) -> Vec<Follower> {
+        (0..)
+            .zip(loose)
+            .filter_map(|(point, &p)| {
+                self.nearest(points, p).map(|(anchors, weights)| Follower {
+                    point,
+                    anchors,
+                    weights,
+                })
+            })
+            .collect()
     }
 
     /// Ties every point that is not part of the skin to the skin next to it.
@@ -743,7 +785,14 @@ mod tests {
         let in_wheels: usize = model
             .wheels
             .iter()
-            .map(|w| w.tyre.len() + w.hub.len())
+            .map(|w| w.tyre.len() + w.hub.len() + w.disc.len())
+            .sum();
+        let under = &model.underside;
+        let underside: usize = [&under.soft, &under.gear]
+            .into_iter()
+            .chain(&under.calipers)
+            .flat_map(|mesh| &mesh.faces)
+            .map(Vec::len)
             .sum();
         let lining: usize = surface.lining.iter().map(|f| f.triangles.len()).sum();
         let cabin: usize = model.interior.iter().map(Vec::len).sum();
@@ -753,14 +802,21 @@ mod tests {
             .map(Vec::len)
             .sum();
         assert_eq!(
-            surface.triangles().count() + surface.inner.len() + lining + cabin + bay + in_wheels,
+            surface.triangles().count()
+                + surface.inner.len()
+                + lining
+                + cabin
+                + bay
+                + underside
+                + in_wheels,
             in_file
         );
         assert!(model.interior.iter().skip(1).all(|faces| !faces.is_empty()));
         for (i, wheel) in model.wheels.iter().enumerate() {
             assert!(!wheel.tyre.is_empty() && !wheel.hub.is_empty(), "wheel {i}");
+            assert!(!wheel.disc.is_empty(), "wheel {i} has no brake disc");
             let mut volume = 0.0;
-            for &[a, b, c] in wheel.tyre.iter().chain(&wheel.hub) {
+            for &[a, b, c] in wheel.tyre.iter().chain(&wheel.hub).chain(&wheel.disc) {
                 for p in [a, b, c] {
                     assert!(p.x.hypot(p.y) <= WHEEL_RADIUS + 0.001, "{p}");
                     assert!(p.z.abs() <= WHEEL_WIDTH * 0.5 + 0.001, "{p}");
@@ -977,6 +1033,44 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let model = model.expect("loads without a bay");
         assert!(model.bay.is_empty() && model.bay.under_hood.is_empty());
+    }
+
+    #[test]
+    fn the_underside_is_under_the_floor_or_in_the_wheel_wells() {
+        let model = load(&shipped()).expect("loads");
+        let under = &model.underside;
+        assert!(!under.soft.points.is_empty() && !under.gear.points.is_empty());
+        assert_eq!(under.followers.len(), under.soft.points.len());
+        // Nothing hangs lower than 12 cm over the ground the car rests on.
+        let lowest = under.soft.points.iter().chain(&under.gear.points);
+        assert!(lowest.clone().all(|p| p.y + CAR_REST_HEIGHT > 0.115));
+        for (i, caliper) in under.calipers.iter().enumerate() {
+            assert!(!caliper.points.is_empty(), "caliper {i}");
+            // Inside the wheel, around its centre.
+            assert!(
+                caliper.points.iter().all(|p| p.length() < WHEEL_RADIUS),
+                "caliper {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_model_without_an_underside_loads() {
+        let mut bytes = std::fs::read(shipped()).expect("read");
+        for name in [UNDERBODY_NODE, GEAR_NODE].into_iter().chain(CALIPER_NODES) {
+            let name = format!("\"{name}\"").into_bytes();
+            while let Some(at) = bytes.windows(name.len()).position(|w| w == name) {
+                bytes[at + 1] = b'X';
+            }
+        }
+        let path = std::env::temp_dir().join(format!("arngine-nounder-{}.glb", std::process::id()));
+        std::fs::write(&path, bytes).expect("write");
+        let model = load(&path);
+        let _ = std::fs::remove_file(&path);
+        let under = model.expect("loads without an underside").underside;
+        assert!(under.soft.points.is_empty() && under.gear.points.is_empty());
+        assert!(under.followers.is_empty());
+        assert!(under.calipers.iter().all(|c| c.points.is_empty()));
     }
 
     #[test]
