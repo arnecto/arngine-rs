@@ -623,3 +623,8 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes (agent): the first matrix version cost 3 to 6 ms and was rewritten; 9 degree error at cell faces at first; first screenshots taken before the car settled.
 - Verification (main session, Windows): fmt, clippy `-D warnings`, 216 release tests pass; three hashes unchanged.
 - Open: the front hit stays near 30 ms p99 (two physics steps after a slow frame, shading of dented faces); the running gear folds over itself on the far side after hard hits.
+
+### 2026-12-20 - world physics branch checked together with the body lattice - main session
+- Done: merged `origin/world-physics` (0a47fe9, PR #1) with `feature/body-lattice` in the local branch `integrate/world-physics-lattice`; one conflict, in this journal. The PR was not merged and nothing was pushed.
+- Verification (Windows): fmt, clippy `-D warnings`, 223 release tests pass (212 engine, 11 binary); sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd` unchanged; car `a6a4ebb53aac3254` (also with `scenes/default.json`); without the lattice nodes `9a82daf8d66beff2`, the same as the world physics branch alone on Windows (Duet's `78733009bde77af6` is the Linux value). A temporary test drove over a ramp at 30 to 90 km/h: no bend. Window resize, maximize, minimize, restore, close clean; screenshots of front and side pole hits and after a ramp jump. `--frames 300` p99: idle 11 to 17 ms, side pole 21 to 27, front pole 31 to 38 (two runs each, no older build alongside).
+- Not verified: the owner's view in the game, the ramp seen in the air, launch spin with a crash, a fallen bumper against a wheel of a bent car (drawn wheels move with the bend, their collision shapes do not).
