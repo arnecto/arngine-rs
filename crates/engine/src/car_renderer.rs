@@ -438,6 +438,38 @@ impl BayBuffers {
     }
 }
 
+/// The welded points and normals of rigid triangles that the body's bending moves, kept
+/// so that a crash does not allocate.
+struct RigidBuffers {
+    rest: Vec<Vec3>,
+    points: Vec<Vec3>,
+    faces: usize,
+    shading: Shading,
+}
+
+impl RigidBuffers {
+    fn new(triangles: &[[Vec3; 3]]) -> Self {
+        let (points, faces) = shading::weld(triangles);
+        let shading = Shading::new(points.len(), faces.into_iter().map(|face| (face, 0)));
+        Self {
+            rest: points.clone(),
+            points,
+            faces: triangles.len(),
+            shading,
+        }
+    }
+
+    /// Writes the triangles at the current points into `mesh`.
+    fn upload(&mut self, gpu: &Gpu, mesh: &mut Mesh, out: &mut Vec<f32>) {
+        self.shading.update(&self.points, |_| true);
+        out.clear();
+        for face in 0..self.faces {
+            self.shading.push(face, &self.points, out);
+        }
+        mesh.write(gpu, out);
+    }
+}
+
 /// The meshes of an engine bay or underside mesh that never changes, one per colour;
 /// empty ones where there is nothing.
 fn static_bay_meshes(gpu: &Gpu, source: Option<&BayMesh>) -> [Mesh; BAY_COLOUR_COUNT] {
@@ -604,9 +636,9 @@ pub struct CarRenderer {
     rest_buffers: [wgpu::Buffer; PAINT_MESHES],
     crease_buffer: wgpu::Buffer,
     crease_bind_group: wgpu::BindGroup,
-    /// `CarSim::damage_version` and `Breakage::version` of the uploaded body; `None`
-    /// before the first upload.
-    body_version: Option<(u64, u64)>,
+    /// `CarSim::damage_version`, `Breakage::version` and `CarSim::parts_version` of the
+    /// uploaded body; `None` before the first upload.
+    body_version: Option<(u64, u64, u64)>,
     shard_buffer: wgpu::Buffer,
     debris_buffer: wgpu::Buffer,
     /// Scratch space for the instances of the debris.
@@ -623,6 +655,8 @@ pub struct CarRenderer {
     /// Of the underbody, which bends; `None` if the model has none. The running gear and
     /// the calipers are uploaded once.
     underbody: Option<BayBuffers>,
+    /// Of the model's seats and dashboard, by colour; empty without them.
+    cabin: [RigidBuffers; CABIN_COLOUR_COUNT],
     /// Scratch space for rebuilding the body's vertices.
     body_vertices: Vec<f32>,
     /// Normals of the body, and where its lists of faces begin.
@@ -839,11 +873,11 @@ impl CarRenderer {
                 .each_ref()
                 .map(|faces| empty_mesh(&gpu, faces.triangles.len())),
         );
-        // The interior is rigid: uploaded once.
-        meshes.extend(
-            (0..CABIN_COLOUR_COUNT)
-                .map(|i| static_mesh(&gpu, model.map_or(&[], |m| m.interior[i].as_slice()))),
-        );
+        // Filled by `update_body`, like the body.
+        let cabin: [RigidBuffers; CABIN_COLOUR_COUNT] = std::array::from_fn(|i| {
+            RigidBuffers::new(model.map_or(&[], |m| m.interior[i].as_slice()))
+        });
+        meshes.extend(cabin.iter().map(|c| empty_mesh(&gpu, c.faces.max(1))));
         let bay = model.map(|m| &m.bay).filter(|bay| !bay.is_empty());
         for part in [bay.map(|b| &b.soft), bay.map(|b| &b.block)] {
             meshes.extend((0..BAY_COLOUR_COUNT).map(|colour| {
@@ -906,7 +940,8 @@ impl CarRenderer {
             .max(largest_in_bay.unwrap_or(0))
             .max(largest_below.unwrap_or(0))
             .max(most_cracked.iter().sum())
-            .max(CABIN_TRIANGLES);
+            .max(CABIN_TRIANGLES)
+            .max(cabin.iter().map(|c| c.faces).max().unwrap_or(0));
         let body_vertices = Vec::with_capacity(
             (most * 3 * FLOATS_PER_VERTEX)
                 .max(surface.looks[GLASS].triangles.len() * 3 * FLOATS_PER_WINDOW_VERTEX),
@@ -968,6 +1003,7 @@ impl CarRenderer {
             bay_colours,
             bay,
             underbody,
+            cabin,
             body_vertices,
             shading,
             face_starts,
@@ -1135,13 +1171,19 @@ impl CarRenderer {
     /// Uploads the body and the parts if the shape differs from the uploaded one.
     fn update_body(&mut self, sim: &CarSim) {
         let breakage = sim.breakage();
-        let version = (sim.damage_version(), breakage.version());
+        let version = (
+            sim.damage_version(),
+            breakage.version(),
+            sim.parts_version(),
+        );
         if self.body_version == Some(version) {
             return;
         }
         self.body_version = Some(version);
         let body = sim.body();
         let rest = sim.body_rest();
+        let shown = sim.body_shown();
+        let lattice = sim.lattice();
         let state = |look: usize, index: usize| {
             breakage
                 .pane_of(look, index)
@@ -1167,7 +1209,7 @@ impl CarRenderer {
         let shading = &mut self.shading;
         let starts = &self.face_starts;
         // The faces of parts that came off follow from the part's own points, below.
-        shading.update(&body.points, |group| {
+        shading.update(shown, |group| {
             !parts
                 .iter()
                 .any(|p| !p.points().is_empty() && shading::group_of(Some(p.kind())) == group)
@@ -1176,7 +1218,7 @@ impl CarRenderer {
             out.clear();
             let keep = |index, part| !missing(part) && opaque(look, index);
             let first = starts.looks[look];
-            shaded_vertices(shading, first, &body.points, &faces.parts, keep, out);
+            shaded_vertices(shading, first, shown, &faces.parts, keep, out);
             mesh.write(&self.gpu, out);
             if look == PAINT {
                 out.clear();
@@ -1195,7 +1237,7 @@ impl CarRenderer {
         for face in 0..body.inner.len() {
             // The dark copy of the hood would cover the engine.
             if model_bay.is_none_or(|bay| bay.under_hood.get(face) != Some(&true)) {
-                shading.push(starts.inner + face, &body.points, out);
+                shading.push(starts.inner + face, shown, out);
             }
         }
         let generated = sim.model().is_none();
@@ -1204,7 +1246,7 @@ impl CarRenderer {
             .filter(|&(_, part)| generated && missing(part))
             .map(|(triangle, part)| {
                 triangle.map(|i| {
-                    let point = body.points[i as usize];
+                    let point = shown[i as usize];
                     match part {
                         Some(kind) if interior[i as usize] == part => point + kind.inward(),
                         _ => point,
@@ -1220,7 +1262,7 @@ impl CarRenderer {
         for (mesh, (faces, &first)) in lining_meshes.iter_mut().zip(lining) {
             out.clear();
             let keep = |_, part| !missing(part);
-            shaded_vertices(shading, first, &body.points, &faces.parts, keep, out);
+            shaded_vertices(shading, first, shown, &faces.parts, keep, out);
             mesh.write(&self.gpu, out);
         }
 
@@ -1232,14 +1274,18 @@ impl CarRenderer {
             let meshes = &mut self.meshes[BAY_MESH..UNDERBODY_MESH];
             if missing(Some(PartKind::Hood)) || sim.hood_height() > 0.0 {
                 let (soft_meshes, block_meshes) = meshes.split_at_mut(BAY_COLOUR_COUNT);
+                soft.points.copy_from_slice(&bay.soft.points);
                 bay.bend(under_hood, rest, &mut soft.points);
+                for (point, &at) in soft.points.iter_mut().zip(&bay.soft.points) {
+                    *point += lattice.offset(at);
+                }
                 soft.shading.update(&soft.points, |_| true);
                 soft.upload(&self.gpu, &bay.soft, soft_meshes, out);
-                // Moved as a whole, so its normals stay.
                 let push = bay.push(under_hood, rest);
                 for (point, &at) in block.points.iter_mut().zip(&bay.block.points) {
-                    *point = at + push;
+                    *point = at + push + lattice.offset(at);
                 }
+                block.shading.update(&block.points, |_| true);
                 block.upload(&self.gpu, &bay.block, block_meshes, out);
             } else {
                 meshes.iter_mut().for_each(|mesh| mesh.index_count = 0);
@@ -1251,7 +1297,11 @@ impl CarRenderer {
             let under = &model.underside;
             let meshes = &mut self.meshes[UNDERBODY_MESH..GEAR_MESH];
             let body = (under_hood, rest);
+            soft.points.copy_from_slice(&under.soft.points);
             engine_bay::bend(&under.soft, &under.followers, body, 1.0, &mut soft.points);
+            for (point, &at) in soft.points.iter_mut().zip(&under.soft.points) {
+                *point += lattice.offset(at);
+            }
             soft.shading.update(&soft.points, |_| true);
             soft.upload(&self.gpu, &under.soft, meshes, out);
         }
@@ -1265,12 +1315,22 @@ impl CarRenderer {
                 for &index in &indices {
                     let at = index as usize * FLOATS_PER_VERTEX;
                     let position = centre + Vec3::from_slice(&vertices[at..]);
+                    let position = position + lattice.offset(position);
                     out.extend_from_slice(&position.to_array());
                     out.extend_from_slice(&vertices[at + 3..at + 6]);
                 }
             }
         }
         self.meshes[CABIN_MESH].write(&self.gpu, out);
+
+        // The model's seats and dashboard are rigid but for the bending of the body.
+        let interior_meshes = &mut self.meshes[INTERIOR_MESH..BAY_MESH];
+        for (mesh, cabin) in interior_meshes.iter_mut().zip(&mut self.cabin) {
+            for (point, &at) in cabin.points.iter_mut().zip(&cabin.rest) {
+                *point = at + lattice.offset(at);
+            }
+            cabin.upload(&self.gpu, mesh, out);
+        }
 
         let attached = |part| !missing(part);
         for (panes, mesh) in [
@@ -1279,15 +1339,7 @@ impl CarRenderer {
         ] {
             out.clear();
             let normals = (&*shading, starts);
-            pane_vertices(
-                panes,
-                body,
-                normals,
-                (&body.points, rest),
-                breakage,
-                attached,
-                out,
-            );
+            pane_vertices(panes, body, normals, (shown, rest), breakage, attached, out);
             self.meshes[mesh].write(&self.gpu, out);
         }
 
@@ -1297,7 +1349,7 @@ impl CarRenderer {
         for (part, meshes) in parts.iter().zip(part_meshes) {
             let kind = Some(part.kind());
             // Empty while the part is attached; then it has no triangles of its own.
-            let points = part.points();
+            let points = part.drawn();
             if !points.is_empty() {
                 shading.update(points, |group| group == shading::group_of(kind));
             }

@@ -1,6 +1,6 @@
 # Research: better crash deformation (2026-12-20)
 
-Status: proposal, nothing implemented. The owner picks an option.
+Status: A1 to A3 and step 1 of B (the drawn shape only) are implemented; see spec 3.12.
 
 ## What we do now (`damage.rs`, `car.rs`)
 

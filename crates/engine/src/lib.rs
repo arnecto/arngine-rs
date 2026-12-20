@@ -17,6 +17,7 @@ pub mod fly_camera;
 pub mod gpu;
 pub mod hooks;
 pub mod hot_reload;
+mod lattice;
 pub mod orbit_camera;
 pub mod parts;
 pub mod physics;

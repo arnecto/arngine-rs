@@ -544,3 +544,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 
 ### 2026-12-20 - CI: Linux job failed to build - main session
 - The ubuntu job failed in the `alsa-sys` build script (ALSA headers missing since sound was added), so Linux tests had not run since. Added an install step for `libasound2-dev`. Not verified until CI runs it.
+
+### 2026-12-20 - body lattice, step 1 (option B) - Sonnet coder agent (delegated)
+- Done: new `lattice.rs` bends the whole drawn body on top of the dents (spec 3.12), in a separate worktree and branch `feature/body-lattice`; world physics, collisions and wheels unchanged. Before and after screenshots in `arngine-rs-reference/lattice-shots/` (outside the repo).
+- Time spent: agent about 24 minutes; baseline build and main-session review not timed.
+- Blockers: none. Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes (agent): first gains too weak to see; a tuning test that did not compile; three clippy warnings on the first run; the cost of recomputing all normals was not foreseen.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 213 release tests pass (202 engine, 11 binary; 6 new); car hash `276e08dc97feacdd`, twice equal (also with `scenes/default.json`), sphere `d3a9a58b38f4fb59` and physics `616b5caecf5dbdfd` unchanged; `--car` window resized, maximized, minimized, restored and closed with exit code 0; frame times as in spec 3.12; six screenshots looked at. Not verified: the owner's view in the game, rear and angled hits, a second hit in the window, rollovers, the generated body, `--no-shadows`, Linux.
+- Seen: the side bend is visible but moderate, the front one faint; the wheels standing against the bent body are the worst flaw.

@@ -31,6 +31,7 @@ use crate::car_params::{BreakageParams, CarParams, MassParams};
 use crate::crease::{self, Creases};
 use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
+use crate::lattice::Lattice;
 use crate::parts::{Part, PartState, Parts, SCENE_GROUP};
 use crate::physics::integration_parameters;
 use crate::side_crease::Ridge;
@@ -310,6 +311,10 @@ pub struct CarSim {
     creases: Creases,
     /// Height of the hood's crease; 0 while it is flat.
     hood_height: f32,
+    /// The bending of the whole body, which only what is drawn takes, and the body
+    /// points with it.
+    lattice: Lattice,
+    shown: Vec<Vec3>,
     /// Counts the changes of the body shape; 0 is undamaged.
     damage_version: u64,
     /// Contacts of the last step; kept to reuse the allocation.
@@ -483,6 +488,8 @@ impl CarSim {
             hood,
             creases,
             hood_height: 0.0,
+            lattice: Lattice::new(&surface.points),
+            shown: surface.points.clone(),
             surface,
             model,
             damage_version: 0,
@@ -739,6 +746,7 @@ impl CarSim {
         if self.damage_version != version {
             self.damage_systems();
         }
+        self.detachable.bend(&self.lattice, &self.rest);
         self.detect_impacts(velocity_before, spin_before, centre_before);
         self.scrape_sparks();
         self.move_debris();
@@ -1003,11 +1011,13 @@ impl CarSim {
         if let Some(index) = obstacle.checked_sub(1) {
             let block = &self.layout.obstacles[index];
             let into_car = rotation.inverse();
-            dent = dent.against(ObstacleShape::new(
+            let shape = ObstacleShape::new(
                 into_car * (block.pose.position - position),
                 into_car * block.pose.rotation,
                 block.kind.shape().half_extents,
-            ));
+            );
+            self.lattice.hit(direction, depth, &shape);
+            dent = dent.against(shape);
         }
         self.drive.hit(&dent);
         self.creases.hit(&self.car_points, direction, &self.rest);
@@ -1047,6 +1057,7 @@ impl CarSim {
         let (velocity, _) = self.car_velocity();
         let parts = self.detachable.all();
         let (world, debris, surface) = (&self.world, &mut self.debris, &self.surface);
+        let shown = &self.shown;
         let step_events = &mut self.step_events;
         let settings = self.params.breakage;
         let impact = Impact {
@@ -1065,9 +1076,9 @@ impl CarSim {
                 // Where the pane is: on the car, or on its hanging part.
                 let hanging = pane.part.and_then(|kind| {
                     let part = &parts[kind as usize];
-                    Some((part.pose(world)?, part.points()))
+                    Some((part.pose(world)?, part.drawn()))
                 });
-                let (at, points) = hanging.unwrap_or((pose, &surface.points));
+                let (at, points) = hanging.unwrap_or((pose, shown));
                 let corner = pane
                     .triangles
                     .first()
@@ -1182,6 +1193,8 @@ impl CarSim {
                 collider.set_shape(shape);
             }
         }
+        self.lattice
+            .bend(&self.surface.points, &self.rest, &mut self.shown);
         self.damage_version += 1;
     }
 
@@ -1258,6 +1271,21 @@ impl CarSim {
         &self.surface
     }
 
+    /// The points of `body` as they are drawn: with the whole-body bending, which
+    /// nothing else takes yet.
+    pub fn body_shown(&self) -> &[Vec3] {
+        &self.shown
+    }
+
+    pub(crate) fn lattice(&self) -> &Lattice {
+        &self.lattice
+    }
+
+    /// Counts the changes of the drawn points of parts that came loose or off.
+    pub(crate) fn parts_version(&self) -> u64 {
+        self.detachable.version()
+    }
+
     /// The body as dented, without the buckling of the hood (see `body`).
     pub fn body_dented(&self) -> &[Vec3] {
         &self.dented
@@ -1306,7 +1334,8 @@ impl CarSim {
     /// position x, y, z, rotation x, y, z, w, linear and angular velocity x, y, z, then
     /// per wheel the suspension length, rolling angle and steering angle, then x, y, z of
     /// every body point in the car frame, then the wheel mountings and engine power, then per
-    /// detachable part its state, position, rotation and velocities (zeros while attached).
+    /// detachable part its state, position, rotation and velocities (zeros while attached),
+    /// then the displacements of the lattice that bends the drawn body.
     /// The static boxes do not move by themselves and are left out.
     pub fn state_hash(&self) -> u64 {
         let pose = self.car_pose();
@@ -1323,6 +1352,7 @@ impl CarSim {
             .chain(self.surface.points.iter().flat_map(|p| p.to_array()))
             .chain(self.drive.state())
             .chain(self.detachable.state(&self.world))
+            .chain(self.lattice.state())
         {
             hasher.write(&value.to_bits().to_le_bytes());
         }
@@ -2751,5 +2781,68 @@ mod tests {
         assert_eq!(sim.restarts(), 2);
         assert!(sim.step_events().is_empty());
         assert_eq!(sim.drive_status().input, CarInput::default());
+    }
+
+    /// The loaded model sliding sideways into the pillar at 50 km/h, with or without the
+    /// whole-body bending.
+    fn side_pole(bending: bool) -> CarSim {
+        let mut layout = Layout {
+            car: Pose {
+                position: Vec3::new(10.0, CAR_REST_HEIGHT, 0.0),
+                rotation: Quat::IDENTITY,
+            },
+            ..Layout::default()
+        };
+        layout.obstacles[0].pose.position = Vec3::new(-50.0, 1.5, 0.0);
+        layout.obstacles[1].pose.position = Vec3::new(10.0, 2.0, 2.5);
+        let velocity = Vec3::Z * (50.0 / 3.6);
+        let mut sim = CarSim::build(layout, velocity, Some(model()), CarParams::default());
+        sim.lattice.off = !bending;
+        run(&mut sim, NONE, 180);
+        sim
+    }
+
+    #[test]
+    fn the_whole_body_bending_is_only_seen() {
+        let (bent, mut straight) = (side_pole(true), side_pole(false));
+        // Everything the game goes by is the same, to the bit.
+        assert_eq!(bent.surface.points, straight.surface.points);
+        assert_eq!(bent.car_pose(), straight.car_pose());
+        for (a, b) in bent.parts.iter().zip(&straight.parts) {
+            assert_eq!(a.points, b.points);
+        }
+        let state = |sim: &CarSim| sim.detachable.state(&sim.world).collect::<Vec<_>>();
+        assert_eq!(state(&bent), state(&straight));
+        assert_eq!(straight.body_shown(), &straight.body().points[..]);
+        assert_ne!(bent.state_hash(), straight.state_hash());
+        // What is drawn is bent: the ends towards the pillar.
+        let moved = |i: usize| bent.body_shown()[i] - bent.body().points[i];
+        for (i, rest) in bent.body_rest().iter().enumerate() {
+            if rest.x.abs() > 2.0 {
+                assert!(moved(i).z > 0.08, "{rest} {}", moved(i));
+            }
+            assert!(
+                moved(i).z > -1e-3,
+                "away from the pillar: {rest} {}",
+                moved(i)
+            );
+        }
+        // A part that came off is drawn bent, but where its collision shape is.
+        let mut bending_parts = 0;
+        for part in bent.detachable_parts() {
+            if part.state() == PartState::Attached {
+                continue;
+            }
+            bending_parts += 1;
+            assert_eq!(part.drawn().len(), part.points().len());
+            assert_ne!(part.drawn(), part.points());
+        }
+        assert!(bending_parts > 0);
+        // Reset makes the drawn body straight again.
+        straight.reset();
+        let mut bent = bent;
+        bent.reset();
+        assert_eq!(bent.body_shown(), bent.body_rest());
+        assert_eq!(bent.state_hash(), straight.state_hash());
     }
 }

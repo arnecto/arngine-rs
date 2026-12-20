@@ -229,25 +229,31 @@ fn corner_angles(corners: [Vec3; 3]) -> [f32; 3] {
     })
 }
 
-/// Appends rigid triangles with smooth normals; corners closer than 0.1 mm are one point.
-/// Allocates, so for meshes that are built once.
-pub fn smooth_vertices(triangles: &[[Vec3; 3]], out: &mut Vec<f32>) {
+/// The points of rigid triangles, corners closer than 0.1 mm made one, and the triangles
+/// as indices into them.
+pub fn weld(triangles: &[[Vec3; 3]]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let mut lookup: HashMap<[i32; 3], u32> = HashMap::new();
     let mut points = Vec::new();
-    let faces: Vec<([u32; 3], u8)> = triangles
+    let faces = triangles
         .iter()
         .map(|triangle| {
-            let face = triangle.map(|p| {
+            triangle.map(|p| {
                 let key = (p * 1.0e4).round().as_ivec3().to_array();
                 *lookup.entry(key).or_insert_with(|| {
                     points.push(p);
                     points.len() as u32 - 1
                 })
-            });
-            (face, 0)
+            })
         })
         .collect();
-    let mut shading = Shading::new(points.len(), faces);
+    (points, faces)
+}
+
+/// Appends rigid triangles with smooth normals, welded as by `weld`. Allocates, so for
+/// meshes that are built once.
+pub fn smooth_vertices(triangles: &[[Vec3; 3]], out: &mut Vec<f32>) {
+    let (points, faces) = weld(triangles);
+    let mut shading = Shading::new(points.len(), faces.into_iter().map(|face| (face, 0)));
     shading.update(&points, |_| true);
     for face in 0..triangles.len() {
         shading.push(face, &points, out);

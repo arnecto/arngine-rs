@@ -19,6 +19,7 @@ use rapier3d::prelude::{
 use crate::car::{Pose, from_rapier, to_rapier, to_rapier_rotation};
 use crate::car_body::{PART_COUNT, PartKind, Surface};
 use crate::car_params::{PartParams, PartsParams};
+use crate::lattice::Lattice;
 
 /// Collision membership of the static scene boxes, besides the default group.
 pub const SCENE_GROUP: Group = Group::GROUP_3;
@@ -66,6 +67,10 @@ pub struct Part {
     hinge: Option<Hinge>,
     /// All body points as they were when the part came loose, about its own centre.
     points: Vec<Vec3>,
+    /// The same as they are drawn, with the whole-body bending.
+    drawn: Vec<Vec3>,
+    /// The lattice version and state `drawn` was made for.
+    drawn_for: (u64, PartState),
 }
 
 impl Part {
@@ -80,6 +85,11 @@ impl Part {
     /// Positions of the surface points in the part's frame; empty while attached.
     pub fn points(&self) -> &[Vec3] {
         &self.points
+    }
+
+    /// The points to draw, in the part's frame: `points` with the bending of the body.
+    pub fn drawn(&self) -> &[Vec3] {
+        &self.drawn
     }
 
     /// World pose of a loose or free part.
@@ -99,6 +109,8 @@ pub struct Parts {
     parts: [Part; PART_COUNT],
     /// Surface point indices of each part.
     members: [Vec<usize>; PART_COUNT],
+    /// Counts the changes of any part's drawn points.
+    version: u64,
 }
 
 impl Parts {
@@ -121,13 +133,49 @@ impl Parts {
                 body: None,
                 hinge: None,
                 points: Vec::new(),
+                drawn: Vec::new(),
+                drawn_for: (0, PartState::Attached),
             }),
             members,
+            version: 0,
         }
     }
 
     pub fn all(&self) -> &[Part; PART_COUNT] {
         &self.parts
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Brings the drawn points up to date. A hanging part bends on with the car it hangs
+    /// on. A part that comes off keeps the bent shape it has then, without its mean
+    /// movement, so that it is drawn where its collision shape is.
+    pub fn bend(&mut self, lattice: &Lattice, rest: &[Vec3]) {
+        for (part, members) in self.parts.iter_mut().zip(&self.members) {
+            let now = (lattice.version(), part.state);
+            let done = match part.state {
+                PartState::Attached => true,
+                PartState::Loose => part.drawn_for == now,
+                PartState::Off => part.drawn_for.1 == PartState::Off,
+            };
+            if done {
+                continue;
+            }
+            part.drawn_for = now;
+            let offsets = || members.iter().map(|&i| lattice.offset(rest[i]));
+            let mean = if part.state == PartState::Off {
+                offsets().sum::<Vec3>() / members.len().max(1) as f32
+            } else {
+                Vec3::ZERO
+            };
+            lattice.bend(&part.points, rest, &mut part.drawn);
+            for point in &mut part.drawn {
+                *point -= mean;
+            }
+            self.version += 1;
+        }
     }
 
     /// The bodies of the hanging parts, for tests that move the car.
@@ -284,6 +332,7 @@ fn create_body(
 ) {
     let centre = centre_of(members, surface);
     part.points = surface.points.iter().map(|&p| p - centre).collect();
+    part.drawn.clone_from(&part.points);
     // The outer points and the same ones sunk in: a slab that is never flat.
     let hull: Vec<_> = outline(members, &part.points)
         .into_iter()

@@ -190,6 +190,13 @@ impl ObstacleShape {
         }
     }
 
+    /// The stretch of the car frame's unit vector `axis` that the box covers.
+    pub(crate) fn span(&self, axis: Vec3) -> (f32, f32) {
+        let middle = self.centre.dot(axis);
+        let reach = (self.into_box * axis).abs().dot(self.half);
+        (middle - reach, middle + reach)
+    }
+
     /// Prepares `facing` for pushes along the unit vector `direction`.
     fn aim(&mut self, direction: Vec3) {
         self.along = self.into_box * direction;
