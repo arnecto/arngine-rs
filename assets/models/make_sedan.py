@@ -117,6 +117,12 @@ TAIL_X = curve([(.25, -2.17), (.40, -2.232), (.55, -2.25), (.68, -2.228), (.72, 
 NOSE_ROUND, TAIL_ROUND = 0.12, 0.08  # how far the end faces curve back towards the sides
 
 
+# The columns behind TAIL_SQUEEZE are pressed together, where needed, so that the last one
+# before the tail stays TAIL_CORNER ahead of the edge of the tail face: the corner is
+# rounded and no column sticks out behind the edge as a ridge.
+TAIL_SQUEEZE, TAIL_CORNER = -1.88, 0.034
+
+
 def arch(x):
     """Height of the wheel arch opening at x, or zero."""
     for axle in (FRONT_AXLE, REAR_AXLE):
@@ -298,6 +304,14 @@ class Grid:
             return on_line
         return x + (on_line - straight_x) * (i - before) / (at - before)
 
+    def behind_tail_corner(self, i, x, height):
+        """x of a point of column i, moved ahead where the tail corner needs room."""
+        if self.is_end(i) or x >= TAIL_SQUEEZE:
+            return x
+        edge = TAIL_X(height) + TAIL_ROUND + TAIL_CORNER
+        scale = min((TAIL_SQUEEZE - edge) / (TAIL_SQUEEZE - self.columns[-2][0]), 1.0)
+        return TAIL_SQUEEZE + (x - TAIL_SQUEEZE) * scale
+
     def vertex(self, key, position):
         if key not in self.index:
             self.index[key] = len(self.points)
@@ -329,6 +343,9 @@ class Grid:
                 x, half = moved, surface_z(moved, height)
             if self.is_end(i):
                 return self.end_point(i, height, side * half, half)
+            ahead = self.behind_tail_corner(i, x, height)
+            if ahead != x:
+                x, (height, half) = ahead, side_point(ahead, level, u)
             return (x, height, side * half)
 
         return self.vertex(("s", i, side, j), position)
@@ -345,6 +362,7 @@ class Grid:
             height, half = top_height(x, s), W6(x)
             if self.is_end(i):
                 return self.end_point(i, height, s * half, half)
+            x += (self.behind_tail_corner(i, x, height) - x) * abs(s) ** 4
             return (x, height, s * half)
 
         return self.vertex(("t", i, k), position)
@@ -728,9 +746,9 @@ def plate(front, regions, material, lift, stand):
     verts, polys = [], []
 
     def weld(position, normal):
-        # Cuts that pass close to a surface vertex would leave slivers: merge within 3 mm.
+        # A wider merge would move the outline and make straight edges ragged.
         for number, (other, _) in enumerate(verts):
-            if (other - position).length < 0.003:
+            if (other - position).length < 0.0004:
                 return number
         verts.append((position, normal.normalized()))
         return len(verts) - 1
@@ -834,17 +852,21 @@ def headlight(side):
 def front_details(tree, pieces):
     bar = lambda half, low, high, material, lift: slab(
         True, ((-half, low), (half, low), (half, high), (-half, high)), material, lift)
-    # Upper grille: a dark field with thin slats and the blank badge.
-    body = slab(True, ((-.43, .585), (.43, .585), (.47, .745), (-.47, .745)), "Trim", .006)
-    for low in (.605, .642, .690, .727):
-        body += bar(.44, low, low + .011, "Chrome", .012)
-    hit = tree.ray_cast(Vector((3.0, .666, 0.0)), Vector((-1.0, 0.0, 0.0)))[0]
-    body += disc((hit.x + .028, .666, 0), .080, .02, "Trim", 28)
+    # Upper grille: a dark opening with three straight slats that end inside it, and a
+    # blank round badge with a rim.
+    body = slab(True, ((-.435, .585), (.435, .585), (.475, .745), (-.475, .745)), "Trim", .001, .004)
+    for height in (.625, .665, .705):
+        half = .435 + .04 * (height - .585) / .16 - .018
+        body += slab(True, ((-half, height - .0045), (half, height - .0045), (half, height + .0045),
+                            (-half, height + .0045)), "Chrome", .004, .004)
+    hit = tree.ray_cast(Vector((3.0, .665, 0.0)), Vector((-1.0, 0.0, 0.0)))[0]
+    body += disc((hit.x + .013, .665, 0), .088, .02, "Chrome", 40)
+    body += disc((hit.x + .016, .665, 0), .080, .02, "Trim", 40)
     pieces["Body"] += body
     # Lower intake with two bars, and the red lip under it.
-    low = slab(True, ((-.50, .255), (.50, .255), (.58, .415), (-.58, .415)), "Trim", .006)
+    low = slab(True, ((-.50, .255), (.50, .255), (.58, .415), (-.58, .415)), "Trim", .001, .004)
     for h in (.300, .355):
-        low += bar(.50, h, h + .012, "Inner", .014)
+        low += slab(True, ((-.49, h), (.49, h), (.49, h + .012), (-.49, h + .012)), "Inner", .004, .004)
     low += bar(.66, .228, .246, "Paint", .016)
     pieces["Bumper_F"] = low
     for letter, side in (("L", -1), ("R", 1)):
@@ -874,6 +896,38 @@ def boot_gap():
     return at
 
 
+# The top and bottom edge of a whole tail lamp: height by z. The boot gap cuts across.
+LAMP_TOP = curve([(.375, .900), (.41, .932), (.47, .962), (.55, .975), (.68, .975), (.73, .970),
+                  (.75, .958), (.76, .940)])
+LAMP_BOTTOM = curve([(.375, .872), (.41, .842), (.47, .822), (.55, .815), (.68, .818), (.73, .838),
+                     (.75, .864), (.76, .890)])
+LAMP_ENDS = (.375, .76)
+
+
+def left_of(polygon, a, b):
+    """The part of a (z, height) polygon left of the line a -> b."""
+    flat = [(Vector((0.0, h, z)), Vector()) for z, h in polygon]
+    return [(p.z, p.y) for p, _ in clip(flat, Vector(a), Vector(b))]
+
+
+def lamp_regions(gap, inner, inset, steps=9):
+    """Convex strips of the inner (boot lid) or outer piece of the +z tail lamp, shrunk by
+    `inset` all round."""
+    first, last = LAMP_ENDS[0] + inset, LAMP_ENDS[1] - inset
+    low, high = (gap(.815) - .004 - inset, .80), (gap(.975) - .004 - inset, .99)
+    if not inner:
+        low, high = (gap(.815) + .004 + inset, .80), (gap(.975) + .004 + inset, .99)
+    result = []
+    for n in range(steps * 2):
+        a, b = (first + (last - first) * (1 - math.cos(math.pi * m / (steps * 2))) / 2 for m in (n, n + 1))
+        strip = [(a, LAMP_BOTTOM(a) + inset), (b, LAMP_BOTTOM(b) + inset),
+                 (b, LAMP_TOP(b) - inset), (a, LAMP_TOP(a) - inset)]
+        strip = left_of(strip, low, high) if inner else left_of(strip, high, low)
+        if len(strip) >= 3:
+            result.append(strip)
+    return result
+
+
 def rear_details(tree, pieces):
     pieces["Bumper_R"] = slab(False, ((-.70, .285), (.70, .285), (.68, .405), (-.68, .405)),
                               "Trim", .006)
@@ -884,15 +938,13 @@ def rear_details(tree, pieces):
                                    "Taillight", .010)
         # Split by the boot gap: the outer piece stays on the body, the inner one is on the
         # boot lid.
-        inner_piece = ((.45, .838), (gap(.818) - .008, .818), (gap(.972) - .008, .972), (.40, .950),
-                       (.375, .895))
-        outer_piece = ((gap(.815) + .008, .815), (.755, .815), (.787, .845), (.800, .975),
-                       (gap(.975) + .008, .975))
-        for target, shape in ((lamps, inner_piece), (outer, outer_piece)):
-            target += slab(False, mirrored(offset(shape, .004), side), "Trim", 0.0, FLUSH)
-            target += slab(False, mirrored(shape, side), "Taillight", .0015, FLUSH)
-        lamps += slab(False, mirrored(((.44, .873), (gap(.873) - .016, .868), (gap(.897) - .016, .897),
-                                       (.44, .903)), side), "Chrome", .003, FLUSH)
+        for target, inner in ((lamps, True), (outer, False)):
+            frame = [mirrored(region, side) for region in lamp_regions(gap, inner, 0.0)]
+            lens = [mirrored(region, side) for region in lamp_regions(gap, inner, .005)]
+            target += plate(False, frame, "Trim", 0.0, FLUSH)
+            target += plate(False, lens, "Taillight", .0015, FLUSH)
+        lamps += slab(False, mirrored(((.44, .868), (.555, .865), (.557, .893), (.44, .896)), side),
+                      "Chrome", .003, FLUSH)
     pieces["Body"] += outer
     # Number plate field between the lamps.
     lamps += slab(False, ((-.32, .745), (.32, .745), (.34, .895), (-.34, .895)), "Paint", .008)

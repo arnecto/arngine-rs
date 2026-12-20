@@ -438,3 +438,8 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Panics, crashes, failures: none.
 - AI-agent mistakes: the first curved shut line folded grid cells over above the wheel arch, which hid part of the gap (several attempts before the columns behind the line were held clear of it); merging fender and body zones gave one lip to two separate runs at a vertex and broke the closed surface (caught by `welded_body_surface_is_closed`).
 - Verification (agent, Windows): fmt, clippy `-D warnings`, 184 release tests pass; sphere `d3a9a58b38f4fb59` and physics `616b5caecf5dbdfd` unchanged, car hash now `d5cb4e9803a719d1`; `--car --frames 300` ran cleanly; before and after renders compared with the reference. Not verified: the owner's view in the game, a crash seen on screen with the boot lid gone.
+
+### 2026-12-20 - tail lamps and front grille, second round - coder agent (delegated)
+- Done: after the owner's review, rounded the tail corners (a ridge crossed the lamps), drew both tail lamp pieces from one outline, rebuilt the upper grille and badge, and stopped the plate builder from moving outline points (cause of the ragged slats and toothed edges).
+- AI-agent mistakes: the first round left the 3 mm merge of plate points and the ridge at the tail corner unnoticed in its own renders; here the first two corner fixes left folded cells.
+- Verification (agent, Windows): fmt, clippy `-D warnings`, 184 release tests pass; sphere and physics hashes unchanged, car hash `831c42819408a669`; `--car --frames 300` clean; renders from the front and both rear quarters. Not verified: the view in the game, a crash seen on screen.
