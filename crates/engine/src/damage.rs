@@ -7,6 +7,8 @@ use glam::{Mat3, Quat, Vec3};
 
 use crate::car_body::Section;
 use crate::car_params::{DriveDamageParams, ZoneParams, ZoneSet};
+use crate::lattice::{Lattice, WheelBend};
+use crate::vehicle::WheelDamage;
 use crate::vehicle::{FRONT_AXLE_X, REAR_AXLE_X};
 
 /// The box that never deforms, as minimum and maximum corner.
@@ -416,6 +418,11 @@ const WHEEL_MOUNTS: [Vec3; 4] = [
     Vec3::new(REAR_AXLE_X, -0.25, -MOUNT_Z),
     Vec3::new(REAR_AXLE_X, -0.25, MOUNT_Z),
 ];
+/// `value` less `dead` towards 0; 0 within it.
+fn past(value: f32, dead: f32) -> f32 {
+    value - value.clamp(-dead, dead)
+}
+
 /// The crash damage that affects driving.
 #[derive(Clone, Debug)]
 pub struct DriveDamage {
@@ -423,6 +430,9 @@ pub struct DriveDamage {
     mounts: [Vec3; 4],
     /// Share of the engine force that is left.
     pub power: f32,
+    /// What the bent frame does to each wheel. It follows from the lattice alone, so it
+    /// is not part of `state`.
+    frame: [WheelBend; 4],
 }
 
 impl Default for DriveDamage {
@@ -430,6 +440,7 @@ impl Default for DriveDamage {
         Self {
             mounts: WHEEL_MOUNTS,
             power: 1.0,
+            frame: [WheelBend::default(); 4],
         }
     }
 }
@@ -460,27 +471,62 @@ impl DriveDamage {
         })
     }
 
-    /// Angle added to each wheel's steering; positive is to the left. It makes the car pull
-    /// towards the damaged side (a rear wheel steers the opposite way for that).
-    pub fn toe(&self, params: &DriveDamageParams) -> [f32; 4] {
+    /// Takes over how the bent frame moves and turns the wheels.
+    pub fn frame_bent(&mut self, lattice: &Lattice) {
+        self.frame = WHEEL_MOUNTS.map(|at| lattice.wheel_bend(at));
+    }
+
+    /// The frame's turn at wheel `i` that counts: beyond the dead angle and limited.
+    fn frame_yaw(&self, i: usize, params: &DriveDamageParams) -> f32 {
+        let most = params.max_frame_angle_rad;
+        past(self.frame[i].yaw, params.frame_bend_start_rad).clamp(-most, most)
+    }
+
+    /// How misaligned the frame leaves wheel `i`, from 0 to 1.
+    fn misalignment(&self, i: usize, params: &DriveDamageParams) -> f32 {
+        let full = params.frame_bend_full_rad - params.frame_bend_start_rad;
+        (self.frame_yaw(i, params).abs() / full).min(1.0)
+    }
+
+    /// Share of the drive force that reaches the road: what the engine has left, less
+    /// what misaligned wheels lose.
+    pub fn drive_share(&self, params: &DriveDamageParams) -> f32 {
+        let misaligned: f32 = (0..4).map(|i| self.misalignment(i, params)).sum();
+        self.power * (1.0 - params.frame_drive_loss * (misaligned / 4.0))
+    }
+
+    /// What the damage does to each wheel.
+    ///
+    /// A wheel whose mounting a dent has moved steers so that the car pulls towards the
+    /// damaged side (a rear wheel the opposite way for that) and leans with its top
+    /// inwards. The bent frame moves the mounting and turns and leans the wheel with it;
+    /// only a share of that turn steers, or the car could not be held.
+    pub fn wheels(&self, params: &DriveDamageParams) -> [WheelDamage; 4] {
         let bend = self.bend(params);
         std::array::from_fn(|i| {
             let left = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
             let front = if i < 2 { 1.0 } else { -1.0 };
-            if bend[i] > 0.0 {
+            let dented = if bend[i] > 0.0 {
                 left * front * params.max_toe_rad * bend[i]
             } else {
                 0.0
+            };
+            let frame = &self.frame[i];
+            let yaw = self.frame_yaw(i, params);
+            let most = params.max_frame_toe_rad;
+            let steered = (params.frame_toe_share * yaw).clamp(-most, most);
+            // Both causes together bend a wheel no further than either may alone.
+            let limit = params.max_toe_rad.max(most);
+            let toe = (dented + steered).clamp(-limit, limit);
+            let most = params.max_frame_angle_rad;
+            let lean = params.frame_camber_radpm * frame.shift.z + frame.roll;
+            WheelDamage {
+                toe,
+                shown_toe: dented + yaw - toe,
+                camber: left * params.max_camber_rad * bend[i] + lean.clamp(-most, most),
+                shift: frame.shift,
+                scrub: params.frame_scrub_impulse_ns_per_step * self.misalignment(i, params),
             }
-        })
-    }
-
-    /// Lean of each wheel about the car's forward axis, top inwards.
-    pub fn camber(&self, params: &DriveDamageParams) -> [f32; 4] {
-        let bend = self.bend(params);
-        std::array::from_fn(|i| {
-            let left = if i.is_multiple_of(2) { 1.0 } else { -1.0 };
-            left * params.max_camber_rad * bend[i]
         })
     }
 

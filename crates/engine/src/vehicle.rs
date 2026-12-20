@@ -77,15 +77,30 @@ fn connection(wheel: usize, y: f32) -> Vec3 {
     Vec3::new(x, y, z)
 }
 
+/// What crash damage does to one wheel; the default is an undamaged one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WheelDamage {
+    /// Added to the wheel's steering angle (rad), positive to the left.
+    pub toe: f32,
+    /// Turned on top of `toe` in the wheel's pose only: what is drawn, and what fallen
+    /// parts meet, is turned further than what steers.
+    pub shown_toe: f32,
+    /// Lean about the car's forward axis (rad), in the pose only.
+    pub camber: f32,
+    /// How far the mounting has moved along and across the car (m).
+    pub shift: Vec3,
+    /// Added to the wheel's brake limit (impulse per step): a misaligned wheel scrubs.
+    /// The library ignores it while the wheel is driven.
+    pub scrub: f32,
+}
+
 pub struct Vehicle {
     controller: DynamicRayCastVehicleController,
     /// Current front wheel angle; positive is to the left.
     steering: f32,
-    /// Crash damage: share of the engine force left, and each wheel's bent toe (added to
-    /// its steering angle) and camber (visible only). Undamaged: 1, 0 and 0.
+    /// Crash damage: share of the drive force left, and what happened to each wheel.
     power: f32,
-    toe: [f32; WHEEL_COUNT],
-    camber: [f32; WHEEL_COUNT],
+    damage: [WheelDamage; WHEEL_COUNT],
     /// `connection_height` of the current suspension.
     connection_y: f32,
 }
@@ -116,8 +131,7 @@ impl Vehicle {
             controller,
             steering: 0.0,
             power: 1.0,
-            toe: [0.0; WHEEL_COUNT],
-            camber: [0.0; WHEEL_COUNT],
+            damage: [WheelDamage::default(); WHEEL_COUNT],
             connection_y,
         }
     }
@@ -125,9 +139,8 @@ impl Vehicle {
     /// Changes the suspension of the running vehicle.
     pub fn set_suspension(&mut self, suspension: &SuspensionParams) {
         self.connection_y = connection_height(suspension);
-        for (index, wheel) in self.controller.wheels_mut().iter_mut().enumerate() {
-            let upper = connection(index, self.connection_y);
-            wheel.chassis_connection_point_cs = RapierVec3::from_array(upper.to_array());
+        self.place_mountings();
+        for wheel in self.controller.wheels_mut() {
             wheel.suspension_rest_length = suspension.rest_length_m;
             wheel.max_suspension_travel = suspension.travel_m;
             wheel.suspension_stiffness = suspension.stiffness_per_s2;
@@ -138,10 +151,22 @@ impl Vehicle {
     }
 
     /// Sets the crash damage that affects driving.
-    pub fn set_damage(&mut self, power: f32, toe: [f32; WHEEL_COUNT], camber: [f32; WHEEL_COUNT]) {
+    pub fn set_damage(&mut self, power: f32, wheels: [WheelDamage; WHEEL_COUNT]) {
         self.power = power;
-        self.toe = toe;
-        self.camber = camber;
+        self.damage = wheels;
+        self.place_mountings();
+    }
+
+    /// Upper end of a wheel's suspension in the car frame, moved as the damage says.
+    fn mounting(&self, wheel: usize) -> Vec3 {
+        connection(wheel, self.connection_y) + self.damage[wheel].shift
+    }
+
+    fn place_mountings(&mut self) {
+        let mountings: [Vec3; WHEEL_COUNT] = std::array::from_fn(|i| self.mounting(i));
+        for (wheel, upper) in self.controller.wheels_mut().iter_mut().zip(mountings) {
+            wheel.chassis_connection_point_cs = RapierVec3::from_array(upper.to_array());
+        }
     }
 
     /// Applies the driver's input and the wheel forces for one step. Call it right before
@@ -206,8 +231,9 @@ impl Vehicle {
             let handbrake = input.handbrake && !front;
             wheel.steering = if front { self.steering } else { 0.0 };
             // Added only when bent, so an undamaged car keeps the sign of a zero.
-            if self.toe[index] != 0.0 {
-                wheel.steering += self.toe[index];
+            let damage = &self.damage[index];
+            if damage.toe != 0.0 {
+                wheel.steering += damage.toe;
             }
             // The library ignores the brake of a wheel with a non-zero engine force.
             wheel.engine_force = if front || handbrake {
@@ -226,6 +252,7 @@ impl Vehicle {
             } else {
                 brakes.coast_impulse_ns_per_step
             };
+            wheel.brake += damage.scrub;
             wheel.friction_slip = match (front, handbrake) {
                 (true, _) => tyres.front_grip,
                 (false, false) => tyres.rear_grip,
@@ -275,12 +302,13 @@ impl Vehicle {
                 length if length > 0.0 => length,
                 _ => self.connection_y + CAR_REST_HEIGHT - WHEEL_RADIUS,
             };
-            let local = connection(i, self.connection_y) - Vec3::Y * length;
+            let damage = &self.damage[i];
+            let local = self.mounting(i) - Vec3::Y * length;
             Pose {
                 position: car.position + car.rotation * local,
                 rotation: car.rotation
-                    * Quat::from_rotation_y(wheel.steering)
-                    * Quat::from_rotation_x(self.camber[i]),
+                    * Quat::from_rotation_y(wheel.steering + damage.shown_toe)
+                    * Quat::from_rotation_x(damage.camber),
             }
         })
     }

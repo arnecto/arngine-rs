@@ -27,7 +27,7 @@ use crate::vehicle::WHEEL_COUNT;
 /// Path of the file below the assets directory.
 pub const FILE: &str = "cars/sedan.json";
 /// The only version that can be read.
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 /// Larger files are not read.
 const MAX_FILE_BYTES: u64 = 1 << 16;
 
@@ -191,6 +191,22 @@ pub struct DriveDamageParams {
     pub engine_damage_start_m: f32,
     pub engine_damage_full_m: f32,
     pub lowest_engine_power: f32,
+    /// The bent frame (body lattice): a turn of the frame at a wheel up to the start angle
+    /// does nothing; at the full angle the wheel counts as fully misaligned.
+    pub frame_bend_start_rad: f32,
+    pub frame_bend_full_rad: f32,
+    /// Most that the frame turns (beyond the start angle) or leans a wheel.
+    pub max_frame_angle_rad: f32,
+    /// Share of the frame's turn that steers the wheel, and the most it steers. The
+    /// drawn wheel takes the whole turn.
+    pub frame_toe_share: f32,
+    pub max_frame_toe_rad: f32,
+    /// Lean of a wheel per metre that the frame has moved it sideways.
+    pub frame_camber_radpm: f32,
+    /// Share of the drive force lost with all four wheels fully misaligned.
+    pub frame_drive_loss: f32,
+    /// Added brake limit of a fully misaligned wheel that is not driven.
+    pub frame_scrub_impulse_ns_per_step: f32,
 }
 
 /// Breaking glass and lamps and the debris. Looks only: none of it changes the driving.
@@ -349,6 +365,14 @@ impl Default for CarParams {
                 engine_damage_start_m: 0.08,
                 engine_damage_full_m: 0.65,
                 lowest_engine_power: 0.4,
+                frame_bend_start_rad: 0.015,
+                frame_bend_full_rad: 0.1,
+                max_frame_angle_rad: 0.15,
+                frame_toe_share: 0.08,
+                max_frame_toe_rad: 0.015,
+                frame_camber_radpm: 0.6,
+                frame_drive_loss: 0.15,
+                frame_scrub_impulse_ns_per_step: 5.0,
             },
             breakage: BreakageParams {
                 glass_crack_speed_mps: 8.0,
@@ -604,6 +628,23 @@ impl CarParams {
         check("engine_damage_start_m", d.engine_damage_start_m, 0.0, 2.0)?;
         check("engine_damage_full_m", d.engine_damage_full_m, 0.001, 3.0)?;
         check("lowest_engine_power", d.lowest_engine_power, 0.0, 1.0)?;
+        check("frame_bend_start_rad", d.frame_bend_start_rad, 0.0, 0.5)?;
+        check("frame_bend_full_rad", d.frame_bend_full_rad, 0.001, 1.0)?;
+        check("max_frame_angle_rad", d.max_frame_angle_rad, 0.0, 0.5)?;
+        check("frame_toe_share", d.frame_toe_share, 0.0, 1.0)?;
+        check("max_frame_toe_rad", d.max_frame_toe_rad, 0.0, 0.2)?;
+        check("frame_camber_radpm", d.frame_camber_radpm, 0.0, 3.0)?;
+        check("frame_drive_loss", d.frame_drive_loss, 0.0, 0.9)?;
+        check(
+            "frame_scrub_impulse_ns_per_step",
+            d.frame_scrub_impulse_ns_per_step,
+            0.0,
+            200.0,
+        )?;
+        require(
+            d.frame_bend_start_rad < d.frame_bend_full_rad,
+            "frame_bend_start_rad must be below frame_bend_full_rad",
+        )?;
         require(
             d.wheel_bend_start_m < d.wheel_bend_full_m,
             "wheel_bend_start_m must be below wheel_bend_full_m",
@@ -808,8 +849,8 @@ mod tests {
         assert!(matches!(error(""), ParamsError::Json(_)));
         assert!(matches!(error("{}"), ParamsError::Json(_)));
         assert!(matches!(
-            error(&edited("\"version\": 4", "\"version\": 5")),
-            ParamsError::UnsupportedVersion(5)
+            error(&edited("\"version\": 5", "\"version\": 6")),
+            ParamsError::UnsupportedVersion(6)
         ));
         assert!(matches!(
             error(&edited("\"mass_kg\": 1500.0", "\"mass\": 1500.0")),

@@ -2,7 +2,8 @@
 //! coarse lattice over the car's undamaged bounding box whose nodes keep a permanent
 //! displacement, so that a hit on a narrow obstacle bends the silhouette, sill and roof.
 //! It is not a node-beam model: no masses, velocities or time; it changes only on a
-//! crushing step. So far it moves only what is drawn (and it is part of the state hash).
+//! crushing step. It moves what is drawn and, through `wheel_bend`, shifts and turns the
+//! wheels (`damage::DriveDamage`); the collision hulls stay unbent.
 //! Only exact arithmetic (+ - * / and square roots), so it is deterministic.
 //! Car frame: +x forward, +y up, +z right.
 //!
@@ -82,6 +83,17 @@ fn index(i: usize, j: usize, k: usize) -> usize {
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// What the bent frame does to one wheel.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WheelBend {
+    /// The mounting's movement along and across the car (m).
+    pub shift: Vec3,
+    /// The frame's turn in plan view (rad, small angle), positive to the left.
+    pub yaw: f32,
+    /// The frame's roll (rad, small angle), positive with the right side down.
+    pub roll: f32,
 }
 
 /// The lattice of one car.
@@ -208,22 +220,33 @@ impl Lattice {
         }
     }
 
-    /// How far the drawn wheel standing at `at` (car frame; only the signs of x from
+    /// How far the wheel standing at `at` (car frame; only the signs of x from
     /// between the axles and of z matter) is moved, to stay in its arch: along and across
     /// the car only, so that the tyre stays on the ground.
     pub fn wheel_offset(&self, at: Vec3) -> Vec3 {
-        let axle = if at.x > 0.5 * (FRONT_AXLE_X + REAR_AXLE_X) {
-            FRONT_AXLE_X
-        } else {
-            REAR_AXLE_X
-        };
-        let side = 1.0_f32.copysign(at.z);
-        let centre = Vec3::new(axle, WHEEL_RADIUS - CAR_REST_HEIGHT, side * ARCH_Z_M);
+        let centre = arch_centre(at);
         let sum: Vec3 = ARCH
             .iter()
             .map(|&[x, y]| self.offset(centre + Vec3::new(x, y, 0.0)))
             .sum();
         (sum / ARCH.len() as f32).with_y(0.0)
+    }
+
+    /// What the bend does to the wheel standing at `at` (as for `wheel_offset`): where its
+    /// mounting goes, and how the frame there is turned. The turn is the slope of the
+    /// sideways movement between the two ends of the arch, the roll that of the vertical
+    /// movement between the two sides of the roof at the axle.
+    pub fn wheel_bend(&self, at: Vec3) -> WheelBend {
+        let centre = arch_centre(at);
+        let half = Vec3::X * ARCH[ARCH.len() - 1][0];
+        let slope = (self.offset(centre + half).z - self.offset(centre - half).z) / (2.0 * half.x);
+        let roof = Vec3::new(centre.x, self.min.y + self.size.y, ARCH_Z_M);
+        let drop = self.offset(roof).y - self.offset(roof.with_z(-ARCH_Z_M)).y;
+        WheelBend {
+            shift: self.wheel_offset(at),
+            yaw: -slope,
+            roll: -drop / (2.0 * ARCH_Z_M),
+        }
     }
 
     /// How far a point of the running gear at `rest` is moved: with the body near the
@@ -238,6 +261,18 @@ impl Lattice {
     pub fn state(&self) -> impl Iterator<Item = f32> + '_ {
         self.nodes.iter().flat_map(|n| n.to_array())
     }
+}
+
+/// The middle of the arch round the wheel at `at`, at the arches' distance from the
+/// middle line.
+fn arch_centre(at: Vec3) -> Vec3 {
+    let axle = if at.x > 0.5 * (FRONT_AXLE_X + REAR_AXLE_X) {
+        FRONT_AXLE_X
+    } else {
+        REAR_AXLE_X
+    };
+    let side = 1.0_f32.copysign(at.z);
+    Vec3::new(axle, WHEEL_RADIUS - CAR_REST_HEIGHT, side * ARCH_Z_M)
 }
 
 /// The cofactor matrix of the deformation whose displacement has the derivative
@@ -547,6 +582,41 @@ mod tests {
         nose.hit(Vec3::X, 0.5, 14.0, &pillar(2.6, 0.0));
         assert!(nose.wheel_offset(front).x > 0.02);
         assert!(nose.wheel_offset(rear).length() < 1e-3);
+    }
+
+    #[test]
+    fn a_bent_frame_turns_the_axles_against_each_other() {
+        let wheels = [
+            Vec3::new(FRONT_AXLE_X, 0.0, -WHEEL_Z),
+            Vec3::new(FRONT_AXLE_X, 0.0, WHEEL_Z),
+            Vec3::new(REAR_AXLE_X, 0.0, -WHEEL_Z),
+            Vec3::new(REAR_AXLE_X, 0.0, WHEEL_Z),
+        ];
+        let mut lattice = lattice();
+        assert!(
+            wheels
+                .iter()
+                .all(|&w| lattice.wheel_bend(w) == WheelBend::default())
+        );
+        // A pillar in the right side: the front turns right, the rear left, so that both
+        // steer the car to the right.
+        lattice.hit(Vec3::Z, 0.4, 14.0, &pillar(0.0, 1.2));
+        let bends = wheels.map(|w| lattice.wheel_bend(w));
+        println!("{bends:?}");
+        for (i, bend) in bends.iter().enumerate() {
+            let front = if i < 2 { 1.0 } else { -1.0 };
+            assert!(bend.yaw * front < -0.03, "wheel {i}: {bend:?}");
+            assert_eq!(bend.shift, lattice.wheel_offset(wheels[i]));
+        }
+        // The other side is the mirror image.
+        let mut mirrored = self::lattice();
+        mirrored.hit(Vec3::NEG_Z, 0.4, 14.0, &pillar(0.0, -1.2));
+        for (i, bend) in bends.iter().enumerate() {
+            let other = mirrored.wheel_bend(wheels[i ^ 1]);
+            assert!((other.yaw + bend.yaw).abs() < 1e-5, "{other:?} {bend:?}");
+            assert!((other.roll + bend.roll).abs() < 1e-5, "{other:?} {bend:?}");
+            assert!((other.shift.z + bend.shift.z).abs() < 1e-5);
+        }
     }
 
     /// The surface of the box of `lattice`, each side a grid of triangles about 5 cm wide.

@@ -1498,15 +1498,6 @@ impl CarRenderer {
         .flat_map(|(kind, colour)| {
             of_kind(kind).map(move |o| (o.pose, tint(Object::Obstacle(o.id), colour), MATTE))
         });
-        // The drawn wheels go with their arches as the body bends; physics does not.
-        let lattice = sim.lattice();
-        let follow = |mut pose: Pose| {
-            let at = car.rotation.inverse() * (pose.position - car.position);
-            pose.position += car.rotation * lattice.wheel_offset(at);
-            pose
-        };
-        let wheels = wheels.map(follow);
-        let hubs = hubs.map(follow);
         let tyres = wheels.map(|pose| (pose, tyre, MATTE));
         let hub_discs = wheels.map(|pose| (pose, hub, METAL));
         let brake_discs = wheels.map(|pose| (pose, disc, METAL));

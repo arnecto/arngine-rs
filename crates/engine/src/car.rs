@@ -590,11 +590,8 @@ impl CarSim {
     /// Passes the engine and wheel damage on to the vehicle.
     fn apply_drive_damage(&mut self) {
         let damage = &self.params.driving_damage;
-        self.vehicle.set_damage(
-            self.drive.power,
-            self.drive.toe(damage),
-            self.drive.camber(damage),
-        );
+        self.vehicle
+            .set_damage(self.drive.drive_share(damage), self.drive.wheels(damage));
     }
 
     /// Forgets all editing: the default layout with an undamaged car.
@@ -942,6 +939,7 @@ impl CarSim {
             .map(|(point, rest)| rest.x - point.x)
             .fold(0.0, f32::max);
         self.drive.front_crushed(front, &self.params.driving_damage);
+        self.drive.frame_bent(&self.lattice);
         self.apply_drive_damage();
         let (events, step_events) = (&mut self.events, &mut self.step_events);
         let position = from_rapier(self.world.bodies[self.car].translation());
@@ -1369,9 +1367,11 @@ impl CarSim {
         self.drive.power
     }
 
-    /// Bent toe of each wheel in radians, positive to the left.
+    /// Bent toe of each wheel as it steers, in radians, positive to the left.
     pub fn wheel_toe(&self) -> [f32; WHEEL_COUNT] {
-        self.drive.toe(&self.params.driving_damage)
+        self.drive
+            .wheels(&self.params.driving_damage)
+            .map(|wheel| wheel.toe)
     }
 
     /// The loaded model, if the car uses one.
@@ -1384,8 +1384,8 @@ impl CarSim {
         &self.surface
     }
 
-    /// The points of `body` as they are drawn: with the whole-body bending, which
-    /// nothing else takes yet.
+    /// The points of `body` as they are drawn: with the whole-body bending, which of
+    /// the rest only the wheels take.
     pub fn body_shown(&self) -> &[Vec3] {
         &self.shown
     }
@@ -3026,9 +3026,9 @@ mod tests {
         assert_eq!(sim.drive_status().input, CarInput::default());
     }
 
-    /// The loaded model sliding sideways into the pillar at 50 km/h, with or without the
-    /// whole-body bending.
-    fn side_pole(bending: bool) -> CarSim {
+    /// The loaded model sliding sideways into the pillar at `speed` km/h, the pillar on
+    /// the side `side` (+1 right, -1 left), with or without the whole-body bending.
+    fn side_pole(speed: f32, side: f32, bending: bool) -> CarSim {
         let mut layout = Layout {
             car: Pose {
                 position: Vec3::new(10.0, CAR_REST_HEIGHT, 0.0),
@@ -3037,27 +3037,144 @@ mod tests {
             ..Layout::default()
         };
         layout.obstacles[0].pose.position = Vec3::new(-50.0, 1.5, 0.0);
-        layout.obstacles[1].pose.position = Vec3::new(10.0, 2.0, 2.5);
-        let velocity = Vec3::Z * (50.0 / 3.6);
+        layout.obstacles[1].pose.position = Vec3::new(10.0, 2.0, 2.5 * side);
+        let velocity = Vec3::Z * (side * speed / 3.6);
         let mut sim = CarSim::build(layout, velocity, Some(model()), CarParams::default());
         sim.lattice.off = !bending;
         run(&mut sim, NONE, 180);
         sim
     }
 
-    #[test]
-    fn the_whole_body_bending_is_only_seen() {
-        let (bent, mut straight) = (side_pole(true), side_pole(false));
-        // Everything the game goes by is the same, to the bit.
-        assert_eq!(bent.surface.points, straight.surface.points);
-        assert_eq!(bent.car_pose(), straight.car_pose());
-        for (a, b) in bent.parts.iter().zip(&straight.parts) {
-            assert_eq!(a.points, b.points);
+    /// Stands the car at the near end of the ground facing +x, away from the obstacles.
+    fn move_to_a_long_run(sim: &mut CarSim) {
+        sim.place_car(Pose {
+            position: Vec3::new(-40.0, CAR_REST_HEIGHT, 30.0),
+            rotation: Quat::IDENTITY,
+        });
+        run(sim, NONE, 180);
+    }
+
+    /// Full throttle for 50 m from the car's present heading: how far to its right it gets,
+    /// and the seconds to 50 km/h. With `hold` the driver steers back towards the start line.
+    fn fifty_metres(sim: &mut CarSim, hold: bool) -> (f32, f32) {
+        let start = sim.car_pose();
+        let into_start = start.rotation.inverse();
+        let mut to_speed = None;
+        for tick in 0..900 {
+            let moved = into_start * (sim.car_pose().position - start.position);
+            let heading = into_start * (sim.car_pose().rotation * Vec3::X);
+            // Where it will be shortly, to the right.
+            let error = moved.z + 12.0 * heading.z;
+            let input = CarInput {
+                left: hold && error > 0.3,
+                right: hold && error < -0.3,
+                ..THROTTLE
+            };
+            run(sim, input, 1);
+            if to_speed.is_none() && forward_speed(sim) > 50.0 / 3.6 {
+                to_speed = Some(tick as f32 * DT);
+            }
+            let moved = into_start * (sim.car_pose().position - start.position);
+            if moved.length() >= 50.0 {
+                return (moved.z, to_speed.unwrap_or(f32::INFINITY));
+            }
         }
-        let state = |sim: &CarSim| sim.detachable.state(&sim.world).collect::<Vec<_>>();
-        assert_eq!(state(&bent), state(&straight));
+        panic!("50 m not reached: {}", sim.car_pose().position);
+    }
+
+    #[test]
+    fn a_bent_frame_pulls_and_slows_the_car() {
+        let run_of = |speed: f32, side: f32, bending: bool, hold: bool| {
+            let mut sim = side_pole(speed, side, bending);
+            let toe = sim.wheel_toe();
+            move_to_a_long_run(&mut sim);
+            let (drift, seconds) = fifty_metres(&mut sim, hold);
+            println!(
+                "{speed} km/h side {side} bending {bending} hold {hold}: toe {toe:?}, drift                  {drift:.2} m, 0-50 in {seconds:.2} s"
+            );
+            (toe, drift, seconds)
+        };
+        for speed in [30.0, 50.0, 88.0] {
+            let (_, straight, fast) = run_of(speed, 1.0, false, false);
+            // Acceleration is measured while the driver holds the car straight.
+            let (_, held, slow) = run_of(speed, 1.0, true, true);
+            let (toe, drift, _) = run_of(speed, 1.0, true, false);
+            // Bent towards the right: the front wheels steer right and the rear left.
+            assert!(toe[0] < 0.0 && toe[1] < 0.0, "{toe:?}");
+            assert!(toe[2] > 0.0 && toe[3] > 0.0, "{toe:?}");
+            assert!(drift - straight > 4.0, "{drift} {straight}");
+            assert!(slow.is_finite() && slow > fast * 1.15, "{slow} {fast}");
+            // The other side pulls the other way, about as far.
+            let (_, mirrored, _) = run_of(speed, -1.0, true, false);
+            assert!(mirrored < -4.0, "{mirrored}");
+            assert!(
+                (drift + mirrored).abs() < 0.3 * drift.abs(),
+                "{drift} {mirrored}"
+            );
+            // Counter-steering holds it.
+            assert!(held.abs() < 2.5, "{held}");
+        }
+    }
+
+    #[test]
+    fn a_bent_frame_turns_leans_and_moves_the_wheels() {
+        let (bent, straight) = (side_pole(50.0, 1.0, true), side_pole(50.0, 1.0, false));
+        let in_car = |sim: &CarSim| {
+            let car = sim.car_pose();
+            let into = car.rotation.inverse();
+            sim.hub_poses().map(|hub| {
+                (
+                    into * (hub.position - car.position),
+                    into * (hub.rotation * Vec3::Z),
+                )
+            })
+        };
+        for (i, ((at, axle), (was, _))) in in_car(&bent).iter().zip(in_car(&straight)).enumerate() {
+            let turn = axle.x.asin().to_degrees();
+            let lean = (-axle.y).asin().to_degrees();
+            println!(
+                "wheel {i}: moved {}, turned {turn:.1}, leant {lean:.1}",
+                *at - was
+            );
+            assert!(at.z - was.z > 0.05, "wheel {i}: {}", *at - was);
+            // The axle of a wheel turned to the right points back.
+            let front = if i < 2 { 1.0 } else { -1.0 };
+            assert!(turn * front < -2.0, "wheel {i}: {turn}");
+            assert!(lean > 1.5, "wheel {i}: {lean}");
+        }
+        // The cylinders that fallen parts meet stand as the drawn wheels do.
+        for (hub, &handle) in bent.hub_poses().iter().zip(&bent.wheel_shapes) {
+            let shape = &bent.world.bodies[handle];
+            assert!(hub.position.distance(from_rapier(shape.translation())) < 0.01);
+            let axis = Quat::from_array(shape.rotation().to_array()) * Vec3::Y;
+            assert!(axis.dot(hub.rotation * Vec3::Z) > 0.999);
+        }
+    }
+
+    #[test]
+    fn a_wall_or_a_tap_bends_no_wheel_through_the_frame() {
+        let mut wall = crash_model(50.0);
+        let mut tap = side_pole(8.0, 1.0, true);
+        for sim in [&mut wall, &mut tap] {
+            assert_eq!(sim.lattice.version(), 0);
+            let params = sim.params.driving_damage;
+            for wheel in sim.drive.wheels(&params) {
+                assert_eq!(
+                    (wheel.shift, wheel.shown_toe, wheel.scrub),
+                    (Vec3::ZERO, 0.0, 0.0)
+                );
+            }
+            assert_eq!(sim.drive.drive_share(&params), sim.drive.power);
+        }
+    }
+
+    #[test]
+    fn the_bend_is_drawn_and_repaired_by_reset() {
+        let (bent, mut straight) = (side_pole(50.0, 1.0, true), side_pole(50.0, 1.0, false));
         assert_eq!(straight.body_shown(), &straight.body().points[..]);
         assert_ne!(bent.state_hash(), straight.state_hash());
+        // The same hit gives the same state.
+        assert_eq!(bent.state_hash(), side_pole(50.0, 1.0, true).state_hash());
         // What is drawn is bent: the ends towards the pillar.
         let moved = |i: usize| bent.body_shown()[i] - bent.body().points[i];
         for (i, rest) in bent.body_rest().iter().enumerate() {
@@ -3081,11 +3198,17 @@ mod tests {
             assert_ne!(part.drawn(), part.points());
         }
         assert!(bending_parts > 0);
-        // Reset makes the drawn body straight again.
+        // Reset makes the car straight again.
         straight.reset();
         let mut bent = bent;
         bent.reset();
         assert_eq!(bent.body_shown(), bent.body_rest());
+        assert_eq!(bent.wheel_toe(), [0.0; WHEEL_COUNT]);
+        let params = bent.params.driving_damage;
+        assert_eq!(
+            bent.drive.wheels(&params),
+            [Default::default(); WHEEL_COUNT]
+        );
         assert_eq!(bent.state_hash(), straight.state_hash());
     }
 }
