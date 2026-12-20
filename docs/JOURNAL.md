@@ -477,3 +477,7 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 ### 2026-12-20 - decision: front wheel wells - main session
 - The front tyre enters the wheel well at steering lock: measured in the main session against the body surface, 6.3 cm at 34 degrees at rest and 7.5 cm with 5 cm of compression (0.5 cm at 15 degrees; the agent had reported about 10 cm, difference not looked into).
 - Decided with the owner: fix later by widening the front wheel wells inwards (body floor near the front axle; liners, bay walls, subframe and shafts follow; the car hash will change). Not by limiting the steering angle. Not done now.
+
+### 2026-12-20 - research: crash deformation - main session (web search, one web-fetch agent)
+- Done: `docs/RESEARCH_DEFORMATION.md` with what the current model does, what others do and three options. No code changed.
+- Limits: most sources were only seen as search summaries; the Matrix Awakens transcript and the D4MD paper could not be read.
