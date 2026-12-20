@@ -22,6 +22,7 @@ use crate::car_body::{
 };
 use crate::debris::{MAX_PIECES, MAX_SPARKS, Material, Particle};
 use crate::editor::{self, Object, Ray};
+use crate::engine_bay::{BAY_COLOUR_COUNT, BayMesh, EngineBay};
 use crate::fly_camera::{FlyCamera, FlyInput};
 use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
 use crate::orbit_camera::OrbitCamera;
@@ -53,6 +54,18 @@ const FAR_BIAS: f32 = 0.03;
 const SHADOW_SLOPE_BIAS: f32 = 1.5;
 /// Share of the sky light that the car takes from the ground right below it.
 const CONTACT_SHADE: f32 = 0.6;
+
+/// By colour of the engine bay, as `engine_bay` orders them.
+const BAY_MATERIALS: [f32; BAY_COLOUR_COUNT] = [
+    GLOSSY_PAINT,
+    METAL,
+    MATTE,
+    MATTE,
+    MATTE,
+    MATTE,
+    MATTE,
+    MATTE,
+];
 
 /// Material codes, as in `car.wgsl`.
 const MATTE: f32 = 0.0;
@@ -88,7 +101,8 @@ const UNIFORM_FLOATS: usize = 92;
 const PART_MESHES: usize = LOOK_COUNT + CABIN_COLOUR_COUNT + 2;
 /// The car body (one per look), ground, wall, pillar, the tyre and the hub discs of each
 /// wheel, hub bar, the dark surface under removable parts, the generated body's seats, the
-/// door jambs and the model's interior (one per cabin colour), the
+/// door jambs and the model's interior (one per cabin colour), the engine bay and the engine
+/// (one per bay colour), the
 /// broken lamps and the windows of the body, and the meshes of each part.
 const MESH_COUNT: usize = WINDOW_MESH + 1 + PART_MESHES * PartKind::ALL.len();
 /// Index of the ground, which is left out of the shadow pass: nothing is below it, and at
@@ -103,8 +117,10 @@ const CABIN_MESH: usize = INNER_MESH + 1;
 /// Indices of the body's lining and of the model's interior, one mesh per cabin colour.
 const LINING_MESH: usize = CABIN_MESH + 1;
 const INTERIOR_MESH: usize = LINING_MESH + CABIN_COLOUR_COUNT;
+/// Index of the engine bay's meshes, one per colour, followed by the engine's.
+const BAY_MESH: usize = INTERIOR_MESH + CABIN_COLOUR_COUNT;
 /// Indices of the body's broken lamps and of its windows; the part meshes follow them.
-const CRACK_MESH: usize = INTERIOR_MESH + CABIN_COLOUR_COUNT;
+const CRACK_MESH: usize = BAY_MESH + 2 * BAY_COLOUR_COUNT;
 const WINDOW_MESH: usize = CRACK_MESH + 1;
 /// Indices of the wall and pillar meshes, drawn once per obstacle of their kind.
 const WALL_MESH: usize = GROUND_MESH + 1;
@@ -343,6 +359,38 @@ fn cylinder_mesh(radius: f32, half_width: f32, segments: u32) -> (Vec<f32>, Vec<
     (vertices, indices)
 }
 
+/// The points and normals of one of the engine bay's meshes, kept so that a crash does not
+/// allocate.
+struct BayBuffers {
+    points: Vec<Vec3>,
+    shading: Shading,
+}
+
+impl BayBuffers {
+    fn new(mesh: &BayMesh) -> Self {
+        let faces = mesh.faces.iter().flatten().map(|&face| (face, 0));
+        let mut shading = Shading::new(mesh.points.len(), faces);
+        shading.update(&mesh.points, |_| true);
+        Self {
+            points: mesh.points.clone(),
+            shading,
+        }
+    }
+
+    /// Writes `source` at the current points into `meshes`, one per colour.
+    fn upload(&self, gpu: &Gpu, source: &BayMesh, meshes: &mut [Mesh], out: &mut Vec<f32>) {
+        let mut first = 0;
+        for (mesh, faces) in meshes.iter_mut().zip(&source.faces) {
+            out.clear();
+            for face in first..first + faces.len() {
+                self.shading.push(face, &self.points, out);
+            }
+            first += faces.len();
+            mesh.write(gpu, out);
+        }
+    }
+}
+
 /// Appends triangles to `out`, unshared and with their face normals, so that creases show.
 fn flat_vertices(triangles: impl Iterator<Item = [Vec3; 3]>, out: &mut Vec<f32>) {
     for [a, b, c] in triangles {
@@ -497,6 +545,9 @@ pub struct CarRenderer {
     tyre_colour: [f32; 3],
     hub_colour: [f32; 3],
     cabin_colours: [[f32; 3]; CABIN_COLOUR_COUNT],
+    bay_colours: [[f32; 3]; BAY_COLOUR_COUNT],
+    /// Of the engine bay and of the engine; `None` if the model has no bay.
+    bay: Option<[BayBuffers; 2]>,
     /// Scratch space for rebuilding the body's vertices.
     body_vertices: Vec<f32>,
     /// Normals of the body, and where its lists of faces begin.
@@ -690,6 +741,12 @@ impl CarRenderer {
             (0..CABIN_COLOUR_COUNT)
                 .map(|i| static_mesh(&gpu, model.map_or(&[], |m| m.interior[i].as_slice()))),
         );
+        let bay = model.map(|m| &m.bay).filter(|bay| !bay.is_empty());
+        for part in [bay.map(|b| &b.soft), bay.map(|b| &b.block)] {
+            meshes.extend((0..BAY_COLOUR_COUNT).map(|colour| {
+                empty_mesh(&gpu, part.map_or(0, |mesh| mesh.faces[colour].len()).max(1))
+            }));
+        }
         let breakable = [GLASS, HEADLIGHT, TAILLIGHT];
         let most_cracked = breakable.map(|look| surface.looks[look].triangles.len());
         meshes.push(empty_mesh(&gpu, most_cracked.iter().sum()));
@@ -720,8 +777,14 @@ impl CarRenderer {
             .chain(&surface.lining)
             .map(|f| f.triangles.len())
             .max();
+        let largest_in_bay = bay
+            .into_iter()
+            .flat_map(|bay| bay.soft.faces.iter().chain(&bay.block.faces))
+            .map(Vec::len)
+            .max();
         let most = largest
             .unwrap_or(0)
+            .max(largest_in_bay.unwrap_or(0))
             .max(most_cracked.iter().sum())
             .max(CABIN_TRIANGLES);
         let body_vertices = Vec::with_capacity(
@@ -737,6 +800,8 @@ impl CarRenderer {
                 (m.colours.looks, m.colours.tyre, m.colours.hub)
             });
         let cabin_colours = model.map_or([INNER_COLOUR; CABIN_COLOUR_COUNT], |m| m.colours.cabin);
+        let bay_colours = model.map_or([INNER_COLOUR; BAY_COLOUR_COUNT], |m| m.colours.bay);
+        let bay = bay.map(|b| [BayBuffers::new(&b.soft), BayBuffers::new(&b.block)]);
         let (shading, face_starts) = Shading::of_surface(surface);
         let pipelines = assets_dir.as_deref().and_then(|dir| {
             build_pipelines(&gpu, &layouts, &shader_path(dir), shadows_enabled)
@@ -765,6 +830,8 @@ impl CarRenderer {
             tyre_colour,
             hub_colour,
             cabin_colours,
+            bay_colours,
+            bay,
             body_vertices,
             shading,
             face_starts,
@@ -981,8 +1048,12 @@ impl CarRenderer {
         // borders stay, so there is no gap.
         out.clear();
         let interior = &self.interior;
+        let model_bay: Option<&EngineBay> = sim.model().map(|m| &m.bay);
         for face in 0..body.inner.len() {
-            shading.push(starts.inner + face, &body.points, out);
+            // The dark copy of the hood would cover the engine.
+            if model_bay.is_none_or(|bay| bay.under_hood.get(face) != Some(&true)) {
+                shading.push(starts.inner + face, &body.points, out);
+            }
         }
         let generated = sim.model().is_none();
         let sunk = body
@@ -1008,6 +1079,26 @@ impl CarRenderer {
             let keep = |_, part| !missing(part);
             shaded_vertices(shading, first, &body.points, &faces.parts, keep, out);
             mesh.write(&self.gpu, out);
+        }
+
+        // The engine bay is seen only once the hood is loose or off.
+        if let (Some(buffers), Some(bay)) = (&mut self.bay, model_bay) {
+            let [soft, block] = buffers;
+            let meshes = &mut self.meshes[BAY_MESH..CRACK_MESH];
+            if missing(Some(PartKind::Hood)) {
+                let (soft_meshes, block_meshes) = meshes.split_at_mut(BAY_COLOUR_COUNT);
+                bay.bend(&body.points, rest, &mut soft.points);
+                soft.shading.update(&soft.points, |_| true);
+                soft.upload(&self.gpu, &bay.soft, soft_meshes, out);
+                // Moved as a whole, so its normals stay.
+                let push = bay.push(&body.points, rest);
+                for (point, &at) in block.points.iter_mut().zip(&bay.block.points) {
+                    *point = at + push;
+                }
+                block.upload(&self.gpu, &bay.block, block_meshes, out);
+            } else {
+                meshes.iter_mut().for_each(|mesh| mesh.index_count = 0);
+            }
         }
 
         // The generated body's seats and dashboard. The inside of the shell needs no
@@ -1108,6 +1199,10 @@ impl CarRenderer {
         let tyre = tint(Object::Car, self.tyre_colour);
         let hub = tint(Object::Car, self.hub_colour);
         let cabin = self.cabin_colours.map(|c| (car, tint(Object::Car, c), 0.0));
+        let bay: [_; BAY_COLOUR_COUNT] = std::array::from_fn(|i| {
+            let colour = tint(Object::Car, self.bay_colours[i]);
+            (car, colour, BAY_MATERIALS[i])
+        });
         // Pose, colour and material (above 0 the checker cell size), in mesh order.
         let body: [_; LOOK_COUNT] =
             std::array::from_fn(|look| (car, colours[look], LOOK_MATERIALS[look]));
@@ -1152,6 +1247,8 @@ impl CarRenderer {
             // The body's lining, then the interior.
             .chain(cabin)
             .chain(cabin)
+            .chain(bay)
+            .chain(bay)
             .chain([(car, colours[GLASS], 0.0); 2])
             .chain(parts);
         let mut data = [0.0_f32; MAX_INSTANCES * FLOATS_PER_INSTANCE];

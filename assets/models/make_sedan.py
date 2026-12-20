@@ -1302,6 +1302,358 @@ def interior():
     return floor() + seats() + dashboard() + steering_wheel()
 
 
+# Engine bay: a transverse four-cylinder, its belt drive at +z and its gearbox at -z. The
+# engine draws it only once the hood is loose or off. Everything stays at least
+# BAY_CLEARANCE under the body surface. "EngineBay" bends with the body around it; "Engine"
+# is the block with all that is bolted to it, which a crash only pushes back as a whole.
+
+BAY_CLEARANCE = 0.07
+BAY_CELL = 0.085  # largest edge of the panels that bend with the body (m)
+
+
+def lathe(start, end, profile, material, segments=16):
+    """A solid of revolution round the line start -> end; `profile` holds (fraction, radius)."""
+    start, end = Vector(start), Vector(end)
+    along = end - start
+    first = along.normalized().orthogonal().normalized()
+    second = along.normalized().cross(first)
+    rings = [[tuple(start + along * t + (first * math.cos(a) + second * math.sin(a)) * r)
+              for a in (2 * math.pi * s / segments for s in range(segments))] for t, r in profile]
+    return tube(rings, lambda r, s: material)
+
+
+def hose(controls, radius, material, steps=10, segments=8):
+    """A round hose along the cubic curve with the four `controls`."""
+    p = [Vector(c) for c in controls]
+
+    def at(t):
+        u = 1 - t
+        return p[0] * u**3 + p[1] * (3 * u * u * t) + p[2] * (3 * u * t * t) + p[3] * t**3
+
+    path = [at(n / steps) for n in range(steps + 1)]
+    across = None
+    rings = []
+    for n, centre in enumerate(path):
+        along = (path[min(n + 1, steps)] - path[max(n - 1, 0)]).normalized()
+        # Carried along the curve, so that the hose does not twist.
+        across = along.orthogonal() if across is None else across - along * across.dot(along)
+        across.normalize()
+        other = along.cross(across)
+        rings.append([tuple(centre + (across * math.cos(a) + other * math.sin(a)) * radius)
+                      for a in (2 * math.pi * s / segments for s in range(segments))])
+    return tube(rings, lambda r, s: material)
+
+
+def sheet(point, nu, nv, thick, material):
+    """A closed panel through point(u, v), u and v from 0 to 1, `thick` deep."""
+    front = [Vector(point(u / nu, v / nv)) for v in range(nv + 1) for u in range(nu + 1)]
+    points = front + [p + Vector(thick) for p in front]
+    size = len(front)
+
+    def at(u, v):
+        return v * (nu + 1) + u
+
+    polygons = []
+    for v in range(nv):
+        for u in range(nu):
+            quad = [at(u, v), at(u + 1, v), at(u + 1, v + 1), at(u, v + 1)]
+            polygons.append((quad, material))
+            polygons.append(([n + size for n in quad[::-1]], material))
+    border = ([at(u, 0) for u in range(nu)] + [at(nu, v) for v in range(nv)]
+              + [at(u, nv) for u in range(nu, 0, -1)] + [at(0, v) for v in range(nv, 0, -1)])
+    for a, b in zip(border, border[1:] + border[:1]):
+        polygons.append(([b, a, a + size, b + size], material))
+    return oriented(points, polygons)
+
+
+def cells(length):
+    return max(1, math.ceil(abs(length) / BAY_CELL))
+
+
+def beam(x, h, z, material):
+    """A box like `box`, divided along its two longest sides so that it can bend."""
+    spans = (x, h, z)
+    thin = min(range(3), key=lambda n: spans[n][1] - spans[n][0])
+    a, b = (n for n in range(3) if n != thin)
+
+    def point(u, v):
+        p = [0.0, 0.0, 0.0]
+        p[a] = spans[a][0] + (spans[a][1] - spans[a][0]) * u
+        p[b] = spans[b][0] + (spans[b][1] - spans[b][0]) * v
+        p[thin] = spans[thin][0]
+        return p
+
+    thick = [0.0, 0.0, 0.0]
+    thick[thin] = spans[thin][1] - spans[thin][0]
+    return sheet(point, cells(spans[a][1] - spans[a][0]), cells(spans[b][1] - spans[b][0]), thick, material)
+
+
+def bay_walls(under, over):
+    """Inner fenders, rails, strut towers, firewall, cowl and the radiator support.
+    `under(x, z)` and `over(x, z)` are the heights of the body surface above and below a
+    place; below it rises over the wheel wells."""
+    faces = []
+    for side in (-1, 1):
+        # The inner fender: up and out from the rail to a flange under the fender's edge.
+        def apron(u, v, side=side):
+            x = 1.07 + (1.96 - 1.07) * u
+            z = .50 + .15 * min(v / .7, 1.0) + .05 * max(v - .7, 0.0) / .3
+            top = min(.80, under(x, side * .70) - BAY_CLEARANCE)
+            h = .50 + (top - .50) * min(v / .7, 1.0)
+            return (x, h, side * z)
+
+        faces += sheet(apron, cells(.89), 5, (0.0, -.016, 0.0), "Paint")
+        faces += beam((1.07, 2.0), (.40, .505), sorted((side * .455, side * .525)), "Paint")
+        # Strut tower with its mount, three nuts and the brace to the firewall.
+        foot, head = (FRONT_AXLE, .732, side * .585), (FRONT_AXLE, .855, side * .585)
+        faces += lathe(foot, head, ((0, .110), (.45, .110), (.8, .100), (1.0, .082)), "Paint", 20)
+        faces += lathe((FRONT_AXLE, .85, side * .585), (FRONT_AXLE, .875, side * .585),
+                       ((0, .066), (.6, .064), (1.0, .045)), "Aluminium", 16)
+        faces += rod((FRONT_AXLE, .86, side * .585), (FRONT_AXLE, .90, side * .585), .016, "Iron", 10)
+        for n in range(3):
+            angle = 2 * math.pi * n / 3 + .5
+            x, z = FRONT_AXLE + .05 * math.cos(angle), side * .585 + .05 * math.sin(angle)
+            faces += rod((x, .86, z), (x, .888, z), .009, "Iron", 8)
+        faces += hose(((1.075, .84, side * .62), (1.15, .85, side * .64), (1.22, .83, side * .64),
+                       (1.30, .80, side * .62)), .018, "Paint", 8, 8)
+        # Upright of the radiator support.
+        faces += beam((1.99, 2.04), (.28, .71), sorted((side * .415, side * .475)), "Iron")
+
+    def firewall(u, v):
+        z = -.645 + 1.29 * u
+        top = under(1.08, z) - BAY_CLEARANCE - .015
+        bottom = max(.27, over(1.06, z) + BAY_CLEARANCE)
+        return (1.035, bottom + (top - bottom) * v, z)
+
+    faces += sheet(firewall, cells(1.32) + 4, 8, (.022, 0.0, 0.0), "Paint")
+    # Stiffening ribs of the firewall.
+    for h in (.50, .66):
+        faces += beam((1.05, 1.072), (h, h + .022), (-.52, .52), "Paint")
+
+    # The cowl panel under the windscreen, up to the rear edge of the hood.
+    def cowl(u, v):
+        z = -.64 + 1.28 * u
+        edge = max(1.215 - .25 * (z / .59) ** 2, 1.09)
+        x = 1.045 + (edge - 1.045) * v
+        return (x, under(edge, z) - BAY_CLEARANCE + .008 * (1 - v), z)
+
+    faces += sheet(cowl, cells(1.28), 3, (0.0, -.014, 0.0), "Plastic")
+    for n in range(14):
+        z = -.45 + .9 * n / 13
+        x = 1.09 + .045 * (1 - (z / .5) ** 2)
+        h = under(1.215 - .25 * (z / .59) ** 2, z) - BAY_CLEARANCE
+        faces += box((x - .03, x + .03), (h - .002, h + .009), (z - .012, z + .012), "Iron")
+    # Crossmembers of the radiator support, with the hood latch.
+    faces += beam((1.985, 2.05), (.685, .725), (-.52, .52), "Paint")
+    faces += beam((1.97, 2.045), (.25, .29), (-.52, .52), "Iron")
+    faces += box((2.0, 2.035), (.722, .738), (-.045, .045), "Iron")
+    for z in (-.32, .32):
+        faces += rod((2.02, .72, z), (2.02, .738, z), .014, "Rubber", 10)
+    return faces
+
+
+def cooling():
+    """Radiator with its tanks, fan in its shroud and the coolant hoses."""
+    faces = beam((1.985, 2.015), (.335, .635), (-.40, .40), "Iron")
+    faces += beam((1.975, 2.025), (.63, .68), (-.41, .41), "Plastic")
+    faces += beam((1.975, 2.025), (.29, .34), (-.41, .41), "Plastic")
+    for n in range(17):
+        z = -.37 + .74 * n / 16
+        faces += box((2.014, 2.018), (.34, .63), (z - .004, z + .004), "Aluminium")
+    faces += lathe((2.0, .66, -.30), (2.0, .712, -.30), ((0, .022), (.75, .022), (.76, .03), (1, .028)),
+                   "Aluminium", 16)
+    # Shroud: a frame round the fan opening.
+    faces += beam((1.945, 1.985), (.60, .635), (-.36, .36), "Plastic")
+    faces += beam((1.945, 1.985), (.335, .37), (-.36, .36), "Plastic")
+    for z in (-.36, -.19, .19, .36):
+        faces += beam((1.947, 1.983), (.365, .605), (z - .018, z + .018), "Plastic")
+    hub = (1.955, .485, 0.0)
+    ring = [(1.95, .485 + .158 * math.sin(a), .158 * math.cos(a))
+            for a in (2 * math.pi * n / 24 for n in range(25))]
+    for a, b in zip(ring, ring[1:]):
+        faces += rod(a, b, .009, "Plastic", 6)
+    faces += lathe((1.93, hub[1], 0.0), (1.975, hub[1], 0.0), ((0, .035), (.2, .055), (1, .055)),
+                   "Plastic", 16)
+    for n in range(7):
+        angle = 2 * math.pi * n / 7
+        sections = []
+        for radius, wide, twist in ((.05, .022, 0.0), (.11, .038, .12), (.148, .032, .2)):
+            out = Vector((0.0, math.sin(angle + twist), math.cos(angle + twist)))
+            across = Vector((0.0, math.cos(angle + twist), -math.sin(angle + twist))) * wide
+            centre = Vector(hub) + out * radius
+            lean = Vector((.012, 0.0, 0.0))
+            sections.append([centre - across - lean, centre + across + lean,
+                             centre + across + lean + Vector((.006, 0, 0)),
+                             centre - across - lean + Vector((.006, 0, 0))])
+        faces += tube(sections, lambda r, s: "Iron")
+    # Motor mount spokes behind the fan.
+    for z in (-.17, .17):
+        faces += rod((1.94, .485, 0.0), (1.945, .38, z), .012, "Plastic", 8)
+        faces += rod((1.94, .485, 0.0), (1.945, .59, z), .012, "Plastic", 8)
+    # Upper and lower hose, with their clamps.
+    faces += hose(((1.98, .655, .27), (1.84, .70, .34), (1.80, .80, .30), (1.64, .755, .31)), .027, "Rubber")
+    faces += hose(((1.98, .315, -.27), (1.84, .29, -.24), (1.82, .40, .06), (1.68, .44, .12)), .027, "Rubber")
+    for start, end in (((1.962, .66, .286), (1.935, .668, .30)), ((1.962, .314, -.268), (1.935, .311, -.262))):
+        faces += rod(start, end, .032, "Aluminium", 14)
+    return faces
+
+
+def ancillaries():
+    """Battery, air filter and ducts, reservoirs, brake booster, fuse box and wiring."""
+    # Battery on its tray, with terminals, caps and a hold-down bar.
+    faces = beam((1.63, 1.90), (.505, .525), (-.585, -.36), "Iron")
+    faces += box((1.65, 1.88), (.524, .70), (-.57, -.38), "Battery")
+    faces += box((1.645, 1.885), (.695, .715), (-.575, -.375), "Plastic")
+    faces += box((1.745, 1.785), (.714, .724), (-.58, -.37), "Iron")
+    for x, material in ((1.68, "Accent"), (1.85, "Iron")):
+        faces += lathe((x, .712, -.415), (x, .745, -.415), ((0, .022), (.4, .02), (.42, .012), (1, .011)),
+                       material, 14)
+        faces += box((x - .022, x + .022), (.722, .734), (-.435, -.395), "Aluminium")
+    for n in range(3):
+        faces += rod((1.69 + .07 * n, .71, -.52), (1.69 + .07 * n, .728, -.52), .018, "Iron", 12)
+    # Air filter box: base, lid, clips, the intake snorkel and the duct to the throttle.
+    faces += pad((1.77, .635, .515), (.14, .06, .105), "Plastic", segments=20)
+    faces += pad((1.765, .722, .515), (.145, .032, .11), "Plastic", segments=20)
+    for n in range(5):
+        x = 1.68 + .042 * n
+        faces += box((x, x + .012), (.75, .758), (.44, .59), "Iron")
+    for x in (1.68, 1.86):
+        faces += box((x - .014, x + .014), (.66, .73), (.62, .63), "Aluminium")
+    faces += hose(((1.87, .69, .50), (1.97, .70, .50), (1.93, .755, .38), (2.02, .75, .24)), .033, "Plastic")
+    duct = ((1.71, .73, .50), (1.69, .815, .45), (1.775, .80, .37), (1.775, .765, .285))
+    faces += hose(duct, .043, "Rubber", 12, 10)
+    for n in range(4):
+        # Bellows.
+        t = .42 + .07 * n
+        along = (Vector(duct[1]).lerp(Vector(duct[2]), t) - Vector(duct[0]).lerp(Vector(duct[1]), t)).normalized()
+        u = 1 - t
+        centre = sum((Vector(c) * w for c, w in zip(duct, (u**3, 3 * u * u * t, 3 * u * t * t, t**3))), Vector())
+        faces += rod(tuple(centre - along * .006), tuple(centre + along * .006), .05, "Rubber", 12)
+    # Coolant expansion tank and washer bottle neck, each with a cap.
+    faces += pad((1.175, .745, .525), (.075, .06, .08), "Reservoir", segments=20)
+    faces += lathe((1.175, .80, .525), (1.175, .84, .525), ((0, .022), (.45, .022), (.5, .032), (1, .028)),
+                   "Plastic", 16)
+    faces += hose(((1.19, .78, .47), (1.28, .80, .34), (1.33, .78, .33), (1.40, .72, .32)), .011, "Rubber", 10, 8)
+    faces += hose(((1.88, .50, .575), (1.90, .66, .60), (1.90, .72, .60), (1.93, .735, .575)), .022,
+                  "Reservoir", 10)
+    faces += lathe((1.93, .73, .575), (1.955, .752, .565), ((0, .03), (1, .027)), "Accent", 14)
+    # Brake booster and master cylinder with its fluid reservoir, on the driver's side.
+    faces += lathe((1.055, .74, -.40), (1.16, .74, -.40), ((0, .09), (.2, .115), (.75, .11), (1, .06)),
+                   "Iron", 20)
+    faces += rod((1.15, .74, -.40), (1.29, .74, -.40), .032, "Aluminium", 14)
+    faces += pad((1.225, .805, -.40), (.055, .032, .042), "Reservoir", segments=14)
+    faces += lathe((1.225, .83, -.40), (1.225, .858, -.40), ((0, .022), (1, .02)), "Accent", 14)
+    for n, z in enumerate((-.425, -.385)):
+        faces += hose(((1.27, .735, z), (1.34, .73, z - .06), (1.22, .66, -.50 - .02 * n),
+                       (1.10, .60, -.52 - .02 * n)), .006, "Aluminium", 10, 6)
+    # Fuse box.
+    faces += box((1.20, 1.36), (.62, .74), (-.59, -.47), "Plastic")
+    faces += box((1.205, 1.355), (.737, .755), (-.585, -.475), "Plastic")
+    # Battery leads, the harness along the firewall and branches from it.
+    faces += hose(((1.68, .742, -.415), (1.62, .83, -.40), (1.50, .70, -.45), (1.47, .62, -.36)), .013,
+                  "Accent", 12, 8)
+    faces += hose(((1.85, .742, -.415), (1.95, .80, -.45), (1.95, .62, -.52), (1.86, .56, -.46)), .013,
+                  "Rubber", 12, 8)
+    faces += hose(((1.08, .83, -.55), (1.10, .87, -.15), (1.10, .80, .15), (1.08, .84, .55)), .016,
+                  "Rubber", 14, 7)
+    faces += hose(((1.10, .845, -.10), (1.22, .90, -.06), (1.32, .86, .02), (1.42, .80, .05)), .009,
+                  "Plastic", 12, 6)
+    faces += hose(((1.24, .74, -.56), (1.45, .82, -.62), (1.60, .66, -.62), (1.66, .70, -.56)), .009,
+                  "Rubber", 12, 6)
+    faces += hose(((1.09, .835, .36), (1.20, .86, .42), (1.30, .70, .46), (1.44, .60, .40)), .009,
+                  "Plastic", 12, 6)
+    return faces
+
+
+def engine():
+    """The block with head, covers, manifolds, gearbox and belt drive."""
+    faces = box((1.43, 1.67), (.40, .66), (-.17, .30), "Aluminium")
+    faces += box((1.415, 1.685), (.655, .755), (-.175, .305), "Aluminium")
+    faces += box((1.45, 1.65), (.30, .405), (-.14, .27), "Iron")  # oil pan
+    for n in range(5):
+        z = -.155 + .11 * n
+        faces += box((1.668, 1.684), (.42, .65), (z - .008, z + .008), "Aluminium")
+    # Valve cover with its ribs, the oil filler cap and the ignition coils.
+    faces += pad((1.55, .79, .065), (.125, .040, .235), "Plastic", segments=24)
+    for x in (1.475, 1.625):
+        faces += beam((x - .008, x + .008), (.822, .838), (-.13, .26), "Aluminium")
+    for n in range(4):
+        z = -.11 + .11 * n
+        faces += box((1.515, 1.585), (.824, .85), (z - .032, z + .032), "Iron")
+        faces += rod((1.55, .845, z), (1.55, .866, z), .017, "Plastic", 12)
+        faces += hose(((1.55, .862, z), (1.50, .885, z), (1.45, .87, z), (1.42, .835, -.10)), .006,
+                      "Rubber", 8, 6)
+    faces += lathe((1.55, .82, .262), (1.55, .866, .262), ((0, .024), (.55, .024), (.6, .036), (1, .032)),
+                   "Accent", 16)
+    # Intake manifold: plenum, throttle body and four runners.
+    faces += lathe((1.775, .765, -.16), (1.775, .765, .23), ((0, .03), (.06, .052), (.94, .052), (1, .03)),
+                   "Plastic", 18)
+    faces += rod((1.775, .765, .22), (1.775, .765, .29), .046, "Aluminium", 14)
+    for n in range(4):
+        z = -.11 + .11 * n
+        faces += hose(((1.77, .74, z), (1.82, .66, z), (1.76, .62, z), (1.68, .69, z)), .030,
+                      "Plastic", 8, 8)
+    # Exhaust manifold behind the head, with its heat shield.
+    for n in range(4):
+        z = -.11 + .11 * n
+        faces += hose(((1.42, .70, z), (1.33, .70, z), (1.33, .58, .06), (1.35, .48, .06)), .024,
+                      "Iron", 9, 8)
+    faces += rod((1.35, .49, .06), (1.33, .31, .06), .038, "Iron", 16)
+    faces += box((1.362, 1.372), (.55, .735), (-.13, .25), "Aluminium")
+    # Gearbox, narrowing to its end, with the starter.
+    faces += lathe((1.53, .48, -.165), (1.53, .48, -.44),
+                   ((0, .165), (.12, .17), (.35, .12), (.8, .095), (.82, .075), (1, .065)), "Aluminium", 22)
+    for n in range(8):
+        a = 2 * math.pi * n / 8
+        centre = (1.53 + .152 * math.cos(a), .48 + .152 * math.sin(a))
+        faces += rod((*centre, -.16), (*centre, -.215), .014, "Iron", 8)
+    faces += rod((1.45, .60, -.16), (1.45, .60, -.34), .048, "Iron", 18)
+    faces += rod((1.56, .57, -.30), (1.56, .665, -.30), .03, "Plastic", 14)
+    # Belt drive at the other end: pulleys, belt, alternator, dipstick.
+    pulleys = ((1.55, .45, .072), (1.67, .68, .045), (1.48, .69, .055))
+    for x, h, r in pulleys:
+        faces += lathe((x, h, .298), (x, h, .345),
+                       ((0, r * .5), (.35, r * .5), (.36, r), (1, r)), "Aluminium", 16)
+        faces += rod((x, h, .34), (x, h, .358), .016, "Iron", 10)
+    for (xa, ha, ra), (xb, hb, rb) in zip(pulleys, pulleys[1:] + pulleys[:1]):
+        along = Vector((xb - xa, hb - ha)).normalized()
+        out = Vector((along.y, -along.x))
+        # The pulleys run clockwise in (x, height) as listed, or the belt would cross them.
+        if out.dot(Vector((xa, ha)) - Vector((1.57, .61))) < 0:
+            out = -out
+        faces += rod((xa + out.x * ra, ha + out.y * ra, .332), (xb + out.x * rb, hb + out.y * rb, .332),
+                     .009, "Rubber", 8)
+    faces += lathe((1.70, .66, .17), (1.70, .66, .30), ((0, .045), (.15, .068), (.85, .068), (1, .05)),
+                   "Aluminium", 16)
+    faces += hose(((1.66, .50, .28), (1.72, .66, .36), (1.70, .76, .34), (1.66, .81, .33)), .007,
+                  "Iron", 10, 6)
+    faces += rod((1.66, .805, .33), (1.648, .84, .328), .014, "Accent", 10)
+    # Mounts to the rails.
+    faces += box((1.50, 1.58), (.50, .56), (.30, .47), "Iron")
+    faces += box((1.49, 1.57), (.45, .51), (-.47, -.42), "Iron")
+    return faces
+
+
+def engine_bay(points, faces):
+    """The faces of the "EngineBay" and "Engine" nodes."""
+    tree = BVHTree.FromPolygons(points, [f[0] for f in faces])
+
+    def under(x, z):
+        # From above the wheel wells.
+        hit = tree.ray_cast(Vector((x, .71, z)), Vector((0.0, 1.0, 0.0)))[0]
+        if hit is None:
+            raise RuntimeError(f"no body above x {x}, z {z}")
+        return hit.y
+
+    def over(x, z):
+        hit = tree.ray_cast(Vector((x, .71, z)), Vector((0.0, -1.0, 0.0)))[0]
+        if hit is None:
+            raise RuntimeError(f"no body below x {x}, z {z}")
+        return hit.y
+
+    return bay_walls(under, over) + cooling() + ancillaries(), engine()
+
+
 # Blender side.
 
 MATERIALS = {  # linear colour, roughness, metallic
@@ -1320,6 +1672,14 @@ MATERIALS = {  # linear colour, roughness, metallic
     "Seat": ((0.30, 0.17, 0.085), 0.75, 0.0),
     "Dash": ((0.075, 0.08, 0.092), 0.6, 0.0),
     "Floor": ((0.024, 0.022, 0.02), 0.9, 0.0),
+    # The engine bay, which also uses "Paint".
+    "Aluminium": ((0.36, 0.37, 0.39), 0.45, 0.8),
+    "Iron": ((0.075, 0.072, 0.068), 0.6, 0.5),
+    "Plastic": ((0.022, 0.023, 0.027), 0.55, 0.0),
+    "Rubber": ((0.007, 0.007, 0.007), 0.8, 0.0),
+    "Battery": ((0.025, 0.055, 0.17), 0.45, 0.0),
+    "Reservoir": ((0.55, 0.53, 0.40), 0.35, 0.0),
+    "Accent": ((0.75, 0.42, 0.01), 0.45, 0.0),
 }
 
 
@@ -1459,6 +1819,9 @@ def build():
         objects[name] = add_object(collection, root, name, origin, node_faces[name], materials,
                                    node_sharp[name])
     add_object(collection, root, "Interior", (0.0, GROUND, 0.0), interior(), materials)
+    bay, block = engine_bay(SKIN[0], shell)
+    add_object(collection, root, "EngineBay", (0.0, GROUND, 0.0), bay, materials)
+    add_object(collection, root, "Engine", (0.0, GROUND, 0.0), block, materials)
     for letter, sign in (("L", -1), ("R", 1)):
         add_object(collection, objects["Door_" + letter], "Mirror_" + letter,
                    (.76, 1.05, sign * .86), mirror(sign), materials)

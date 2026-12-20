@@ -448,3 +448,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Done: the edges of the two tail lamp pieces now follow the boot gap's own line instead of a straight slanted one, so the gap runs on from the paint through the lamp.
 - AI-agent mistakes: approximated the gap by a straight line in the earlier two rounds and did not check it square on.
 - Verification (agent, Windows): fmt, clippy `-D warnings`, 184 release tests pass; car hash `6c84ef06f18814d1`, other hashes unchanged; `--car --frames 300` clean; renders square on to each lamp. Not verified: the view in the game.
+
+### 2026-12-20 - engine bay of the sedan - coder agent (delegated)
+- Done: `make_sedan.py` builds the nodes `EngineBay` and `Engine` (14,058 triangles, 102,742 in all); `car_model` loads them (optional), the new `engine_bay` module bends the bay with the body and pushes the engine back, and the renderer draws both once the hood is loose or off, without the dark copy of the hood. Spec 3.12 updated.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes: the first geometry reached into the wheel wells (wall heights probed from below the arch floor, strut towers, firewall, battery and fuse box too low or wide), found by a containment test and a clearance script; the first model was over the triangle budget; the first bay left the radiator support and the engine up to 5 cm outside the nose after an 80 km/h hit.
+- Verification (agent, Windows): fmt, clippy `-D warnings`, release tests pass (175 engine, 11 binary); hashes unchanged (car `6c84ef06f18814d1`, sphere, physics); headless renders and game screenshots after wall hits at 50 and 80 km/h (camera moved by temporary code, removed); `--car --no-vsync --frames 300` 5.1 to 5.5 ms average before and 5.2 to 5.5 after, with an 80 km/h crash 6.2 to 6.8 before and 6.4 to 6.7 after. Seen in the screenshots and also without the bay: saw-tooth edges between the dented fenders and their dark inner copies, and a red patch behind the front wheel; not changed. Not verified: the owner's view in the game, pillar and side hits.

@@ -4,7 +4,9 @@
 //! identified by node name. The largest connected piece of it is the body itself; the
 //! other pieces (lamps, grilles, handles, mirrors, the dark faces underneath) follow it
 //! when it is dented, and so do the door jambs and cards (`Surface::lining`). The rigid
-//! cabin is the node `Interior`, which may be absent. No window or GPU dependency; `car` is handed the result.
+//! cabin is the node `Interior`, which may be absent, and the engine bay the nodes `EngineBay`
+//! and `Engine` (`engine_bay`), which may be absent too. No window or GPU dependency; `car` is
+//! handed the result.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -14,8 +16,9 @@ use glam::{Mat4, Vec3};
 
 use crate::car::CarSim;
 use crate::car_body::{
-    CABIN_COLOUR_COUNT, DARK, Follower, LOOK_COUNT, PART_COUNT, PartKind, Surface,
+    CABIN_COLOUR_COUNT, DARK, Follower, LOOK_COUNT, PAINT, PART_COUNT, PartKind, Surface,
 };
+use crate::engine_bay::{BAY_COLOUR_COUNT, BayMesh, EngineBay};
 use crate::vehicle::WHEEL_COUNT;
 
 /// Path of the model below the assets directory.
@@ -50,9 +53,9 @@ const HINGE_NODES: [(&str, PartKind); 6] = [
 ];
 /// Node names of the wheels, in the wheel order of `vehicle`.
 const WHEEL_NODES: [&str; WHEEL_COUNT] = ["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"];
-/// The first `LOOK_COUNT` are the looks of the surface, in the order of `car_body`; the
-/// last `CABIN_COLOUR_COUNT` are the cabin's.
-const MATERIALS: [&str; CABIN + CABIN_COLOUR_COUNT] = [
+/// The first `LOOK_COUNT` are the looks of the surface, in the order of `car_body`, then
+/// come the wheel's two, the cabin's and the engine bay's (which also uses the paint).
+const MATERIALS: [&str; BAY + BAY_COLOUR_COUNT - 1] = [
     "Paint",
     "Glass",
     "Trim",
@@ -67,12 +70,23 @@ const MATERIALS: [&str; CABIN + CABIN_COLOUR_COUNT] = [
     "Seat",
     "Dash",
     "Floor",
+    "Aluminium",
+    "Iron",
+    "Plastic",
+    "Rubber",
+    "Battery",
+    "Reservoir",
+    "Accent",
 ];
 const TYRE: usize = LOOK_COUNT;
 const HUB: usize = LOOK_COUNT + 1;
 const CABIN: usize = LOOK_COUNT + 2;
+const BAY: usize = CABIN + CABIN_COLOUR_COUNT;
 /// Node of the rigid cabin.
 const INTERIOR_NODE: &str = "Interior";
+/// Nodes of the engine bay: what bends with the body, and the engine.
+const BAY_NODE: &str = "EngineBay";
+const ENGINE_NODE: &str = "Engine";
 /// Size of the cells that the body's triangles are sorted into to find the nearest one.
 const SEARCH_CELL: f32 = 0.06;
 
@@ -95,6 +109,8 @@ pub struct Colours {
     pub tyre: [f32; 3],
     pub hub: [f32; 3],
     pub cabin: [[f32; 3]; CABIN_COLOUR_COUNT],
+    /// The engine bay's; the first is the paint.
+    pub bay: [[f32; 3]; BAY_COLOUR_COUNT],
 }
 
 pub struct CarModel {
@@ -102,6 +118,8 @@ pub struct CarModel {
     pub wheels: [WheelMesh; WHEEL_COUNT],
     /// The rigid cabin in the car frame, by cabin colour; empty if the model has none.
     pub interior: [Vec<[Vec3; 3]>; CABIN_COLOUR_COUNT],
+    /// Empty if the model has none.
+    pub bay: EngineBay,
     pub colours: Colours,
 }
 
@@ -328,7 +346,10 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
                 continue;
             }
             if let Some(colour) = material.checked_sub(CABIN) {
-                let faces = &mut surface.lining[colour];
+                let faces = surface
+                    .lining
+                    .get_mut(colour)
+                    .ok_or_else(|| format!("node `{name}` has an unexpected material"))?;
                 faces.triangles.push(triangle);
                 faces.parts.push(part);
                 continue;
@@ -382,17 +403,93 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
             faces.push(corners);
         }
     }
+    let mut bay = EngineBay {
+        soft: bay_mesh(document, buffers, BAY_NODE, &mut colours)?,
+        block: bay_mesh(document, buffers, ENGINE_NODE, &mut colours)?,
+        ..EngineBay::default()
+    };
+    if !bay.is_empty() {
+        tie_bay(&mut bay, &surface, &skin);
+    }
     Ok(CarModel {
         surface,
         interior,
+        bay,
         wheels: wheels.try_into().map_err(|_| "wrong number of wheels")?,
         colours: Colours {
             looks: std::array::from_fn(|i| colours[i]),
             tyre: colours[TYRE],
             hub: colours[HUB],
             cabin: std::array::from_fn(|i| colours[CABIN + i]),
+            bay: std::array::from_fn(|i| colours[if i == 0 { PAINT } else { BAY + i - 1 }]),
         },
     })
+}
+
+/// The welded triangles of a node of the engine bay; empty if the model has no such node.
+fn bay_mesh(
+    document: &gltf::Document,
+    buffers: &[gltf::buffer::Data],
+    name: &str,
+    colours: &mut [[f32; 3]; MATERIALS.len()],
+) -> Result<BayMesh, String> {
+    let mut mesh = BayMesh::default();
+    if !document.nodes().any(|node| node.name() == Some(name)) {
+        return Ok(mesh);
+    }
+    let (triangles, _) = node_triangles(document, buffers, name, colours)?;
+    let mut weld = Weld::default();
+    for (material, corners) in triangles {
+        let colour = match material {
+            PAINT => Some(0),
+            _ => material.checked_sub(BAY).map(|extra| extra + 1),
+        };
+        let faces = colour
+            .and_then(|colour| mesh.faces.get_mut(colour))
+            .ok_or_else(|| format!("node `{name}` has an unexpected material"))?;
+        faces.push(corners.map(|p| weld.index(p)));
+    }
+    mesh.points = weld.points;
+    Ok(mesh)
+}
+
+/// Ties the bay to the skin of the body and marks the dark faces under the hood.
+fn tie_bay(bay: &mut EngineBay, surface: &Surface, skin: &Skin) {
+    let tie = |point: u32, p: Vec3| {
+        skin.nearest(&surface.points, p)
+            .map(|(anchors, weights)| Follower {
+                point,
+                anchors,
+                weights,
+            })
+    };
+    bay.followers = (0..)
+        .zip(&bay.soft.points)
+        .filter_map(|(i, &p)| tie(i, p))
+        .collect();
+    // The corners of the box round the engine.
+    let points = &bay.block.points;
+    let low = points.iter().copied().reduce(Vec3::min);
+    let high = points.iter().copied().reduce(Vec3::max);
+    if let (Some(low), Some(high)) = (low, high) {
+        bay.mounts = (0..8_u32)
+            .filter_map(|i| {
+                let pick = glam::BVec3::new(i & 1 != 0, i & 2 != 0, i & 4 != 0);
+                tie(i, Vec3::select(pick, high, low))
+            })
+            .collect();
+    }
+    let owners: HashMap<[u32; 3], Option<PartKind>> = surface.triangles().collect();
+    bay.under_hood = surface
+        .inner
+        .iter()
+        .map(|triangle| {
+            let corners = triangle.map(|i| surface.points[i as usize]);
+            let centre = corners.into_iter().sum::<Vec3>() / 3.0;
+            skin.nearest(&surface.points, centre)
+                .is_some_and(|(under, _)| owners.get(&under) == Some(&Some(PartKind::Hood)))
+        })
+        .collect();
 }
 
 /// The body itself: the triangles of the largest connected piece of the surface.
@@ -579,6 +676,7 @@ mod tests {
     use super::*;
     use crate::car::CAR_REST_HEIGHT;
     use crate::car_body::GLASS;
+    use crate::car_body::HEADLIGHT;
     use crate::vehicle::{FRONT_AXLE_X, REAR_AXLE_X, WHEEL_RADIUS, WHEEL_WIDTH, WHEEL_Z};
     use std::collections::HashSet;
 
@@ -649,8 +747,13 @@ mod tests {
             .sum();
         let lining: usize = surface.lining.iter().map(|f| f.triangles.len()).sum();
         let cabin: usize = model.interior.iter().map(Vec::len).sum();
+        let bay: usize = [&model.bay.soft, &model.bay.block]
+            .iter()
+            .flat_map(|mesh| &mesh.faces)
+            .map(Vec::len)
+            .sum();
         assert_eq!(
-            surface.triangles().count() + surface.inner.len() + lining + cabin + in_wheels,
+            surface.triangles().count() + surface.inner.len() + lining + cabin + bay + in_wheels,
             in_file
         );
         assert!(model.interior.iter().skip(1).all(|faces| !faces.is_empty()));
@@ -811,6 +914,69 @@ mod tests {
         for part in DOORS.map(Some).into_iter().chain([None]) {
             assert!(surface.lining.iter().any(|f| f.parts.contains(&part)));
         }
+    }
+
+    #[test]
+    fn the_engine_bay_lies_inside_the_body_and_under_the_hood() {
+        let model = load(&shipped()).expect("loads");
+        let (surface, bay) = (&model.surface, &model.bay);
+        assert!(!bay.soft.points.is_empty() && !bay.block.points.is_empty());
+        assert_eq!(bay.followers.len(), bay.soft.points.len());
+        assert_eq!(bay.mounts.len(), 8);
+        let skin = Skin::new(surface);
+        for &p in bay.soft.points.iter().chain(&bay.block.points) {
+            // Inside: a ray upwards leaves the closed skin an odd number of times.
+            let above = skin
+                .triangles
+                .iter()
+                .filter(|t| {
+                    let [a, b, c] = t.map(|i| surface.points[i as usize]);
+                    // Off the symmetry plane, where rays would run along edges.
+                    crosses_above(p + Vec3::new(1.3e-4, 0.0, 1.7e-4), a, b, c)
+                })
+                .count();
+            assert!(above % 2 == 1, "{p} is outside");
+            let (triangle, weights) = skin.nearest(&surface.points, p).expect("a skin");
+            let on: Vec3 = (0..3)
+                .map(|i| surface.points[triangle[i] as usize] * weights[i])
+                .sum();
+            assert!(on.distance(p) > 0.02, "{p} is {} under", on.distance(p));
+        }
+        // The dark copy of the hood is left out, and little else.
+        let hidden = bay.under_hood.iter().filter(|&&h| h).count();
+        let hood = surface
+            .looks
+            .iter()
+            .enumerate()
+            .filter(|&(look, _)| look != HEADLIGHT)
+            .flat_map(|(_, faces)| &faces.parts)
+            .filter(|&&p| p == Some(PartKind::Hood))
+            .count();
+        assert!(hidden > hood / 3 && hidden < hood, "{hidden} of {hood}");
+    }
+
+    /// Whether the triangle lies above `p`.
+    fn crosses_above(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
+        let area = |u: Vec3, v: Vec3| (v.x - u.x) * (p.z - u.z) - (v.z - u.z) * (p.x - u.x);
+        let (ab, bc, ca) = (area(a, b), area(b, c), area(c, a));
+        let inside = (ab > 0.0 && bc > 0.0 && ca > 0.0) || (ab < 0.0 && bc < 0.0 && ca < 0.0);
+        inside && (a.y * bc + b.y * ca + c.y * ab) / (ab + bc + ca) > p.y
+    }
+
+    #[test]
+    fn a_model_without_an_engine_bay_loads() {
+        let mut bytes = std::fs::read(shipped()).expect("read");
+        for name in [&b"\"EngineBay\""[..], b"\"Engine\""] {
+            while let Some(at) = bytes.windows(name.len()).position(|w| w == name) {
+                bytes[at + 1] = b'X';
+            }
+        }
+        let path = std::env::temp_dir().join(format!("arngine-nobay-{}.glb", std::process::id()));
+        std::fs::write(&path, bytes).expect("write");
+        let model = load(&path);
+        let _ = std::fs::remove_file(&path);
+        let model = model.expect("loads without a bay");
+        assert!(model.bay.is_empty() && model.bay.under_hood.is_empty());
     }
 
     #[test]
