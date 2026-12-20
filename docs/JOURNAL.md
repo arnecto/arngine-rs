@@ -473,3 +473,7 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Done: checked the coder agent's work and showed it to the owner in their Blender in four steps.
 - Verification (Windows): fmt, release tests pass (178 engine, 11 binary), clippy `-D warnings` clean; headless hashes car `6c84ef06f18814d1`, sphere `d3a9a58b38f4fb59`, physics (10,000) `8f53910c60f06b7b`; `--car` window resized, maximized, minimized, restored and closed clean; the agent's game screenshots looked at. Unchanged car hash is expected: the new nodes are only drawn, the body surface and the physics are untouched.
 - Note: the task asked that wheels "fly off as before"; wheels never detach in the current game (they only bend), and this was told to the owner.
+
+### 2026-12-20 - decision: front wheel wells - main session
+- The front tyre enters the wheel well at steering lock: measured in the main session against the body surface, 6.3 cm at 34 degrees at rest and 7.5 cm with 5 cm of compression (0.5 cm at 15 degrees; the agent had reported about 10 cm, difference not looked into).
+- Decided with the owner: fix later by widening the front wheel wells inwards (body floor near the front axle; liners, bay walls, subframe and shafts follow; the car hash will change). Not by limiting the steering angle. Not done now.
