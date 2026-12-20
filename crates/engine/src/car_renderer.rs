@@ -117,8 +117,14 @@ fn paint_mesh(slot: usize) -> usize {
         .map_or(PAINT, |part| WINDOW_MESH + 1 + part * PART_MESHES + PAINT)
 }
 
-/// Appends the undamaged positions of the corners of the triangles passing `keep`, in the
-/// order of `shaded_vertices`.
+/// Floats per vertex of the paint's second buffer: the undamaged position (3) and the
+/// index of the body point (1), which finds its paint damage.
+const REST_FLOATS: usize = 4;
+/// Words per body point of the paint damage (`PaintDamage::pack`).
+const PAINT_WORDS: usize = 2;
+
+/// Appends the undamaged positions and point indices of the corners of the triangles
+/// passing `keep`, in the order of `shaded_vertices`.
 fn rest_vertices(
     faces: &Faces,
     rest: &[Vec3],
@@ -129,6 +135,8 @@ fn rest_vertices(
         if keep(index, part) {
             for &i in triangle {
                 out.extend_from_slice(&rest[i as usize].to_array());
+                // Exact: there are far fewer points than 2^24.
+                out.push(i as f32);
             }
         }
     }
@@ -631,7 +639,7 @@ struct Layouts {
     uniforms: wgpu::BindGroupLayout,
     /// Group 1 (main pass only): the two shadow maps and the comparison sampler.
     shadow_map: wgpu::BindGroupLayout,
-    /// Group 2 (paint only): the ridges of the side creases.
+    /// Group 2 (paint only): the ridges of the side creases and the paint damage.
     creases: wgpu::BindGroupLayout,
 }
 
@@ -655,6 +663,11 @@ pub struct CarRenderer {
     rest_buffers: [wgpu::Buffer; PAINT_MESHES],
     crease_buffer: wgpu::Buffer,
     crease_bind_group: wgpu::BindGroup,
+    /// The paint damage of every body point (`PaintDamage::pack`), the words last packed,
+    /// and `CarSim::restarts` and `PaintDamage::version` of the uploaded damage.
+    paint_buffer: wgpu::Buffer,
+    paint_words: Vec<u32>,
+    paint_version: Option<(u64, u64)>,
     /// `CarSim::damage_version`, `Breakage::version` and `CarSim::parts_version` of the
     /// uploaded body; `None` before the first upload.
     body_version: Option<(u64, u64, u64)>,
@@ -730,19 +743,38 @@ impl CarRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let points = sim.body().points.len();
+        let paint_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("car paint damage"),
+            size: (points.max(1) * PAINT_WORDS * size_of::<u32>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let layouts = Layouts {
             creases: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("car side crease layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
             }),
             uniforms: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("car uniform layout"),
@@ -800,10 +832,16 @@ impl CarRenderer {
         let crease_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("car side crease bind group"),
             layout: &layouts.creases,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: crease_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: crease_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: paint_buffer.as_entire_binding(),
+                },
+            ],
         });
         // Linear filtering: each tap blends the comparisons of four texels, which keeps
         // shadow edges free of stair steps.
@@ -991,11 +1029,12 @@ impl CarRenderer {
         let bay = bay.map(|b| [BayBuffers::new(&b.soft), BayBuffers::new(&b.block)]);
         let underbody = underbody.map(BayBuffers::new);
         let gear = gear.map(BayBuffers::new);
-        // Three floats a vertex beside the six of the mesh.
+        // `REST_FLOATS` a vertex beside the six of the mesh.
         let rest_buffers = std::array::from_fn(|slot| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("car rest positions"),
-                size: meshes[paint_mesh(slot)].vertex_buffer.size() / 2,
+                size: meshes[paint_mesh(slot)].vertex_buffer.size() / FLOATS_PER_VERTEX as u64
+                    * REST_FLOATS as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
@@ -1021,6 +1060,9 @@ impl CarRenderer {
             rest_buffers,
             crease_buffer,
             crease_bind_group,
+            paint_buffer,
+            paint_words: Vec::with_capacity(points * PAINT_WORDS),
+            paint_version: None,
             instance_buffer,
             instance_counts: MESH_INSTANCES,
             body_version: None,
@@ -1461,6 +1503,26 @@ impl CarRenderer {
         }
     }
 
+    /// Uploads the paint damage if it differs from the uploaded one.
+    fn update_paint(&mut self, sim: &CarSim) {
+        let paint = sim.paint();
+        let version = (sim.restarts(), paint.version());
+        if self.paint_version == Some(version) {
+            return;
+        }
+        self.paint_version = Some(version);
+        self.paint_words.clear();
+        paint.pack(&mut self.paint_words);
+        // Never more than the buffer holds; the same car always fits.
+        let room = self.paint_buffer.size() as usize / size_of::<u32>();
+        let words = &self.paint_words[..self.paint_words.len().min(room)];
+        if !words.is_empty() {
+            self.gpu
+                .queue
+                .write_buffer(&self.paint_buffer, 0, bytemuck::cast_slice(words));
+        }
+    }
+
     fn update_instances(&mut self, sim: &CarSim) {
         let ground = Pose {
             position: GROUND.centre,
@@ -1599,6 +1661,7 @@ impl CarRenderer {
         self.update_uniforms(sim, surface_texture.width(), surface_texture.height());
         self.update_instances(sim);
         self.update_body(sim);
+        self.update_paint(sim);
         let debris = self.update_debris(sim);
         let view = surface_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
@@ -1872,14 +1935,15 @@ fn build_pipelines(
         ],
         immediate_size: 0,
     });
-    // The paint: the same, and the undamaged position from a buffer of its own.
+    // The paint: the same, and the undamaged position and point index from a buffer of
+    // its own.
     let paint_buffers = [
         buffers[0].clone(),
         buffers[1].clone(),
         Some(wgpu::VertexBufferLayout {
-            array_stride: (3 * size_of::<f32>()) as wgpu::BufferAddress,
+            array_stride: (REST_FLOATS * size_of::<f32>()) as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![7 => Float32x3],
+            attributes: &wgpu::vertex_attr_array![7 => Float32x4],
         }),
     ];
     let lit_with = |label, layout, buffers, (vertex, fragment), primitive| {

@@ -654,6 +654,17 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes (agent): the earlier tune clamped every hit from 30 km/h up to nearly the same pull; the probe above.
 - Verification (agent, Windows): fmt, clippy `-D warnings`, release tests pass; the three headless hashes unchanged. Not verified: driving by hand, the view in the window.
 
+### 2026-12-20 - paint damage: scuffs, scratches and chips - Opus coder agent (delegated)
+- Done: scuffs, scratch lines and chipped paint where the body is hit or scraped (spec 3.12, "Paint damage"): a per-point field in `paint_damage.rs` fed by crushing steps, contact with the ground and obstacles, and parts coming off; drawn per pixel in `car.wgsl` from a storage buffer indexed by the body point.
+- Time spent: one agent session, not timed exactly.
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns: none.
+- `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes (agent): the first look scuffed the whole buckled hood (the hood's rise counted as dent depth) and chips covered most of a crumpled hood, with bare metal that read as white; a test assumed that only the roof of the generated body touches when it slides upside down (its lower nose does too); a test threshold set before tuning; `solver_manifolds()` is a slice, not an iterator (the compiler caught it).
+- Surprises: the old executable reads the new shader at run time and would draw nothing, so the frame times of the old build were taken with a copy of the old `assets` beside it.
+- Verification (agent, Windows): fmt, clippy `-D warnings`, 243 release tests pass (232 engine, 11 binary); car `6badf3cf6249af1c`, sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd` unchanged; window resize, maximize, minimize, restore and close clean; a broken shader edit is logged and the last good shader kept, the restored file reloads. Screenshots `paint-*.png` in the reference folder (four test scenes, a 10 km/h tap, the thin-front scene without the effect). Frame times in spec 3.12. Not verified: the owner's view in the game, scraping along a wall at speed, a part sliding far along the ground, the look at a low sun.
 ### 2026-12-20 - clipboard in the editor's text fields - main session
 - Done: the owner could not paste into the scene-name field. Cause: `egui-winit` was built without its `clipboard` feature, so no text field reads the clipboard. Enabled the feature (one line in `crates/engine/Cargo.toml`); decision-log row added (arboard 3.7.0, approved by the owner; 14 more packages in `Cargo.lock`, most for Linux/Wayland).
 - Verification (Windows): fmt, clippy `-D warnings`, 237 release tests pass (226 engine, 11 binary), hashes unchanged (car `6badf3cf6249af1c`, sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`), window smoke test clean. Not verified: the paste itself in the window (left to the owner), Linux build.

@@ -210,6 +210,12 @@ impl ObstacleShape {
         self.centre_along = self.centre.dot(direction);
     }
 
+    /// How far `p` lies outside the box (0 inside it).
+    pub(crate) fn distance(&self, p: Vec3) -> f32 {
+        let local = self.into_box * (p - self.centre);
+        (local.abs() - self.half).max(Vec3::ZERO).length()
+    }
+
     fn contains(&self, p: Vec3) -> bool {
         let local = self.into_box * (p - self.centre);
         local.abs().cmplt(self.half).all()

@@ -33,6 +33,7 @@ use crate::crease::{self, Creases};
 use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
 use crate::lattice::Lattice;
+use crate::paint_damage::{PaintDamage, PaintTopology, Rub};
 use crate::parts::{PART_GROUP, Part, PartState, Parts, SCENE_GROUP, WHEEL_GROUP};
 use crate::physics::integration_parameters;
 use crate::side_crease::Ridge;
@@ -406,6 +407,8 @@ pub struct CarSim {
     /// Windows and lamps, and the loose pieces. Looks only: not part of the hash.
     breakage: Breakage,
     debris: Debris,
+    /// Scuffs, scratches and chips of the paint. Looks only: not part of the hash.
+    paint: PaintDamage,
     /// Hits that have begun, to tell them apart.
     hits: u32,
     /// Share of a chip of paint that the crushing so far has not yet thrown off.
@@ -453,6 +456,17 @@ impl CarSim {
         start_velocity: Vec3,
         model: Option<Arc<CarModel>>,
         params: CarParams,
+    ) -> Self {
+        Self::build_reusing(layout, start_velocity, model, params, None)
+    }
+
+    /// `build`, with the paint's topology of an earlier build of the same car if given.
+    fn build_reusing(
+        layout: Layout,
+        start_velocity: Vec3,
+        model: Option<Arc<CarModel>>,
+        params: CarParams,
+        paint: Option<Arc<PaintTopology>>,
     ) -> Self {
         let mut world = PhysicsWorld {
             gravity: RapierVec3::new(0.0, -GRAVITY, 0.0),
@@ -555,8 +569,10 @@ impl CarSim {
         };
         let detachable = Parts::new(&surface);
         let breakage = Breakage::new(&surface);
+        let paint = PaintDamage::new(&surface, paint);
         let mut sim = Self {
             breakage,
+            paint,
             debris: Debris::new(params.breakage.max_pieces),
             hits: 0,
             chips: 0.0,
@@ -604,7 +620,14 @@ impl CarSim {
         let model = self.model.take();
         let next_id = self.next_id;
         let restarts = self.restarts;
-        *self = Self::build(self.layout.clone(), self.start_velocity, model, self.params);
+        let paint = Some(self.paint.topology());
+        *self = Self::build_reusing(
+            self.layout.clone(),
+            self.start_velocity,
+            model,
+            self.params,
+            paint,
+        );
         self.next_id = self.next_id.max(next_id);
         self.restarts = restarts + 1;
     }
@@ -846,6 +869,8 @@ impl CarSim {
         }
         self.detachable
             .bend(&mut self.world, &self.lattice, &self.rest);
+        self.paint.parts_changed(self.detachable.all());
+        self.wear_paint(velocity_before, spin_before);
         self.detect_impacts(velocity_before, spin_before, centre_before);
         self.scrape_sparks();
         self.move_debris();
@@ -1019,6 +1044,131 @@ impl CarSim {
             self.debris.spark(c.world_point, along * share + scatter);
             left -= 1;
         }
+    }
+
+    /// The pose and half extents of the static box `index` of `boxes`.
+    fn box_of(&self, index: usize) -> (Pose, Vec3) {
+        match index
+            .checked_sub(1)
+            .and_then(|i| self.layout.obstacles.get(i))
+        {
+            Some(obstacle) => (obstacle.pose, obstacle.kind.shape().half_extents),
+            None => (
+                Pose {
+                    position: GROUND.centre,
+                    rotation: Quat::IDENTITY,
+                },
+                GROUND.half_extents,
+            ),
+        }
+    }
+
+    /// Wears the paint where the body, or a part that came off, presses or slides against
+    /// the ground or an obstacle (`PaintDamage`). `linear` and `angular` are the car's
+    /// velocities before the step. Looks only: nothing here changes the physics.
+    fn wear_paint(&mut self, linear: Vec3, angular: Vec3) {
+        let pose = self.car_pose();
+        let into_car = pose.rotation.inverse();
+        let body = &self.world.bodies[self.car];
+        let centre = into_car * (from_rapier(body.center_of_mass()) - pose.position);
+        let (linear, angular) = (into_car * linear, into_car * angular);
+        let detached = PaintDamage::detached(self.detachable.all());
+        for obstacle in 0..self.boxes.len() {
+            let (mut normal, mut carried, mut count) = (Vec3::ZERO, Vec3::ZERO, 0_u32);
+            for c in contacts_of(&self.contacts, obstacle).filter(|c| c.impulse > 0.0) {
+                normal += c.normal * c.impulse;
+                // The damage works on the unbent body, as in `crush_against`.
+                carried += c.car_point - self.hull_bend.unbend(c.car_point);
+                count += 1;
+            }
+            let normal = into_car * normal.normalize_or_zero();
+            if count == 0 || normal == Vec3::ZERO {
+                continue;
+            }
+            let carried = carried / count as f32;
+            let (block, half) = self.box_of(obstacle);
+            let rub = Rub {
+                shape: ObstacleShape::new(
+                    into_car * (block.position - pose.position) - carried,
+                    into_car * block.rotation,
+                    half,
+                ),
+                normal,
+                linear,
+                angular,
+                centre,
+            };
+            let at = contacts_of(&self.contacts, obstacle).map(|c| c.car_point);
+            if rub.wears(rub.speeds(at)) {
+                self.paint.rub_body(&rub, &self.surface.points, detached);
+            }
+        }
+        for part in self.detachable.all() {
+            if part.state() != PartState::Off {
+                continue;
+            }
+            let Some(body) = part.body().and_then(|h| self.world.bodies.get(h)) else {
+                continue;
+            };
+            let Some(&collider) = body.colliders().first() else {
+                continue;
+            };
+            let position = from_rapier(body.translation());
+            let into_part = Quat::from_array(body.rotation().to_array()).inverse();
+            let centre = into_part * (from_rapier(body.center_of_mass()) - position);
+            let linear = into_part * from_rapier(body.linvel());
+            let angular = into_part * from_rapier(body.angvel());
+            for pair in self.world.contact_pairs_with(collider) {
+                let part_first = pair.collider1 == collider;
+                let other = if part_first {
+                    pair.collider2
+                } else {
+                    pair.collider1
+                };
+                let Some(obstacle) = self.boxes.iter().position(|&(_, h)| h == other) else {
+                    continue;
+                };
+                let mut normal = Vec3::ZERO;
+                for manifold in pair.solver_manifolds() {
+                    let pushed: f32 = manifold
+                        .points
+                        .iter()
+                        .map(|p| p.data.impulse.max(0.0))
+                        .sum();
+                    let towards = from_rapier(manifold.data.normal) * pushed;
+                    normal += if part_first { towards } else { -towards };
+                }
+                let normal = into_part * normal.normalize_or_zero();
+                if normal == Vec3::ZERO {
+                    continue;
+                }
+                let (block, half) = self.box_of(obstacle);
+                let rub = Rub {
+                    shape: ObstacleShape::new(
+                        into_part * (block.position - position),
+                        into_part * block.rotation,
+                        half,
+                    ),
+                    normal,
+                    linear,
+                    angular,
+                    centre,
+                };
+                let at = pair
+                    .solver_manifolds()
+                    .iter()
+                    .flat_map(|m| &m.points)
+                    .map(|p| from_rapier(if part_first { p.local_p1 } else { p.local_p2 }));
+                if rub.wears(rub.speeds(at)) {
+                    self.paint.rub_part(part.kind(), &rub, part.drawn());
+                }
+            }
+        }
+    }
+
+    /// The paint damage (looks only).
+    pub fn paint(&self) -> &PaintDamage {
+        &self.paint
     }
 
     /// Passes new dents on to the engine, the wheels and the detachable parts.
@@ -1240,6 +1390,9 @@ impl CarSim {
                 velocity_before.dot(normal)
             }
         };
+        let detached = PaintDamage::detached(self.detachable.all());
+        let shapes = (&self.surface.points[..], &self.dented[..], &self.rest[..]);
+        self.paint.crushed(shapes, speed, detached);
         self.break_glass(speed);
         self.throw_chips(depth, speed, normal, velocity_before);
 
@@ -3584,6 +3737,129 @@ mod tests {
 
     /// Runs `sim` for 10 s: the speed stays bounded, the state finite, and at the end the
     /// car rests and its bend no longer grows.
+    /// The largest scuff, scratch and chip of the paint among the points whose rest place
+    /// `at` takes.
+    fn wear(sim: &CarSim, at: impl Fn(Vec3) -> bool) -> [f32; 3] {
+        let paint = &sim.paint;
+        let mut most = [0.0_f32; 3];
+        for (i, &rest) in sim.rest.iter().enumerate() {
+            if at(rest) {
+                most[0] = most[0].max(paint.scuff()[i]);
+                most[1] = most[1].max(paint.scratch()[i]);
+                most[2] = most[2].max(paint.chip()[i]);
+            }
+        }
+        most
+    }
+
+    /// Prints how many points carry how much of each kind of paint damage.
+    fn print_wear(name: &str, sim: &CarSim) {
+        let paint = &sim.paint;
+        let count = |values: &[f32], low: f32| values.iter().filter(|&&v| v > low).count();
+        for (kind, values) in [
+            ("scuff", paint.scuff()),
+            ("scratch", paint.scratch()),
+            ("chip", paint.chip()),
+        ] {
+            let most = values.iter().copied().fold(0.0, f32::max);
+            println!(
+                "{name} {kind}: max {most:.3}, >0.05 {}, >0.3 {}, >1 {}",
+                count(values, 0.05),
+                count(values, 0.3),
+                count(values, 1.0)
+            );
+        }
+    }
+
+    #[test]
+    fn paint_wears_little_in_a_tap_and_much_at_the_dent_of_a_hard_hit() {
+        let tap = crash_model(10.0);
+        print_wear("tap", &tap);
+        let [scuff, scratch, chip] = wear(&tap, |_| true);
+        assert!(scuff > 0.0 && scuff < 0.15, "tap: {scuff}");
+        assert!(scratch < 0.05 && chip < 0.01, "tap: {scratch} {chip}");
+
+        let side = side_pole(50.0, 1.0, true);
+        print_wear("side pole 50", &side);
+        let [scuff, _, chip] = wear(&side, |_| true);
+        assert!(scuff > 0.8 && chip > 0.6, "side: {scuff} {chip}");
+        // At the pillar (the middle of the right side), not on the far side or the ends.
+        let [far_scuff, _, far_chip] = wear(&side, |rest| rest.z < 0.0 || rest.x.abs() > 1.6);
+        assert!(far_scuff < 0.2 && far_chip < 0.1, "{far_scuff} {far_chip}");
+
+        let wall = crash_model(50.0);
+        print_wear("wall 50", &wall);
+        let [scuff, _, chip] = wear(&wall, |rest| rest.x > 1.2);
+        assert!(scuff > 0.5 && chip > 0.3, "wall: {scuff} {chip}");
+        let [behind_scuff, _, behind_chip] = wear(&wall, |rest| rest.x < 0.6);
+        assert!(
+            behind_scuff < 0.1 && behind_chip < 0.05,
+            "{behind_scuff} {behind_chip}"
+        );
+    }
+
+    #[test]
+    fn parts_that_come_off_keep_their_paint_and_reset_clears_it() {
+        let mut sim = crash_model(70.0);
+        assert_eq!(state_of(&sim, PartKind::FrontBumper), PartState::Off);
+        let bumper: Vec<usize> = sim
+            .paint
+            .part_points(PartKind::FrontBumper)
+            .iter()
+            .map(|&i| i as usize)
+            .collect();
+        let chipped = |sim: &CarSim| {
+            bumper
+                .iter()
+                .map(|&i| sim.paint.chip()[i])
+                .collect::<Vec<_>>()
+        };
+        let before = chipped(&sim);
+        assert!(
+            before.iter().any(|&c| c > 0.5),
+            "the bumper's edge is chipped"
+        );
+        // Driving back into the wall dents the body further, not the bumper lying there.
+        run(&mut sim, REVERSE, 60);
+        run(&mut sim, THROTTLE, 120);
+        let after = chipped(&sim);
+        assert!(before.iter().zip(&after).all(|(b, a)| a >= b));
+        sim.reset();
+        assert_eq!(sim.paint.version(), 0);
+        assert_eq!(wear(&sim, |_| true), [0.0; 3]);
+    }
+
+    #[test]
+    fn a_car_sliding_on_its_roof_scratches_the_roof_along_the_slide() {
+        let layout = Layout {
+            car: Pose {
+                position: Vec3::new(30.0, 0.64 + 0.3, 0.0),
+                rotation: CAR_START_ROTATION * Quat::from_rotation_x(std::f32::consts::PI),
+            },
+            ..Layout::default()
+        };
+        let mut sim = CarSim::build(layout, Vec3::NEG_X * 8.0, None, CarParams::default());
+        run(&mut sim, NONE, 60);
+        print_wear("roof slide", &sim);
+        let roof = |rest: Vec3| rest.y > 0.3;
+        let [_, scratch, _] = wear(&sim, roof);
+        assert!(scratch > 0.5, "{scratch}");
+        // The underside and the sills are up in the air (the nose, lower than the roof,
+        // touches too).
+        let [_, below, _] = wear(&sim, |rest| rest.y < -0.2);
+        assert!(below < 0.05, "{below}");
+        // Across the lines is across the car: it slid along its length.
+        for (i, &rest) in sim.rest.iter().enumerate() {
+            if roof(rest) && sim.paint.scratch()[i] > 0.3 {
+                assert!(
+                    sim.paint.across()[i].z.abs() > 0.8,
+                    "{}",
+                    sim.paint.across()[i]
+                );
+            }
+        }
+    }
+
     fn assert_calm(name: &str, mut sim: CarSim) {
         let start = sim.car_velocity().0.length();
         let (mut fastest, mut spin, mut rise) = (0.0_f32, 0.0_f32, 0.0_f32);
