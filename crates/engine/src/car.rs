@@ -28,7 +28,7 @@ use crate::breakage::{Breakage, Impact, Pane, PaneKind, PaneState};
 use crate::car_body::{self, PART_COUNT, PartKind, Section, Surface};
 use crate::car_model::CarModel;
 use crate::car_params::{BreakageParams, CarParams, MassParams};
-use crate::damage::{CORE_MAX, Dent, DriveDamage, zone_for};
+use crate::damage::{CORE_MAX, Dent, DriveDamage, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
 use crate::parts::{Part, PartState, Parts, SCENE_GROUP};
 use crate::physics::integration_parameters;
@@ -969,7 +969,17 @@ impl CarSim {
         self.car_points.clear();
         self.car_points
             .extend(contacts_of(&self.contacts, obstacle).map(|c| c.car_point));
-        let dent = Dent::new(direction, &self.car_points, depth, zone.radius_m);
+        let mut dent = Dent::new(direction, &self.car_points, depth, zone.radius_m);
+        // The first box is the ground, which leaves no imprint of its own.
+        if let Some(index) = obstacle.checked_sub(1) {
+            let block = &self.layout.obstacles[index];
+            let into_car = rotation.inverse();
+            dent = dent.against(ObstacleShape::new(
+                into_car * (block.pose.position - position),
+                into_car * block.pose.rotation,
+                block.kind.shape().half_extents,
+            ));
+        }
         self.drive.hit(&dent);
         self.apply(dent, face);
         let speed = match &self.hit {
@@ -1101,6 +1111,7 @@ impl CarSim {
         for (point, &rest) in self.surface.points.iter_mut().zip(&self.rest) {
             *point = dent.crumple(*point, rest);
         }
+        dent.imprint(&mut self.surface.points);
         // Not dented by themselves: their own wrinkles could carry them through the
         // surface a few millimetres in front of them.
         for follower in &self.surface.followers {
@@ -2419,6 +2430,43 @@ mod tests {
             println!("pillar side hit at {speed} km/h: dent {depth:.3} m");
             assert!(depth > last && depth < 0.3, "{speed} km/h: {depth}");
             last = depth;
+        }
+    }
+
+    #[test]
+    fn the_nose_wraps_round_a_pillar() {
+        for speed in [30.0, 50.0, 80.0] {
+            let mut layout = Layout::default();
+            layout.car.position = Vec3::new(6.2, CAR_REST_HEIGHT, PILLAR.centre.z);
+            let velocity = Vec3::NEG_X * (speed / 3.6);
+            let mut sim = CarSim::build(layout, velocity, Some(model()), CarParams::default());
+            let mut version = 0;
+            for _ in 0..90 {
+                run(&mut sim, NONE, 1);
+                if sim.damage_version == version {
+                    continue;
+                }
+                version = sim.damage_version;
+                let pose = sim.car_pose();
+                for &p in &sim.body().points {
+                    let at = pose.position + pose.rotation * p - PILLAR.centre;
+                    let depth = (PILLAR.half_extents - at.abs()).min_element();
+                    assert!(depth < 0.005, "{speed} km/h: {depth} inside");
+                }
+            }
+            // The front of the hood and bumper, in the middle and at the corners.
+            let front = |z: f32| {
+                sim.body()
+                    .points
+                    .iter()
+                    .zip(&sim.rest)
+                    .filter(|(_, rest)| (rest.z - z).abs() < 0.04 && rest.x > 1.5)
+                    .map(|(p, _)| p.x)
+                    .fold(f32::MIN, f32::max)
+            };
+            let wrap = front(0.55).min(front(-0.55)) - front(0.0);
+            println!("pillar at {speed} km/h: corners {wrap:.3} m ahead of the middle");
+            assert!(wrap > 0.05, "{speed} km/h: {wrap}");
         }
     }
 

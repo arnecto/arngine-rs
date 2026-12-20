@@ -481,3 +481,13 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 ### 2026-12-20 - research: crash deformation - main session (web search, one web-fetch agent)
 - Done: `docs/RESEARCH_DEFORMATION.md` with what the current model does, what others do and three options. No code changed.
 - Limits: most sources were only seen as search summaries; the Matrix Awakens transcript and the D4MD paper could not be read.
+
+### 2026-12-20 - obstacle imprint (step A1) - Sonnet coder agent (delegated)
+- Done: a crashed body takes the shape of the wall or pillar it hit: the visible push is weaker beside the obstacle and on its receding flanks, and points left inside its box are pushed out. Physics (hulls, wheels) unchanged. Spec 3.12 updated.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none in the engine.
+- AI-agent mistakes: a helper script read a `/tmp` path from inside Python (fails on Windows) and the source was briefly built without the helper method it needed; the first screenshot cameras had the pillar hiding the dent; the first version only used the obstacle's outline, so a turned pillar gave no pointed shape; the first per-point geometry was wasteful (crushing step about 3.7 ms, then optimized).
+- Verification (agent, Windows): fmt, clippy `-D warnings`, release tests pass (183 engine, 11 binary; 5 new); headless hashes sphere `d3a9a58b38f4fb59` and physics (10,000 ticks) `8f53910c60f06b7b` unchanged, car now `bafcd1abb3465a15`, equal across two runs and with `scenes/default.json`; before and after game screenshots of front hits at 30 / 50 / 80 km/h, a turned pillar, a side hit and a wall hit (camera and obstacle hiding from temporary code, removed). Not verified: the owner's view in the game, hits at an angle or while turning, a tilted obstacle from a file in the window, Linux.
+- Seen on the way, not changed: a broken-off hood can rest with its centre at ground level, partly hidden (also before this change).

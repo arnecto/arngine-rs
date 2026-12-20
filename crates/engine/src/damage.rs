@@ -3,7 +3,7 @@
 //! impulses. The tunable damage values are data (`car_params`); the shape of the folds is
 //! here. Car frame: +x forward, +y up, +z right.
 
-use glam::Vec3;
+use glam::{Mat3, Quat, Vec3};
 
 use crate::car_body::Section;
 use crate::car_params::{DriveDamageParams, ZoneParams, ZoneSet};
@@ -21,6 +21,17 @@ const WRINKLE: f32 = 0.035;
 /// Size of the irregularities (m). The wrinkles vary smoothly in between, so that points a
 /// few millimetres apart do not cross each other on a finely divided body.
 const WRINKLE_CELL: f32 = 0.15;
+
+/// How far beside an obstacle the metal is still drawn along with it (m), and the share of
+/// the dent that is left farther out: what is beside a pillar is bent less than what is in
+/// front of it, so the body wraps round the obstacle.
+const WRAP_RADIUS: f32 = 0.28;
+const WRAP_REST: f32 = 0.2;
+/// Where the obstacle's face recedes from the foremost place of the contact (the flanks of
+/// an edge), the push is weaker in proportion, down to `WRAP_REST` at this recess (m).
+const WRAP_RECESS: f32 = 0.6;
+/// Room left between the body and the obstacle it is pushed out of (m).
+const IMPRINT_MARGIN: f32 = 0.005;
 
 /// The name and values of the zone that takes a hit on a part of `section` pushing along `direction` (car frame,
 /// from the car into the obstacle), and the depth it can still give. `used` is the depth
@@ -59,6 +70,84 @@ fn core_support(direction: Vec3) -> f32 {
         .element_sum()
 }
 
+/// The box of an obstacle as it stands against the car, in the car frame.
+#[derive(Clone, Copy, Debug)]
+pub struct ObstacleShape {
+    centre: Vec3,
+    /// From the car frame to the box's own.
+    into_box: Mat3,
+    half: Vec3,
+    /// Set by `aim`, to save work per point: the push direction in the box's frame, one
+    /// over its components (0 where the direction runs along that side of the box) and
+    /// the position of the box's centre along it.
+    along: Vec3,
+    per_along: Vec3,
+    centre_along: f32,
+}
+
+impl ObstacleShape {
+    /// A box with its centre and rotation given in the car frame.
+    pub fn new(centre: Vec3, rotation: Quat, half_extents: Vec3) -> Self {
+        Self {
+            centre,
+            into_box: Mat3::from_quat(rotation).transpose(),
+            half: half_extents,
+            along: Vec3::ZERO,
+            per_along: Vec3::ZERO,
+            centre_along: 0.0,
+        }
+    }
+
+    /// Prepares `facing` for pushes along the unit vector `direction`.
+    fn aim(&mut self, direction: Vec3) {
+        self.along = self.into_box * direction;
+        self.per_along = Vec3::from_array(
+            self.along
+                .to_array()
+                .map(|v| if v.abs() > 1e-6 { v.recip() } else { 0.0 }),
+        );
+        self.centre_along = self.centre.dot(direction);
+    }
+
+    fn contains(&self, p: Vec3) -> bool {
+        let local = self.into_box * (p - self.centre);
+        local.abs().cmplt(self.half).all()
+    }
+
+    /// How the box lies to the line through `p` along the aimed direction: the distance of
+    /// the line beside the box (0 if it goes through it), and the position along the
+    /// direction of the side of the box facing against it, on that line or, beside the box,
+    /// next to it.
+    fn facing(&self, p: Vec3) -> (f32, f32) {
+        let along = self.along;
+        // The point of the line level with the box's centre, where the box is widest.
+        let offset = self.into_box * (p - self.centre);
+        let local = offset - along * offset.dot(along);
+        let nearest = local.clamp(-self.half, self.half);
+        let apart = nearest - local;
+        let beside = (apart - along * apart.dot(along)).length();
+        // From that point back against the direction to where the box ends.
+        let mut back = f32::MAX;
+        for axis in 0..3 {
+            let per = self.per_along[axis];
+            if per != 0.0 {
+                let side = -self.half[axis].copysign(per);
+                back = back.min((nearest[axis] - side) * per);
+            }
+        }
+        (
+            beside,
+            self.centre_along + nearest.dot(along) - back.max(0.0),
+        )
+    }
+}
+
+/// 1 up to the obstacle's outline, falling smoothly to 0 `WRAP_RADIUS` beside it.
+fn wrap_weight(beside: f32) -> f32 {
+    let t = (1.0 - beside / WRAP_RADIUS).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// One step's worth of crushing by one obstacle.
 #[derive(Clone, Copy, Debug)]
 pub struct Dent {
@@ -72,6 +161,10 @@ pub struct Dent {
     face: f32,
     depth: f32,
     radius: f32,
+    /// The obstacle whose shape the visible body takes; the ground gives none.
+    obstacle: Option<ObstacleShape>,
+    /// Position of the obstacle's face along `direction` at the middle of the contacts.
+    obstacle_face: f32,
 }
 
 impl Dent {
@@ -95,6 +188,8 @@ impl Dent {
             face: f32::MIN,
             depth,
             radius,
+            obstacle: None,
+            obstacle_face: 0.0,
         };
         for &point in contacts {
             for (axis, tangent) in tangents.iter().enumerate() {
@@ -105,6 +200,19 @@ impl Dent {
             dent.face = dent.face.max(point.dot(direction));
         }
         dent
+    }
+
+    /// The same dent for the visible body shaped by the obstacle that made it. The
+    /// collision hulls and the wheel mountings do not take the shape.
+    pub fn against(mut self, mut obstacle: ObstacleShape) -> Self {
+        obstacle.aim(self.direction);
+        let [a, b] = self.tangents;
+        let middle = a * (0.5 * (self.low[0] + self.high[0]))
+            + b * (0.5 * (self.low[1] + self.high[1]))
+            + self.direction * self.face;
+        self.obstacle_face = obstacle.facing(middle).1;
+        self.obstacle = Some(obstacle);
+        self
     }
 
     /// How far a point at `p` is pushed in. The material between the core and the contact
@@ -137,11 +245,18 @@ impl Dent {
     }
 
     /// New position of a visible point: pushed in and crumpled a little. `rest` (the
-    /// undamaged position) selects the wrinkle, so it is the same every time.
+    /// undamaged position) selects the wrinkle, so it is the same every time. Beside the
+    /// obstacle, and where its face recedes, the push is weaker.
     pub fn crumple(&self, p: Vec3, rest: Vec3) -> Vec3 {
-        let amount = self.amount(p);
+        let mut amount = self.amount(p);
         if amount == 0.0 {
             return p;
+        }
+        if let Some(obstacle) = &self.obstacle {
+            let (beside, surface) = obstacle.facing(p);
+            let recess = (surface - self.obstacle_face).max(0.0);
+            let near = (1.0 - recess / WRAP_RECESS).max(0.0);
+            amount *= WRAP_REST + (1.0 - WRAP_REST) * wrap_weight(beside) * near;
         }
         let [a, b] = self.tangents;
         let phase =
@@ -152,6 +267,43 @@ impl Dent {
         let wrinkle = a * (smooth_noise(rest, 17.3) * WRINKLE + fold * FOLD)
             + b * (smooth_noise(rest, 41.9) * WRINKLE);
         p - self.direction * amount + wrinkle * amount
+    }
+
+    /// Pushes the visible points that are inside the obstacle back to its surface, after
+    /// all of them have been crumpled. The material between the core and the foremost such
+    /// point is compressed evenly, as in a dent, so nothing collapses onto the surface or
+    /// changes its order; beside the obstacle this fades out.
+    pub fn imprint(&self, points: &mut [Vec3]) {
+        let Some(obstacle) = &self.obstacle else {
+            return;
+        };
+        let direction = self.direction;
+        let core = core_support(direction);
+        let mut front = f32::MIN;
+        for &p in points.iter() {
+            let height = p.dot(direction);
+            if height > core && height > front && obstacle.contains(p) {
+                front = height;
+            }
+        }
+        if front == f32::MIN {
+            return;
+        }
+        for p in points {
+            let behind = p.dot(direction) - core;
+            if behind <= 0.0 {
+                continue;
+            }
+            let (beside, surface) = obstacle.facing(*p);
+            let weight = wrap_weight(beside);
+            if weight == 0.0 {
+                continue;
+            }
+            // No deeper in one step than the dent itself.
+            let over = (front - surface + IMPRINT_MARGIN).clamp(0.0, self.depth) * weight;
+            let share = (behind / (front - core)).min(1.0);
+            *p -= direction * (over * share).min(behind * 0.95);
+        }
     }
 }
 
@@ -314,6 +466,103 @@ mod tests {
         assert!((at(0.0) - 0.3).abs() < 1e-5);
         assert!(at(0.3) > 0.05 && at(0.3) < 0.25);
         assert_eq!(at(0.6), 0.0);
+    }
+
+    /// A square pillar in front of the car, its near face at `x`, turned by `yaw`.
+    fn pillar(x: f32, yaw: f32) -> ObstacleShape {
+        let half = Vec3::new(0.4, 2.0, 0.4);
+        let turn = Quat::from_rotation_y(yaw);
+        // The distance from the centre to the foremost corner or face.
+        let reach = half.x * (yaw.cos().abs() + yaw.sin().abs());
+        ObstacleShape::new(Vec3::new(x + reach, 0.0, 0.0), turn, half)
+    }
+
+    /// Points of a nose: rows across the car and along it, from the core to the front.
+    fn nose() -> Vec<Vec3> {
+        let mut points = Vec::new();
+        for k in -8..=8 {
+            for i in 0..=30 {
+                let x = 0.6 + 1.65 * i as f32 / 30.0;
+                points.push(Vec3::new(x, -0.1, 0.1 * k as f32));
+            }
+        }
+        points
+    }
+
+    fn pressed(dent: &Dent) -> Vec<Vec3> {
+        let mut points: Vec<Vec3> = nose().iter().map(|&p| dent.crumple(p, p)).collect();
+        dent.imprint(&mut points);
+        points
+    }
+
+    #[test]
+    fn the_body_takes_the_shape_of_a_pillar() {
+        let contacts = [Vec3::new(2.25, -0.1, -0.2), Vec3::new(2.25, -0.1, 0.2)];
+        let radius = CarParams::default().damage_zones.crumple.radius_m;
+        for yaw in [0.0, 0.3, std::f32::consts::FRAC_PI_4] {
+            // The pillar stands a little deeper than the dent reaches.
+            let block = pillar(1.75, yaw);
+            let dent = Dent::new(Vec3::X, &contacts, 0.45, radius).against(block);
+            let points = pressed(&dent);
+            for (&p, &from) in points.iter().zip(&nose()) {
+                assert!(!block.contains(p), "yaw {yaw}: {p} from {from}");
+                if from.x <= CORE_MAX.x {
+                    assert_eq!(p, from, "the core moved");
+                }
+                assert!(p.x <= from.x + 1e-6);
+            }
+            // Along each row the points keep their order.
+            for row in points.chunks(31) {
+                assert!(row.windows(2).all(|pair| pair[1].x >= pair[0].x - 1e-5));
+            }
+        }
+    }
+
+    #[test]
+    fn the_wrap_fades_evenly_beside_the_obstacle() {
+        let contacts = [Vec3::new(2.25, -0.1, -0.8), Vec3::new(2.25, -0.1, 0.8)];
+        let block = pillar(1.75, 0.0);
+        let dent = Dent::new(Vec3::X, &contacts, 0.45, 0.45).against(block);
+        let points = pressed(&dent);
+        // How far the front point of each row from the middle to one side was pushed in.
+        let front: Vec<f32> = points
+            .chunks(31)
+            .skip(8)
+            .map(|row| 2.25 - row[30].x)
+            .collect();
+        assert!(
+            front.windows(2).all(|pair| pair[1] <= pair[0] + 1e-4),
+            "{front:?}"
+        );
+        assert!(front[0] > 0.45 && front[4] > 0.45, "{front:?}");
+        // Beside the pillar the nose stays well ahead of its face.
+        assert!(front[8] < 0.15 && front[8] > 0.0, "{front:?}");
+    }
+
+    #[test]
+    fn an_edge_leaves_a_pointed_dent() {
+        let contacts = [Vec3::new(2.25, -0.1, -0.2), Vec3::new(2.25, -0.1, 0.2)];
+        let block = pillar(1.75, std::f32::consts::FRAC_PI_4);
+        let dent = Dent::new(Vec3::X, &contacts, 0.45, 0.45).against(block);
+        let points = pressed(&dent);
+        let front: Vec<f32> = points
+            .chunks(31)
+            .skip(8)
+            .map(|row| 2.25 - row[30].x)
+            .collect();
+        assert!(
+            front[0] > front[2] + 0.1 && front[2] > front[4] + 0.1,
+            "{front:?}"
+        );
+    }
+
+    #[test]
+    fn a_dent_that_stops_short_of_the_obstacle_is_not_imprinted() {
+        let contacts = [Vec3::new(2.25, -0.1, 0.0)];
+        let dent = Dent::new(Vec3::X, &contacts, 0.1, 0.45).against(pillar(3.0, 0.0));
+        let mut points = nose();
+        dent.imprint(&mut points);
+        assert_eq!(points, nose());
     }
 
     #[test]
