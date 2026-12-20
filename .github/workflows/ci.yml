@@ -25,6 +25,10 @@ jobs:
       - name: Install Rust (stable, with rustfmt and clippy)
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
 
+      - name: Install the ALSA headers (sound, Linux only)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
       - name: Cache cargo registry and build output
         uses: actions/cache@v4
         with:

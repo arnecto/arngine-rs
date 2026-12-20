@@ -541,3 +541,6 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - The owner compared the soft and sharp side folds and chose the sharp ones, to be improved later.
 - Owner's wishes, recorded: the whole body should deform as in real life (option B of `RESEARCH_DEFORMATION.md`, a coarse lattice; the spec needs a note when it starts), scratches on the paint, and more damage detail.
 - Still open: the broken-off bumper passing through the wheel, then world physics (air, ramp, rounded collision ends); windows shattering too easily; front wheel wells; boot interior.
+
+### 2026-12-20 - CI: Linux job failed to build - main session
+- The ubuntu job failed in the `alsa-sys` build script (ALSA headers missing since sound was added), so Linux tests had not run since. Added an install step for `libasound2-dev`. Not verified until CI runs it.
