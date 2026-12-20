@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use glam::Vec3;
+use glam::{Mat3A, Vec3, Vec3A};
 
 use crate::car_body::{CABIN_COLOUR_COUNT, LOOK_COUNT, PART_COUNT, PartKind, Split, Surface};
 
@@ -207,9 +207,24 @@ impl Shading {
         sum.try_normalize().unwrap_or(own)
     }
 
-    /// Appends position and normal of the corners of `face` to `out`.
-    pub fn push(&self, face: usize, points: &[Vec3], out: &mut Vec<f32>) {
-        for (&point, normal) in self.faces[face].iter().zip(self.normals(face)) {
+    /// The `normals` of `face`, each turned by the matrix of its point in `turns` and
+    /// brought to length 1; as they are if `turns` is empty.
+    pub fn turned_normals(&self, face: usize, turns: &[Mat3A]) -> [Vec3; 3] {
+        let mut normals = self.normals(face);
+        if !turns.is_empty() {
+            for (normal, &point) in normals.iter_mut().zip(&self.faces[face]) {
+                let turned = turns[point as usize] * Vec3A::from(*normal);
+                *normal = turned.normalize_or_zero().into();
+            }
+        }
+        normals
+    }
+
+    /// Appends position and normal of the corners of `face` to `out`. `points` may have
+    /// moved since the last `update`, by a deformation whose `turns` are given.
+    pub fn push(&self, face: usize, points: &[Vec3], turns: &[Mat3A], out: &mut Vec<f32>) {
+        let normals = self.turned_normals(face, turns);
+        for (&point, normal) in self.faces[face].iter().zip(normals) {
             out.extend_from_slice(&points[point as usize].to_array());
             out.extend_from_slice(&normal.to_array());
         }
@@ -256,7 +271,7 @@ pub fn smooth_vertices(triangles: &[[Vec3; 3]], out: &mut Vec<f32>) {
     let mut shading = Shading::new(points.len(), faces.into_iter().map(|face| (face, 0)));
     shading.update(&points, |_| true);
     for face in 0..triangles.len() {
-        shading.push(face, &points, out);
+        shading.push(face, &points, &[], out);
     }
 }
 

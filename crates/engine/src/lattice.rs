@@ -10,7 +10,7 @@
 //! obstacle: with a hit on a side the ends (a banana in plan view), with a hit on an end
 //! the corners of that end. An obstacle as wide as the car leaves nothing to move.
 
-use glam::Vec3;
+use glam::{Mat3A, Vec3, Vec3A};
 
 use crate::car::CAR_REST_HEIGHT;
 use crate::damage::ObstacleShape;
@@ -21,6 +21,7 @@ const NX: usize = 9;
 const NY: usize = 4;
 const NZ: usize = 5;
 const NODES: usize = NX * NY * NZ;
+const CELLS: usize = (NX - 1) * (NY - 1) * (NZ - 1);
 
 /// The impact speed (m/s, 50 km/h) up to which the bend follows the dent depth alone; a
 /// faster step bends more in proportion, at most this many times. (The dents of a very
@@ -68,6 +69,10 @@ const GEAR_BODY_Z_M: f32 = 0.25;
 const GEAR_WHEEL_Z_M: f32 = 0.6;
 /// The most a node is ever moved (m).
 const MAX_OFFSET_M: f32 = 0.55;
+/// The derivative of the bend jumps from one cell of the lattice to the next; within this
+/// distance of the face between them (m) the normals take a mean of both, as normals
+/// recomputed from the bent triangles do.
+const BLEND_M: f32 = 0.03;
 
 fn index(i: usize, j: usize, k: usize) -> usize {
     (i * NY + j) * NZ + k
@@ -235,6 +240,175 @@ impl Lattice {
     }
 }
 
+/// The cofactor matrix of the deformation whose displacement has the derivative
+/// `gradient`: the cross product of two moved edges is this times that of the edges.
+fn cofactor(gradient: Mat3A) -> Mat3A {
+    let moved = Mat3A::IDENTITY + gradient;
+    Mat3A::from_cols(
+        moved.y_axis.cross(moved.z_axis),
+        moved.z_axis.cross(moved.x_axis),
+        moved.x_axis.cross(moved.y_axis),
+    )
+}
+
+/// The bend within one cell as a polynomial of the place in it (0 to 1 along each axis),
+/// but for its constant: the factors of x, y, z, xy, xz, yz and xyz.
+#[derive(Clone, Copy)]
+struct Cell([Vec3A; 7]);
+
+impl Cell {
+    /// The derivative along `axis`, at the place `t`.
+    fn slope(&self, axis: usize, t: Vec3) -> Vec3A {
+        let [x, y, z, xy, xz, yz, xyz] = self.0;
+        match axis {
+            0 => x + xy * t.y + xz * t.z + xyz * (t.y * t.z),
+            1 => y + xy * t.x + yz * t.z + xyz * (t.x * t.z),
+            _ => z + xz * t.x + yz * t.y + xyz * (t.x * t.y),
+        }
+    }
+}
+
+fn cell_index(at: [usize; 3]) -> usize {
+    (at[0] * (NY - 1) + at[1]) * (NZ - 1) + at[2]
+}
+
+/// The derivative of `Lattice::offset`, with the cells expanded once for many points.
+struct Slopes {
+    cells: [Cell; CELLS],
+    min: Vec3,
+    /// Cells per metre, and their number, along each axis.
+    scale: Vec3,
+    count: Vec3,
+}
+
+impl Slopes {
+    fn new(lattice: &Lattice) -> Self {
+        let count = Vec3::new((NX - 1) as f32, (NY - 1) as f32, (NZ - 1) as f32);
+        let mut cells = [Cell([Vec3A::ZERO; 7]); CELLS];
+        for i in 0..NX - 1 {
+            for j in 0..NY - 1 {
+                for k in 0..NZ - 1 {
+                    let node = |a, b, c| Vec3A::from(lattice.nodes[index(i + a, j + b, k + c)]);
+                    let origin = node(0, 0, 0);
+                    let [x, y, z] = [node(1, 0, 0), node(0, 1, 0), node(0, 0, 1)];
+                    let [xy, xz, yz] = [node(1, 1, 0), node(1, 0, 1), node(0, 1, 1)];
+                    cells[cell_index([i, j, k])] = Cell([
+                        x - origin,
+                        y - origin,
+                        z - origin,
+                        xy - x - y + origin,
+                        xz - x - z + origin,
+                        yz - y - z + origin,
+                        node(1, 1, 1) - xy - xz - yz + x + y + z - origin,
+                    ]);
+                }
+            }
+        }
+        Self {
+            cells,
+            min: lattice.min,
+            scale: count / lattice.size,
+            count,
+        }
+    }
+
+    /// A column per axis; 0 along an axis on which `rest` lies outside the lattice.
+    fn gradient(&self, rest: Vec3) -> Mat3A {
+        let raw = (rest - self.min) * self.scale;
+        let place = raw.clamp(Vec3::ZERO, self.count);
+        let cell = [
+            (place.x as usize).min(NX - 2),
+            (place.y as usize).min(NY - 2),
+            (place.z as usize).min(NZ - 2),
+        ];
+        let t = place - Vec3::new(cell[0] as f32, cell[1] as f32, cell[2] as f32);
+        let here = &self.cells[cell_index(cell)];
+        let mut columns = [Vec3A::ZERO; 3];
+        for (axis, column) in columns.iter_mut().enumerate() {
+            // A millimetre of play, so that the outermost points count as inside.
+            let play = self.scale[axis] * 0.001;
+            if raw[axis] < -play || raw[axis] > self.count[axis] + play {
+                continue;
+            }
+            let mut slope = here.slope(axis, t);
+            let face = place[axis].round();
+            let from_face = (place[axis] - face).abs() / self.scale[axis];
+            if from_face < BLEND_M && face > 0.0 && face < self.count[axis] {
+                let mut beyond = cell;
+                beyond[axis] = 2 * face as usize - 1 - cell[axis];
+                let other = self.cells[cell_index(beyond)].slope(axis, t);
+                slope = other.lerp(slope, 0.5 + 0.5 * from_face / BLEND_M);
+            }
+            *column = slope * self.scale[axis];
+        }
+        Mat3A::from_cols(columns[0], columns[1], columns[2])
+    }
+}
+
+/// How the points of a mesh are moved.
+#[derive(Clone, Copy)]
+pub enum Moved {
+    /// As `Lattice::offset` says.
+    WithBody,
+    /// As `Lattice::gear_offset` says.
+    AsRunningGear,
+}
+
+/// What turns the unbent normal at each point of one mesh into the bent one, but for its
+/// length; kept until the lattice changes.
+pub struct NormalTurns {
+    /// The lattice nodes the turns were made for.
+    nodes: [Vec3; NODES],
+    /// Empty while the lattice is straight.
+    turns: Vec<Mat3A>,
+}
+
+impl NormalTurns {
+    /// For a mesh of `points` points; nothing is turned until `update`.
+    pub fn new(points: usize) -> Self {
+        Self {
+            nodes: [Vec3::ZERO; NODES],
+            turns: Vec::with_capacity(points),
+        }
+    }
+
+    /// Brings the turns at the undamaged positions `rest` up to date with `lattice`.
+    pub fn update(&mut self, lattice: &Lattice, rest: &[Vec3], moved: Moved) {
+        // By the nodes, not by the version, which starts again after a reset.
+        if self.nodes == lattice.nodes {
+            return;
+        }
+        self.nodes = lattice.nodes;
+        self.turns.clear();
+        if self.nodes == [Vec3::ZERO; NODES] {
+            return;
+        }
+        let slopes = Slopes::new(lattice);
+        match moved {
+            Moved::WithBody => self
+                .turns
+                .extend(rest.iter().map(|&at| cofactor(slopes.gradient(at)))),
+            Moved::AsRunningGear => self.turns.extend(rest.iter().map(|&at| {
+                let span = GEAR_WHEEL_Z_M - GEAR_BODY_Z_M;
+                let out = ((at.z.abs() - GEAR_BODY_Z_M) / span).clamp(0.0, 1.0);
+                let mut gradient = slopes.gradient(at) * (1.0 - smooth(out));
+                // The share of the wheel changes across the car.
+                if out > 0.0 && out < 1.0 {
+                    let wheel = lattice.wheel_offset(Vec3::new(at.x, 0.0, WHEEL_Z.copysign(at.z)));
+                    let slope = 6.0 * out * (1.0 - out) / span * 1.0_f32.copysign(at.z);
+                    gradient.z_axis += Vec3A::from((wheel - lattice.offset(at)) * slope);
+                }
+                cofactor(gradient)
+            })),
+        }
+    }
+
+    /// By point; empty while nothing is to be turned.
+    pub fn get(&self) -> &[Mat3A] {
+        &self.turns
+    }
+}
+
 /// The step of each node: every node is pulled towards its target and by links towards its
 /// neighbours, so that the shape carries on through sill and roof. A pinned node does not
 /// move along or across the car (it can still sink).
@@ -280,6 +454,7 @@ mod tests {
     use glam::Quat;
 
     use super::*;
+    use crate::shading::{self, Shading};
 
     /// The corners of a box of the car's size.
     fn lattice() -> Lattice {
@@ -372,6 +547,117 @@ mod tests {
         nose.hit(Vec3::X, 0.5, 14.0, &pillar(2.6, 0.0));
         assert!(nose.wheel_offset(front).x > 0.02);
         assert!(nose.wheel_offset(rear).length() < 1e-3);
+    }
+
+    /// The surface of the box of `lattice`, each side a grid of triangles about 5 cm wide.
+    fn gridded_box() -> Vec<[Vec3; 3]> {
+        let (min, max) = (Vec3::new(-2.25, -0.5, -0.9), Vec3::new(2.25, 0.8, 0.9));
+        let mut triangles = Vec::new();
+        for axis in 0..3 {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let cells = |a: usize| ((max[a] - min[a]) / 0.05).ceil() as u32;
+            for (side, end) in [(false, min), (true, max)] {
+                for i in 0..cells(u) {
+                    for j in 0..cells(v) {
+                        let at = |di, dj| {
+                            let mut p = end;
+                            p[u] = min[u] + (max[u] - min[u]) * (i + di) as f32 / cells(u) as f32;
+                            p[v] = min[v] + (max[v] - min[v]) * (j + dj) as f32 / cells(v) as f32;
+                            p
+                        };
+                        let [a, b, c, d] = [at(0, 0), at(1, 0), at(1, 1), at(0, 1)];
+                        // Counter-clockwise from outside.
+                        let both = if side {
+                            [[a, b, c], [a, c, d]]
+                        } else {
+                            [[a, c, b], [a, d, c]]
+                        };
+                        triangles.extend(both);
+                    }
+                }
+            }
+        }
+        triangles
+    }
+
+    #[test]
+    fn turned_normals_match_those_of_the_bent_surface() {
+        let triangles = gridded_box();
+        let (points, faces) = shading::weld(&triangles);
+        let shading_of = |points: &[Vec3]| {
+            let mut shading = Shading::new(points.len(), faces.iter().map(|&f| (f, 0)));
+            shading.update(points, |_| true);
+            shading
+        };
+        let straight = shading_of(&points);
+        for (direction, at) in [
+            (Vec3::Z, pillar(0.0, 1.2)),
+            (Vec3::NEG_Z, pillar(0.7, -1.2)),
+            (Vec3::X, pillar(2.6, 0.0)),
+        ] {
+            let mut lattice = lattice();
+            for _ in 0..2 {
+                lattice.hit(direction, 0.4, 14.0, &at);
+            }
+            type Parts = (fn(&Lattice, Vec3) -> Vec3, Moved);
+            let body: Parts = (Lattice::offset, Moved::WithBody);
+            let gear: Parts = (Lattice::gear_offset, Moved::AsRunningGear);
+            let mid = 0.5 * (FRONT_AXLE_X + REAR_AXLE_X);
+            for (offset, moved, running_gear) in [(body.0, body.1, false), (gear.0, gear.1, true)] {
+                let bent: Vec<Vec3> = points.iter().map(|&p| p + offset(&lattice, p)).collect();
+                let mut turns = NormalTurns::new(points.len());
+                turns.update(&lattice, &points, moved);
+                let again = shading_of(&bent);
+                let (mut worst, mut sum, mut untouched, mut count) = (0.0_f32, 0.0, 0.0, 0.0);
+                for (face, corners) in faces.iter().enumerate() {
+                    // The running gear changes wheels in the middle of the car, where it
+                    // has no triangles; and after hard hits its far side is squeezed
+                    // until it folds over, where no normal means much.
+                    let odd = |&p: &u32| {
+                        let at = points[p as usize];
+                        let step = Vec3::Z * 0.06;
+                        let across = offset(&lattice, at + step) - offset(&lattice, at - step);
+                        (at.x - mid).abs() < 0.11 || 1.0 + across.z / (2.0 * step.z) < 0.5
+                    };
+                    if running_gear && corners.iter().any(odd) {
+                        continue;
+                    }
+                    let exact = again.normals(face);
+                    let turned = straight.turned_normals(face, turns.get());
+                    for ((a, b), c) in exact.iter().zip(turned).zip(straight.normals(face)) {
+                        let error = a.angle_between(b).to_degrees();
+                        worst = worst.max(error);
+                        sum += error;
+                        untouched += a.angle_between(c).to_degrees();
+                        count += 1.0;
+                    }
+                }
+                let (mean, untouched) = (sum / count, untouched / count);
+                println!("worst {worst} mean {mean} unturned {untouched}");
+                assert!(mean < 0.5, "{mean}");
+                // The running gear is sheared so hard that 5 cm triangles differ from the
+                // derivative at a point.
+                assert!(running_gear || worst < 6.0, "{worst}");
+                // Without the turn they would be far off.
+                assert!(untouched > 4.0 * mean, "{untouched} {mean}");
+            }
+        }
+    }
+
+    #[test]
+    fn turns_follow_the_lattice_and_are_none_while_it_is_straight() {
+        let points = [Vec3::new(2.0, 0.3, 0.5), Vec3::new(-2.0, 0.0, -0.5)];
+        let mut turns = NormalTurns::new(points.len());
+        turns.update(&lattice(), &points, Moved::WithBody);
+        assert!(turns.get().is_empty());
+        let mut bent = lattice();
+        bent.hit(Vec3::Z, 0.4, 14.0, &pillar(0.0, 1.2));
+        turns.update(&bent, &points, Moved::WithBody);
+        assert_eq!(turns.get().len(), 2);
+        assert!(!turns.get()[0].abs_diff_eq(Mat3A::IDENTITY, 0.01));
+        // A reset straightens the car.
+        turns.update(&lattice(), &points, Moved::WithBody);
+        assert!(turns.get().is_empty());
     }
 
     #[test]

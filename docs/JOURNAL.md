@@ -566,3 +566,10 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: none noted. The first frame-time series of the main session was too noisy to use (something else loading the machine) and was repeated.
 - Verification (main session, Windows): fmt, clippy `-D warnings`, 214 release tests pass; sphere and physics hashes unchanged; window resize, maximize, minimize, restore, close clean; four screenshots looked at; frame times as in spec 3.12. Not verified: the owner's view in the game, rear and angled hits, a second hit in the window.
 - Surprises: crash-frame p99 now reaches 31 to 43 ms, at or above the 33 ms of the 30 fps target.
+
+### 2026-12-20 - body lattice: cheaper crash frames - Sonnet coder agent (delegated)
+- Done: normals are shaded on the unbent body and turned by the bend (spec 3.12). Drawing only; hashes unchanged.
+- Time spent: not timed. Borrow-checker redesigns: none. `unsafe` added: none. New crates: none. Panics: none.
+- AI-agent mistakes (agent): the first matrix version cost 3 to 6 ms and was rewritten; 9 degree error at cell faces at first; first screenshots taken before the car settled.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 216 release tests pass; three hashes unchanged.
+- Open: the front hit stays near 30 ms p99 (two physics steps after a slow frame, shading of dented faces); the running gear folds over itself on the far side after hard hits.
