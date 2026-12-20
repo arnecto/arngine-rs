@@ -2,7 +2,8 @@
 //! was hit, each with its own direction, length, height and width. A place keeps the
 //! pattern made at its first hit, so later hits only deepen it or add another one. The
 //! ridges have rounded profiles several cells wide, so they need no cuts in the body and
-//! their shading stays smooth. Car frame: +x forward, +y up, +z right; a place on a side
+//! their shading stays smooth; the sharp edge of each is drawn per pixel by `car.wgsl`
+//! from the same ridges (`ridges`). Car frame: +x forward, +y up, +z right; a place on a side
 //! is (x, y).
 
 use glam::{Vec2, Vec3};
@@ -130,6 +131,21 @@ fn rays(at: Vec2, side: f32, spread: f32, toward: f32) -> [Ray; 2 * HALF_RAYS] {
     rays
 }
 
+/// The most ridges there can be on one car.
+pub(crate) const MAX_RIDGES: usize = 2 * SITES * 2 * HALF_RAYS;
+
+/// A ridge as folded now, for drawing its sharp edge.
+#[derive(Clone, Copy)]
+pub(crate) struct Ridge {
+    /// -1 on the left side of the car, 1 on the right.
+    pub side: f32,
+    pub path: [Vec2; 3],
+    pub height: f32,
+    pub widths: [f32; 2],
+    /// How far it is folded, above 0 and up to 1.
+    pub strength: f32,
+}
+
 /// One place where a side was hit.
 #[derive(Default)]
 struct Site {
@@ -138,6 +154,7 @@ struct Site {
     strength: f32,
     /// The points whose dent drives it.
     near: Vec<u32>,
+    rays: [Ray; 2 * HALF_RAYS],
     /// The points it raises, each with its height when fully folded.
     raised: Vec<(u32, f32)>,
 }
@@ -223,6 +240,7 @@ impl SideCreases {
             let site = &mut side.sites[side.used];
             side.used += 1;
             site.at = at;
+            site.rays = rays;
             site.strength = 0.0;
             site.near.clear();
             site.raised.clear();
@@ -245,6 +263,27 @@ impl SideCreases {
                 }
             }
         }
+    }
+
+    /// The ridges that are folded at all.
+    pub fn ridges(&self) -> impl Iterator<Item = Ridge> + '_ {
+        self.sides.iter().flatten().flat_map(|side| {
+            side.sites[..side.used]
+                .iter()
+                .filter(|site| site.strength > 0.0)
+                .flat_map(move |site| {
+                    site.rays
+                        .iter()
+                        .filter(|ray| ray.height > 0.0)
+                        .map(move |ray| Ridge {
+                            side: side.sign,
+                            path: ray.path,
+                            height: ray.height,
+                            widths: ray.widths,
+                            strength: site.strength,
+                        })
+                })
+        })
     }
 
     /// Raises the folds in `points`, a copy of the body dented into `dented`, each place as
@@ -414,9 +453,13 @@ mod tests {
                 .collect::<Vec<f32>>()
         };
         let first = folded(&mut creases, &mut dented, 0.4, 0.12);
+        let drawn = creases.ridges().count();
+        assert!(drawn > 0 && creases.ridges().all(|r| r.side == 1.0));
         let second = folded(&mut creases, &mut dented, -0.9, 0.2);
         assert!(first.iter().zip(&second).all(|(a, b)| *b >= a - 1e-6));
         assert!(first != second);
+        // The new place adds ridges of its own to draw, within the room for them.
+        assert!(creases.ridges().count() > drawn && creases.ridges().count() <= MAX_RIDGES);
         // The same place again adds no pattern, it only deepens.
         let third = folded(&mut creases, &mut dented, 0.5, 0.2);
         for (b, c) in second.iter().zip(&third) {

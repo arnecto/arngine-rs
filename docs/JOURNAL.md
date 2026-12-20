@@ -527,3 +527,17 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 
 ### 2026-12-20 - backlog: world physics - main session
 - Asked by the owner, to be done after the creases and the bumper passing through the wheel: a launched car flies and falls flat without tipping (no air, no spin) and can stay standing on a bumper. Ideas: a ramp obstacle, air drag with a pitching moment, launch spin in the editor, rounded collision ends.
+
+### 2026-12-20 - sharp edges on the side folds - Sonnet coder agent (delegated)
+- Done: the side folds got sharp, tapering edges, drawn per pixel by the paint shader from the same ridges as the soft geometry (new paint pipeline, rest positions as a second vertex buffer, ridges in a uniform block). Asked for by the owner to compare with the soft version (`4c41992`). Geometry, physics and hashes unchanged. Spec 3.12 updated.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none in the engine. The screenshot script again often got a blank window for the second shot of a pair and killed it; `--frames` runs of the same scenes all finished.
+- AI-agent mistakes: the shader first used the reserved word `from` as a name and then called an entry point as a function (both found only when the engine loaded it: no test compiles the shaders); the first edges looked like embossed bars because both feet were as hard as the top and the width did not taper.
+- Verification (agent, Windows): fmt, clippy `-D warnings`, 207 release tests pass (196 engine, 11 binary); headless hashes sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`, car `c67e620f6a8937f8` (1,000 ticks), all unchanged, car equal across two runs and with `scenes/default.json`; screenshots of side hits at 50 and 88 km/h, soft and sharp, with real and with temporarily raised door thresholds (temporary code and thresholds removed); frame times as in spec 3.12. Not verified: the owner's view in the game, `--no-shadows`, resize, shader hot reload, Linux.
+
+### 2026-12-20 - decision: sharp side folds kept; next damage work - main session
+- The owner compared the soft and sharp side folds and chose the sharp ones, to be improved later.
+- Owner's wishes, recorded: the whole body should deform as in real life (option B of `RESEARCH_DEFORMATION.md`, a coarse lattice; the spec needs a note when it starts), scratches on the paint, and more damage detail.
+- Still open: the broken-off bumper passing through the wheel, then world physics (air, ramp, rounded collision ends); windows shattering too easily; front wheel wells; boot interior.

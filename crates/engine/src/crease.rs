@@ -10,7 +10,7 @@ use glam::{Vec2, Vec3};
 
 use crate::car_body::{Follower, GLASS, HEADLIGHT, PAINT, Split, Surface, TAILLIGHT};
 use crate::damage::{CREASE_HALF_WIDTH, CREASE_MIDDLE_X, CREASE_SIDE_X};
-use crate::side_crease::SideCreases;
+use crate::side_crease::{Ridge, SideCreases};
 
 /// A dent below this leaves the metal along a crease flat, and one of `FULL` or more folds
 /// it completely (m).
@@ -248,6 +248,11 @@ impl Creases {
     /// Notes where a hit struck, for the folds of the sides (`SideCreases::hit`).
     pub fn hit(&mut self, contacts: &[Vec3], direction: Vec3, rest: &[Vec3]) {
         self.sides.hit(contacts, direction, rest);
+    }
+
+    /// The folded ridges of the sides.
+    pub fn side_ridges(&self) -> impl Iterator<Item = Ridge> + '_ {
+        self.sides.ridges()
     }
 
     /// Folds `points`, a copy of the body dented into `dented`, along the creases, each as

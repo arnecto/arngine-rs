@@ -33,6 +33,7 @@ use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_f
 use crate::debris::{Debris, Material};
 use crate::parts::{Part, PartState, Parts, SCENE_GROUP};
 use crate::physics::integration_parameters;
+use crate::side_crease::Ridge;
 use crate::sim::{DT, Fnv1a64};
 use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT};
 
@@ -1128,6 +1129,11 @@ impl CarSim {
     /// The loose shards, chips and sparks.
     pub fn debris(&self) -> &Debris {
         &self.debris
+    }
+
+    /// The folded ridges of the sides, for drawing their sharp edges.
+    pub(crate) fn side_ridges(&self) -> impl Iterator<Item = Ridge> + '_ {
+        self.creases.side_ridges()
     }
 
     /// Undamaged positions of the points of `body`.

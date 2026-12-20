@@ -73,6 +73,10 @@ fn model_matrix(inst: InstanceInput) -> mat4x4<f32> {
 
 @vertex
 fn vs_main(in: VertexInput, inst: InstanceInput) -> VertexOutput {
+    return placed(in, inst);
+}
+
+fn placed(in: VertexInput, inst: InstanceInput) -> VertexOutput {
     var out: VertexOutput;
     let model = model_matrix(inst);
     let world = model * vec4<f32>(in.position, 1.0);
@@ -189,6 +193,12 @@ fn under_car(world: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    return lit(in, front, vec2<f32>(0.0));
+}
+
+// The colour of a point of a mesh. `rise`: how much a crease raises the surface from this
+// pixel to the next one across and down the screen (m).
+fn lit(in: VertexOutput, front: bool, rise: vec2<f32>) -> vec4<f32> {
     var material = min(in.colour.a, MATTE);
     if (material == GLOW) {
         return vec4<f32>(in.colour.rgb, 1.0);
@@ -205,7 +215,17 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     }
     // A back face is the inside of the car; it is lit on the side that is seen.
     let flat_normal = face_normal(in.world_position);
-    let n = unit_or(in.world_normal * select(-1.0, 1.0, front), flat_normal);
+    var n = unit_or(in.world_normal * select(-1.0, 1.0, front), flat_normal);
+    // Tilt the normal as the raised surface would (the surface gradient from the screen
+    // derivatives of the position and of the height).
+    let across = dpdx(in.world_position);
+    let down = dpdy(in.world_position);
+    if (front && any(rise != vec2<f32>(0.0))) {
+        let r1 = cross(down, n);
+        let r2 = cross(n, across);
+        let det = dot(across, r1);
+        n = unit_or(abs(det) * n - sign(det) * (rise.x * r1 + rise.y * r2), n);
+    }
     if (!front) {
         albedo = INSIDE;
         material = DARK_METAL;
@@ -260,6 +280,130 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
     let distance = length(u.eye.xyz - in.world_position);
     colour = mix(colour, horizon_colour(), 1.0 - exp(-max(distance - 40.0, 0.0) / 220.0));
     return vec4<f32>(shoulder(colour), 1.0);
+}
+
+// The ridges of the folded sides of the car (`side_crease.rs`), whose sharp edges are
+// drawn here, pixel by pixel, from the undamaged position of the paint, so that they do
+// not depend on the body's triangles. A place on a side is (x, y) of the car.
+struct Ridge {
+    // xy: start; zw: bend.
+    a: vec4<f32>,
+    // xy: end; z: height (m); w: side, -1 left, 1 right.
+    b: vec4<f32>,
+    // xy: how far it reaches to each side (m); z: how far it is folded, up to 1.
+    c: vec4<f32>,
+}
+
+struct Creases {
+    // x: how many ridges there are.
+    count: vec4<f32>,
+    ridges: array<Ridge, 48>,
+}
+
+@group(2) @binding(0) var<uniform> creases: Creases;
+
+struct PaintOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) world_normal: vec3<f32>,
+    @location(1) world_position: vec3<f32>,
+    @location(2) @interpolate(flat) colour: vec4<f32>,
+    @location(3) rest: vec3<f32>,
+}
+
+@vertex
+fn vs_paint(in: VertexInput, inst: InstanceInput, @location(7) rest: vec3<f32>) -> PaintOutput {
+    let out = placed(in, inst);
+    return PaintOutput(
+        out.clip_position,
+        out.world_normal,
+        out.world_position,
+        out.colour,
+        rest,
+    );
+}
+
+// Slope of the two flanks of a fully folded ridge as drawn; the wider flank is gentler.
+const CREASE_SLOPE: f32 = 0.9;
+// The share of a ridge's reach over which its edge is drawn.
+const CREASE_REACH: f32 = 0.75;
+
+// The gradient over (x, y) of the height that the sharp edges add at `p` on the side
+// `side`; `pixel` is the size of a pixel there (m). Where ridges meet, the one that stands
+// higher counts, so that they cross in edges too.
+fn crease_gradient(p: vec2<f32>, side: f32, pixel: f32) -> vec2<f32> {
+    var best = 0.0;
+    var gradient = vec2<f32>(0.0);
+    let count = u32(creases.count.x);
+    for (var i = 0u; i < count; i += 1u) {
+        let ridge = creases.ridges[i];
+        if (ridge.b.w != side) {
+            continue;
+        }
+        let start = ridge.a.xy;
+        let bend = ridge.a.zw;
+        let end = ridge.b.xy;
+        let first = length(bend - start);
+        let whole = first + length(end - bend);
+        var origin = start;
+        var along = bend - start;
+        var before = 0.0;
+        var t = clamp(dot(p - origin, along) / dot(along, along), 0.0, 1.0);
+        var offset = p - origin - along * t;
+        let other = end - bend;
+        let other_t = clamp(dot(p - bend, other) / dot(other, other), 0.0, 1.0);
+        let other_offset = p - bend - other * other_t;
+        if (dot(other_offset, other_offset) < dot(offset, offset)) {
+            along = other;
+            before = first;
+            t = other_t;
+            offset = other_offset;
+        }
+        let beside = length(offset);
+        let flank = along.x * offset.y - along.y * offset.x < 0.0;
+        let place = (before + length(along) * t) / whole;
+        // A fold runs out to a point: it narrows along its way.
+        let taper = CREASE_REACH * (1.0 - 0.65 * place);
+        let width = taper * select(ridge.c.x, ridge.c.y, flank);
+        let narrow = taper * min(ridge.c.x, ridge.c.y);
+        // Beside the flank lies a shallow hollow, as next to a real fold.
+        if (beside >= 2.0 * width) {
+            continue;
+        }
+        let ends = smoothstep(0.0, 0.1, place) * smoothstep(0.0, 0.35, 1.0 - place);
+        let rank = ridge.b.z * ridge.c.z * ends * (1.0 - beside / (2.0 * width));
+        if (rank <= best) {
+            continue;
+        }
+        best = rank;
+        // How fast the height falls with the distance from the top: at once beside it, the
+        // only sharp edge, and less and less towards the foot.
+        var fall = smoothstep(0.0, max(0.004, pixel), beside)
+            * (1.0 - smoothstep(0.15 * width, 1.25 * width, beside));
+        fall -= 0.25 * smoothstep(0.8 * width, 1.3 * width, beside)
+            * (1.0 - smoothstep(1.3 * width, 2.0 * width, beside));
+        let steepness = CREASE_SLOPE * narrow / width * ridge.c.z * ends;
+        gradient = -offset / max(beside, 1.0e-5) * fall * steepness;
+    }
+    return gradient;
+}
+
+@fragment
+fn fs_paint(in: PaintOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let across = dpdx(in.rest.xy);
+    let down = dpdy(in.rest.xy);
+    var rise = vec2<f32>(0.0);
+    // Only the outer skin of the sides; the sill and the belt line hold (as in
+    // `side_crease.rs`).
+    if (abs(in.rest.z) > 0.7 && creases.count.x > 0.0) {
+        let held = smoothstep(-0.4, -0.3, in.rest.y) * (1.0 - smoothstep(0.07, 0.15, in.rest.y));
+        if (held > 0.0) {
+            let pixel = max(length(across), length(down));
+            let gradient = crease_gradient(in.rest.xy, sign(in.rest.z), pixel) * held;
+            rise = vec2<f32>(dot(gradient, across), dot(gradient, down));
+        }
+    }
+    let plain = VertexOutput(in.clip_position, in.world_normal, in.world_position, in.colour);
+    return lit(plain, front, rise);
 }
 
 struct SkyOutput {

@@ -17,8 +17,8 @@ use crate::car::{
     CAR_REST_HEIGHT, CarSim, GROUND, MAX_OBSTACLES, ObstacleKind, PILLAR, Pose, WALL,
 };
 use crate::car_body::{
-    CABIN_COLOUR_COUNT, DARK, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PartKind, Surface, TAILLIGHT,
-    TRIM,
+    CABIN_COLOUR_COUNT, DARK, Faces, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PART_COUNT, PartKind,
+    Surface, TAILLIGHT, TRIM,
 };
 use crate::debris::{MAX_PIECES, MAX_SPARKS, Material, Particle};
 use crate::editor::{self, Object, Ray};
@@ -30,6 +30,7 @@ use crate::parts::PartState;
 use crate::renderer::RenderOptions;
 use crate::shading::{self, FaceStarts, Shading};
 use crate::shadow;
+use crate::side_crease::MAX_RIDGES;
 use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
 use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
@@ -94,6 +95,46 @@ const FLOATS_PER_VERTEX: usize = 6;
 const FLOATS_PER_WINDOW_VERTEX: usize = 9;
 /// Floats per box: model matrix (16) + colour (3) + checker cell size (1).
 const FLOATS_PER_INSTANCE: usize = 20;
+/// Floats of one ridge in the block of side creases, and of that whole block (the count
+/// first); mirrors `Creases` in `car.wgsl`.
+const RIDGE_FLOATS: usize = 12;
+const CREASE_FLOATS: usize = 4 + MAX_RIDGES * RIDGE_FLOATS;
+
+/// The meshes of paint: the body's and each part's. Only they show side creases.
+const PAINT_MESHES: usize = 1 + PART_COUNT;
+
+/// Which of the paint meshes the mesh `index` is, if it is one.
+fn paint_slot(index: usize) -> Option<usize> {
+    if index == PAINT {
+        return Some(0);
+    }
+    let part = index.checked_sub(WINDOW_MESH + 1)?;
+    (part % PART_MESHES == PAINT).then_some(1 + part / PART_MESHES)
+}
+
+/// The mesh of the paint mesh `slot`.
+fn paint_mesh(slot: usize) -> usize {
+    slot.checked_sub(1)
+        .map_or(PAINT, |part| WINDOW_MESH + 1 + part * PART_MESHES + PAINT)
+}
+
+/// Appends the undamaged positions of the corners of the triangles passing `keep`, in the
+/// order of `shaded_vertices`.
+fn rest_vertices(
+    faces: &Faces,
+    rest: &[Vec3],
+    keep: impl Fn(usize, Option<PartKind>) -> bool,
+    out: &mut Vec<f32>,
+) {
+    for (index, (triangle, &part)) in faces.triangles.iter().zip(&faces.parts).enumerate() {
+        if keep(index, part) {
+            for &i in triangle {
+                out.extend_from_slice(&rest[i as usize].to_array());
+            }
+        }
+    }
+}
+
 /// Floats in the uniform block; mirrors `Uniforms` in `car.wgsl`.
 const UNIFORM_FLOATS: usize = 92;
 /// Meshes of one detachable part: one per look, one per cabin colour (a door's card), its
@@ -520,6 +561,7 @@ struct Pipelines {
     main: wgpu::RenderPipeline,
     /// The car's meshes, from both sides.
     car: wgpu::RenderPipeline,
+    paint: wgpu::RenderPipeline,
     /// Broken lamps.
     crack: wgpu::RenderPipeline,
     /// Windows, blended: first the panes seen from inside, which are the far ones, then
@@ -538,6 +580,8 @@ struct Layouts {
     uniforms: wgpu::BindGroupLayout,
     /// Group 1 (main pass only): the two shadow maps and the comparison sampler.
     shadow_map: wgpu::BindGroupLayout,
+    /// Group 2 (paint only): the ridges of the side creases.
+    creases: wgpu::BindGroupLayout,
 }
 
 pub struct CarRenderer {
@@ -555,6 +599,11 @@ pub struct CarRenderer {
     pipelines: Option<Pipelines>,
     /// In instance order, as listed at `MESH_COUNT`.
     meshes: [Mesh; MESH_COUNT],
+    /// The undamaged positions of the vertices of each paint mesh, which place the side
+    /// creases on it.
+    rest_buffers: [wgpu::Buffer; PAINT_MESHES],
+    crease_buffer: wgpu::Buffer,
+    crease_bind_group: wgpu::BindGroup,
     /// `CarSim::damage_version` and `Breakage::version` of the uploaded body; `None`
     /// before the first upload.
     body_version: Option<(u64, u64)>,
@@ -618,7 +667,26 @@ impl CarRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let crease_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("car side creases"),
+            size: (CREASE_FLOATS * size_of::<f32>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let layouts = Layouts {
+            creases: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("car side crease layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            }),
             uniforms: device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("car uniform layout"),
                 entries: &[wgpu::BindGroupLayoutEntry {
@@ -670,6 +738,14 @@ impl CarRenderer {
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: uniform_buffer.as_entire_binding(),
+            }],
+        });
+        let crease_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("car side crease bind group"),
+            layout: &layouts.creases,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: crease_buffer.as_entire_binding(),
             }],
         });
         // Linear filtering: each tap blends the comparisons of four texels, which keeps
@@ -848,6 +924,15 @@ impl CarRenderer {
         let bay_colours = model.map_or([INNER_COLOUR; BAY_COLOUR_COUNT], |m| m.colours.bay);
         let bay = bay.map(|b| [BayBuffers::new(&b.soft), BayBuffers::new(&b.block)]);
         let underbody = underbody.map(BayBuffers::new);
+        // Three floats a vertex beside the six of the mesh.
+        let rest_buffers = std::array::from_fn(|slot| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("car rest positions"),
+                size: meshes[paint_mesh(slot)].vertex_buffer.size() / 2,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
         let (shading, face_starts) = Shading::of_surface(surface);
         let pipelines = assets_dir.as_deref().and_then(|dir| {
             build_pipelines(&gpu, &layouts, &shader_path(dir), shadows_enabled)
@@ -866,6 +951,9 @@ impl CarRenderer {
             shadow_size,
             pipelines,
             meshes,
+            rest_buffers,
+            crease_buffer,
+            crease_bind_group,
             instance_buffer,
             instance_counts: MESH_INSTANCES,
             body_version: None,
@@ -1090,7 +1178,14 @@ impl CarRenderer {
             let first = starts.looks[look];
             shaded_vertices(shading, first, &body.points, &faces.parts, keep, out);
             mesh.write(&self.gpu, out);
+            if look == PAINT {
+                out.clear();
+                let keep = |index, part| !missing(part) && opaque(look, index);
+                rest_vertices(faces, rest, keep, out);
+                write_floats(&self.gpu, &self.rest_buffers[0], out);
+            }
         }
+        write_creases(&self.gpu, &self.crease_buffer, sim);
         // A model brings the dark faces under its parts. For the generated body they are
         // made where parts are missing: the same triangles, dark and sunk in. Their
         // borders stay, so there is no gap.
@@ -1216,6 +1311,13 @@ impl CarRenderer {
                 let first = starts.looks[look];
                 shaded_vertices(shading, first, points, &body.looks[look].parts, keep, out);
                 mesh.write(&self.gpu, out);
+                if look == PAINT {
+                    out.clear();
+                    let keep = |index, p| own(p) && opaque(look, index);
+                    rest_vertices(&body.looks[look], rest, keep, out);
+                    let slot = 1 + part.kind() as usize;
+                    write_floats(&self.gpu, &self.rest_buffers[slot], out);
+                }
             }
             let lining = body.lining.iter().zip(&starts.lining);
             for (mesh, (faces, &first)) in lining_meshes.iter_mut().zip(lining) {
@@ -1442,8 +1544,14 @@ impl CarRenderer {
                 self.draw_meshes(&mut pass, is_scene_mesh);
                 pass.set_pipeline(&pipelines.car);
                 self.draw_meshes(&mut pass, |i| {
-                    !is_scene_mesh(i) && !is_crack_mesh(i) && !is_window_mesh(i)
+                    !is_scene_mesh(i)
+                        && !is_crack_mesh(i)
+                        && !is_window_mesh(i)
+                        && paint_slot(i).is_none()
                 });
+                pass.set_pipeline(&pipelines.paint);
+                pass.set_bind_group(2, &self.crease_bind_group, &[]);
+                self.draw_meshes(&mut pass, |i| paint_slot(i).is_some());
                 pass.set_pipeline(&pipelines.crack);
                 self.draw_meshes(&mut pass, is_crack_mesh);
                 if debris > 0 {
@@ -1483,6 +1591,10 @@ impl CarRenderer {
                 continue;
             }
             pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+            // Read by the paint pipeline only.
+            if let Some(slot) = paint_slot(index) {
+                pass.set_vertex_buffer(2, self.rest_buffers[slot].slice(..));
+            }
             pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, first..first + count);
             first += count;
@@ -1496,6 +1608,40 @@ fn car_light_view_proj(light: Vec3, centre: Vec3, radius: f32, shadow_size: u32)
         shadow::light_view_proj_box(light, centre, radius, SHADOW_DEPTH),
         shadow_size,
     )
+}
+
+fn write_floats(gpu: &Gpu, buffer: &wgpu::Buffer, data: &[f32]) {
+    if !data.is_empty() {
+        gpu.queue
+            .write_buffer(buffer, 0, bytemuck::cast_slice(data));
+    }
+}
+
+/// Uploads the folded ridges of the car's sides.
+fn write_creases(gpu: &Gpu, buffer: &wgpu::Buffer, sim: &CarSim) {
+    let mut data = [0.0_f32; CREASE_FLOATS];
+    let (count, ridges) = data.split_at_mut(4);
+    let chunks = ridges.as_chunks_mut::<RIDGE_FLOATS>().0;
+    for (chunk, ridge) in chunks.iter_mut().zip(sim.side_ridges()) {
+        let [start, bend, end] = ridge.path;
+        let [first, second] = ridge.widths;
+        *chunk = [
+            start.x,
+            start.y,
+            bend.x,
+            bend.y,
+            end.x,
+            end.y,
+            ridge.height,
+            ridge.side,
+            first,
+            second,
+            ridge.strength,
+            0.0,
+        ];
+        count[0] += 1.0;
+    }
+    write_floats(gpu, buffer, &data);
 }
 
 /// A depth-only pass into a shadow map, cleared first.
@@ -1604,22 +1750,41 @@ fn build_pipelines(
     } else {
         &[("SHADOWS", 0.0)]
     };
-    let lit = |label, primitive| {
+    let paint_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("car paint pipeline layout"),
+        bind_group_layouts: &[
+            Some(&layouts.uniforms),
+            Some(&layouts.shadow_map),
+            Some(&layouts.creases),
+        ],
+        immediate_size: 0,
+    });
+    // The paint: the same, and the undamaged position from a buffer of its own.
+    let paint_buffers = [
+        buffers[0].clone(),
+        buffers[1].clone(),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: (3 * size_of::<f32>()) as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![7 => Float32x3],
+        }),
+    ];
+    let lit_with = |label, layout, buffers, (vertex, fragment), primitive| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
-            layout: Some(&main_layout),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: &module,
-                entry_point: Some("vs_main"),
+                entry_point: Some(vertex),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &buffers,
+                buffers,
             },
             primitive,
             depth_stencil: Some(depth_stencil.clone()),
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some("fs_main"),
+                entry_point: Some(fragment),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: fragment_constants,
                     ..Default::default()
@@ -1630,8 +1795,22 @@ fn build_pipelines(
             cache: None,
         })
     };
-    let main = lit("car scene pipeline", primitive);
-    let car = lit("car pipeline", two_sided);
+    let plain = ("vs_main", "fs_main");
+    let main = lit_with(
+        "car scene pipeline",
+        &main_layout,
+        &buffers[..],
+        plain,
+        primitive,
+    );
+    let car = lit_with("car pipeline", &main_layout, &buffers[..], plain, two_sided);
+    let paint = lit_with(
+        "car paint pipeline",
+        &paint_layout,
+        &paint_buffers[..],
+        ("vs_paint", "fs_paint"),
+        two_sided,
+    );
     // Pipelines of the panes, whose vertices carry pane positions instead of normals.
     // Blended ones do not write depth, so that one pane does not hide another.
     let paned = |label, entry_point, primitive, blend: Option<wgpu::BlendState>| {
@@ -1745,6 +1924,7 @@ fn build_pipelines(
     Ok(Pipelines {
         main,
         car,
+        paint,
         crack,
         far_glass,
         near_glass,
