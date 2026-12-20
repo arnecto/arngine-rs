@@ -429,3 +429,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Done: applied the patch (recorded CC0 sounds); the licence on each source page was checked. The owner accepts the sounds for now and may want them tuned later.
 - Verification (Windows): fmt, clippy `-D warnings`, 184 tests pass; car hash `aca84ae83ffaa5df`.
 - Finding: the car hash on Linux is `8d3bd130fe77ea18`, with and without the patch (reported by Claude Duet, not reproduced here). The car simulation is therefore not bit-identical across platforms; the cause has not been looked into.
+
+### 2026-12-20 - four visual flaws of the sedan marked by the owner - coder agent (delegated)
+- Done: in `make_sedan.py`, the rear arch and rear door shut line are smoothed, headlights are flush lenses with a thin frame and low projectors, tail lamps are split between body and boot lid, and joints a real car lacks are gone (body to front fender, the step of the boot lid gap at the tail, a stray sealed "headlight" zone on the nose). Gaps are thinner. Spec 3.12 updated; the lamp count test now expects six tail lamp panes.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes: the first curved shut line folded grid cells over above the wheel arch, which hid part of the gap (several attempts before the columns behind the line were held clear of it); merging fender and body zones gave one lip to two separate runs at a vertex and broke the closed surface (caught by `welded_body_surface_is_closed`).
+- Verification (agent, Windows): fmt, clippy `-D warnings`, 184 release tests pass; sphere `d3a9a58b38f4fb59` and physics `616b5caecf5dbdfd` unchanged, car hash now `d5cb4e9803a719d1`; `--car --frames 300` ran cleanly; before and after renders compared with the reference. Not verified: the owner's view in the game, a crash seen on screen with the boot lid gone.

@@ -32,6 +32,7 @@ FRONT_AXLE, REAR_AXLE = 1.397, -1.308  # wheelbase 2.705
 WHEEL_RADIUS, WHEEL_WIDTH, WHEEL_Z = 0.32, 0.22, 0.775
 RIM_RADIUS = 0.232
 ARCH_RADIUS = 0.385
+ARCH_BLEND = 0.12  # length over which the shape of the body side changes into an arch (m)
 GROUND = 0.845  # y = height - GROUND, so the wheel centres are at y = -0.525 as before
 INNER_DEPTH, INNER_EDGE = 0.05, 0.012
 CELL = 0.042  # spacing of the columns along the car (m)
@@ -125,16 +126,36 @@ def arch(x):
     return 0.0
 
 
+def smooth_step(t):
+    t = min(max(t, 0.0), 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def arch_weight(x):
+    """1 over a wheel arch, fading to 0 over ARCH_BLEND beyond its ends."""
+    dx = min(abs(x - FRONT_AXLE), abs(x - REAR_AXLE))
+    return smooth_step((ARCH_RADIUS + ARCH_BLEND - dx) / ARCH_BLEND)
+
+
 def section(x):
     """The level lines 1..6 at station x: {level: (height, half width)}."""
     h1, h2, h3, h4 = H1(x), H2(x), H3(x), H4(x)
     opening = arch(x)
     if opening:
         h1 = max(h1, opening)
-        h2 = max(h2, h1 + 0.035)
-        h3 = min(max(h3, h2 + 0.35 * (h4 - h2)), h4 - 0.02)
+        h2 = max(h2, h1 + 0.03)
+    # Over the arches the body side stays nearly flat down to the edge of the opening. The
+    # changes fade in, so that no crease or step shows at the ends of an arch.
+    flare = arch_weight(x)
+    if flare:
+        # The mid door line makes room for the arch with a soft maximum, without a kink.
+        room, k = h2 + 0.35 * (h4 - h2), 0.08
+        t = min(max(0.5 + 0.5 * (h3 - room) / k, 0.0), 1.0)
+        soft = h3 * t + room * (1 - t) + k * t * (1 - t)
+        h3 = min(h3 + (soft - h3) * flare, h4 - 0.02)
     w = WIDTH(x)
-    return {1: (h1, w * 0.915), 2: (h2, w * (0.99 if opening else 0.965)), 3: (h3, w),
+    low, sill = 0.915 + 0.06 * flare, 0.965 + 0.025 * flare
+    return {1: (h1, w * low), 2: (h2, w * sill), 3: (h3, w),
             4: (h4, w * 0.987), 5: (H5(x), min(W5(x), w * 0.97)), 6: (H6(x), W6(x))}
 
 
@@ -237,6 +258,13 @@ def columns():
     return result, index
 
 
+# The rear shut line of the rear doors: x by height. It runs down from the quarter light,
+# past the wheel arch, and turns into the sill with a round corner.
+REAR_SHUT = curve([(.29, -.74), (.34, -.785), (.42, -.85), (.55, -.915), (.69, -.99),
+                   (.85, -1.10), (1.06, -1.235), (1.27, -1.20)])
+SHUT_CLEARANCE = 0.008  # how far behind the line the next columns stay, each (m)
+
+
 # Positions of level lines in a column tuple.
 LEVEL_SLOT = {1: 0, 2: 0, 3: 1, 4: 2, 5: 3, 6: 4}
 
@@ -250,6 +278,25 @@ class Grid:
         for level, fractions in ROWS.items():
             self.rows += [(level, u) for u in fractions[1:]]
         self.points, self.index, self.faces = [], {}, []
+
+    def along_shut_line(self, i, level, u, x, height):
+        """x of a flank point near the rear shut line, which keeps its height. The door's
+        rear column lies on the line, the columns ahead fan out to it and those behind are
+        held clear of it, so that no cell folds over between the line and the wheel arch."""
+        before, at, after = (self.key[name] for name in ("quarter_end", "door_r", "arch_r0"))
+        if level < 2 or i <= before:
+            return x
+        if i > at:
+            # Less room for each column past the arch column, but never none: cells keep a width.
+            clear = SHUT_CLEARANCE * (min(i - at, after - at) + 0.4 * max(i - after, 0))
+            return min(x, REAR_SHUT(height) - clear)
+        line = self.columns[at]
+        start = line[LEVEL_SLOT[level]]
+        straight_x = start + (line[LEVEL_SLOT[level + 1]] - start) * u
+        on_line = REAR_SHUT(side_point(straight_x, level, u)[0])
+        if i == at:
+            return on_line
+        return x + (on_line - straight_x) * (i - before) / (at - before)
 
     def vertex(self, key, position):
         if key not in self.index:
@@ -277,6 +324,9 @@ class Grid:
             a = column[LEVEL_SLOT[level]]
             x = a + (column[LEVEL_SLOT[level + 1]] - a) * u
             height, half = side_point(x, level, u)
+            moved = self.along_shut_line(i, level, u, x, height)
+            if moved != x:
+                x, half = moved, surface_z(moved, height)
             if self.is_end(i):
                 return self.end_point(i, height, side * half, half)
             return (x, height, side * half)
@@ -367,9 +417,6 @@ def classify_side(grid, i, side, j):
             look = "glass"
         elif key["quarter"] <= i < key["quarter_end"]:
             look = "quarter"
-    front_end, rear_end = grid.columns[i][3], grid.columns[i + 1][3]
-    if level == 5 and rear_end > 2.03:
-        look = "headlight"
     if level == 1 and i >= key["end_r"]:
         look = "trim"
     return part, look
@@ -381,7 +428,8 @@ def classify_top(grid, i, k):
     inner_k = abs(ACROSS_S[k] + ACROSS_S[k + 1]) / 2 < RAIL
     if key["end_f"] <= i < key["cowl"]:
         part = "Hood"
-    elif i >= key["rear_mid"]:
+    elif i >= key["rear_mid"] and inner_k:
+        # The boot lid's side gap runs straight on into the one of the end face.
         part = "Trunk"
     if key["cowl"] <= i < key["wind_top"] and inner_k:
         look = "glass"
@@ -474,6 +522,9 @@ def add_gaps(points, faces):
 
     def zone(face):
         part, look = face[1], face[2]
+        # The front fenders are not detachable and meet the body without a visible joint.
+        if part.startswith("Fender"):
+            part = "Body"
         return (part, look if look in GROOVED else "")
 
     edges = {}
@@ -481,38 +532,52 @@ def add_gaps(points, faces):
         quad = face[0]
         for n in range(4):
             edges[(quad[n], quad[(n + 1) % 4])] = number
+    # A fan is a run of faces of one zone round a vertex. A zone may touch a vertex twice
+    # (the body and a fender across the hood and door gaps), and each fan has its own lip.
+    fans = {(i, number): number for number, face in enumerate(faces) for i in face[0]}
+
+    def fan(v, number):
+        while fans[(v, number)] != number:
+            number = fans[(v, number)]
+        return number
+
+    for (a, b), number in edges.items():
+        other = edges[(b, a)]
+        if zone(faces[number]) == zone(faces[other]):
+            for v in (a, b):
+                fans[(v, fan(v, number))] = fan(v, other)
     borders, depth, width = [], {}, {}
     for (a, b), number in edges.items():
         face, other = faces[number], faces[edges[(b, a)]]
         if zone(face) == zone(other):
             continue
         borders.append((a, b, number))
-        gap = face[1] != other[1]
+        gap = zone(face)[0] != zone(other)[0]
         for v in (a, b):
-            depth[v] = max(depth.get(v, 0.0), 0.008 if gap else 0.003)
-            key = (v, zone(face))
-            width[key] = max(width.get(key, 0.0), 0.0045 if gap else 0.008)
+            depth[v] = max(depth.get(v, 0.0), 0.006 if gap else 0.003)
+            key = (v, fan(v, number))
+            width[key] = max(width.get(key, 0.0), 0.0032 if gap else 0.008)
     around = {}
-    for quad, part, look in faces:
+    for number, (quad, *_) in enumerate(faces):
         centre = sum((points[i] for i in quad), Vector()) / 4
         for i in quad:
-            around.setdefault((i, zone((quad, part, look))), []).append(centre)
+            around.setdefault((i, fan(i, number)), []).append(centre)
     original = [p.copy() for p in points]
     lips = {}
-    for (v, name), wide in width.items():
-        inward = sum(around[(v, name)], Vector()) / len(around[(v, name)]) - original[v]
+    for (v, run), wide in width.items():
+        inward = sum(around[(v, run)], Vector()) / len(around[(v, run)]) - original[v]
         inward -= normals[v] * inward.dot(normals[v])
         step = min(wide, 0.35 * inward.length)
-        lips[(v, name)] = len(points)
+        lips[(v, run)] = len(points)
         points.append(original[v] + inward.normalized() * step)
     for v, sink in depth.items():
         points[v] = original[v] - normals[v] * sink
-    result = [([lips.get((i, zone(f)), i) for i in f[0]], f[1], LOOK_MATERIAL[f[2]]) for f in faces]
+    result = [([lips.get((i, fan(i, n)), i) for i in f[0]], f[1], LOOK_MATERIAL[f[2]])
+              for n, f in enumerate(faces)]
     sharp = set()
     for a, b, number in borders:
-        name = zone(faces[number])
-        la, lb = lips[(a, name)], lips[(b, name)]
-        result.append(([lb, la, a, b], name[0], "Trim"))
+        la, lb = lips[(a, fan(a, number))], lips[(b, fan(b, number))]
+        result.append(([lb, la, a, b], faces[number][1], "Trim"))
         sharp.add(frozenset((la, lb)))
         sharp.add(frozenset((a, b)))
     return result, sharp
@@ -648,13 +713,18 @@ def clip(polygon, a, b):
     return result
 
 
-def slab(front, corners, material, lift):
+def slab(front, corners, material, lift, stand=0.008):
     """A thin closed plate cut out of an end of the body surface, so that it follows the
-    paint exactly. `corners` are (z, height): lower left, lower right, upper right, upper
-    left as seen in the (z, height) plane; `lift` is how far it stands proud."""
+    paint exactly. `corners` are (z, height) of a convex outline, anticlockwise as seen in
+    the (z, height) plane; the plate stands `lift + stand` proud of the paint."""
+    return plate(front, [corners], material, lift, stand)
+
+
+def plate(front, regions, material, lift, stand):
+    """One plate from several convex outlines that share edges but do not overlap."""
     points, faces, normals = SKIN
     sign = 1.0 if front else -1.0
-    outline = [Vector(corner) for corner in corners]
+    outlines = [[Vector(corner) for corner in corners] for corners in regions]
     verts, polys = [], []
 
     def weld(position, normal):
@@ -671,23 +741,25 @@ def slab(front, corners, material, lift):
             facing = (b - a).cross(c - a)
             if sign * a.x < 1.5 or facing.length < 1e-9 or sign * facing.normalized().x < 0.12:
                 continue
-            polygon = [(points[i], normals[i]) for i in corner]
-            for n in range(4):
-                polygon = clip(polygon, outline[n], outline[(n + 1) % 4]) if polygon else []
-            poly = []
-            for position, normal in polygon:
-                number = weld(position, normal)
-                if number not in poly:
-                    poly.append(number)
-            if len(poly) >= 3:
-                polys.append(poly)
+            for outline in outlines:
+                polygon = [(points[i], normals[i]) for i in corner]
+                for n, start in enumerate(outline):
+                    end = outline[(n + 1) % len(outline)]
+                    polygon = clip(polygon, start, end) if polygon else []
+                poly = []
+                for position, normal in polygon:
+                    number = weld(position, normal)
+                    if number not in poly:
+                        poly.append(number)
+                if len(poly) >= 3:
+                    polys.append(poly)
     # Two faces on the same corners are a collapsed fold: neither belongs to the surface.
     seen = {}
     for poly in polys:
         seen.setdefault(frozenset(poly), []).append(poly)
     polys = [same[0] for same in seen.values() if len(same) == 1]
     layer = len(verts)
-    solid = [position + normal * (lift + 0.008) for position, normal in verts]
+    solid = [position + normal * (lift + stand) for position, normal in verts]
     # Plates lie on each other: each needs a back of its own depth, or faces coincide.
     solid += [position - normal * (0.003 + 0.4 * lift) for position, normal in verts]
     edges = {(poly[n], poly[(n + 1) % len(poly)]) for poly in polys for n in range(len(poly))}
@@ -705,8 +777,58 @@ def mirrored(corners, side):
     """Corners given for the +z side, on either side, still anticlockwise."""
     if side > 0:
         return corners
-    a, b, c, d = [(-z, h) for z, h in corners]
-    return (b, a, d, c)
+    return tuple((-z, h) for z, h in reversed(corners))
+
+
+def offset(corners, distance):
+    """A convex anticlockwise outline with every edge moved outwards by `distance`."""
+    points = [Vector(corner) for corner in corners]
+    lines = []
+    for n, start in enumerate(points):
+        along = (points[(n + 1) % len(points)] - start).normalized()
+        lines.append((start + Vector((along.y, -along.x)) * distance, along))
+    result = []
+    for n, (start, along) in enumerate(lines):
+        other, before = lines[n - 1]
+        step = (other - start).x * before.y - (other - start).y * before.x
+        t = step / (along.x * before.y - along.y * before.x)
+        result.append(tuple(start + along * t))
+    return result
+
+
+def bands(outer, inner, edges):
+    """The strips between two outlines with matching corners, along the given edges."""
+    count = len(outer)
+    return [(outer[n], outer[(n + 1) % count], inner[(n + 1) % count], inner[n]) for n in edges]
+
+
+def circle(z, height, radius, segments=20):
+    return [(z + radius * math.cos(2 * math.pi * s / segments),
+             height + radius * math.sin(2 * math.pi * s / segments)) for s in range(segments)]
+
+
+# Lamps lie almost flush: their layers differ by millimetres.
+FLUSH = 0.0025
+HEADLIGHT_OUTLINE = ((.505, .625), (.74, .640), (.80, .668), (.815, .795), (.66, .783), (.478, .740))
+
+
+def headlight(side):
+    """A dark lens flush with the nose, a thin frame standing just proud of it, a chrome
+    strip along its lower and outer edge and two projectors that stay below the frame."""
+    def cut(regions, material, lift):
+        return plate(True, [mirrored(region, side) for region in regions], material, lift, FLUSH)
+
+    outline = HEADLIGHT_OUTLINE
+    every = range(len(outline))
+    lamp = cut([offset(outline, -.006)], "Headlight", 0.0)
+    lamp += cut(bands(outline, offset(outline, -.009), every), "Chrome", .004)
+    lamp += cut(bands(offset(outline, -.018), offset(outline, -.025), (0, 1, 2)), "Chrome", .0012)
+    for z, height, radius in ((.695, .716, .037), (.585, .698, .030)):
+        rim = circle(z, height, radius)
+        lamp += cut([circle(z, height, radius * .80)], "Trim", .0006)
+        lamp += cut(bands(rim, circle(z, height, radius * .72), range(len(rim))), "Chrome", .0018)
+        lamp += cut([circle(z, height, radius * .48)], "Glass", .0023)
+    return lamp
 
 
 def front_details(tree, pieces):
@@ -732,31 +854,46 @@ def front_details(tree, pieces):
             vent += slab(True, mirrored(((.64, h), (.78, h + .008), (.78, h + .022), (.64, h + .014)), side),
                          "Inner", .014)
         pieces["Bumper_F"] += vent
-        # Headlight: a chrome frame, the lens inside it and two projectors.
-        lamp = slab(True, mirrored(((.50, .615), (.80, .650), (.81, .800), (.475, .745)), side),
-                    "Chrome", .007)
-        lamp += slab(True, mirrored(((.515, .630), (.787, .663), (.795, .785), (.495, .733)), side),
-                     "Headlight", .012)
-        for z, radius in ((.69, .040), (.58, .032)):
-            x = tree.ray_cast(Vector((3.0, .70, side * z)), Vector((-1.0, 0.0, 0.0)))[0].x
-            lamp += disc((x + .024, .70, side * z), radius, .012, "Chrome")
-            lamp += disc((x + .030, .70, side * z), radius * .55, .012, "Glass", 16)
-        pieces["Fender_F" + letter] = lamp
+        pieces["Fender_F" + letter] = headlight(side)
+
+
+def boot_gap():
+    """z of the boot lid's side gap (the +z one) by height, on the end face."""
+    points, faces, _ = SKIN
+    used = {part: {i for quad, owner, _ in faces if owner == part for i in quad}
+            for part in ("Body", "Trunk")}
+    line = sorted((points[i].y, points[i].z) for i in used["Body"] & used["Trunk"]
+                  if points[i].x < -1.9 and points[i].z > 0 and .7 < points[i].y < 1.08)
+
+    def at(height):
+        for (h0, z0), (h1, z1) in zip(line, line[1:]):
+            if h0 <= height <= h1 and h1 > h0:
+                return z0 + (z1 - z0) * (height - h0) / (h1 - h0)
+        raise RuntimeError(f"no boot gap at height {height}")
+
+    return at
 
 
 def rear_details(tree, pieces):
     pieces["Bumper_R"] = slab(False, ((-.70, .285), (.70, .285), (.68, .405), (-.68, .405)),
                               "Trim", .006)
-    lamps = []
+    lamps, outer = [], []
+    gap = boot_gap()
     for side in (-1, 1):
         pieces["Bumper_R"] += slab(False, mirrored(((.64, .455), (.80, .460), (.80, .500), (.65, .495)), side),
                                    "Taillight", .010)
-        lamps += slab(False, mirrored(((.385, .832), (.793, .800), (.815, .990), (.352, .963)), side),
-                      "Trim", .006)
-        lamps += slab(False, mirrored(((.40, .845), (.78, .815), (.80, .975), (.37, .950)), side),
-                      "Taillight", .010)
-        lamps += slab(False, mirrored(((.43, .872), (.64, .862), (.65, .892), (.43, .902)), side),
-                      "Chrome", .015)
+        # Split by the boot gap: the outer piece stays on the body, the inner one is on the
+        # boot lid.
+        inner_piece = ((.45, .838), (gap(.818) - .008, .818), (gap(.972) - .008, .972), (.40, .950),
+                       (.375, .895))
+        outer_piece = ((gap(.815) + .008, .815), (.755, .815), (.787, .845), (.800, .975),
+                       (gap(.975) + .008, .975))
+        for target, shape in ((lamps, inner_piece), (outer, outer_piece)):
+            target += slab(False, mirrored(offset(shape, .004), side), "Trim", 0.0, FLUSH)
+            target += slab(False, mirrored(shape, side), "Taillight", .0015, FLUSH)
+        lamps += slab(False, mirrored(((.44, .873), (gap(.873) - .016, .868), (gap(.897) - .016, .897),
+                                       (.44, .903)), side), "Chrome", .003, FLUSH)
+    pieces["Body"] += outer
     # Number plate field between the lamps.
     lamps += slab(False, ((-.32, .745), (.32, .745), (.34, .895), (-.34, .895)), "Paint", .008)
     pieces["Trunk"] = lamps
@@ -891,6 +1028,8 @@ def door_frames(points, faces):
 
 def column_x(grid, name, height, x):
     """x of a key column of the body grid at a height; `x` is near that column."""
+    if name == "door_r":
+        return REAR_SHUT(height)
     values = grid.columns[grid.key[name]]
     lines = section(x)
     pairs = [(lines[level][0], values[LEVEL_SLOT[level]]) for level in range(2, 7)]
@@ -1111,7 +1250,7 @@ MATERIALS = {  # linear colour, roughness, metallic
     "Inner": ((0.015, 0.015, 0.015), 0.9, 0.0),
     "Trim": ((0.012, 0.012, 0.013), 0.5, 0.0),
     "Chrome": ((0.55, 0.56, 0.58), 0.2, 0.8),
-    "Headlight": ((0.30, 0.33, 0.36), 0.08, 0.6),
+    "Headlight": ((0.13, 0.15, 0.17), 0.06, 0.7),
     "Taillight": ((0.22, 0.004, 0.004), 0.12, 0.0),
     "Tyre": ((0.012, 0.012, 0.012), 0.85, 0.0),
     "Hub": ((0.42, 0.43, 0.45), 0.3, 0.7),

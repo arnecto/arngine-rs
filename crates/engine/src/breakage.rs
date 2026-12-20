@@ -294,8 +294,8 @@ mod tests {
         let count = |kind| breakage.panes().iter().filter(|p| p.kind == kind).count();
         assert_eq!(count(PaneKind::Window), 8);
         assert_eq!(count(PaneKind::Headlight), 2);
-        // Two on the rear bumper and two on the boot lid.
-        assert_eq!(count(PaneKind::TailLamp), 4);
+        // Two on the rear bumper, and each tail lamp in two: on the body and on the boot lid.
+        assert_eq!(count(PaneKind::TailLamp), 6);
         let doors = breakage
             .panes()
             .iter()
