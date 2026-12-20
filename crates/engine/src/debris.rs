@@ -51,7 +51,7 @@ pub struct Particle {
 
 /// SplitMix64.
 #[derive(Clone)]
-pub struct Rng(u64);
+pub struct Rng(pub(crate) u64);
 
 impl Rng {
     /// Uniform in [0, 1).

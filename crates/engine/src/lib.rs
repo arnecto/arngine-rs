@@ -24,6 +24,7 @@ pub mod renderer;
 pub mod scene_file;
 pub mod shading;
 pub mod shadow;
+mod side_crease;
 pub mod sim;
 pub mod stats;
 pub mod sun;

@@ -1009,6 +1009,7 @@ impl CarSim {
             ));
         }
         self.drive.hit(&dent);
+        self.creases.hit(&self.car_points, direction, &self.rest);
         self.apply(dent, face);
         let speed = match &self.hit {
             Some((report, _)) => report.speed,

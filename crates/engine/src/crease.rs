@@ -1,7 +1,8 @@
-//! Crease lines of crumpled sheet metal (spec section 3.12): a few long, authored folds per
-//! panel of the sedan, which rise or sink as the metal around them is dented. Like the
-//! hood's buckling they are laid over the dented body and follow from the dents alone, so
-//! repeated hits only deepen them. Car frame: +x forward, +y up, +z right.
+//! Crease lines of crumpled sheet metal (spec section 3.12). On the hood, boot lid and roof
+//! they are a few long, authored folds, which rise or sink as the metal around them is
+//! dented; like the hood's buckling they are laid over the dented body and follow from the
+//! dents alone, so repeated hits only deepen them. The folds of the sides follow from where
+//! they were hit (`side_crease`). Car frame: +x forward, +y up, +z right.
 
 use std::collections::HashMap;
 
@@ -9,6 +10,7 @@ use glam::{Vec2, Vec3};
 
 use crate::car_body::{Follower, GLASS, HEADLIGHT, PAINT, Split, Surface, TAILLIGHT};
 use crate::damage::{CREASE_HALF_WIDTH, CREASE_MIDDLE_X, CREASE_SIDE_X};
+use crate::side_crease::SideCreases;
 
 /// A dent below this leaves the metal along a crease flat, and one of `FULL` or more folds
 /// it completely (m).
@@ -22,64 +24,35 @@ const ON_CUT: f32 = 0.006;
 /// The share of a crease's length over which it fades out at each end.
 const TAPER: f32 = 0.2;
 
-/// Which way the sheet faces where a crease lies.
-#[derive(Clone, Copy, PartialEq)]
-enum Sheet {
-    /// Hood, boot lid and roof: the line is drawn in (x, z) and folds along y. The points
-    /// must be at least this high.
-    Top(f32),
-    /// Doors, fenders and quarters, of both sides: the line is drawn in (x, y) and folds
-    /// outwards, along z.
-    Side,
-}
-
-/// One authored fold: a straight line on a sheet and the height of the metal on it (m),
-/// negative for a valley.
+/// One authored fold: a straight line on a sheet facing up, drawn in (x, z), and the height
+/// of the metal on it (m), negative for a valley.
 struct Line {
-    sheet: Sheet,
+    /// The points of its sheet are at least this high.
+    lowest: f32,
     from: Vec2,
     to: Vec2,
     height: f32,
 }
 
-const fn line(sheet: Sheet, from: [f32; 2], to: [f32; 2], height: f32) -> Line {
+const fn line(lowest: f32, from: [f32; 2], to: [f32; 2], height: f32) -> Line {
     Line {
-        sheet,
+        lowest,
         from: Vec2::from_array(from),
         to: Vec2::from_array(to),
         height,
     }
 }
 
-const HOOD: Sheet = Sheet::Top(-0.08);
-const BOOT: Sheet = Sheet::Top(0.1);
-const ROOF: Sheet = Sheet::Top(0.5);
-const SIDE: Sheet = Sheet::Side;
+const HOOD: f32 = -0.08;
+const BOOT: f32 = 0.1;
+const ROOF: f32 = 0.5;
 
-/// The folds of the sedan (`assets/models/make_sedan.py`). On the sides and the roof they
-/// are all ridges: a valley would let the lining just inside the skin show through.
-const LINES: [Line; 23] = [
+/// The folds on top of the sedan (`assets/models/make_sedan.py`). On the roof they are all
+/// ridges: a valley would let the lining just inside the skin show through.
+const LINES: [Line; 9] = [
     // Hood: two long ridges from the front towards the windscreen.
     line(HOOD, [1.02, -0.5], [1.98, -0.3], 0.05),
     line(HOOD, [1.02, 0.5], [1.98, 0.3], 0.05),
-    // Front fenders: folds running down and back over the wheel.
-    line(SIDE, [1.72, 0.04], [1.2, -0.02], 0.035),
-    line(SIDE, [1.3, 0.09], [0.98, -0.3], 0.045),
-    line(SIDE, [1.82, -0.05], [1.5, 0.08], 0.035),
-    // Front doors: long diagonals that meet towards the middle of the car.
-    line(SIDE, [0.88, 0.1], [-0.1, -0.4], 0.06),
-    line(SIDE, [0.84, -0.1], [0.05, -0.47], 0.035),
-    line(SIDE, [0.55, 0.11], [-0.15, -0.2], 0.04),
-    line(SIDE, [0.8, -0.44], [0.25, -0.2], 0.04),
-    // Rear doors: the same, the other way round.
-    line(SIDE, [-1.08, 0.09], [-0.25, -0.38], 0.06),
-    line(SIDE, [-1.05, -0.12], [-0.35, -0.46], 0.035),
-    line(SIDE, [-0.75, 0.11], [-0.22, -0.15], 0.04),
-    line(SIDE, [-1.0, -0.4], [-0.5, -0.18], 0.04),
-    // Rear quarters.
-    line(SIDE, [-1.3, 0.1], [-1.9, -0.08], 0.04),
-    line(SIDE, [-1.25, -0.1], [-1.75, 0.12], 0.035),
-    line(SIDE, [-1.95, 0.06], [-1.55, -0.04], 0.03),
     // Boot lid.
     line(BOOT, [-1.62, -0.42], [-2.12, -0.3], 0.04),
     line(BOOT, [-1.62, 0.42], [-2.12, 0.3], 0.04),
@@ -91,14 +64,9 @@ const LINES: [Line; 23] = [
     line(ROOF, [0.3, 0.5], [-0.9, 0.4], 0.035),
 ];
 
-/// Where `p` lies on the sheet of `kind`, if it belongs to it.
-fn on_sheet(kind: Sheet, p: Vec3) -> Option<Vec2> {
-    match kind {
-        Sheet::Top(lowest) if p.y >= lowest => Some(Vec2::new(p.x, p.z)),
-        // Only the outer skin of the sides.
-        Sheet::Side if p.z.abs() > 0.7 => Some(Vec2::new(p.x, p.y)),
-        _ => None,
-    }
+/// Where `p` lies on a sheet whose points are at least `lowest` high, if it belongs to it.
+fn on_sheet(lowest: f32, p: Vec3) -> Option<Vec2> {
+    (p.y >= lowest).then(|| Vec2::new(p.x, p.z))
 }
 
 /// Splits the painted triangles of `surface` along the middle and both feet of every
@@ -148,8 +116,7 @@ fn cut_along(surface: &mut Surface, line: &Line, beside: f32, other: &[bool]) {
                     return None;
                 }
                 let (p, q) = (points[first], points[second]);
-                // The two sides of the car do not share an edge.
-                let (from, to) = (on_sheet(line.sheet, p)?, on_sheet(line.sheet, q)?);
+                let (from, to) = (on_sheet(line.lowest, p)?, on_sheet(line.lowest, q)?);
                 let [d, e] = [from, to].map(|at| (at - line.from).dot(normal) - beside);
                 if d.abs() < ON_CUT || e.abs() < ON_CUT || (d > 0.0) == (e > 0.0) {
                     return None;
@@ -207,6 +174,7 @@ struct Fold {
 #[derive(Default)]
 pub struct Creases {
     folds: Vec<Fold>,
+    sides: SideCreases,
     /// The visible pieces laid on the body (handles, mirrors, lamps), which move with the
     /// folded metal. The dark faces and the lining under it do not.
     laid: Vec<Follower>,
@@ -228,11 +196,7 @@ fn height_at(line: &Line, at: Vec2) -> f32 {
 
 /// How far a point at `p` moves when `line` is fully folded.
 fn offset(line: &Line, p: Vec3) -> Vec3 {
-    let out = match line.sheet {
-        Sheet::Top(_) => Vec3::Y,
-        Sheet::Side => Vec3::Z * p.z.signum(),
-    };
-    on_sheet(line.sheet, p).map_or(Vec3::ZERO, |at| out * height_at(line, at))
+    on_sheet(line.lowest, p).map_or(Vec3::ZERO, |at| Vec3::Y * height_at(line, at))
 }
 
 impl Creases {
@@ -260,20 +224,13 @@ impl Creases {
             .filter(|follower| !hidden[follower.point as usize])
             .copied()
             .collect();
-        // A line drawn on the sides is one fold on each side, so that a dent on one side
-        // does not fold the other.
         let folds = LINES
             .iter()
-            .flat_map(|line| match line.sheet {
-                Sheet::Top(_) => [Some((line, 0.0)), None],
-                Sheet::Side => [Some((line, -1.0)), Some((line, 1.0))],
-            })
-            .flatten()
-            .map(|(line, side)| Fold {
+            .map(|line| Fold {
                 points: rest
                     .iter()
                     .enumerate()
-                    .filter(|&(i, p)| !stiff[i] && p.z * side >= 0.0)
+                    .filter(|&(i, _)| !stiff[i])
                     .filter_map(|(i, &p)| {
                         let by = offset(line, p);
                         (by != Vec3::ZERO).then_some((i, by))
@@ -281,12 +238,21 @@ impl Creases {
                     .collect(),
             })
             .collect();
-        Self { folds, laid }
+        // Only the skin rises on the sides: a dark face under it, raised by a ridge of its
+        // own, would show through where a deep dent has pressed the two together.
+        let still: Vec<bool> = stiff.iter().zip(&hidden).map(|(&a, &b)| a || b).collect();
+        let sides = SideCreases::new(rest, &still);
+        Self { folds, sides, laid }
+    }
+
+    /// Notes where a hit struck, for the folds of the sides (`SideCreases::hit`).
+    pub fn hit(&mut self, contacts: &[Vec3], direction: Vec3, rest: &[Vec3]) {
+        self.sides.hit(contacts, direction, rest);
     }
 
     /// Folds `points`, a copy of the body dented into `dented`, along the creases, each as
-    /// far as the deepest dent on it asks for.
-    pub fn fold(&self, dented: &[Vec3], rest: &[Vec3], points: &mut [Vec3]) {
+    /// far as the deepest dent on it (for the sides, near the place of its hit) asks for.
+    pub fn fold(&mut self, dented: &[Vec3], rest: &[Vec3], points: &mut [Vec3]) {
         for fold in &self.folds {
             let deepest = fold
                 .points
@@ -302,6 +268,7 @@ impl Creases {
                 points[i] += by * strength;
             }
         }
+        self.sides.fold(dented, rest, points);
         for follower in &self.laid {
             let mut folded = Vec3::ZERO;
             for (&anchor, &weight) in follower.anchors.iter().zip(&follower.weights) {
@@ -317,21 +284,21 @@ impl Creases {
 mod tests {
     use super::*;
 
-    /// A grid of points on the left side of the car and one on top of the hood.
+    /// A grid of points on the roof and one on the hood.
     fn sheets() -> Vec<Vec3> {
         let mut points = Vec::new();
         for i in 0..=80 {
             for j in 0..=20 {
-                let x = -1.2 + 0.04 * i as f32;
-                points.push(Vec3::new(x, -0.5 + 0.03 * j as f32, -0.89));
-                points.push(Vec3::new(x, 0.15, -0.6 + 0.06 * j as f32));
+                let z = -0.6 + 0.06 * j as f32;
+                points.push(Vec3::new(-1.0 + 0.02 * i as f32, 0.55, z));
+                points.push(Vec3::new(1.0 + 0.0125 * i as f32, 0.15, z));
             }
         }
         points
     }
 
     fn folded(rest: &[Vec3], dented: &[Vec3]) -> Vec<Vec3> {
-        let creases = Creases::new(&Surface {
+        let mut creases = Creases::new(&Surface {
             points: rest.to_vec(),
             looks: Default::default(),
             inner: Vec::new(),
@@ -345,41 +312,20 @@ mod tests {
         points
     }
 
-    /// `sheets` with the sides of the front door pushed in by `depth`.
-    fn side_hit(depth: f32) -> (Vec<Vec3>, Vec<Vec3>) {
+    /// `sheets` with the roof pushed down by `depth`.
+    fn roof_hit(depth: f32) -> (Vec<Vec3>, Vec<Vec3>) {
         let rest = sheets();
         let dented = rest
             .iter()
-            .map(|&p| {
-                if p.z < -0.8 && (-0.2..0.9).contains(&p.x) {
-                    p + Vec3::Z * depth
-                } else {
-                    p
-                }
-            })
+            .map(|&p| if p.y > 0.5 { p - Vec3::Y * depth } else { p })
             .collect();
         (rest, dented)
     }
 
     #[test]
-    fn a_dent_on_one_side_leaves_the_other_side_flat() {
-        let (mut rest, mut dented) = side_hit(0.2);
-        let undamaged: Vec<Vec3> = rest
-            .iter()
-            .filter(|p| p.z < -0.8)
-            .map(|&p| Vec3::new(p.x, p.y, -p.z))
-            .collect();
-        rest.extend(&undamaged);
-        dented.extend(&undamaged);
-        let points = folded(&rest, &dented);
-        assert_eq!(points[points.len() - undamaged.len()..], undamaged);
-        assert_ne!(points, dented, "the dented side did not fold");
-    }
-
-    #[test]
     fn an_undamaged_or_barely_touched_panel_stays_flat() {
         for depth in [0.0, 0.5 * SLACK] {
-            let (rest, dented) = side_hit(depth);
+            let (rest, dented) = roof_hit(depth);
             assert_eq!(folded(&rest, &dented), dented);
         }
     }
@@ -416,32 +362,24 @@ mod tests {
     #[test]
     fn creases_deepen_with_the_dent_and_stay_on_the_damaged_panel() {
         let moved = |depth| {
-            let (rest, dented) = side_hit(depth);
+            // Less deep than the roof stands over the other sheets.
+            let (rest, dented) = roof_hit(depth);
             let points = folded(&rest, &dented);
-            for (p, d) in points.iter().zip(&dented) {
-                if d.z > -0.8 || d.x < -0.4 {
-                    assert!(p.y == d.y && p.x == d.x, "{p} {d}");
-                }
-                if d.y == 0.15 {
-                    assert_eq!(p, d, "the hood folded in a side hit");
+            for ((p, d), from) in points.iter().zip(&dented).zip(&rest) {
+                assert_eq!((p.x, p.z), (d.x, d.z));
+                if from.y < 0.5 {
+                    assert_eq!(p, d, "the hood folded in a roof hit");
                 }
             }
-            let deepest = points
+            points
                 .iter()
                 .zip(&dented)
                 .map(|(p, d)| p.distance(*d))
-                .fold(0.0, f32::max);
-            (points, dented, deepest)
+                .fold(0.0, f32::max)
         };
-        let (shallow, dented, small) = moved(0.1);
-        let (deep, deeper, large) = moved(0.2);
+        let (small, large) = (moved(0.1), moved(0.2));
         assert!(small > 0.01 && large > small + 0.01, "{small} {large}");
-        // Each point keeps to its side of the flat panel as the dent grows.
-        for i in 0..shallow.len() {
-            let (a, b) = (shallow[i].z - dented[i].z, deep[i].z - deeper[i].z);
-            assert!(a * b >= 0.0, "{a} {b}");
-        }
         // Beyond a full fold they grow no more.
-        assert!((moved(FULL).2 - moved(1.0).2).abs() < 1e-5);
+        assert!((moved(FULL) - moved(1.0)).abs() < 1e-5);
     }
 }

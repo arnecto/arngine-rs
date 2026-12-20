@@ -515,3 +515,15 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Done: the owner saw creases on the left doors after a hit on the right side. A side crease was one fold for both sides of the car, driven by the deepest dent on either; it is now one fold per side (`crease.rs`), with a test.
 - Verification (Windows): clippy `-D warnings`, 203 release tests pass (192 engine, 11 binary); car hash now `25f09a38255ae106` (was `ad0398e435dc3458`). The owner's side hit was not repeated in the window.
 - AI-agent mistakes: the coder agent's bug; its test sheets covered only the left side, and the main session's review looked only at the damaged side.
+
+### 2026-12-20 - side folds from the point of impact - Sonnet coder agent (delegated)
+- Done: the authored diagonal folds of doors, fenders and quarters, which read as parallel stripes with saw-tooth edges, are replaced by ridges that radiate from where each side was hit (new `side_crease.rs`); each place keeps its pattern, later hits deepen it or add another. No cuts in the side triangles any more. Hood, boot and roof folds unchanged. Spec 3.12 updated.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none in the engine. The screenshot script often got a blank window that did not close within 5 s and was killed, with the old and the new executable alike; a retake worked (cause not looked into).
+- AI-agent mistakes: the first ridges were soft short lumps, then plateaus, and then had saw teeth because the sheet bent by about 39 degrees at the top, above the 35 degrees up to which the shading is smooth; the first screenshot run used a stale script of an earlier session, a "before" executable was first built with new code in it, and two comparisons looked at an old crop because the crop script failed unnoticed.
+- Verification (agent, Windows): fmt, clippy `-D warnings`, 207 release tests pass (196 engine, 11 binary); headless hashes sphere `d3a9a58b38f4fb59` and physics `616b5caecf5dbdfd` (1,000 ticks) unchanged, car now `c67e620f6a8937f8` (was `25f09a38255ae106`), equal across two runs and with `scenes/default.json`; before and after game screenshots of side hits at 50 and 88 km/h (pillar at the front and at the rear door, wall), damaged and other side, also with temporarily raised door thresholds (camera, obstacle hiding and thresholds removed); `--car --no-vsync --frames 300` idle 5.7 to 5.8 ms average before and 5.6 to 6.0 after, with 88 km/h side hits 6.6 to 7.2 before and 6.4 to 8.3 after (five more alternated wall runs: 6.8 to 7.2 before, 6.8 to 7.3 after). Not verified: the owner's view in the game, a second hit in the window, front and angled hits in screenshots, rollovers, resize, Linux.
+
+### 2026-12-20 - backlog: world physics - main session
+- Asked by the owner, to be done after the creases and the bumper passing through the wheel: a launched car flies and falls flat without tipping (no air, no spin) and can stay standing on a bumper. Ideas: a ramp obstacle, air drag with a pitching moment, launch spin in the editor, rounded collision ends.
