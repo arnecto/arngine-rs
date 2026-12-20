@@ -110,6 +110,7 @@ struct ObstacleV1 {
 enum KindV1 {
     Wall,
     Pillar,
+    Ramp,
 }
 
 /// Only the version, read first so that a newer file gets a clear message.
@@ -145,6 +146,7 @@ impl From<ObstacleKind> for KindV1 {
         match kind {
             ObstacleKind::Wall => Self::Wall,
             ObstacleKind::Pillar => Self::Pillar,
+            ObstacleKind::Ramp => Self::Ramp,
         }
     }
 }
@@ -154,6 +156,7 @@ impl From<KindV1> for ObstacleKind {
         match kind {
             KindV1::Wall => Self::Wall,
             KindV1::Pillar => Self::Pillar,
+            KindV1::Ramp => Self::Ramp,
         }
     }
 }

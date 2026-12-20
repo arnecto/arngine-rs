@@ -79,6 +79,15 @@ pub const PILLAR: StaticBox = StaticBox {
     half_extents: Vec3::new(0.4, 2.0, 0.4),
 };
 
+/// A launch ramp: a thin plank, which the editor puts down tilted by `RAMP_ANGLE_DEG`.
+/// Its centre is not used: no ramp stands in the default scene.
+pub const RAMP: StaticBox = StaticBox {
+    centre: Vec3::ZERO,
+    half_extents: Vec3::new(2.5, 0.03, 1.5),
+};
+/// How steeply a new ramp rises, in degrees.
+pub const RAMP_ANGLE_DEG: f32 = 15.0;
+
 /// Position and orientation of a body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
@@ -94,6 +103,7 @@ pub const MAX_OBSTACLES: usize = 32;
 pub enum ObstacleKind {
     Wall,
     Pillar,
+    Ramp,
 }
 
 impl ObstacleKind {
@@ -102,6 +112,7 @@ impl ObstacleKind {
         match self {
             Self::Wall => WALL,
             Self::Pillar => PILLAR,
+            Self::Ramp => RAMP,
         }
     }
 
@@ -109,6 +120,7 @@ impl ObstacleKind {
         match self {
             Self::Wall => "wall",
             Self::Pillar => "pillar",
+            Self::Ramp => "ramp",
         }
     }
 }

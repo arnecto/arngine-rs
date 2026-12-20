@@ -9,7 +9,7 @@ use std::f32::consts::PI;
 
 use glam::{EulerRot, Quat, Vec3};
 
-use crate::car::{CAR_REST_HEIGHT, CarSim, Layout, ObstacleId, ObstacleKind, Pose};
+use crate::car::{self, CAR_REST_HEIGHT, CarSim, Layout, ObstacleId, ObstacleKind, Pose};
 use crate::scene_file::SceneData;
 use crate::sun::Sun;
 
@@ -518,9 +518,18 @@ impl Editor {
             return;
         }
         self.end_step();
+        // A ramp rises along the car's heading, so that the car can drive up it.
+        let rotation = match kind {
+            ObstacleKind::Ramp => {
+                let forward = heading(sim.car_pose().rotation);
+                let yaw = Quat::from_rotation_y((-forward.z).atan2(forward.x));
+                yaw * Quat::from_rotation_z(car::RAMP_ANGLE_DEG.to_radians())
+            }
+            ObstacleKind::Wall | ObstacleKind::Pillar => Quat::IDENTITY,
+        };
         let upright = Pose {
             position: Vec3::new(at.x, 0.0, at.z),
-            rotation: Quat::IDENTITY,
+            rotation,
         };
         let pose = clamped(upright, obstacle_bounds(kind));
         self.edit(sim, |editor, sim| {
@@ -755,7 +764,7 @@ impl Editor {
 /// The keys of the editor, for the stderr line.
 pub const KEYS: &str = "E edit/resume, Enter start with launch, R restore edited layout, \
 Backspace default scene, +/- launch speed, T launch direction; in edit mode: left click/drag \
-select and move, Delete removes the selected wall or pillar, Ctrl+Z undo, Ctrl+Y or \
+select and move, Delete removes the selected wall, pillar or ramp, Ctrl+Z undo, Ctrl+Y or \
 Ctrl+Shift+Z redo, Ctrl+S save the scene file; camera: W/A/S/D fly, Space up, Ctrl down, Shift faster, right drag look, \
 wheel forward/back, C centre on selection; Up/Down height, Left/Right yaw, Z/X roll, \
 F/V pitch";
@@ -1062,6 +1071,35 @@ mod tests {
         assert_eq!(sim.state_hash(), default);
         assert_eq!(pillar(&sim).rotation, Quat::IDENTITY);
         assert_eq!(editor.speed_kmh, 0);
+    }
+
+    #[test]
+    fn a_car_jumps_off_an_added_ramp() {
+        let mut sim = CarSim::new();
+        run(&mut sim, 30);
+        let mut editor = editing();
+        editor.add(&mut sim, ObstacleKind::Ramp, Vec3::new(30.0, 0.0, 0.0));
+        let Some(Object::Obstacle(id)) = editor.highlight() else {
+            panic!("the ramp is selected");
+        };
+        let ramp = sim.layout().obstacle(id).expect("added").pose;
+        // On the ground, rising towards where the car looks (-x).
+        let bounds = obstacle_bounds(ObstacleKind::Ramp);
+        assert!((ramp.position.y - floor_height(ramp.rotation, bounds)).abs() < 1e-5);
+        let up = ramp.rotation * Vec3::X;
+        assert!(up.x < -0.95 && (up.y - car::RAMP_ANGLE_DEG.to_radians().sin()).abs() < 1e-4);
+        editor.toggle();
+        sim.launch(Vec3::NEG_X * (60.0 / 3.6));
+        let (mut highest, mut farthest) = (0.0_f32, 0.0_f32);
+        for _ in 0..240 {
+            sim.step(CarInput::default());
+            let position = sim.car_pose().position;
+            highest = highest.max(position.y);
+            farthest = farthest.max(50.0 - position.x);
+        }
+        assert!(highest > CAR_REST_HEIGHT + 1.2, "{highest}");
+        // It flies on well past the ramp's top end, at about x = 27.6.
+        assert!(farthest > 30.0, "{farthest}");
     }
 
     #[test]
