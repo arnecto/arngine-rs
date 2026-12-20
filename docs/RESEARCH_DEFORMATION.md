@@ -40,3 +40,25 @@ Cost: expected to be small (one box test per point near the contact); not measur
 ## Proposed order
 
 A1, look in the game, A2 and A3, look again, then decide about B.
+
+## Ideas for later (2026-12-20, not approved, not scheduled)
+
+On top of what exists, cheapest first:
+- Stiffness by zone: rails, sills and pillars bend hard, wings and hood easily.
+- Crumple zones: nose and tail fold like a concertina at set break points, the cabin keeps its shape.
+- Accumulation: metal already bent in a place yields differently on the next hit.
+- Springback: a little elastic recovery after the hit.
+
+Visible detail:
+- Finer triangles where the hit is, so folds stay sharp.
+- Chipped paint, scratches and torn metal at strong creases.
+- Glass cracking from the twisting of the body, not only from a direct hit.
+
+Closer to a real car:
+- A load-bearing frame of beams with yield and break limits, carrying body and wheels, so that pull and twist follow from it instead of tuned numbers.
+- Breaking suspension: a wheel torn off, a bent arm.
+- Deformation driven by the impulse and mass from the physics instead of mostly by speed.
+
+Most expensive:
+- A full node-beam soft body as in BeamNG. The owner is considering it (2026-12-20). The slice spec forbids a node-beam model, so it needs a spec change and a plan first; a throwaway prototype (stability, step time, tuning on a frame hitting a pillar) would come before any decision.
+- Compute on the GPU for a denser mesh; little headroom on the current hardware.
