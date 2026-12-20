@@ -19,6 +19,7 @@ pub mod hooks;
 pub mod hot_reload;
 mod lattice;
 pub mod orbit_camera;
+pub mod paint_damage;
 pub mod parts;
 pub mod physics;
 pub mod renderer;

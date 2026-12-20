@@ -95,8 +95,8 @@ impl Part {
         &self.drawn
     }
 
-    #[cfg(test)]
-    pub fn body(&self) -> Option<RigidBodyHandle> {
+    /// The rigid body of a loose or free part.
+    pub(crate) fn body(&self) -> Option<RigidBodyHandle> {
         self.body
     }
 

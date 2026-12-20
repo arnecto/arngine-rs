@@ -193,12 +193,17 @@ fn under_car(world: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return lit(in, front, vec2<f32>(0.0));
+    return lit(in, front, vec2<f32>(0.0), vec3<f32>(0.0));
 }
 
+// Colours of worn paint: the primer under it and the bare sheet metal.
+const PRIMER: vec3<f32> = vec3<f32>(0.1, 0.1, 0.11);
+const BARE_METAL: vec3<f32> = vec3<f32>(0.62, 0.63, 0.65);
+
 // The colour of a point of a mesh. `rise`: how much a crease raises the surface from this
-// pixel to the next one across and down the screen (m).
-fn lit(in: VertexOutput, front: bool, rise: vec2<f32>) -> vec4<f32> {
+// pixel to the next one across and down the screen (m). `finish`: on paint, how much of the
+// pixel is scuffed, primer and bare metal (`paint_wear`).
+fn lit(in: VertexOutput, front: bool, rise: vec2<f32>, finish: vec3<f32>) -> vec4<f32> {
     var material = min(in.colour.a, MATTE);
     if (material == GLOW) {
         return vec4<f32>(in.colour.rgb, 1.0);
@@ -261,6 +266,23 @@ fn lit(in: VertexOutput, front: bool, rise: vec2<f32>) -> vec4<f32> {
         sharpness = 24.0;
         mirror = vec2<f32>(0.08, 0.2);
     }
+    if (material == PAINT && any(finish > vec3<f32>(0.0))) {
+        // A scuffed clear coat is lighter, paler and dull.
+        let grey = dot(albedo, vec3<f32>(0.299, 0.587, 0.114));
+        let pale = mix(albedo, vec3<f32>(grey), 0.35) * 0.7 + vec3<f32>(0.17);
+        albedo = mix(albedo, pale, finish.x);
+        highlight *= 1.0 - 0.7 * finish.x;
+        sharpness = mix(sharpness, 35.0, finish.x);
+        mirror *= 1.0 - 0.8 * finish.x;
+        albedo = mix(albedo, PRIMER, finish.y);
+        highlight *= 1.0 - finish.y;
+        mirror *= 1.0 - 0.7 * finish.y;
+        albedo = mix(albedo, BARE_METAL * 0.42, finish.z);
+        highlight = mix(highlight, 0.6, finish.z);
+        sharpness = mix(sharpness, 45.0, finish.z);
+        mirror = mix(mirror, vec2<f32>(0.18, 0.5), finish.z);
+        mirror_tint = mix(mirror_tint, BARE_METAL, finish.z);
+    }
 
     let to_light = normalize(u.light_dir.xyz);
     let view = normalize(u.eye.xyz - in.world_position);
@@ -302,24 +324,163 @@ struct Creases {
 
 @group(2) @binding(0) var<uniform> creases: Creases;
 
+// The paint damage of each body point, two words (`paint_damage.rs`, `PaintDamage::pack`):
+// scuff, scratch and chip in 10, 11 and 11 bits, each a share of `MAX_WEAR`; then the
+// direction across the scratches, octahedral, as two 16-bit signed normalized values.
+@group(2) @binding(1) var<storage, read> wear: array<vec2<u32>>;
+const MAX_WEAR: f32 = 2.0;
+
 struct PaintOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) world_normal: vec3<f32>,
     @location(1) world_position: vec3<f32>,
     @location(2) @interpolate(flat) colour: vec4<f32>,
     @location(3) rest: vec3<f32>,
+    // Scuff, scratch and chip.
+    @location(4) wear: vec3<f32>,
+    // Across the scratch lines, in the car frame, of any length; zero without scratches.
+    @location(5) across: vec3<f32>,
 }
 
+// `rest`: the undamaged position (xyz) and the index of the body point (w).
 @vertex
-fn vs_paint(in: VertexInput, inst: InstanceInput, @location(7) rest: vec3<f32>) -> PaintOutput {
+fn vs_paint(in: VertexInput, inst: InstanceInput, @location(7) rest: vec4<f32>) -> PaintOutput {
     let out = placed(in, inst);
+    var amounts = vec3<f32>(0.0);
+    var across = vec3<f32>(0.0);
+    let index = u32(max(rest.w, 0.0) + 0.5);
+    if (index < arrayLength(&wear)) {
+        let words = wear[index];
+        amounts = vec3<f32>(
+            f32(words.x & 1023u) / 1023.0,
+            f32((words.x >> 10u) & 2047u) / 2047.0,
+            f32(words.x >> 21u) / 2047.0,
+        ) * MAX_WEAR;
+        let e = unpack2x16snorm(words.y);
+        across = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
+        let fold = max(-across.z, 0.0);
+        across.x += select(fold, -fold, across.x >= 0.0);
+        across.y += select(fold, -fold, across.y >= 0.0);
+        // Without scratches it means nothing.
+        across *= min(amounts.y * 50.0, 1.0);
+    }
     return PaintOutput(
         out.clip_position,
         out.world_normal,
         out.world_position,
         out.colour,
-        rest,
+        rest.xyz,
+        amounts,
+        across,
     );
+}
+
+fn hash3(p: vec3<f32>) -> f32 {
+    var q = fract(p * 0.1031);
+    q += dot(q, q.zyx + 31.32);
+    return fract((q.x + q.y) * q.z);
+}
+
+// Smooth noise in [0, 1] with features about 1 apart.
+fn value_noise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let s = f * f * (3.0 - 2.0 * f);
+    let a = mix(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)), s.x);
+    let b = mix(hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)), s.x);
+    let c = mix(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)), s.x);
+    let d = mix(hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)), s.x);
+    return mix(mix(a, b, s.y), mix(c, d, s.y), s.z);
+}
+
+// Any fixed direction: the scratches of the second and third family are turned a little
+// about the axis across it, so that they cross the first at small angles.
+const SCRATCH_TILT: vec3<f32> = vec3<f32>(0.48, 0.36, 0.8);
+
+// Across each of the three families of scratch lines: the planes across these vectors cut
+// the surface along the slide, whatever its curvature.
+fn scratch_axes(across: vec3<f32>) -> mat3x3<f32> {
+    let first = unit_or(across, vec3<f32>(0.0, 1.0, 0.0));
+    let turn = cross(first, SCRATCH_TILT);
+    return mat3x3<f32>(first, unit_or(first + 0.14 * turn, first), unit_or(first - 0.09 * turn, first));
+}
+
+// One family of scratch lines at `v` (m across them; `width` is a pixel there): in bands of
+// its own spacing, a share `density` of the bands has a line, of its own width and place,
+// broken into runs by `runs`.
+fn scratch_line(v: f32, pixel: f32, family: f32, density: f32, runs: vec2<f32>) -> f32 {
+    let spacing = 0.009 + 0.005 * family;
+    let q = v / spacing;
+    let band = floor(q);
+    let seed = vec2<f32>(band, family * 37.0);
+    let pick = hash(seed);
+    if (pick > density) {
+        return 0.0;
+    }
+    let place = 0.2 + 0.6 * hash(seed + vec2<f32>(0.37, 11.0));
+    let kind = hash(seed + vec2<f32>(5.1, 3.7));
+    let width = mix(0.0006, 0.003, kind * kind);
+    let on = smoothstep(0.38, 0.46, mix(runs.x, runs.y, kind) + 0.25 * (density - pick));
+    return line_cover(abs(q - band - place) * spacing, width, max(pixel, 1.0e-5)) * on;
+}
+
+// How much of a pixel of paint at the undamaged position `p` is scuffed, primer and bare
+// metal, for the amounts of scuff, scratch and chip there. `lines` are the coordinates
+// across the three scratch families (`scratch_axes`) and `widths` a pixel in them;
+// `rest_x` and `rest_y` are the screen derivatives of `p`.
+fn paint_wear(
+    p: vec3<f32>,
+    amounts: vec3<f32>,
+    across: vec3<f32>,
+    lines: vec3<f32>,
+    widths: vec3<f32>,
+    rest_x: vec3<f32>,
+    rest_y: vec3<f32>,
+) -> vec3<f32> {
+    let scuff = amounts.x;
+    let scratch = amounts.y;
+    let chip = amounts.z;
+    if (scuff + scratch + chip < 0.004) {
+        return vec3<f32>(0.0);
+    }
+    let pixel = max(max(length(rest_x), length(rest_y)), 1.0e-4);
+    // A fine haze of small patches, drawn out into streaks along the slide where it
+    // scratched.
+    let streaks = across * dot(p, across) * (160.0 * min(scratch, 1.0));
+    let patches = 0.6 * value_noise(p * 14.0 + streaks) + 0.4 * value_noise(p * 70.0 + streaks);
+    var dull = smoothstep(0.66, 0.86, patches + 0.4 * min(scuff, 1.2))
+        * min(0.12 + 0.45 * scuff, 0.7);
+    var metal = 0.0;
+    if (scratch > 0.01) {
+        // The lines spread where the surface turns along the planes that cut them.
+        let normal = unit_or(cross(rest_x, rest_y), across);
+        let slant = 1.0 - smoothstep(0.75, 0.95, abs(dot(normal, across)));
+        let runs = vec2<f32>(value_noise(p * 6.0), value_noise(p * 6.0 + 19.7));
+        let density = min(scratch * 0.6, 0.9);
+        var cover = 0.0;
+        for (var family = 0; family < 3; family += 1) {
+            let line = scratch_line(lines[family], widths[family], f32(family), density, runs);
+            cover = max(cover, line);
+        }
+        cover *= slant;
+        dull = max(dull, cover * 0.95);
+        // Deep ones go through to the metal.
+        metal = cover * smoothstep(1.0, 1.6, scratch);
+    }
+    var primer = 0.0;
+    if (chip > 0.02) {
+        // Flakes with ragged but clean edges, more and larger the more it chipped, each
+        // with a thin rim of primer.
+        let flakes = 0.55 * value_noise(p * 20.0) + 0.3 * value_noise(p * 50.0 + 7.3)
+            + 0.15 * value_noise(p * 110.0 + 3.1);
+        let soft = pixel * 22.0 + 0.003;
+        let edge = 0.8 - 0.17 * min(chip, 1.6);
+        let bare = smoothstep(edge + 0.05 - soft, edge + 0.05 + soft, flakes);
+        let rim = smoothstep(edge - soft, edge + soft, flakes);
+        metal = max(metal, bare);
+        primer = max(rim - bare, 0.0);
+    }
+    return vec3<f32>(dull, primer, metal);
 }
 
 // Slope of the two flanks of a fully folded ridge as drawn; the wider flank is gentler.
@@ -391,6 +552,12 @@ fn crease_gradient(p: vec2<f32>, side: f32, pixel: f32) -> vec2<f32> {
 fn fs_paint(in: PaintOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let across = dpdx(in.rest.xy);
     let down = dpdy(in.rest.xy);
+    // Derivatives for the paint damage, here outside any branch.
+    let rest_x = dpdx(in.rest);
+    let rest_y = dpdy(in.rest);
+    let axes = scratch_axes(in.across);
+    let lines = vec3<f32>(dot(in.rest, axes[0]), dot(in.rest, axes[1]), dot(in.rest, axes[2]));
+    let widths = fwidth(lines);
     var rise = vec2<f32>(0.0);
     // Only the outer skin of the sides; the sill and the belt line hold (as in
     // `side_crease.rs`).
@@ -402,8 +569,12 @@ fn fs_paint(in: PaintOutput, @builtin(front_facing) front: bool) -> @location(0)
             rise = vec2<f32>(dot(gradient, across), dot(gradient, down));
         }
     }
+    var finish = vec3<f32>(0.0);
+    if (front) {
+        finish = paint_wear(in.rest, in.wear, axes[0], lines, widths, rest_x, rest_y);
+    }
     let plain = VertexOutput(in.clip_position, in.world_normal, in.world_position, in.colour);
-    return lit(plain, front, rise);
+    return lit(plain, front, rise, finish);
 }
 
 struct SkyOutput {
