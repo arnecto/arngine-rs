@@ -28,6 +28,7 @@ use crate::breakage::{Breakage, Impact, Pane, PaneKind, PaneState};
 use crate::car_body::{self, PART_COUNT, PartKind, Section, Surface};
 use crate::car_model::CarModel;
 use crate::car_params::{BreakageParams, CarParams, MassParams};
+use crate::crease::{self, Creases};
 use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
 use crate::parts::{Part, PartState, Parts, SCENE_GROUP};
@@ -305,6 +306,7 @@ pub struct CarSim {
     /// what lies under the hood follows.
     dented: Vec<Vec3>,
     hood: HoodFold,
+    creases: Creases,
     /// Height of the hood's crease; 0 while it is flat.
     hood_height: f32,
     /// Counts the changes of the body shape; 0 is undamaged.
@@ -444,6 +446,7 @@ impl CarSim {
         let surface = match &model {
             Some(model) => {
                 let mut surface = model.surface.clone();
+                crease::cut(&mut surface);
                 surface.unweld(PartKind::Hood);
                 surface
             }
@@ -455,6 +458,11 @@ impl CarSim {
             .map(|(i, _)| i)
             .collect();
         let hood = HoodFold::new(&hood_points, &surface.points);
+        // The lines are authored on the sedan.
+        let creases = match model {
+            Some(_) => Creases::new(&surface),
+            None => Creases::default(),
+        };
         let detachable = Parts::new(&surface);
         let breakage = Breakage::new(&surface);
         Self {
@@ -472,6 +480,7 @@ impl CarSim {
             rest: surface.points.clone(),
             dented: surface.points.clone(),
             hood,
+            creases,
             hood_height: 0.0,
             surface,
             model,
@@ -1143,9 +1152,10 @@ impl CarSim {
             self.dented[point] = self.rest[point] + moved;
         }
         self.surface.points.copy_from_slice(&self.dented);
+        self.creases
+            .fold(&self.dented, &self.rest, &mut self.surface.points);
         self.hood_height = self.hood.height(&self.dented, &self.rest);
-        self.hood
-            .raise(self.hood_height, &self.rest, &mut self.surface.points);
+        self.hood.raise(self.hood_height, &mut self.surface.points);
         for part in &mut self.parts {
             let mut moved = 0.0_f32;
             for point in &mut part.points {
@@ -2519,9 +2529,11 @@ mod tests {
             println!("hood at {speed} km/h: crease {height:.3} m high");
             assert!(height > last && height <= 0.3, "{speed} km/h: {height}");
             last = height;
-            // Only the hood rises above the dented body, and never downwards.
+            // Besides the creases' few centimetres only the hood leaves the dented body,
+            // upwards.
             for (p, dented) in sim.body().points.iter().zip(sim.body_dented()) {
-                assert!(p.x == dented.x && p.z == dented.z && p.y >= dented.y);
+                let by = *p - *dented;
+                assert!(by.x == 0.0 && by.z.abs() < 0.1 && by.y > -0.1, "{by}");
             }
         }
     }

@@ -341,6 +341,7 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
         lining: Default::default(),
         followers: Vec::new(),
         hinges: [None; PART_COUNT],
+        splits: Vec::new(),
     };
     let mut origins = [None; PART_COUNT];
     for (name, part) in BODY_NODES {

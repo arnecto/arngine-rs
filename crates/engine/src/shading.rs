@@ -1,5 +1,6 @@
 //! Smooth shading of triangle surfaces with welded points (spec section 3.12): the normal
-//! of a corner is the area-weighted mean of the normals of the faces around its point that
+//! of a corner is the mean, weighted by their angles there, of the normals of the faces
+//! around its point that
 //! differ from its own face by less than the crease angle, so that curved panels and dents
 //! look smooth while panel edges and folds stay sharp. Faces of different groups (the
 //! body and each detachable part) do not smooth into each other, so a part that comes off
@@ -10,10 +11,14 @@ use std::collections::HashMap;
 
 use glam::Vec3;
 
-use crate::car_body::{CABIN_COLOUR_COUNT, LOOK_COUNT, PART_COUNT, PartKind, Surface};
+use crate::car_body::{CABIN_COLOUR_COUNT, LOOK_COUNT, PART_COUNT, PartKind, Split, Surface};
 
 /// Faces meeting at a larger angle keep a sharp edge: cos(35 degrees).
 const CREASE_COS: f32 = 0.819_152;
+
+/// A cut point whose faces all lie within this angle of each other is shaded as part of
+/// the edge it was cut from: cos(20 degrees).
+const FLAT_COS: f32 = 0.939_693;
 
 /// The group of a face that belongs to `part`.
 pub fn group_of(part: Option<PartKind>) -> u8 {
@@ -37,8 +42,9 @@ pub struct Shading {
     /// The faces around point `i` are `around[start[i]..start[i + 1]]`.
     start: Vec<u32>,
     around: Vec<u32>,
-    /// By face: cross product of two edges, so that its length weighs the face by area.
-    weighted: Vec<Vec3>,
+    /// By face: the angle at each corner. It weighs the face's normal there, so that
+    /// splitting a flat triangle (the crease cuts) leaves the normals as they were.
+    angles: Vec<[f32; 3]>,
     units: Vec<Vec3>,
     /// By face: where its corners were when its normal was computed.
     seen: Vec<[Vec3; 3]>,
@@ -46,6 +52,9 @@ pub struct Shading {
     corners: Vec<[Vec3; 3]>,
     /// By point: whether a face around it moved; only used during `update`.
     stale: Vec<bool>,
+    /// The points cut into edges, and for each point its place in that list.
+    splits: Vec<Split>,
+    split_of: Vec<Option<u32>>,
 }
 
 impl Shading {
@@ -69,8 +78,8 @@ impl Shading {
                 *slot += 1;
             }
         }
-        let weighted = vec![Vec3::ZERO; faces.len()];
-        let units = weighted.clone();
+        let angles = vec![[0.0; 3]; faces.len()];
+        let units = vec![Vec3::ZERO; faces.len()];
         // Unequal to any position, so that the first update computes everything.
         let seen = vec![[Vec3::NAN; 3]; faces.len()];
         let corners = vec![[Vec3::ZERO; 3]; faces.len()];
@@ -80,11 +89,13 @@ impl Shading {
             groups,
             start,
             around,
-            weighted,
+            angles,
             units,
             seen,
             corners,
             stale,
+            splits: Vec::new(),
+            split_of: vec![None; point_count],
         }
     }
 
@@ -113,8 +124,17 @@ impl Shading {
                 .zip(&faces.parts)
                 .map(|(&triangle, &part)| (triangle, group_of(part)))
         });
-        let shading = Self::new(surface.points.len(), looks.chain(inner).chain(lining));
+        let mut shading = Self::new(surface.points.len(), looks.chain(inner).chain(lining));
+        shading.set_splits(&surface.splits);
         (shading, starts)
+    }
+
+    /// Says which points were cut into edges; each comes after the ends of its edge.
+    fn set_splits(&mut self, splits: &[Split]) {
+        self.splits = splits.to_vec();
+        for (i, split) in (0..).zip(splits) {
+            self.split_of[split.point as usize] = Some(i);
+        }
     }
 
     /// Brings the normals of the faces of the groups passing `wanted` up to date with
@@ -130,11 +150,16 @@ impl Shading {
             }
             self.seen[face] = now;
             let [a, b, c] = now;
-            let weighted = (b - a).cross(c - a);
-            self.weighted[face] = weighted;
-            self.units[face] = weighted.normalize_or_zero();
+            self.units[face] = (b - a).cross(c - a).normalize_or_zero();
+            self.angles[face] = corner_angles(now);
             for &point in triangle {
                 self.stale[point as usize] = true;
+            }
+        }
+        // A cut point is shaded from the ends of its edge.
+        for split in &self.splits {
+            if split.ends.iter().any(|&end| self.stale[end as usize]) {
+                self.stale[split.point as usize] = true;
             }
         }
         for (face, triangle) in self.faces.iter().enumerate() {
@@ -153,18 +178,33 @@ impl Shading {
     fn smoothed(&self, face: usize) -> [Vec3; 3] {
         let own = self.units[face];
         let group = self.groups[face];
-        self.faces[face].map(|point| {
-            let range =
-                self.start[point as usize] as usize..self.start[point as usize + 1] as usize;
-            let mut sum = Vec3::ZERO;
-            for &other in &self.around[range] {
-                let other = other as usize;
-                if self.groups[other] == group && self.units[other].dot(own) > CREASE_COS {
-                    sum += self.weighted[other];
-                }
+        self.faces[face].map(|point| self.normal_at(point, own, group))
+    }
+
+    /// The normal at `point` of a face of `group` whose own normal is `own`.
+    fn normal_at(&self, point: u32, own: Vec3, group: u8) -> Vec3 {
+        let range = self.start[point as usize] as usize..self.start[point as usize + 1] as usize;
+        let around = self.around[range]
+            .iter()
+            .map(|&face| face as usize)
+            .filter(|&face| self.groups[face] == group);
+        if let Some(split) = self.split_of[point as usize]
+            && around
+                .clone()
+                .all(|face| self.units[face].dot(own) > FLAT_COS)
+        {
+            let split = self.splits[split as usize];
+            let [a, b] = split.ends.map(|end| self.normal_at(end, own, group));
+            return a.lerp(b, split.share).try_normalize().unwrap_or(own);
+        }
+        let mut sum = Vec3::ZERO;
+        for face in around {
+            if self.units[face].dot(own) > CREASE_COS {
+                let corner = self.faces[face].iter().position(|&p| p == point);
+                sum += self.units[face] * corner.map_or(0.0, |i| self.angles[face][i]);
             }
-            sum.try_normalize().unwrap_or(own)
-        })
+        }
+        sum.try_normalize().unwrap_or(own)
     }
 
     /// Appends position and normal of the corners of `face` to `out`.
@@ -174,6 +214,19 @@ impl Shading {
             out.extend_from_slice(&normal.to_array());
         }
     }
+}
+
+/// The angle of a triangle at each of its corners; 0 where a side has no length.
+fn corner_angles(corners: [Vec3; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| {
+        let [at, next, last] = [0, 1, 2].map(|step| corners[(i + step) % 3]);
+        let (u, v) = (next - at, last - at);
+        if u == Vec3::ZERO || v == Vec3::ZERO {
+            0.0
+        } else {
+            u.angle_between(v)
+        }
+    })
 }
 
 /// Appends rigid triangles with smooth normals; corners closer than 0.1 mm are one point.
@@ -256,6 +309,46 @@ mod tests {
         for face in 0..2 {
             assert_eq!(shading.normals(face), fresh.normals(face));
         }
+    }
+
+    #[test]
+    fn splitting_a_flat_triangle_keeps_the_normals_at_its_corners() {
+        let (points, faces) = bent(20.0);
+        // The second face split at the middle of its outer side.
+        let middle = 0.5 * (points[0] + points[3]);
+        let split = [points[0], points[1], points[2], points[3], middle];
+        let mut shading = Shading::new(5, [faces[0], [0, 4, 1], [4, 3, 1]].map(|f| (f, 0)));
+        shading.update(&split, |_| true);
+        let whole = shading_of(20.0, [0, 0]);
+        for (a, b) in shading.normals(0).iter().zip(whole.normals(0)) {
+            assert!(a.distance(b) < 1e-3, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn a_cut_point_on_a_flat_edge_is_shaded_like_the_uncut_edge() {
+        // Two faces bent by 15 degrees, and the second cut a quarter along their edge.
+        let (points, faces) = bent(15.0);
+        let cut = points[0].lerp(points[1], 0.25);
+        let split = [points[0], points[1], points[2], points[3], cut];
+        let mut shading = Shading::new(
+            5,
+            [[2, 0, 4], [2, 4, 1], [0, 3, 4], [4, 3, 1]].map(|f| (f, 0)),
+        );
+        shading.set_splits(&[Split {
+            point: 4,
+            ends: [0, 1],
+            share: 0.25,
+        }]);
+        shading.update(&split, |_| true);
+        let whole = {
+            let mut shading = Shading::new(4, faces.map(|f| (f, 0)));
+            shading.update(&points, |_| true);
+            shading
+        };
+        let [_, start, end] = whole.normals(0);
+        let expected = start.lerp(end, 0.25).normalize();
+        assert!(shading.normals(0)[2].distance(expected) < 1e-4);
     }
 
     #[test]

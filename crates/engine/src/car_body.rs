@@ -176,6 +176,15 @@ pub struct Follower {
     pub weights: [f32; 3],
 }
 
+/// A point made by cutting the edge between two others (`crease::cut`): `share` of the way
+/// from the first to the second. Shading treats it as part of that edge while it is flat.
+#[derive(Clone, Copy, Debug)]
+pub struct Split {
+    pub point: u32,
+    pub ends: [u32; 2],
+    pub share: f32,
+}
+
 /// The surface of the undamaged body: welded points and counter-clockwise triangles, one
 /// list per look.
 #[derive(Clone)]
@@ -195,6 +204,8 @@ pub struct Surface {
     /// Where each part is hinged: a surface point, by `PartKind`. `None` for a part
     /// whose hinge follows from its shape (the bumpers, and the generated body).
     pub hinges: [Option<u32>; PART_COUNT],
+    /// The points made by cutting edges, each after the ends of its edge.
+    pub splits: Vec<Split>,
 }
 
 impl Surface {
@@ -237,6 +248,19 @@ impl Surface {
                         self.points.len() as u32 - 1
                     });
                 }
+            }
+        }
+        for i in 0..self.splits.len() {
+            let split = self.splits[i];
+            if let Some(Some(point)) = copies.get(split.point as usize).copied() {
+                let ends = split
+                    .ends
+                    .map(|end| copies.get(end as usize).copied().flatten().unwrap_or(end));
+                self.splits.push(Split {
+                    point,
+                    ends,
+                    ..split
+                });
             }
         }
     }
@@ -283,6 +307,7 @@ pub fn surface() -> Surface {
         lining: Default::default(),
         followers: Vec::new(),
         hinges: [None; PART_COUNT],
+        splits: Vec::new(),
     };
     for axis in 0..3 {
         // (u, v, axis) is a right-handed frame, and the grid keeps its orientation.

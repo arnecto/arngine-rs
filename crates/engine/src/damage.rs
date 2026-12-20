@@ -14,10 +14,11 @@ pub const CORE_MIN: Vec3 = Vec3::new(-0.9, -0.2, -0.55);
 pub const CORE_MAX: Vec3 = Vec3::new(0.9, 0.25, 0.55);
 
 /// Sideways crumpling of a dented point, relative to how far it was pushed in: regular
-/// folds across the impact direction and a smaller irregular part.
-const FOLD: f32 = 0.11;
+/// folds across the impact direction and a smaller irregular part. Both are slight; the
+/// visible folds are the crease lines of `crease`.
+const FOLD: f32 = 0.015;
 const FOLD_LENGTH: f32 = 0.55;
-const WRINKLE: f32 = 0.035;
+const WRINKLE: f32 = 0.005;
 /// Size of the irregularities (m). The wrinkles vary smoothly in between, so that points a
 /// few millimetres apart do not cross each other on a finely divided body.
 const WRINKLE_CELL: f32 = 0.15;
@@ -39,11 +40,12 @@ const IMPRINT_MARGIN: f32 = 0.005;
 const BUCKLE_SHARE: f32 = 0.65;
 const BUCKLE_MAX: f32 = 0.3;
 const BUCKLE_SLACK: f32 = 0.03;
-/// Where the crease lies, from the rear edge (0) to the front edge (1), and how far it and
-/// the height vary across the hood.
-const CREASE_AT: f32 = 0.45;
-const CREASE_JITTER: f32 = 0.06;
-const HEIGHT_JITTER: f32 = 0.1;
+/// Where the crease lies along the sedan (m): a shallow V, at these places on the centre
+/// line and `CREASE_HALF_WIDTH` beside it. The body is cut there (`crease`), so that the
+/// crease is a clean edge.
+pub const CREASE_MIDDLE_X: f32 = 1.5;
+pub const CREASE_SIDE_X: f32 = 1.4;
+pub const CREASE_HALF_WIDTH: f32 = 0.75;
 /// Width of the strips across the hood in which its front and rear edge are looked for (m).
 const EDGE_STRIP: f32 = 0.04;
 
@@ -51,8 +53,9 @@ const EDGE_STRIP: f32 = 0.04;
 /// height follows from how far the dents have brought its front edge towards its rear
 /// edge, so it does not depend on the order of the hits and the rear edge never lifts.
 pub struct HoodFold {
-    /// Each point of the hood and its place from the rear edge (0) to the front edge (1).
-    points: Vec<(usize, f32)>,
+    /// Each point of the hood, its place from the rear edge (0) to the front edge (1) and
+    /// the share of the crease's height it rises by.
+    points: Vec<(usize, f32, f32)>,
     /// Mean length from the rear edge to the front edge.
     length: f32,
 }
@@ -73,7 +76,14 @@ impl HoodFold {
                     });
                 length += front - rear;
                 let along = (rest[i].x - rear) / (front - rear).max(EDGE_STRIP);
-                (i, along.clamp(0.0, 1.0))
+                let aside = (rest[i].z.abs() / CREASE_HALF_WIDTH).min(1.0);
+                let crease = CREASE_MIDDLE_X + (CREASE_SIDE_X - CREASE_MIDDLE_X) * aside;
+                let tent = if rest[i].x < crease {
+                    (rest[i].x - rear) / (crease - rear).max(EDGE_STRIP)
+                } else {
+                    (front - rest[i].x) / (front - crease).max(EDGE_STRIP)
+                };
+                (i, along.clamp(0.0, 1.0), tent.clamp(0.0, 1.0))
             })
             .collect();
         Self {
@@ -89,8 +99,8 @@ impl HoodFold {
             let (sum, count) = self
                 .points
                 .iter()
-                .filter(|&&(_, along)| wanted(along))
-                .fold((0.0, 0_u32), |(sum, count), &(i, _)| {
+                .filter(|&&(_, along, _)| wanted(along))
+                .fold((0.0, 0_u32), |(sum, count), &(i, ..)| {
                     (sum + rest[i].x - dented[i].x, count + 1)
                 });
             sum / count.max(1) as f32
@@ -105,19 +115,12 @@ impl HoodFold {
     }
 
     /// Raises the hood in `points` (a copy of the dented body) to a crease of `height`.
-    pub fn raise(&self, height: f32, rest: &[Vec3], points: &mut [Vec3]) {
+    pub fn raise(&self, height: f32, points: &mut [Vec3]) {
         if height <= 0.0 {
             return;
         }
-        for &(i, along) in &self.points {
-            let across = Vec3::new(rest[i].z * 0.6, 0.0, 0.0);
-            let crease = CREASE_AT + CREASE_JITTER * smooth_noise(across, 5.1);
-            let tent = if along < crease {
-                along / crease
-            } else {
-                (1.0 - along) / (1.0 - crease)
-            };
-            points[i].y += height * tent * (1.0 + HEIGHT_JITTER * smooth_noise(across, 29.7));
+        for &(i, _, tent) in &self.points {
+            points[i].y += height * tent;
         }
     }
 }
@@ -674,7 +677,7 @@ mod tests {
             .map(|p| *p - Vec3::X * by * (p.x - 1.0))
             .collect();
         let height = fold.height(&points, &rest);
-        fold.raise(height, &rest, &mut points);
+        fold.raise(height, &mut points);
         (rest, points, height)
     }
 
