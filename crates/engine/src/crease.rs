@@ -260,13 +260,20 @@ impl Creases {
             .filter(|follower| !hidden[follower.point as usize])
             .copied()
             .collect();
+        // A line drawn on the sides is one fold on each side, so that a dent on one side
+        // does not fold the other.
         let folds = LINES
             .iter()
-            .map(|line| Fold {
+            .flat_map(|line| match line.sheet {
+                Sheet::Top(_) => [Some((line, 0.0)), None],
+                Sheet::Side => [Some((line, -1.0)), Some((line, 1.0))],
+            })
+            .flatten()
+            .map(|(line, side)| Fold {
                 points: rest
                     .iter()
                     .enumerate()
-                    .filter(|&(i, _)| !stiff[i])
+                    .filter(|&(i, p)| !stiff[i] && p.z * side >= 0.0)
                     .filter_map(|(i, &p)| {
                         let by = offset(line, p);
                         (by != Vec3::ZERO).then_some((i, by))
@@ -352,6 +359,21 @@ mod tests {
             })
             .collect();
         (rest, dented)
+    }
+
+    #[test]
+    fn a_dent_on_one_side_leaves_the_other_side_flat() {
+        let (mut rest, mut dented) = side_hit(0.2);
+        let undamaged: Vec<Vec3> = rest
+            .iter()
+            .filter(|p| p.z < -0.8)
+            .map(|&p| Vec3::new(p.x, p.y, -p.z))
+            .collect();
+        rest.extend(&undamaged);
+        dented.extend(&undamaged);
+        let points = folded(&rest, &dented);
+        assert_eq!(points[points.len() - undamaged.len()..], undamaged);
+        assert_ne!(points, dented, "the dented side did not fold");
     }
 
     #[test]
