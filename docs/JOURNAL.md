@@ -544,3 +544,13 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 
 ### 2026-12-20 - CI: Linux job failed to build - main session
 - The ubuntu job failed in the `alsa-sys` build script (ALSA headers missing since sound was added), so Linux tests had not run since. Added an install step for `libasound2-dev`. Not verified until CI runs it.
+
+### 2026-12-20 - world physics 1: fallen bumper no longer passes through a wheel - Claude Duet (done by Claude Duet, not delegated)
+- Done: every wheel has a kinematic cylinder of its size that follows it (suspension height, steering, camber; moved to where the car will be at the end of each step), in a new collision group that only free parts meet; free parts now collide with the scene and the wheels. Kinematic, so a part pinned between a wheel and the wall cannot push the car. Spec 3.12 updated. New test: after nose-first wall hits at 50, 70 and 88 km/h the fallen front bumper has no point deeper than 5 cm in a front wheel (without the change: 213 at 50 km/h).
+- Time spent: about 40 min.
+- Blockers: none.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes: the first version put the cylinders on the car body as massless colliders; the bumper, pinned between wall and wheel, pushed the car 3 m back from the wall (caught by `a_crash_reports_one_impact_and_what_broke`).
+- Surprises: a fine part's collision shape is the hull of its 26 outermost points, so some of its points stick out of it by a few centimetres (hence the 5 cm in the test).
+- Verification (Linux, Xvfb + lavapipe): fmt, clippy `-D warnings`, 208 release tests pass (197 engine, 11 binary). Hashes at 1,000 ticks before the change were the Windows ones (car `c67e620f6a8937f8`, sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`); sphere and physics unchanged, car now `db6dacb07cced6d1`, same with `scenes/default.json`. Why: four new bodies change rapier's internal order (with the wheel group left out of the free parts' filter, so no contact is possible, the hash is already `58009192bc279883`); the rest is the bumper of the scripted crash now meeting the wheels. Game screenshots of a 60 km/h pillar hit before and after (camera set by temporary code, removed). Not verified: Windows, the owner's view in the game.

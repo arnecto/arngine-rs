@@ -20,8 +20,9 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 use rapier3d::prelude::{
     CoefficientCombineRule, ColliderBuilder, ColliderHandle, Group, IntegrationParameters,
-    InteractionGroups, InteractionTestMode, MassProperties, PhysicsWorld, RigidBodyBuilder,
-    RigidBodyHandle, Rotation as RapierRotation, SharedShape, Vector as RapierVec3,
+    InteractionGroups, InteractionTestMode, MassProperties, PhysicsWorld, Pose as RapierPose,
+    RigidBodyBuilder, RigidBodyHandle, Rotation as RapierRotation, SharedShape,
+    Vector as RapierVec3,
 };
 
 use crate::breakage::{Breakage, Impact, Pane, PaneKind, PaneState};
@@ -31,11 +32,11 @@ use crate::car_params::{BreakageParams, CarParams, MassParams};
 use crate::crease::{self, Creases};
 use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
-use crate::parts::{Part, PartState, Parts, SCENE_GROUP};
+use crate::parts::{PART_GROUP, Part, PartState, Parts, SCENE_GROUP, WHEEL_GROUP};
 use crate::physics::integration_parameters;
 use crate::side_crease::Ridge;
 use crate::sim::{DT, Fnv1a64};
-use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT};
+use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 
 /// Gravitational acceleration, downwards, in m/s^2.
 pub const GRAVITY: f32 = 9.81;
@@ -298,6 +299,10 @@ pub struct CarSim {
     /// The id of the next added obstacle; it never goes back, so no id is used twice.
     next_id: u32,
     parts: Vec<CollisionPart>,
+    /// A kinematic cylinder per wheel that follows the wheel; only free parts collide with
+    /// it (the wheels themselves are ray casts). Kinematic, so a part pressed between a
+    /// wheel and a wall cannot push the car.
+    wheel_shapes: [RigidBodyHandle; WHEEL_COUNT],
     surface: Surface,
     /// The loaded model the surface came from; `None` for the generated body.
     model: Option<Arc<CarModel>>,
@@ -444,6 +449,19 @@ impl CarSim {
                 }
             })
             .collect();
+        let wheel_shapes = std::array::from_fn(|_| {
+            let collider = ColliderBuilder::cylinder(WHEEL_WIDTH * 0.5, WHEEL_RADIUS)
+                .friction(0.7)
+                .restitution(0.0)
+                .collision_groups(InteractionGroups::new(
+                    WHEEL_GROUP,
+                    PART_GROUP,
+                    InteractionTestMode::And,
+                ));
+            world
+                .insert(RigidBodyBuilder::kinematic_position_based(), collider)
+                .0
+        });
         let surface = match &model {
             Some(model) => {
                 let mut surface = model.surface.clone();
@@ -466,7 +484,7 @@ impl CarSim {
         };
         let detachable = Parts::new(&surface);
         let breakage = Breakage::new(&surface);
-        Self {
+        let mut sim = Self {
             breakage,
             debris: Debris::new(params.breakage.max_pieces),
             hits: 0,
@@ -478,6 +496,7 @@ impl CarSim {
             boxes,
             next_id,
             parts,
+            wheel_shapes,
             rest: surface.points.clone(),
             dented: surface.points.clone(),
             hood,
@@ -501,7 +520,9 @@ impl CarSim {
             layout,
             start_velocity,
             ticks: 0,
-        }
+        };
+        sim.move_wheel_shapes(true);
+        sim
     }
 
     /// Puts the scene back to its layout, with an undamaged car.
@@ -611,6 +632,7 @@ impl CarSim {
         body.set_angvel(RapierVec3::ZERO, true);
         self.layout.car = pose;
         self.start_velocity = Vec3::ZERO;
+        self.move_wheel_shapes(true);
         // A hit cannot go on from somewhere else.
         if let Some((report, _)) = self.hit.take() {
             self.report = Some(report);
@@ -712,6 +734,7 @@ impl CarSim {
         self.step_events.clear();
         self.input = input;
         self.vehicle.update(input, &mut self.world, &self.params);
+        self.move_wheel_shapes(false);
         let body = &self.world.bodies[self.car];
         let velocity_before = from_rapier(body.linvel());
         // Read only, for the impact events.
@@ -742,6 +765,39 @@ impl CarSim {
         self.detect_impacts(velocity_before, spin_before, centre_before);
         self.scrape_sparks();
         self.move_debris();
+    }
+
+    /// Moves each wheel's cylinder to where the wheel will be at the end of the coming step
+    /// (the car moving on at its present velocity): its height on the suspension, steering
+    /// and camber. With `teleport` it is put there now, without a sweep that would hit what
+    /// lies between. A cylinder's axis is its y, a wheel's z.
+    fn move_wheel_shapes(&mut self, teleport: bool) {
+        let body = &self.world.bodies[self.car];
+        let mut car = self.car_pose();
+        if !teleport {
+            let spin = from_rapier(body.angvel()) * DT;
+            let centre = from_rapier(body.center_of_mass());
+            let turn = Quat::from_scaled_axis(spin);
+            car.position =
+                centre + from_rapier(body.linvel()) * DT + turn * (car.position - centre);
+            car.rotation = (turn * car.rotation).normalize();
+        }
+        let hubs = self.vehicle.hub_poses(car);
+        let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        for (hub, &handle) in hubs.iter().zip(&self.wheel_shapes) {
+            let Some(wheel) = self.world.bodies.get_mut(handle) else {
+                continue;
+            };
+            let pose = RapierPose::from_parts(
+                to_rapier(hub.position),
+                to_rapier_rotation((hub.rotation * upright).normalize()),
+            );
+            if teleport {
+                wheel.set_position(pose, true);
+            } else {
+                wheel.set_next_kinematic_position(pose);
+            }
+        }
     }
 
     /// Queues an impact for each static box that the body pushes against again after
@@ -1883,6 +1939,44 @@ mod tests {
         assert!(sim.model().is_some() && all_attached(&sim));
         assert_eq!(sim.damage_version(), 0);
         assert_eq!(deepest_dent(&sim), 0.0);
+    }
+
+    /// Points of the front bumper deeper than 5 cm inside a front wheel, after a nose-first
+    /// crash at `speed` km/h and two seconds for the bumper to come to rest. A fine part's
+    /// collision shape is built from its outermost points only, so some of its points stick
+    /// out of the shape by a few centimetres.
+    fn bumper_points_in_front_wheels(speed: f32) -> (PartState, usize) {
+        const DEPTH: f32 = 0.05;
+        let mut sim = crash_model(speed);
+        run(&mut sim, NONE, 120);
+        let part = &sim.detachable_parts()[PartKind::FrontBumper as usize];
+        let Some(pose) = sim.part_pose(part) else {
+            return (part.state(), 0);
+        };
+        let members = sim.detachable.members(PartKind::FrontBumper);
+        let wheels = sim.wheel_poses();
+        let inside = members
+            .iter()
+            .map(|&i| pose.position + pose.rotation * part.points()[i])
+            .filter(|&p| {
+                wheels[..2].iter().any(|wheel| {
+                    let local = wheel.rotation.inverse() * (p - wheel.position);
+                    local.truncate().length() < WHEEL_RADIUS - DEPTH
+                        && local.z.abs() < WHEEL_WIDTH * 0.5 - DEPTH
+                })
+            })
+            .count();
+        (part.state(), inside)
+    }
+
+    #[test]
+    fn a_fallen_front_bumper_does_not_lie_in_the_front_wheels() {
+        for speed in [50.0, 70.0, 88.0] {
+            let (state, inside) = bumper_points_in_front_wheels(speed);
+            if state == PartState::Off {
+                assert_eq!(inside, 0, "{speed} km/h");
+            }
+        }
     }
 
     #[test]

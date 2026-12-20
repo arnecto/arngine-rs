@@ -4,8 +4,9 @@
 //! dented enough near it, it becomes a rigid body hanging on a hinge; dented or strained
 //! further, the hinge is removed and it is a free body. A hanging part collides with
 //! nothing (its hinge limits keep it off the ground; against a wall the stiff hinge would
-//! hold up the whole car). A free part collides with the static scene only, not with the
-//! car or with other parts.
+//! hold up the whole car). A free part collides with the static scene and with the car's
+//! wheels (so a fallen bumper does not lie inside a tyre), not with the car's body or with
+//! other parts.
 //!
 //! Thresholds and masses are data (`car_params`). Car frame: +x forward, +y up, +z right.
 
@@ -23,7 +24,9 @@ use crate::car_params::{PartParams, PartsParams};
 /// Collision membership of the static scene boxes, besides the default group.
 pub const SCENE_GROUP: Group = Group::GROUP_3;
 /// Collision membership of free parts.
-const PART_GROUP: Group = Group::GROUP_2;
+pub const PART_GROUP: Group = Group::GROUP_2;
+/// Collision membership of the car's wheel shapes, which only free parts meet.
+pub const WHEEL_GROUP: Group = Group::GROUP_4;
 
 /// Speed given to a part as it breaks off: away from the car and upwards, in m/s.
 const KICK_OUT: f32 = 1.0;
@@ -137,6 +140,12 @@ impl Parts {
             .iter()
             .filter(|p| p.state == PartState::Loose)
             .filter_map(|p| p.body)
+    }
+
+    /// Surface point indices of the part of kind `kind`, for tests.
+    #[cfg(test)]
+    pub fn members(&self, kind: PartKind) -> &[usize] {
+        &self.members[kind as usize]
     }
 
     /// Carries the hanging parts along when the car is moved from `old` to `new`, so
@@ -406,7 +415,7 @@ fn break_off(part: &mut Part, world: &mut PhysicsWorld) {
         if let Some(collider) = world.colliders.get_mut(collider) {
             collider.set_collision_groups(InteractionGroups::new(
                 PART_GROUP,
-                SCENE_GROUP,
+                SCENE_GROUP | WHEEL_GROUP,
                 InteractionTestMode::And,
             ));
         }
