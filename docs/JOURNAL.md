@@ -653,3 +653,8 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Time spent: not timed. Borrow-checker redesigns: none. `unsafe` added: none. New crates: none. Panics: one, in a temporary test probe (it removed obstacles from the layout without their boxes).
 - AI-agent mistakes (agent): the earlier tune clamped every hit from 30 km/h up to nearly the same pull; the probe above.
 - Verification (agent, Windows): fmt, clippy `-D warnings`, release tests pass; the three headless hashes unchanged. Not verified: driving by hand, the view in the window.
+
+### 2026-12-20 - clipboard in the editor's text fields - main session
+- Done: the owner could not paste into the scene-name field. Cause: `egui-winit` was built without its `clipboard` feature, so no text field reads the clipboard. Enabled the feature (one line in `crates/engine/Cargo.toml`); decision-log row added (arboard 3.7.0, approved by the owner; 14 more packages in `Cargo.lock`, most for Linux/Wayland).
+- Verification (Windows): fmt, clippy `-D warnings`, 237 release tests pass (226 engine, 11 binary), hashes unchanged (car `6badf3cf6249af1c`, sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`), window smoke test clean. Not verified: the paste itself in the window (left to the owner), Linux build.
+- Not delegated (one line of configuration). Crates: arboard as above. `unsafe` in our code: none.
