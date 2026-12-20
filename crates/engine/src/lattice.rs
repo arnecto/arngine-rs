@@ -12,7 +12,9 @@
 
 use glam::Vec3;
 
+use crate::car::CAR_REST_HEIGHT;
 use crate::damage::ObstacleShape;
+use crate::vehicle::{FRONT_AXLE_X, REAR_AXLE_X, WHEEL_RADIUS, WHEEL_Z};
 
 /// Nodes along x, y and z.
 const NX: usize = 9;
@@ -44,6 +46,20 @@ const END_START_M: f32 = 0.6;
 /// own target, and the fixed number of relaxation sweeps.
 const LINK: f32 = 0.35;
 const SWEEPS: usize = 24;
+/// The places round a wheel arch whose mean movement the wheel takes: along the car and
+/// up from the wheel's centre, and out from the middle of the car (m).
+const ARCH: [[f32; 2]; 5] = [
+    [-0.4, 0.0],
+    [-0.28, 0.28],
+    [0.0, 0.4],
+    [0.28, 0.28],
+    [0.4, 0.0],
+];
+const ARCH_Z_M: f32 = 0.85;
+/// The running gear moves with the body inside this distance from the middle line (m),
+/// with its wheel outside the second one, and in between from one to the other.
+const GEAR_BODY_Z_M: f32 = 0.25;
+const GEAR_WHEEL_Z_M: f32 = 0.6;
 /// The most a node is ever moved (m).
 const MAX_OFFSET_M: f32 = 0.35;
 
@@ -179,6 +195,32 @@ impl Lattice {
         }
     }
 
+    /// How far the drawn wheel standing at `at` (car frame; only the signs of x from
+    /// between the axles and of z matter) is moved, to stay in its arch: along and across
+    /// the car only, so that the tyre stays on the ground.
+    pub fn wheel_offset(&self, at: Vec3) -> Vec3 {
+        let axle = if at.x > 0.5 * (FRONT_AXLE_X + REAR_AXLE_X) {
+            FRONT_AXLE_X
+        } else {
+            REAR_AXLE_X
+        };
+        let side = 1.0_f32.copysign(at.z);
+        let centre = Vec3::new(axle, WHEEL_RADIUS - CAR_REST_HEIGHT, side * ARCH_Z_M);
+        let sum: Vec3 = ARCH
+            .iter()
+            .map(|&[x, y]| self.offset(centre + Vec3::new(x, y, 0.0)))
+            .sum();
+        (sum / ARCH.len() as f32).with_y(0.0)
+    }
+
+    /// How far a point of the running gear at `rest` is moved: with the body near the
+    /// middle, with its wheel at the outer end, so that arms and shafts still meet it.
+    pub fn gear_offset(&self, rest: Vec3) -> Vec3 {
+        let out = (rest.z.abs() - GEAR_BODY_Z_M) / (GEAR_WHEEL_Z_M - GEAR_BODY_Z_M);
+        let wheel = self.wheel_offset(Vec3::new(rest.x, 0.0, WHEEL_Z.copysign(rest.z)));
+        self.offset(rest).lerp(wheel, smooth(out))
+    }
+
     /// The displacements, for the state hash.
     pub fn state(&self) -> impl Iterator<Item = f32> + '_ {
         self.nodes.iter().flat_map(|n| n.to_array())
@@ -298,6 +340,30 @@ mod tests {
         assert!(lattice.offset(Vec3::new(2.25, 0.0, 0.0)).length() < 0.02);
         assert!(lattice.offset(Vec3::new(0.0, 0.0, 0.9)).length() < 0.02);
         assert!(lattice.offset(Vec3::new(-2.25, 0.0, 0.9)).length() < 1e-3);
+    }
+
+    #[test]
+    fn wheels_and_running_gear_follow_their_arches() {
+        let mut lattice = lattice();
+        let front = Vec3::new(FRONT_AXLE_X, -0.5, WHEEL_Z);
+        let rear = Vec3::new(REAR_AXLE_X, -0.5, -WHEEL_Z);
+        assert_eq!(lattice.wheel_offset(front), Vec3::ZERO);
+        lattice.hit(Vec3::Z, 0.4, &pillar(0.0, 1.2));
+        for wheel in [front, rear] {
+            let moved = lattice.wheel_offset(wheel);
+            let arch = lattice.offset(Vec3::new(wheel.x, -0.3, wheel.z));
+            assert!(moved.z > 0.05, "{moved}");
+            assert!((moved.z - arch.z).abs() < 0.03, "{moved} {arch}");
+            assert_eq!(moved.y, 0.0);
+            // The running gear meets the wheel outside and the body in the middle.
+            assert_eq!(lattice.gear_offset(wheel), moved);
+            let middle = Vec3::new(wheel.x, -0.5, 0.0);
+            assert_eq!(lattice.gear_offset(middle), lattice.offset(middle));
+        }
+        let mut nose = self::lattice();
+        nose.hit(Vec3::X, 0.5, &pillar(2.6, 0.0));
+        assert!(nose.wheel_offset(front).x > 0.02);
+        assert!(nose.wheel_offset(rear).length() < 1e-3);
     }
 
     #[test]

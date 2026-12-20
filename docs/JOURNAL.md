@@ -553,3 +553,9 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes (agent): first gains too weak to see; a tuning test that did not compile; three clippy warnings on the first run; the cost of recomputing all normals was not foreseen.
 - Verification (main session, Windows): fmt, clippy `-D warnings`, 213 release tests pass (202 engine, 11 binary; 6 new); car hash `276e08dc97feacdd`, twice equal (also with `scenes/default.json`), sphere `d3a9a58b38f4fb59` and physics `616b5caecf5dbdfd` unchanged; `--car` window resized, maximized, minimized, restored and closed with exit code 0; frame times as in spec 3.12; six screenshots looked at. Not verified: the owner's view in the game, rear and angled hits, a second hit in the window, rollovers, the generated body, `--no-shadows`, Linux.
 - Seen: the side bend is visible but moderate, the front one faint; the wheels standing against the bent body are the worst flaw.
+
+### 2026-12-20 - body lattice: drawn wheels follow the bend - Sonnet coder agent (delegated)
+- Done: tyres, discs, hub bars, calipers and running gear move with their arches (`lattice.rs`, `car_renderer.rs`); drawing only, hashes unchanged.
+- Time spent: agent about 5 minutes. Borrow-checker redesigns: none. `unsafe` added: none. New crates: none. Panics: none.
+- AI-agent mistakes: none noted.
+- Verification (main session, Windows): fmt, clippy `-D warnings`, 214 release tests pass; car `276e08dc97feacdd`, sphere and physics hashes unchanged; side and front pole screenshots looked at. A red body piece still crosses a front wheel after a front pole hit (looks like the known broken-off bumper; not confirmed).

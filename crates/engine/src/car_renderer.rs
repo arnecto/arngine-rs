@@ -652,9 +652,11 @@ pub struct CarRenderer {
     bay_colours: [[f32; 3]; BAY_COLOUR_COUNT],
     /// Of the engine bay and of the engine; `None` if the model has no bay.
     bay: Option<[BayBuffers; 2]>,
-    /// Of the underbody, which bends; `None` if the model has none. The running gear and
-    /// the calipers are uploaded once.
+    /// Of the underbody, which bends; `None` if the model has none. The calipers are
+    /// uploaded once.
     underbody: Option<BayBuffers>,
+    /// Of the running gear, which goes with the wheels as the body bends.
+    gear: Option<BayBuffers>,
     /// Of the model's seats and dashboard, by colour; empty without them.
     cabin: [RigidBuffers; CABIN_COLOUR_COUNT],
     /// Scratch space for rebuilding the body's vertices.
@@ -894,7 +896,10 @@ impl CarRenderer {
                 underbody.map_or(0, |mesh| mesh.faces[colour].len()).max(1),
             )
         }));
-        meshes.extend(static_bay_meshes(&gpu, underside.map(|u| &u.gear)));
+        let gear = underside
+            .map(|u| &u.gear)
+            .filter(|gear| !gear.points.is_empty());
+        meshes.extend(static_bay_meshes(&gpu, gear));
         for wheel in 0..WHEEL_COUNT {
             let caliper = underside.map(|u| &u.calipers[wheel]);
             meshes.extend(static_bay_meshes(&gpu, caliper));
@@ -935,8 +940,10 @@ impl CarRenderer {
             .map(Vec::len)
             .max();
         let largest_below = underbody.and_then(|mesh| mesh.faces.iter().map(Vec::len).max());
+        let largest_of_gear = gear.and_then(|mesh| mesh.faces.iter().map(Vec::len).max());
         let most = largest
             .unwrap_or(0)
+            .max(largest_of_gear.unwrap_or(0))
             .max(largest_in_bay.unwrap_or(0))
             .max(largest_below.unwrap_or(0))
             .max(most_cracked.iter().sum())
@@ -959,6 +966,7 @@ impl CarRenderer {
         let bay_colours = model.map_or([INNER_COLOUR; BAY_COLOUR_COUNT], |m| m.colours.bay);
         let bay = bay.map(|b| [BayBuffers::new(&b.soft), BayBuffers::new(&b.block)]);
         let underbody = underbody.map(BayBuffers::new);
+        let gear = gear.map(BayBuffers::new);
         // Three floats a vertex beside the six of the mesh.
         let rest_buffers = std::array::from_fn(|slot| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1003,6 +1011,7 @@ impl CarRenderer {
             bay_colours,
             bay,
             underbody,
+            gear,
             cabin,
             body_vertices,
             shading,
@@ -1306,6 +1315,16 @@ impl CarRenderer {
             soft.upload(&self.gpu, &under.soft, meshes, out);
         }
 
+        if let (Some(buffers), Some(model)) = (&mut self.gear, sim.model()) {
+            let gear = &model.underside.gear;
+            let meshes = &mut self.meshes[GEAR_MESH..CALIPER_MESH];
+            for (point, &at) in buffers.points.iter_mut().zip(&gear.points) {
+                *point = at + lattice.gear_offset(at);
+            }
+            buffers.shading.update(&buffers.points, |_| true);
+            buffers.upload(&self.gpu, gear, meshes, out);
+        }
+
         // The generated body's seats and dashboard. The inside of the shell needs no
         // mesh: the car's triangles are drawn from both sides.
         out.clear();
@@ -1438,6 +1457,15 @@ impl CarRenderer {
         .flat_map(|(kind, colour)| {
             of_kind(kind).map(move |o| (o.pose, tint(Object::Obstacle(o.id), colour), MATTE))
         });
+        // The drawn wheels go with their arches as the body bends; physics does not.
+        let lattice = sim.lattice();
+        let follow = |mut pose: Pose| {
+            let at = car.rotation.inverse() * (pose.position - car.position);
+            pose.position += car.rotation * lattice.wheel_offset(at);
+            pose
+        };
+        let wheels = wheels.map(follow);
+        let hubs = hubs.map(follow);
         let tyres = wheels.map(|pose| (pose, tyre, MATTE));
         let hub_discs = wheels.map(|pose| (pose, hub, METAL));
         let brake_discs = wheels.map(|pose| (pose, disc, METAL));
