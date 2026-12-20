@@ -1129,17 +1129,19 @@ impl CarRenderer {
             mesh.write(&self.gpu, out);
         }
 
-        // The engine bay is seen only once the hood is loose or off.
+        // The engine bay is seen only once the hood is buckled, loose or off. It lies
+        // under the hood, so it follows the body without the buckling.
+        let under_hood = sim.body_dented();
         if let (Some(buffers), Some(bay)) = (&mut self.bay, model_bay) {
             let [soft, block] = buffers;
             let meshes = &mut self.meshes[BAY_MESH..UNDERBODY_MESH];
-            if missing(Some(PartKind::Hood)) {
+            if missing(Some(PartKind::Hood)) || sim.hood_height() > 0.0 {
                 let (soft_meshes, block_meshes) = meshes.split_at_mut(BAY_COLOUR_COUNT);
-                bay.bend(&body.points, rest, &mut soft.points);
+                bay.bend(under_hood, rest, &mut soft.points);
                 soft.shading.update(&soft.points, |_| true);
                 soft.upload(&self.gpu, &bay.soft, soft_meshes, out);
                 // Moved as a whole, so its normals stay.
-                let push = bay.push(&body.points, rest);
+                let push = bay.push(under_hood, rest);
                 for (point, &at) in block.points.iter_mut().zip(&bay.block.points) {
                     *point = at + push;
                 }
@@ -1153,7 +1155,7 @@ impl CarRenderer {
         if let (Some(soft), Some(model)) = (&mut self.underbody, sim.model()) {
             let under = &model.underside;
             let meshes = &mut self.meshes[UNDERBODY_MESH..GEAR_MESH];
-            let body = (&body.points[..], rest);
+            let body = (under_hood, rest);
             engine_bay::bend(&under.soft, &under.followers, body, 1.0, &mut soft.points);
             soft.shading.update(&soft.points, |_| true);
             soft.upload(&self.gpu, &under.soft, meshes, out);

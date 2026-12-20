@@ -33,6 +33,95 @@ const WRAP_RECESS: f32 = 0.6;
 /// Room left between the body and the obstacle it is pushed out of (m).
 const IMPRINT_MARGIN: f32 = 0.005;
 
+/// The buckling of a hood shortened from the front: it rises into a tent with a crease
+/// across it. The share of the height that would keep its length, the most it rises (m),
+/// and the shortening below which it stays flat (m).
+const BUCKLE_SHARE: f32 = 0.65;
+const BUCKLE_MAX: f32 = 0.3;
+const BUCKLE_SLACK: f32 = 0.03;
+/// Where the crease lies, from the rear edge (0) to the front edge (1), and how far it and
+/// the height vary across the hood.
+const CREASE_AT: f32 = 0.45;
+const CREASE_JITTER: f32 = 0.06;
+const HEIGHT_JITTER: f32 = 0.1;
+/// Width of the strips across the hood in which its front and rear edge are looked for (m).
+const EDGE_STRIP: f32 = 0.04;
+
+/// The hood of one car as a sheet that buckles. It keeps the undamaged outline; the
+/// height follows from how far the dents have brought its front edge towards its rear
+/// edge, so it does not depend on the order of the hits and the rear edge never lifts.
+pub struct HoodFold {
+    /// Each point of the hood and its place from the rear edge (0) to the front edge (1).
+    points: Vec<(usize, f32)>,
+    /// Mean length from the rear edge to the front edge.
+    length: f32,
+}
+
+impl HoodFold {
+    /// `members` are the points of the hood alone, `rest` the undamaged positions.
+    pub fn new(members: &[usize], rest: &[Vec3]) -> Self {
+        let mut length = 0.0;
+        let points = members
+            .iter()
+            .map(|&i| {
+                let (rear, front) = members
+                    .iter()
+                    .map(|&j| rest[j])
+                    .filter(|p| (p.z - rest[i].z).abs() < EDGE_STRIP)
+                    .fold((f32::MAX, f32::MIN), |(low, high), p| {
+                        (low.min(p.x), high.max(p.x))
+                    });
+                length += front - rear;
+                let along = (rest[i].x - rear) / (front - rear).max(EDGE_STRIP);
+                (i, along.clamp(0.0, 1.0))
+            })
+            .collect();
+        Self {
+            points,
+            length: length / members.len().max(1) as f32,
+        }
+    }
+
+    /// How high the crease stands for the hood dented into `dented`.
+    pub fn height(&self, dented: &[Vec3], rest: &[Vec3]) -> f32 {
+        // Mean movement towards the rear of the points near one edge.
+        let moved = |wanted: fn(f32) -> bool| {
+            let (sum, count) = self
+                .points
+                .iter()
+                .filter(|&&(_, along)| wanted(along))
+                .fold((0.0, 0_u32), |(sum, count), &(i, _)| {
+                    (sum + rest[i].x - dented[i].x, count + 1)
+                });
+            sum / count.max(1) as f32
+        };
+        let shortening = moved(|a| a > 0.9) - moved(|a| a < 0.1) - BUCKLE_SLACK;
+        let shortening = shortening.clamp(0.0, self.length);
+        // Two straight halves of the old length over the shortened one.
+        let half = 0.5 * self.length;
+        let short = 0.5 * (self.length - shortening);
+        let rise = (half * half - short * short).max(0.0).sqrt();
+        (BUCKLE_SHARE * rise).min(BUCKLE_MAX)
+    }
+
+    /// Raises the hood in `points` (a copy of the dented body) to a crease of `height`.
+    pub fn raise(&self, height: f32, rest: &[Vec3], points: &mut [Vec3]) {
+        if height <= 0.0 {
+            return;
+        }
+        for &(i, along) in &self.points {
+            let across = Vec3::new(rest[i].z * 0.6, 0.0, 0.0);
+            let crease = CREASE_AT + CREASE_JITTER * smooth_noise(across, 5.1);
+            let tent = if along < crease {
+                along / crease
+            } else {
+                (1.0 - along) / (1.0 - crease)
+            };
+            points[i].y += height * tent * (1.0 + HEIGHT_JITTER * smooth_noise(across, 29.7));
+        }
+    }
+}
+
 /// The name and values of the zone that takes a hit on a part of `section` pushing along `direction` (car frame,
 /// from the car into the obstacle), and the depth it can still give. `used` is the depth
 /// the part has already given in that direction.
@@ -563,6 +652,63 @@ mod tests {
         let mut points = nose();
         dent.imprint(&mut points);
         assert_eq!(points, nose());
+    }
+
+    /// A flat hood from x = 1 to 2, its points, and its fold.
+    fn sheet() -> (Vec<Vec3>, HoodFold) {
+        let rest: Vec<Vec3> = (-5..=5)
+            .flat_map(|k| {
+                (0..=20).map(move |i| Vec3::new(1.0 + i as f32 / 20.0, 0.1, 0.1 * k as f32))
+            })
+            .collect();
+        let members: Vec<usize> = (0..rest.len()).collect();
+        let fold = HoodFold::new(&members, &rest);
+        (rest, fold)
+    }
+
+    /// The sheet with its front edge pushed back by `by`, evenly in between, and buckled.
+    fn buckled(by: f32) -> (Vec<Vec3>, Vec<Vec3>, f32) {
+        let (rest, fold) = sheet();
+        let mut points: Vec<Vec3> = rest
+            .iter()
+            .map(|p| *p - Vec3::X * by * (p.x - 1.0))
+            .collect();
+        let height = fold.height(&points, &rest);
+        fold.raise(height, &rest, &mut points);
+        (rest, points, height)
+    }
+
+    #[test]
+    fn a_shortened_hood_tents_upwards_between_fixed_edges() {
+        let (rest, points, height) = buckled(0.4);
+        for (p, from) in points.iter().zip(&rest) {
+            if from.x == 1.0 {
+                assert_eq!(p, from, "the rear edge moved");
+            }
+            assert!(p.y >= from.y);
+            if from.x == 2.0 {
+                assert!((p.y - from.y).abs() < 1e-6, "the front edge rose");
+            }
+        }
+        // The crease is near the middle of each strip and about as high as the height.
+        for (strip, from) in points.chunks(21).zip(rest.chunks(21)) {
+            let top = (0..21)
+                .max_by(|&a, &b| strip[a].y.total_cmp(&strip[b].y))
+                .expect("points");
+            assert!((0.35..0.6).contains(&(from[top].x - 1.0)), "{}", from[top]);
+            assert!((strip[top].y - 0.1 - height).abs() < 0.2 * height);
+        }
+    }
+
+    #[test]
+    fn the_hump_grows_with_the_shortening_up_to_a_limit() {
+        let height = |by| buckled(by).2;
+        assert_eq!(height(0.0), 0.0);
+        assert_eq!(height(BUCKLE_SLACK * 0.5), 0.0);
+        assert!(height(0.1) > 0.05);
+        assert!(height(0.2) > height(0.1) && height(0.4) > height(0.2));
+        assert_eq!(height(0.8), BUCKLE_MAX);
+        assert_eq!(height(1.5), BUCKLE_MAX);
     }
 
     #[test]

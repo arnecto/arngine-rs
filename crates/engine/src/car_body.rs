@@ -209,6 +209,38 @@ impl Surface {
         })
     }
 
+    /// Gives the visible triangles of `kind` their own copies of the points they share
+    /// with other triangles, so that the part can move away from them without dragging
+    /// them along. The copies are dented like the originals, being at the same places.
+    pub fn unweld(&mut self, kind: PartKind) {
+        let mut shared = vec![false; self.points.len()];
+        for (triangle, part) in self.triangles() {
+            if part != Some(kind) {
+                for index in triangle {
+                    shared[index as usize] = true;
+                }
+            }
+        }
+        let mut copies = vec![None; self.points.len()];
+        for faces in &mut self.looks {
+            for (triangle, &part) in faces.triangles.iter_mut().zip(&faces.parts) {
+                if part != Some(kind) {
+                    continue;
+                }
+                for index in triangle {
+                    let old = *index as usize;
+                    if shared.get(old) != Some(&true) {
+                        continue;
+                    }
+                    *index = *copies[old].get_or_insert_with(|| {
+                        self.points.push(self.points[old]);
+                        self.points.len() as u32 - 1
+                    });
+                }
+            }
+        }
+    }
+
     /// For each point, the part whose triangles alone use it (`None` on a part's border).
     pub fn interior_points(&self) -> Vec<Option<PartKind>> {
         let mut owners: Vec<Option<Option<PartKind>>> = vec![None; self.points.len()];

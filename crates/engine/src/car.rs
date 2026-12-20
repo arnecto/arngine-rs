@@ -28,7 +28,7 @@ use crate::breakage::{Breakage, Impact, Pane, PaneKind, PaneState};
 use crate::car_body::{self, PART_COUNT, PartKind, Section, Surface};
 use crate::car_model::CarModel;
 use crate::car_params::{BreakageParams, CarParams, MassParams};
-use crate::damage::{CORE_MAX, Dent, DriveDamage, ObstacleShape, zone_for};
+use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
 use crate::parts::{Part, PartState, Parts, SCENE_GROUP};
 use crate::physics::integration_parameters;
@@ -301,6 +301,12 @@ pub struct CarSim {
     model: Option<Arc<CarModel>>,
     /// Undamaged positions of `surface.points`.
     rest: Vec<Vec3>,
+    /// The positions as dented, before the hood buckles: what later dents act on, and
+    /// what lies under the hood follows.
+    dented: Vec<Vec3>,
+    hood: HoodFold,
+    /// Height of the hood's crease; 0 while it is flat.
+    hood_height: f32,
     /// Counts the changes of the body shape; 0 is undamaged.
     damage_version: u64,
     /// Contacts of the last step; kept to reuse the allocation.
@@ -436,9 +442,19 @@ impl CarSim {
             })
             .collect();
         let surface = match &model {
-            Some(model) => model.surface.clone(),
+            Some(model) => {
+                let mut surface = model.surface.clone();
+                surface.unweld(PartKind::Hood);
+                surface
+            }
             None => car_body::surface(),
         };
+        let hood_points: Vec<usize> = (0..)
+            .zip(surface.interior_points())
+            .filter(|&(_, part)| part == Some(PartKind::Hood))
+            .map(|(i, _)| i)
+            .collect();
+        let hood = HoodFold::new(&hood_points, &surface.points);
         let detachable = Parts::new(&surface);
         let breakage = Breakage::new(&surface);
         Self {
@@ -454,6 +470,9 @@ impl CarSim {
             next_id,
             parts,
             rest: surface.points.clone(),
+            dented: surface.points.clone(),
+            hood,
+            hood_height: 0.0,
             surface,
             model,
             damage_version: 0,
@@ -800,7 +819,7 @@ impl CarSim {
             &mut self.world,
             self.car,
             &self.surface,
-            &self.rest,
+            (&self.dented, &self.rest),
             &self.params.parts,
             |kind, state| {
                 events.push_back(CarEvent::Part(kind, state));
@@ -1108,21 +1127,25 @@ impl CarSim {
 
     /// Deforms the visible body and the collision parts.
     fn apply(&mut self, dent: Dent, face: usize) {
-        for (point, &rest) in self.surface.points.iter_mut().zip(&self.rest) {
+        for (point, &rest) in self.dented.iter_mut().zip(&self.rest) {
             *point = dent.crumple(*point, rest);
         }
-        dent.imprint(&mut self.surface.points);
+        dent.imprint(&mut self.dented);
         // Not dented by themselves: their own wrinkles could carry them through the
         // surface a few millimetres in front of them.
         for follower in &self.surface.followers {
             let mut moved = Vec3::ZERO;
             for (&anchor, &weight) in follower.anchors.iter().zip(&follower.weights) {
                 let anchor = anchor as usize;
-                moved += (self.surface.points[anchor] - self.rest[anchor]) * weight;
+                moved += (self.dented[anchor] - self.rest[anchor]) * weight;
             }
             let point = follower.point as usize;
-            self.surface.points[point] = self.rest[point] + moved;
+            self.dented[point] = self.rest[point] + moved;
         }
+        self.surface.points.copy_from_slice(&self.dented);
+        self.hood_height = self.hood.height(&self.dented, &self.rest);
+        self.hood
+            .raise(self.hood_height, &self.rest, &mut self.surface.points);
         for part in &mut self.parts {
             let mut moved = 0.0_f32;
             for point in &mut part.points {
@@ -1216,6 +1239,16 @@ impl CarSim {
     /// The body surface in the car frame, as currently dented.
     pub fn body(&self) -> &Surface {
         &self.surface
+    }
+
+    /// The body as dented, without the buckling of the hood (see `body`).
+    pub fn body_dented(&self) -> &[Vec3] {
+        &self.dented
+    }
+
+    /// Height of the crease of the buckled hood (m); 0 while it is flat.
+    pub fn hood_height(&self) -> f32 {
+        self.hood_height
     }
 
     /// Counts the changes of the body shape; 0 means undamaged.
@@ -1736,7 +1769,7 @@ mod tests {
                     .sum();
                 points[follower.point as usize] - on
             };
-            assert!(gap(&sim.body().points).distance(gap(&sim.rest)) < 1e-5);
+            assert!(gap(sim.body_dented()).distance(gap(&sim.rest)) < 1e-5);
             let point = follower.point as usize;
             moved += usize::from(sim.body().points[point] != sim.rest[point]);
         }
@@ -1827,7 +1860,7 @@ mod tests {
         assert!(!events(&mut light).is_empty());
         let mut sim = crash_model(70.0);
         assert_eq!(state_of(&sim, PartKind::FrontBumper), PartState::Off);
-        assert_ne!(state_of(&sim, PartKind::Hood), PartState::Attached);
+        assert_eq!(state_of(&sim, PartKind::Hood), PartState::Attached);
         run(&mut sim, NONE, 240);
         sim.reset();
         assert!(sim.model().is_some() && all_attached(&sim));
@@ -2124,7 +2157,7 @@ mod tests {
     fn a_hard_front_hit_breaks_parts_off_and_they_come_to_rest() {
         let (mut sim, _) = crash(70.0);
         assert_eq!(state_of(&sim, PartKind::FrontBumper), PartState::Off);
-        assert_ne!(state_of(&sim, PartKind::Hood), PartState::Attached);
+        assert_eq!(state_of(&sim, PartKind::Hood), PartState::Attached);
         run(&mut sim, REVERSE, 120);
         run(&mut sim, NONE, 480);
         for part in sim.detachable_parts() {
@@ -2466,7 +2499,30 @@ mod tests {
             };
             let wrap = front(0.55).min(front(-0.55)) - front(0.0);
             println!("pillar at {speed} km/h: corners {wrap:.3} m ahead of the middle");
+            assert_eq!(state_of(&sim, PartKind::Hood), PartState::Attached);
+            assert!(sim.hood_height() > 0.0, "{speed} km/h: flat hood");
+            println!(
+                "pillar at {speed} km/h: crease {:.3} m high",
+                sim.hood_height()
+            );
             assert!(wrap > 0.05, "{speed} km/h: {wrap}");
+        }
+    }
+
+    #[test]
+    fn the_hood_stays_on_and_buckles_higher_the_faster_the_wall_hit() {
+        let mut last = 0.0;
+        for speed in [30.0, 50.0, 80.0] {
+            let sim = crash_model(speed);
+            assert_eq!(state_of(&sim, PartKind::Hood), PartState::Attached);
+            let height = sim.hood_height();
+            println!("hood at {speed} km/h: crease {height:.3} m high");
+            assert!(height > last && height <= 0.3, "{speed} km/h: {height}");
+            last = height;
+            // Only the hood rises above the dented body, and never downwards.
+            for (p, dented) in sim.body().points.iter().zip(sim.body_dented()) {
+                assert!(p.x == dented.x && p.z == dented.z && p.y >= dented.y);
+            }
         }
     }
 

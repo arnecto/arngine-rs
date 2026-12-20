@@ -28,6 +28,9 @@ const PART_GROUP: Group = Group::GROUP_2;
 /// Speed given to a part as it breaks off: away from the car and upwards, in m/s.
 const KICK_OUT: f32 = 1.0;
 const KICK_UP: f32 = 0.8;
+/// A hit from the front shortens the hood and buckles it, but leaves it on its hinge:
+/// only movement along the car beyond this (m) counts towards losing it.
+const HOOD_SHORTENS_BY: f32 = 0.9;
 /// A part with more points than this gets its collision shape from the outermost ones.
 const MAX_HULL_MEMBERS: usize = 128;
 
@@ -154,14 +157,15 @@ impl Parts {
         }
     }
 
-    /// Loosens and breaks off parts after the body was dented. `rest` are the undamaged
-    /// positions of `surface.points`. Every change of state is passed to `changed`.
+    /// Loosens and breaks off parts after the body was dented. `dented` and `rest` are the
+    /// dented (without the hood's buckling) and undamaged positions of `surface.points`.
+    /// Every change of state is passed to `changed`.
     pub fn damage(
         &mut self,
         world: &mut PhysicsWorld,
         car: RigidBodyHandle,
         surface: &Surface,
-        rest: &[Vec3],
+        (dented, rest): (&[Vec3], &[Vec3]),
         params: &PartsParams,
         mut changed: impl FnMut(PartKind, PartState),
     ) {
@@ -171,7 +175,7 @@ impl Parts {
             }
             let strain = members
                 .iter()
-                .map(|&i| surface.points[i].distance(rest[i]))
+                .map(|&i| strain_of(part.kind, dented[i] - rest[i]))
                 .fold(0.0, f32::max);
             let spec = spec_of(params, part.kind);
             if strain > spec.break_off_m {
@@ -228,6 +232,15 @@ impl Parts {
             }
             values
         })
+    }
+}
+
+/// How much a point of a part moved by `by` pulls at its fixings.
+fn strain_of(kind: PartKind, by: Vec3) -> f32 {
+    if kind == PartKind::Hood {
+        by.with_x(0.0).length().max(by.x.abs() - HOOD_SHORTENS_BY)
+    } else {
+        by.length()
     }
 }
 
