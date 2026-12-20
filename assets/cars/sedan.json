@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "mass": {
     "mass_kg": 1500.0,
     "centre_of_mass_height_m": 0.6,
@@ -94,5 +94,13 @@
     "body_pieces_per_m": 300.0,
     "spark_scrape_speed_mps": 4.0,
     "sparks_per_step": 4
+  },
+  "air": {
+    "density_kgpm3": 1.2,
+    "drag_area_front_m2": 0.66,
+    "drag_area_top_m2": 7.0,
+    "drag_area_side_m2": 5.4,
+    "flight_turn_nms2pm2": 60.0,
+    "flight_damping_nmspm": 300.0
   }
 }

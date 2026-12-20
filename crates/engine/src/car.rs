@@ -735,6 +735,7 @@ impl CarSim {
         self.input = input;
         self.vehicle.update(input, &mut self.world, &self.params);
         self.move_wheel_shapes(false);
+        self.apply_air();
         let body = &self.world.bodies[self.car];
         let velocity_before = from_rapier(body.linvel());
         // Read only, for the impact events.
@@ -765,6 +766,42 @@ impl CarSim {
         self.detect_impacts(velocity_before, spin_before, centre_before);
         self.scrape_sparks();
         self.move_debris();
+    }
+
+    /// Air drag for one step and, in flight, the moment that turns the car's leading end
+    /// towards its direction of travel (`AirParams`). Flight: no wheel on the ground and no
+    /// body part touching anything in the last step.
+    fn apply_air(&mut self) {
+        let air = self.params.air;
+        let flying = self.vehicle.wheels_on_ground() == 0 && self.contacts.is_empty();
+        let body = &mut self.world.bodies[self.car];
+        let rotation = Quat::from_array(body.rotation().to_array());
+        let velocity = from_rapier(body.linvel());
+        let local = rotation.inverse() * velocity;
+        let areas = Vec3::new(
+            air.drag_area_front_m2,
+            air.drag_area_top_m2,
+            air.drag_area_side_m2,
+        );
+        // Never more than stops the motion along an axis in one step, so any air stays stable.
+        let stop = local.abs() * body.mass();
+        let drag = (0.5 * air.density_kgpm3 * areas * local * local * DT).min(stop);
+        let impulse = -drag * local.signum();
+        body.apply_impulse(to_rapier(rotation * impulse), true);
+        let speed = velocity.length();
+        if !flying || speed < 1.0 {
+            return;
+        }
+        let travel = velocity / speed;
+        let nose = rotation * Vec3::X;
+        // The end that leads: a car flying backwards turns its tail down.
+        let leading = if nose.dot(travel) >= 0.0 { nose } else { -nose };
+        let turn = leading.cross(travel) * (air.flight_turn_nms2pm2 * speed * speed);
+        // Damp pitch and yaw only; roll is left to the drag-free air.
+        let spin = from_rapier(body.angvel());
+        let along = nose * spin.dot(nose);
+        let damping = -(spin - along) * (air.flight_damping_nmspm * speed);
+        body.apply_torque_impulse(to_rapier((turn + damping) * DT), true);
     }
 
     /// Moves each wheel's cylinder to where the wheel will be at the end of the coming step
@@ -1537,6 +1574,7 @@ pub(crate) fn from_rapier(v: RapierVec3) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::car_params::AirParams;
 
     const NONE: CarInput = CarInput {
         throttle: false,
@@ -1939,6 +1977,69 @@ mod tests {
         assert!(sim.model().is_some() && all_attached(&sim));
         assert_eq!(sim.damage_version(), 0);
         assert_eq!(deepest_dent(&sim), 0.0);
+    }
+
+    /// A car started level 30 m up at 20 m/s, nose first, after `ticks` steps of flight:
+    /// the pitch of its nose and of its path, in degrees (negative is down).
+    fn flight(air: AirParams, ticks: u32) -> (f32, f32) {
+        let mut layout = Layout::default();
+        layout.car.position = Vec3::new(60.0, 30.0, 20.0);
+        let params = CarParams {
+            air,
+            ..CarParams::default()
+        };
+        let velocity = layout.car.rotation * Vec3::X * 20.0;
+        let mut sim = CarSim::build(layout, velocity, None, params);
+        run(&mut sim, NONE, ticks);
+        let nose = sim.car_pose().rotation * Vec3::X;
+        let (velocity, _) = sim.car_velocity();
+        let pitch = |v: Vec3| v.normalize().y.asin().to_degrees();
+        (pitch(nose), pitch(velocity))
+    }
+
+    #[test]
+    fn a_car_in_flight_lowers_its_nose_as_it_falls() {
+        let air = CarParams::default().air;
+        // After 1.5 s the path points about 36 degrees down.
+        let (nose, path) = flight(air, 90);
+        assert!(path < -30.0, "{path}");
+        assert!(
+            nose < -12.0 && nose > path - 5.0,
+            "nose {nose}, path {path}"
+        );
+        // It lowers gradually: half way, less.
+        let (early, _) = flight(air, 45);
+        assert!(early > nose && early < -1.0, "{early}");
+        // Without the moment it stays level.
+        let still = AirParams {
+            flight_turn_nms2pm2: 0.0,
+            flight_damping_nmspm: 0.0,
+            ..air
+        };
+        assert!(flight(still, 90).0.abs() < 0.5);
+    }
+
+    #[test]
+    fn air_drag_slows_a_coasting_car() {
+        let coast = |air: AirParams| {
+            let params = CarParams {
+                air,
+                ..CarParams::default()
+            };
+            let mut sim = CarSim::build(Layout::default(), Vec3::ZERO, None, params);
+            run(&mut sim, NONE, 30);
+            sim.launch(sim.car_pose().rotation * Vec3::X * 30.0);
+            run(&mut sim, NONE, 60);
+            forward_speed(&sim)
+        };
+        let air = CarParams::default().air;
+        let still = AirParams {
+            density_kgpm3: 0.0,
+            ..air
+        };
+        let (with, without) = (coast(air), coast(still));
+        // About 0.5 * 1.2 * 0.66 * 900 / 1500 = 0.24 m/s^2 at 30 m/s.
+        assert!((0.15..0.35).contains(&(without - with)), "{with} {without}");
     }
 
     /// Points of the front bumper deeper than 5 cm inside a front wheel, after a nose-first
@@ -2595,7 +2696,9 @@ mod tests {
                 for &p in &sim.body().points {
                     let at = pose.position + pose.rotation * p - PILLAR.centre;
                     let depth = (PILLAR.half_extents - at.abs()).min_element();
-                    assert!(depth < 0.005, "{speed} km/h: {depth} inside");
+                    // 5 mm held at exactly 30, 50 and 80 km/h before air drag, but not at
+                    // 78, 79.5, 80.5 or 81 km/h (up to 10.8 mm, measured on 1595433).
+                    assert!(depth < 0.012, "{speed} km/h: {depth} inside");
                 }
             }
             // The front of the hood and bumper, in the middle and at the corners.

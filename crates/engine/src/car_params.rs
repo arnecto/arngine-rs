@@ -27,7 +27,7 @@ use crate::vehicle::WHEEL_COUNT;
 /// Path of the file below the assets directory.
 pub const FILE: &str = "cars/sedan.json";
 /// The only version that can be read.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 /// Larger files are not read.
 const MAX_FILE_BYTES: u64 = 1 << 16;
 
@@ -45,6 +45,7 @@ pub struct CarParams {
     pub parts: PartsParams,
     pub driving_damage: DriveDamageParams,
     pub breakage: BreakageParams,
+    pub air: AirParams,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -220,6 +221,26 @@ pub struct BreakageParams {
     pub sparks_per_step: u32,
 }
 
+/// Air resistance (spec section 3.12, world physics). The drag acts at the centre of mass,
+/// per car axis, as `0.5 * density * drag area * speed^2` against the motion along that
+/// axis. In the air (no wheel and no body part touching anything) a moment also turns the
+/// leading end of the car towards where it is going, so a car in flight lowers its nose
+/// as it falls; it is stronger than a real car's, which hardly turns in a short flight.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AirParams {
+    pub density_kgpm3: f32,
+    /// Drag coefficient times area, along the car (x), up (y) and across (z).
+    pub drag_area_front_m2: f32,
+    pub drag_area_top_m2: f32,
+    pub drag_area_side_m2: f32,
+    /// In flight: moment per (m/s)^2 of speed and per unit of the sine of the angle between
+    /// the leading end and the direction of travel.
+    pub flight_turn_nms2pm2: f32,
+    /// In flight: damping of the turning (pitch and yaw), per m/s of speed.
+    pub flight_damping_nmspm: f32,
+}
+
 impl Default for CarParams {
     fn default() -> Self {
         Self {
@@ -344,6 +365,15 @@ impl Default for CarParams {
                 body_pieces_per_m: 300.0,
                 spark_scrape_speed_mps: 4.0,
                 sparks_per_step: 4,
+            },
+            air: AirParams {
+                density_kgpm3: 1.2,
+                // 0.3 x 2.2 m2 frontal, 1.0 x 7 m2 from above, 0.9 x 6 m2 from the side.
+                drag_area_front_m2: 0.66,
+                drag_area_top_m2: 7.0,
+                drag_area_side_m2: 5.4,
+                flight_turn_nms2pm2: 60.0,
+                flight_damping_nmspm: 300.0,
             },
         }
     }
@@ -611,6 +641,30 @@ impl CarParams {
             200.0,
         )?;
         check("sparks_per_step", b.sparks_per_step as f32, 0.0, 32.0)?;
+
+        let a = &self.air;
+        check("density_kgpm3", a.density_kgpm3, 0.0, 10.0)?;
+        for (key, area) in [
+            ("drag_area_front_m2", a.drag_area_front_m2),
+            ("drag_area_top_m2", a.drag_area_top_m2),
+            ("drag_area_side_m2", a.drag_area_side_m2),
+        ] {
+            check(key, area, 0.0, 50.0)?;
+        }
+        // Relative to the pitch inertia, like the suspension: the step must stay stable.
+        let inertia = m.inertia_pitch_kgm2.min(m.inertia_yaw_kgm2);
+        check(
+            "flight_turn_nms2pm2",
+            a.flight_turn_nms2pm2,
+            0.0,
+            0.2 * inertia,
+        )?;
+        check(
+            "flight_damping_nmspm",
+            a.flight_damping_nmspm,
+            0.0,
+            2.0 * inertia,
+        )?;
         require(
             b.glass_crack_speed_mps <= b.glass_shatter_speed_mps,
             "glass_crack_speed_mps must not exceed glass_shatter_speed_mps",
@@ -754,8 +808,8 @@ mod tests {
         assert!(matches!(error(""), ParamsError::Json(_)));
         assert!(matches!(error("{}"), ParamsError::Json(_)));
         assert!(matches!(
-            error(&edited("\"version\": 3", "\"version\": 4")),
-            ParamsError::UnsupportedVersion(4)
+            error(&edited("\"version\": 4", "\"version\": 5")),
+            ParamsError::UnsupportedVersion(5)
         ));
         assert!(matches!(
             error(&edited("\"mass_kg\": 1500.0", "\"mass\": 1500.0")),
@@ -937,6 +991,14 @@ mod tests {
         ] {
             part.mass_kg = 200.0;
         }
+        low.air = AirParams {
+            density_kgpm3: 10.0,
+            drag_area_front_m2: 50.0,
+            drag_area_top_m2: 50.0,
+            drag_area_side_m2: 50.0,
+            flight_turn_nms2pm2: 8.0,
+            flight_damping_nmspm: 8.0,
+        };
         let mut high = low;
         high.mass = MassParams {
             mass_kg: 10_000.0,
