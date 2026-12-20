@@ -1089,6 +1089,129 @@ mod tests {
         assert!(model.interior.iter().all(Vec::is_empty));
     }
 
+    /// The crossover model (`assets/models/make_crossover.py`): not used by the game yet,
+    /// but it must load through the same code and keep the sedan's wheels.
+    #[test]
+    fn the_crossover_loads_with_a_closed_body_and_the_sedan_wheels() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/crossover.glb");
+        let model = load(&path).expect("crossover loads");
+        let (document, buffers) = read(&path).expect("reads");
+        // Every node the loader knows, including the optional ones.
+        let optional = [
+            INTERIOR_NODE,
+            BAY_NODE,
+            ENGINE_NODE,
+            UNDERBODY_NODE,
+            GEAR_NODE,
+        ];
+        let names = BODY_NODES.iter().map(|&(name, _)| name);
+        for name in names
+            .chain(WHEEL_NODES)
+            .chain(CALIPER_NODES)
+            .chain(optional)
+        {
+            assert!(document.nodes().any(|n| n.name() == Some(name)), "{name}");
+        }
+        let surface = &model.surface;
+        for kind in PartKind::ALL {
+            assert!(
+                surface.triangles().any(|(_, part)| part == Some(kind)),
+                "{kind:?}"
+            );
+        }
+        for (_, kind) in HINGE_NODES {
+            assert!(surface.hinges[kind as usize].is_some(), "{kind:?}");
+        }
+        assert!(
+            surface
+                .looks
+                .iter()
+                .all(|faces| !faces.triangles.is_empty())
+        );
+        assert!(model.interior.iter().skip(1).all(|faces| !faces.is_empty()));
+        assert!(!model.bay.is_empty() && !model.underside.gear.points.is_empty());
+        // The welded surface is closed and the largest piece of it, the body, is too.
+        let mut edges = HashSet::new();
+        let mut volume = 0.0;
+        for (triangle, _) in surface.triangles() {
+            let [a, b, c] = triangle.map(|i| surface.points[i as usize]);
+            volume += a.dot(b.cross(c)) / 6.0;
+            for i in 0..3 {
+                assert!(edges.insert((triangle[i], triangle[(i + 1) % 3])));
+            }
+        }
+        assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
+        assert!((5.0..11.0).contains(&volume), "volume {volume}");
+        let skin = Skin::new(surface);
+        let skin_edges: HashSet<(u32, u32)> = skin
+            .triangles
+            .iter()
+            .flat_map(|t| (0..3).map(move |i| (t[i], t[(i + 1) % 3])))
+            .collect();
+        assert!(
+            skin_edges
+                .iter()
+                .all(|&(a, b)| skin_edges.contains(&(b, a)))
+        );
+        assert!(skin.triangles.len() > 30_000, "{}", skin.triangles.len());
+        // Size: 4.4 to 4.6 m long, 1.65 to 1.75 m tall standing on its wheels.
+        let low = surface
+            .points
+            .iter()
+            .copied()
+            .reduce(Vec3::min)
+            .expect("points");
+        let high = surface
+            .points
+            .iter()
+            .copied()
+            .reduce(Vec3::max)
+            .expect("points");
+        let length = high.x - low.x;
+        assert!((4.4..=4.6).contains(&length), "length {length}");
+        let height = high.y + CAR_REST_HEIGHT;
+        assert!((1.65..=1.75).contains(&height), "height {height}");
+        // The tailgate hangs from its top edge.
+        let hinge = surface.hinges[PartKind::Trunk as usize].expect("a tailgate hinge");
+        let at = surface.points[hinge as usize];
+        assert!(
+            at.x < -1.9 && at.y + CAR_REST_HEIGHT > 1.55,
+            "tailgate hinge {at}"
+        );
+        // Triangles in the whole file.
+        let triangles: usize = document
+            .meshes()
+            .flat_map(|mesh| mesh.primitives())
+            .map(|p| p.indices().expect("indices").count() / 3)
+            .sum();
+        assert!(
+            (100_000..=125_000).contains(&triangles),
+            "{triangles} triangles"
+        );
+        // The wheels of the vehicle constants, standing on the ground at rest.
+        let expected = [
+            (FRONT_AXLE_X, -WHEEL_Z),
+            (FRONT_AXLE_X, WHEEL_Z),
+            (REAR_AXLE_X, -WHEEL_Z),
+            (REAR_AXLE_X, WHEEL_Z),
+        ];
+        let mut colours = [[0.0; 3]; MATERIALS.len()];
+        for (name, (x, z)) in WHEEL_NODES.into_iter().zip(expected) {
+            let (triangles, origin) =
+                node_triangles(&document, &buffers, name, &mut colours).expect(name);
+            let at = Vec3::new(x, WHEEL_RADIUS - CAR_REST_HEIGHT, z);
+            assert!(origin.distance(at) < 1e-4, "{name}: {origin}");
+            for &p in triangles.iter().flat_map(|(_, corners)| corners) {
+                let local = p - origin;
+                assert!(
+                    local.truncate().length() <= WHEEL_RADIUS + 1e-3,
+                    "{name}: {p}"
+                );
+                assert!(local.z.abs() <= WHEEL_WIDTH * 0.5 + 1e-3, "{name}: {p}");
+            }
+        }
+    }
+
     #[test]
     fn a_missing_or_broken_model_falls_back_to_the_generated_body() {
         let dir = std::env::temp_dir().join(format!("arngine-car-model-{}", std::process::id()));
