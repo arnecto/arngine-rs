@@ -647,3 +647,9 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Time spent: not timed. Borrow-checker redesigns: none. `unsafe` added: none. New crates: none. Panics: none.
 - AI-agent mistakes (agent): first tests assumed the hulls reach the drawn surface (they are up to 10 cm inside it, bent or not) and that a resting car reports zero vertical velocity (it reports -0.06 m/s).
 - Verification (agent, Windows): fmt, clippy `-D warnings`, 237 release tests pass (226 engine, 11 binary); sphere and physics hashes unchanged; car `6badf3cf6249af1c` (`a6a4ebb53aac3254` with the hulls' follower stopped); frame times as in spec 3.12. Not verified: driving by hand, the view in the window.
+
+### 2026-12-20 - a bent car pulls harder, graded by the bend - coder agent (delegated)
+- Done: after the owner's test, the steering added by the bent frame grows with the square of the frame angle, the limits that made 30 to 88 km/h alike are wider, and the drive loss is larger (spec 3.12). Car data format version 6 (`frame_toe_share` replaced by `frame_toe_per_rad`).
+- Time spent: not timed. Borrow-checker redesigns: none. `unsafe` added: none. New crates: none. Panics: one, in a temporary test probe (it removed obstacles from the layout without their boxes).
+- AI-agent mistakes (agent): the earlier tune clamped every hit from 30 km/h up to nearly the same pull; the probe above.
+- Verification (agent, Windows): fmt, clippy `-D warnings`, release tests pass; the three headless hashes unchanged. Not verified: driving by hand, the view in the window.

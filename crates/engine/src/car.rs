@@ -3148,12 +3148,27 @@ mod tests {
         run(sim, NONE, 180);
     }
 
-    /// Full throttle for 50 m from the car's present heading: how far to its right it gets,
-    /// and the seconds to 50 km/h. With `hold` the driver steers back towards the start line.
-    fn fifty_metres(sim: &mut CarSim, hold: bool) -> (f32, f32) {
+    /// What `fifty_metres` saw.
+    struct Fifty {
+        /// How far to the right of the start heading, after 15 m and after 50 m.
+        early: f32,
+        drift: f32,
+        /// Seconds to 50 km/h.
+        to_speed: f32,
+        /// Mean steering angle of the front left wheel without its bend, to the left.
+        counter: f32,
+        /// Largest angle between where the car points and where it goes, once moving.
+        slide: f32,
+    }
+
+    /// Full throttle for 50 m from the car's present heading. With `hold` the driver
+    /// steers back towards the start line.
+    fn fifty_metres(sim: &mut CarSim, hold: bool) -> Fifty {
         let start = sim.car_pose();
         let into_start = start.rotation.inverse();
+        let toe = sim.wheel_toe()[0];
         let mut to_speed = None;
+        let (mut early, mut steered, mut slide) = (None, 0.0, 0.0_f32);
         for tick in 0..900 {
             let moved = into_start * (sim.car_pose().position - start.position);
             let heading = into_start * (sim.car_pose().rotation * Vec3::X);
@@ -3165,49 +3180,93 @@ mod tests {
                 ..THROTTLE
             };
             run(sim, input, 1);
+            steered += sim.vehicle.wheel_state().nth(2).unwrap_or(0.0) - toe;
+            let velocity = sim.car_velocity().0;
+            if velocity.length() > 3.0 {
+                slide = slide.max(velocity.angle_between(sim.car_pose().rotation * Vec3::X));
+            }
             if to_speed.is_none() && forward_speed(sim) > 50.0 / 3.6 {
                 to_speed = Some(tick as f32 * DT);
             }
             let moved = into_start * (sim.car_pose().position - start.position);
+            if early.is_none() && moved.length() >= 15.0 {
+                early = Some(moved.z);
+            }
             if moved.length() >= 50.0 {
-                return (moved.z, to_speed.unwrap_or(f32::INFINITY));
+                return Fifty {
+                    early: early.unwrap_or(0.0),
+                    drift: moved.z,
+                    to_speed: to_speed.unwrap_or(f32::INFINITY),
+                    counter: steered / (tick + 1) as f32,
+                    slide,
+                };
             }
         }
         panic!("50 m not reached: {}", sim.car_pose().position);
     }
 
     #[test]
-    fn a_bent_frame_pulls_and_slows_the_car() {
+    fn a_bent_frame_pulls_and_slows_the_car_the_more_the_harder_the_hit() {
         let run_of = |speed: f32, side: f32, bending: bool, hold: bool| {
             let mut sim = side_pole(speed, side, bending);
             let toe = sim.wheel_toe();
             move_to_a_long_run(&mut sim);
-            let (drift, seconds) = fifty_metres(&mut sim, hold);
+            // What the drawn front wheels show, to the right of the car's nose.
+            let car = sim.car_pose().rotation.inverse();
+            let shown = sim
+                .hub_poses()
+                .map(|hub| -(car * (hub.rotation * Vec3::Z)).x);
+            let run = fifty_metres(&mut sim, hold);
             println!(
-                "{speed} km/h side {side} bending {bending} hold {hold}: toe {toe:?}, drift                  {drift:.2} m, 0-50 in {seconds:.2} s"
+                "{speed} km/h side {side} bending {bending} hold {hold}: toe {toe:?}, front \
+                 drawn {:.1} {:.1} deg right, drift {:.2} m at 15 m and {:.2} m at 50 m, \
+                 0-50 in {:.2} s, counter-steer {:.3} rad, slide {:.3} rad",
+                shown[0].asin().to_degrees(),
+                shown[1].asin().to_degrees(),
+                run.early,
+                run.drift,
+                run.to_speed,
+                run.counter,
+                run.slide
             );
-            (toe, drift, seconds)
+            (toe, shown, run)
         };
-        for speed in [30.0, 50.0, 88.0] {
-            let (_, straight, fast) = run_of(speed, 1.0, false, false);
+        // Drift and seconds to 50 km/h of the hit before.
+        let mut before = (0.0, 0.0);
+        for speed in [20.0, 30.0, 50.0, 88.0] {
+            let (_, _, straight) = run_of(speed, 1.0, false, false);
             // Acceleration is measured while the driver holds the car straight.
-            let (_, held, slow) = run_of(speed, 1.0, true, true);
-            let (toe, drift, _) = run_of(speed, 1.0, true, false);
-            // Bent towards the right: the front wheels steer right and the rear left.
+            let (_, _, held) = run_of(speed, 1.0, true, true);
+            let (toe, shown, free) = run_of(speed, 1.0, true, false);
+            // Too slight a bend for any pull.
+            if speed == 20.0 {
+                assert!((free.drift - straight.drift).abs() < 0.3, "{}", free.drift);
+                before = (free.drift, held.to_speed);
+                continue;
+            }
+            // Bent towards the right: the front wheels steer right and the rear left, and
+            // the car goes where the drawn front wheels point.
             assert!(toe[0] < 0.0 && toe[1] < 0.0, "{toe:?}");
             assert!(toe[2] > 0.0 && toe[3] > 0.0, "{toe:?}");
-            assert!(drift - straight > 4.0, "{drift} {straight}");
-            assert!(slow.is_finite() && slow > fast * 1.15, "{slow} {fast}");
+            assert!(shown[0] > 0.0 && shown[1] > 0.0 && free.drift > 0.0);
+            assert!(free.drift > before.0 + 3.0, "{speed}: {}", free.drift);
+            assert!(held.to_speed.is_finite() && held.to_speed > before.1 + 0.2);
+            before = (free.drift, held.to_speed);
+            // It curves, but does not spin.
+            assert!(free.slide < 0.25, "{}", free.slide);
+            // Counter-steering at a moderate angle holds it.
+            assert!(held.drift.abs() < 2.5, "{}", held.drift);
+            assert!(held.counter > 0.0 && held.counter < 0.1, "{}", held.counter);
             // The other side pulls the other way, about as far.
-            let (_, mirrored, _) = run_of(speed, -1.0, true, false);
-            assert!(mirrored < -4.0, "{mirrored}");
+            let (_, _, mirrored) = run_of(speed, -1.0, true, false);
             assert!(
-                (drift + mirrored).abs() < 0.3 * drift.abs(),
-                "{drift} {mirrored}"
+                (free.drift + mirrored.drift).abs() < 0.3 * free.drift,
+                "{} {}",
+                free.drift,
+                mirrored.drift
             );
-            // Counter-steering holds it.
-            assert!(held.abs() < 2.5, "{held}");
         }
+        assert!(before.0 > 20.0, "{}", before.0);
     }
 
     #[test]

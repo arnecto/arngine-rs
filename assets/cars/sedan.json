@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "mass": {
     "mass_kg": 1500.0,
     "centre_of_mass_height_m": 0.6,
@@ -79,13 +79,13 @@
     "engine_damage_full_m": 0.65,
     "lowest_engine_power": 0.4,
     "frame_bend_start_rad": 0.015,
-    "frame_bend_full_rad": 0.1,
-    "max_frame_angle_rad": 0.15,
-    "frame_toe_share": 0.08,
-    "max_frame_toe_rad": 0.015,
+    "frame_bend_full_rad": 0.3,
+    "max_frame_angle_rad": 0.3,
+    "frame_toe_per_rad": 0.45,
+    "max_frame_toe_rad": 0.035,
     "frame_camber_radpm": 0.6,
-    "frame_drive_loss": 0.15,
-    "frame_scrub_impulse_ns_per_step": 5.0
+    "frame_drive_loss": 0.25,
+    "frame_scrub_impulse_ns_per_step": 8.0
   },
   "breakage": {
     "glass_crack_speed_mps": 8.0,

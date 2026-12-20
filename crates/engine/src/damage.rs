@@ -500,7 +500,8 @@ impl DriveDamage {
     /// A wheel whose mounting a dent has moved steers so that the car pulls towards the
     /// damaged side (a rear wheel the opposite way for that) and leans with its top
     /// inwards. The bent frame moves the mounting and turns and leans the wheel with it;
-    /// only a share of that turn steers, or the car could not be held.
+    /// much less than that turn steers (growing with its square), or the car could not be
+    /// held.
     pub fn wheels(&self, params: &DriveDamageParams) -> [WheelDamage; 4] {
         let bend = self.bend(params);
         std::array::from_fn(|i| {
@@ -514,7 +515,7 @@ impl DriveDamage {
             let frame = &self.frame[i];
             let yaw = self.frame_yaw(i, params);
             let most = params.max_frame_toe_rad;
-            let steered = (params.frame_toe_share * yaw).clamp(-most, most);
+            let steered = (params.frame_toe_per_rad * yaw * yaw.abs()).clamp(-most, most);
             // Both causes together bend a wheel no further than either may alone.
             let limit = params.max_toe_rad.max(most);
             let toe = (dented + steered).clamp(-limit, limit);

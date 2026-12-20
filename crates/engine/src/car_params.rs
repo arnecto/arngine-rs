@@ -27,7 +27,7 @@ use crate::vehicle::WHEEL_COUNT;
 /// Path of the file below the assets directory.
 pub const FILE: &str = "cars/sedan.json";
 /// The only version that can be read.
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 /// Larger files are not read.
 const MAX_FILE_BYTES: u64 = 1 << 16;
 
@@ -197,9 +197,10 @@ pub struct DriveDamageParams {
     pub frame_bend_full_rad: f32,
     /// Most that the frame turns (beyond the start angle) or leans a wheel.
     pub max_frame_angle_rad: f32,
-    /// Share of the frame's turn that steers the wheel, and the most it steers. The
-    /// drawn wheel takes the whole turn.
-    pub frame_toe_share: f32,
+    /// What steers is this times the square of the frame's turn (beyond the start angle),
+    /// so that a badly bent car pulls much harder than a slightly bent one, and the most
+    /// it steers. The drawn wheel takes the whole turn.
+    pub frame_toe_per_rad: f32,
     pub max_frame_toe_rad: f32,
     /// Lean of a wheel per metre that the frame has moved it sideways.
     pub frame_camber_radpm: f32,
@@ -366,13 +367,13 @@ impl Default for CarParams {
                 engine_damage_full_m: 0.65,
                 lowest_engine_power: 0.4,
                 frame_bend_start_rad: 0.015,
-                frame_bend_full_rad: 0.1,
-                max_frame_angle_rad: 0.15,
-                frame_toe_share: 0.08,
-                max_frame_toe_rad: 0.015,
+                frame_bend_full_rad: 0.3,
+                max_frame_angle_rad: 0.3,
+                frame_toe_per_rad: 0.45,
+                max_frame_toe_rad: 0.035,
                 frame_camber_radpm: 0.6,
-                frame_drive_loss: 0.15,
-                frame_scrub_impulse_ns_per_step: 5.0,
+                frame_drive_loss: 0.25,
+                frame_scrub_impulse_ns_per_step: 8.0,
             },
             breakage: BreakageParams {
                 glass_crack_speed_mps: 8.0,
@@ -631,7 +632,7 @@ impl CarParams {
         check("frame_bend_start_rad", d.frame_bend_start_rad, 0.0, 0.5)?;
         check("frame_bend_full_rad", d.frame_bend_full_rad, 0.001, 1.0)?;
         check("max_frame_angle_rad", d.max_frame_angle_rad, 0.0, 0.5)?;
-        check("frame_toe_share", d.frame_toe_share, 0.0, 1.0)?;
+        check("frame_toe_per_rad", d.frame_toe_per_rad, 0.0, 5.0)?;
         check("max_frame_toe_rad", d.max_frame_toe_rad, 0.0, 0.2)?;
         check("frame_camber_radpm", d.frame_camber_radpm, 0.0, 3.0)?;
         check("frame_drive_loss", d.frame_drive_loss, 0.0, 0.9)?;
@@ -849,8 +850,8 @@ mod tests {
         assert!(matches!(error(""), ParamsError::Json(_)));
         assert!(matches!(error("{}"), ParamsError::Json(_)));
         assert!(matches!(
-            error(&edited("\"version\": 5", "\"version\": 6")),
-            ParamsError::UnsupportedVersion(6)
+            error(&edited("\"version\": 6", "\"version\": 7")),
+            ParamsError::UnsupportedVersion(7)
         ));
         assert!(matches!(
             error(&edited("\"mass_kg\": 1500.0", "\"mass\": 1500.0")),
