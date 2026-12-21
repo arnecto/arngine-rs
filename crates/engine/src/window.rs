@@ -306,7 +306,7 @@ impl Scene {
         else {
             return false;
         };
-        let before = editor.summary();
+        let before = (editor.summary(), sim.layout().car_type);
         // The sun is edited on a copy, because the renderer also lends its device.
         let mut sun = *renderer.sun_mut();
         let spawn = renderer.look_point();
@@ -314,7 +314,7 @@ impl Scene {
             editor_ui::show(ui, editor, sim, &mut sun, files, car_file.status(), spawn);
         });
         *renderer.sun_mut() = sun;
-        editor.summary() != before
+        (editor.summary(), sim.layout().car_type) != before
     }
 
     fn resize(&mut self, width: u32, height: u32) {

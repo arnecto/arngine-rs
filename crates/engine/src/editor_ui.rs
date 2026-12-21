@@ -206,6 +206,9 @@ fn properties(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
         return;
     };
     ui.push_id(object, |ui| {
+        if object == Object::Car {
+            car_type_buttons(ui, editor, sim);
+        }
         egui::Grid::new("pose").num_columns(2).show(ui, |ui| {
             let position = pose.position;
             let area = f64::from(editor::AREA);
@@ -238,20 +241,22 @@ fn properties(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
     });
 }
 
-/// Type, rotation and launch speed of the car, inside the properties grid.
-fn car_fields(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
+/// The type of the car as buttons, like the launch direction: a combo box in the grid
+/// was wider than the panel.
+fn car_type_buttons(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
     // A change only asks for the type; the window rebuilds the car for it.
     let mut car_type = sim.layout().car_type;
     ui.label("Type");
-    egui::ComboBox::from_id_salt("car type")
-        .selected_text(car_type.label())
-        .show_ui(ui, |ui| {
-            for option in CarType::ALL {
-                ui.selectable_value(&mut car_type, option, option.label());
-            }
-        });
-    ui.end_row();
+    ui.horizontal_wrapped(|ui| {
+        for option in CarType::ALL {
+            ui.selectable_value(&mut car_type, option, option.label());
+        }
+    });
     editor.set_car_type(sim, car_type);
+}
+
+/// Rotation and launch speed of the car, inside the properties grid.
+fn car_fields(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
     let [yaw, pitch, roll] = editor::euler_degrees(sim.car_pose().rotation);
     let new_yaw = number(ui, "Yaw, deg", yaw, -360.0..=360.0, 0.5);
     let new_pitch = number(ui, "Pitch, deg", pitch, -90.0..=90.0, 0.5);
