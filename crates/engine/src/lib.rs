@@ -7,6 +7,7 @@ pub mod car_body;
 pub mod car_model;
 pub mod car_params;
 pub mod car_renderer;
+pub mod car_type;
 mod crease;
 pub mod damage;
 pub mod debris;

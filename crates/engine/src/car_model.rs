@@ -1,4 +1,4 @@
-//! The car model loaded from `assets/models/sedan.glb` (spec section 3.12), in the car
+//! The car model loaded from `assets/models/<type>.glb` (spec section 3.12), in the car
 //! frame (+x forward, +y up, +z right, origin at the body centre). The body and the
 //! detachable parts become one welded `Surface`, so that dents leave no cracks; parts are
 //! identified by node name. The largest connected piece of it is the body itself; the
@@ -10,7 +10,7 @@
 //! handed the result.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
@@ -19,12 +19,11 @@ use crate::car::CarSim;
 use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Follower, LOOK_COUNT, PAINT, PART_COUNT, PartKind, Surface,
 };
+use crate::car_params::CarFile;
+use crate::car_type::CarType;
 use crate::engine_bay::{BAY_COLOUR_COUNT, BayMesh, EngineBay};
 use crate::underside::Underside;
 use crate::vehicle::WHEEL_COUNT;
-
-/// Path of the model below the assets directory.
-pub const FILE: &str = "models/sedan.glb";
 
 /// The nodes of the body and the part that each belongs to. The front fenders are not
 /// detachable: they are dented with the body.
@@ -138,18 +137,69 @@ pub struct CarModel {
     pub colours: Colours,
 }
 
-/// A car scene with the model at `path`, or with the generated body and the reason when
-/// the model cannot be used.
-pub fn sim_with_model_or_fallback(path: Option<&Path>) -> (CarSim, Option<String>) {
-    let loaded = path
-        .ok_or_else(|| "cannot find the `assets` directory".to_string())
-        .and_then(load);
-    match loaded {
-        Ok(model) => (CarSim::with_model(Arc::new(model)), None),
-        Err(err) => {
-            let line = err.split_whitespace().collect::<Vec<_>>().join(" ");
-            (CarSim::new(), Some(line))
+/// A car scene with a car of `car_type` and the model at `path` (that type's
+/// `model_file`), or with the generated body and the reason when the model cannot be used.
+pub fn sim_with_model_or_fallback(
+    car_type: CarType,
+    path: Option<&Path>,
+) -> (CarSim, Option<String>) {
+    match load_one_line(path) {
+        Ok(model) => (CarSim::for_type(car_type, Some(model)), None),
+        Err(line) => (CarSim::for_type(car_type, None), Some(line)),
+    }
+}
+
+/// The model at `path`, or why it cannot be used, in one line.
+fn load_one_line(path: Option<&Path>) -> Result<Arc<CarModel>, String> {
+    path.ok_or_else(|| "cannot find the `assets` directory".to_string())
+        .and_then(load)
+        .map(Arc::new)
+        .map_err(|err| err.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The models of the car types, each read when its type is first needed, for a scene that
+/// can change the type of its car (the editor). A model that cannot be read is not kept:
+/// the next change to its type tries again, so that a fixed file works.
+pub struct CarLibrary {
+    assets: Option<PathBuf>,
+    models: [Option<Arc<CarModel>>; CarType::ALL.len()],
+}
+
+impl CarLibrary {
+    /// The library of a scene that began with `sim`, whose own model counts as read.
+    /// `assets` is the assets directory.
+    pub fn new(assets: Option<PathBuf>, sim: &CarSim) -> Self {
+        let mut models: [Option<Arc<CarModel>>; CarType::ALL.len()] = Default::default();
+        models[sim.car_type().index()] = sim.model_handle();
+        Self { assets, models }
+    }
+
+    /// The model of `car_type`; `None` (the generated body, one error line logged) if it
+    /// cannot be read.
+    fn model(&mut self, car_type: CarType) -> Option<Arc<CarModel>> {
+        let slot = &mut self.models[car_type.index()];
+        if slot.is_none() {
+            let path = self
+                .assets
+                .as_ref()
+                .map(|dir| dir.join(car_type.model_file()));
+            match load_one_line(path.as_deref()) {
+                Ok(model) => *slot = Some(model),
+                Err(error) => eprintln!("error: {error}; using the generated car body"),
+            }
         }
+        slot.clone()
+    }
+
+    /// Builds `sim` anew for the type its layout asks for, if it is not built for it: with
+    /// that type's model and car data (`car_file` follows to the type's file). Returns
+    /// the new type, or `None` if there was nothing to do.
+    pub fn sync(&mut self, sim: &mut CarSim, car_file: &mut CarFile) -> Option<CarType> {
+        let car_type = sim.wanted_type()?;
+        let model = self.model(car_type);
+        let params = car_file.switch(car_type);
+        sim.switch_type(model, params);
+        Some(car_type)
     }
 }
 
@@ -706,12 +756,18 @@ fn closest_weights(p: Vec3, [a, b, c]: [Vec3; 3]) -> [f32; 3] {
     [1.0 - v - w, v, w]
 }
 
-/// The shipped model, for tests.
+/// The shipped model of the sedan, for tests.
 #[cfg(test)]
 pub(crate) fn shipped() -> std::path::PathBuf {
+    shipped_for(CarType::Sedan)
+}
+
+/// The shipped model of `car_type`, for tests.
+#[cfg(test)]
+pub(crate) fn shipped_for(car_type: CarType) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../assets")
-        .join(FILE)
+        .join(car_type.model_file())
 }
 
 #[cfg(test)]
@@ -1212,6 +1268,149 @@ mod tests {
         }
     }
 
+    /// The distance from `p` to the triangle `a`, `b`, `c`.
+    fn distance_to_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f32 {
+        let (ab, ac, ap) = (b - a, c - a, p - a);
+        let normal = ab.cross(ac);
+        let length_squared = normal.length_squared();
+        if length_squared > 0.0 {
+            // Inside the prism over the triangle: the distance to its plane.
+            let (u, v) = (
+                ap.cross(ac).dot(normal) / length_squared,
+                ab.cross(ap).dot(normal) / length_squared,
+            );
+            if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
+                return (ap.dot(normal) / length_squared.sqrt()).abs();
+            }
+        }
+        let segment = |s: Vec3, e: Vec3| {
+            let along = e - s;
+            let t = ((p - s).dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0);
+            p.distance(s + along * t)
+        };
+        segment(a, b).min(segment(b, c)).min(segment(c, a))
+    }
+
+    /// How far a hull point lies outside the model's closed surface (0 if inside).
+    fn outside_by(surface: &Surface, p: Vec3) -> f32 {
+        let mut above = 0;
+        let mut nearest = f32::MAX;
+        // The ray is moved off the grid lines of the model, where it would miss both
+        // triangles that share an edge.
+        let ray = p + Vec3::new(0.000_71, 0.0, 0.001_13);
+        for (triangle, _) in surface.triangles() {
+            let [a, b, c] = triangle.map(|i| surface.points[i as usize]);
+            above += usize::from(crosses_above(ray, a, b, c));
+            nearest = nearest.min(distance_to_triangle(p, a, b, c));
+        }
+        if above % 2 == 1 { 0.0 } else { nearest }
+    }
+
+    /// The collision hulls of each type are cut from its profile by hand; they may lie
+    /// inside the drawn body (up to 10 cm) but must not stick out of it by much, or the
+    /// car would stand or slide on air. Where they do, at the rounded corners of the two
+    /// ends, the sedan's reach 11 cm and the crossover's 7.5 cm.
+    #[test]
+    fn the_hulls_do_not_stick_out_of_the_model() {
+        for (car_type, limit) in [(CarType::Sedan, 0.11), (CarType::Crossover, 0.08)] {
+            let surface = load(&shipped_for(car_type)).expect("loads").surface;
+            let mut worst = (0.0_f32, Vec3::ZERO);
+            for part in crate::car_body::collision_parts(car_type.profile()) {
+                for p in part.points {
+                    // The hulls cover the wheel arches on purpose.
+                    let at_a_wheel = [FRONT_AXLE_X, REAR_AXLE_X]
+                        .iter()
+                        .any(|axle| (p.x - axle).abs() < 0.45);
+                    if at_a_wheel && p.y < 0.0 && p.z.abs() > 0.6 {
+                        continue;
+                    }
+                    let out = outside_by(&surface, p);
+                    if out > worst.0 {
+                        worst = (out, p);
+                    }
+                }
+            }
+            assert!(worst.0 <= limit, "{}: {worst:?}", car_type.name());
+            // Nor may they fall far short of the roof, or a roll onto it would sink in.
+            let hull_top = crate::car_body::collision_parts(car_type.profile())
+                .iter()
+                .flat_map(|part| &part.points)
+                .map(|p| p.y)
+                .fold(f32::MIN, f32::max);
+            let roof = surface.points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+            assert!(
+                hull_top > roof - 0.05,
+                "{}: {hull_top} {roof}",
+                car_type.name()
+            );
+        }
+    }
+
+    fn assets() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+    }
+
+    /// A sim of `car_type` made the way `main` makes it.
+    fn started(car_type: CarType) -> (CarSim, CarFile) {
+        let path = assets().join(car_type.model_file());
+        let (mut sim, error) = sim_with_model_or_fallback(car_type, Some(&path));
+        assert_eq!(error, None);
+        let file = CarFile::start(Some(assets()), &mut sim);
+        assert!(!file.status().error, "{}", file.status().text);
+        (sim, file)
+    }
+
+    #[test]
+    fn the_library_builds_the_car_anew_for_the_type_the_layout_asks_for() {
+        let (mut sim, mut file) = started(CarType::Sedan);
+        let mut library = CarLibrary::new(Some(assets()), &sim);
+        assert_eq!(sim.wanted_type(), None);
+        assert_eq!(library.sync(&mut sim, &mut file), None);
+        let sedan_points = sim.body().points.len();
+        for tick in 0..50 {
+            sim.step(crate::car::scripted_input(tick));
+        }
+        sim.set_car_type(CarType::Crossover);
+        assert_eq!(sim.wanted_type(), Some(CarType::Crossover));
+        assert_eq!(sim.car_type(), CarType::Sedan);
+        assert_eq!(library.sync(&mut sim, &mut file), Some(CarType::Crossover));
+        assert_eq!(sim.car_type(), CarType::Crossover);
+        assert_eq!(sim.wanted_type(), None);
+        assert_eq!(library.sync(&mut sim, &mut file), None);
+        assert_ne!(sim.body().points.len(), sedan_points);
+        assert_eq!(sim.params().mass.mass_kg, 1600.0);
+        assert_eq!(file.car_type(), CarType::Crossover);
+        assert_eq!(file.status().text, "Loaded cars/crossover.json.");
+        // It is the same car as one started as a crossover, and the other way round.
+        let (mut direct, _) = started(CarType::Crossover);
+        assert_eq!(sim.state_hash(), direct.state_hash());
+        for tick in 0..200 {
+            sim.step(crate::car::scripted_input(tick));
+            direct.step(crate::car::scripted_input(tick));
+        }
+        assert_eq!(sim.state_hash(), direct.state_hash());
+        sim.set_car_type(CarType::Sedan);
+        assert_eq!(library.sync(&mut sim, &mut file), Some(CarType::Sedan));
+        let (fresh, _) = started(CarType::Sedan);
+        assert_eq!(sim.state_hash(), fresh.state_hash());
+        assert_eq!(sim.body().points.len(), sedan_points);
+        assert_eq!(file.status().text, "Loaded cars/sedan.json.");
+    }
+
+    #[test]
+    fn a_type_without_a_model_falls_back_to_the_generated_body() {
+        let (mut sim, _) = started(CarType::Sedan);
+        let lost = Some(PathBuf::from("no/such/assets"));
+        let mut file = CarFile::start(lost.clone(), &mut sim);
+        let mut library = CarLibrary::new(lost, &sim);
+        sim.set_car_type(CarType::Crossover);
+        assert_eq!(library.sync(&mut sim, &mut file), Some(CarType::Crossover));
+        assert!(sim.model_handle().is_none());
+        assert_eq!(sim.car_type(), CarType::Crossover);
+        assert!(file.status().error);
+        assert_eq!(*sim.params(), crate::car_params::CarParams::default());
+    }
+
     #[test]
     fn a_missing_or_broken_model_falls_back_to_the_generated_body() {
         let dir = std::env::temp_dir().join(format!("arngine-car-model-{}", std::process::id()));
@@ -1240,13 +1439,13 @@ mod tests {
         for (name, bytes) in cases {
             let path = dir.join(format!("{name}.glb"));
             std::fs::write(&path, bytes).expect("write");
-            let (sim, error) = sim_with_model_or_fallback(Some(&path));
+            let (sim, error) = sim_with_model_or_fallback(CarType::Sedan, Some(&path));
             let error = error.expect(name);
             assert!(!error.contains('\n'), "{name}: {error}");
             assert_eq!(sim.state_hash(), generated, "{name}");
         }
         for path in [Some(dir.join("absent.glb")), None] {
-            let (sim, error) = sim_with_model_or_fallback(path.as_deref());
+            let (sim, error) = sim_with_model_or_fallback(CarType::Sedan, path.as_deref());
             assert!(error.is_some());
             assert_eq!(sim.state_hash(), generated);
         }

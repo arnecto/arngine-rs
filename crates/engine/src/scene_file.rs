@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::assets;
 use crate::car::{CarSim, Layout, MAX_OBSTACLES, ObstacleKind, Pose};
+use crate::car_type::CarType;
 use crate::editor::{self, Direction, Editor};
 use crate::sun::{self, Sun};
 
@@ -53,7 +54,7 @@ const MIN_ROTATION_LENGTH: f64 = 1e-6;
 #[serde(deny_unknown_fields)]
 struct FileV1 {
     version: u32,
-    car: PoseV1,
+    car: CarV1,
     launch: LaunchV1,
     /// `null` (or left out) is the default light.
     #[serde(default)]
@@ -63,7 +64,11 @@ struct FileV1 {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PoseV1 {
+struct CarV1 {
+    /// The name of the car's type (`CarType::name`). Left out for the sedan, so that files
+    /// written before there were types read as before and stay as they are.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    car_type: Option<String>,
     /// Metres; y is up, the ground is y = 0.
     position: [f32; 3],
     /// Unit quaternion x, y, z, w.
@@ -200,6 +205,8 @@ pub enum SceneError {
         what: String,
     },
     TooManyObstacles(usize),
+    /// The car's `"type"` is not the name of a car type.
+    UnknownCarType(String),
     OutOfRange {
         what: String,
         detail: String,
@@ -230,6 +237,11 @@ impl fmt::Display for SceneError {
             Self::TooManyObstacles(count) => {
                 write!(f, "{count} obstacles, at most {MAX_OBSTACLES} are allowed")
             }
+            Self::UnknownCarType(name) => write!(
+                f,
+                "car: unknown type \"{name}\" (the known types are {})",
+                CarType::names()
+            ),
             Self::OutOfRange { what, detail } => write!(f, "{what}: {detail}"),
             Self::DuplicateNumber { what } => write!(f, "there are two obstacles named {what}"),
             Self::BadName(reason) => write!(f, "{reason}"),
@@ -270,6 +282,7 @@ pub struct SceneObstacle {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneData {
     pub car: Pose,
+    pub car_type: CarType,
     pub obstacles: Vec<SceneObstacle>,
     pub launch_speed_kmh: u32,
     pub launch_direction: Direction,
@@ -284,6 +297,7 @@ impl SceneData {
     pub fn capture(layout: &Layout, speed_kmh: u32, direction: Direction, sun: Sun) -> Self {
         Self {
             car: layout.car,
+            car_type: layout.car_type,
             obstacles: layout
                 .obstacles
                 .iter()
@@ -311,6 +325,7 @@ impl SceneData {
     pub fn apply(&self, sim: &mut CarSim) {
         sim.load(
             self.car,
+            self.car_type,
             self.obstacles.iter().map(|o| (o.kind, o.number, o.pose)),
         );
     }
@@ -331,13 +346,14 @@ impl SceneData {
     /// The file text: pretty JSON with short number arrays on one line, and a final
     /// newline.
     pub fn to_json(&self) -> Result<String, SceneError> {
-        let pose = |pose: Pose| PoseV1 {
-            position: pose.position.to_array(),
-            rotation: pose.rotation.to_array(),
+        let car = CarV1 {
+            car_type: (self.car_type != CarType::Sedan).then(|| self.car_type.name().to_string()),
+            position: self.car.position.to_array(),
+            rotation: self.car.rotation.to_array(),
         };
         let file = FileV1 {
             version: FORMAT_VERSION,
-            car: pose(self.car),
+            car,
             launch: LaunchV1 {
                 speed_kmh: self.launch_speed_kmh,
                 direction: self.launch_direction.into(),
@@ -385,11 +401,17 @@ fn checked(file: FileV1) -> Result<SceneData, SceneError> {
     if file.obstacles.len() > MAX_OBSTACLES {
         return Err(SceneError::TooManyObstacles(file.obstacles.len()));
     }
+    let car_type = match &file.car.car_type {
+        None => CarType::Sedan,
+        Some(name) => {
+            CarType::from_name(name).ok_or_else(|| SceneError::UnknownCarType(name.clone()))?
+        }
+    };
     let car = checked_pose(
         "car",
         file.car.position,
         file.car.rotation,
-        editor::CAR_BOUNDS,
+        car_type.bounds(),
     )?;
     let mut obstacles: Vec<SceneObstacle> = Vec::with_capacity(file.obstacles.len());
     for obstacle in &file.obstacles {
@@ -463,6 +485,7 @@ fn checked(file: FileV1) -> Result<SceneData, SceneError> {
     }
     Ok(SceneData {
         car,
+        car_type,
         obstacles,
         launch_speed_kmh: file.launch.speed_kmh,
         launch_direction: file.launch.direction.into(),
@@ -1004,6 +1027,125 @@ mod tests {
         }
     }
 
+    fn crossover_scene() -> SceneData {
+        SceneData {
+            car_type: CarType::Crossover,
+            ..edited_scene()
+        }
+    }
+
+    #[test]
+    fn the_car_type_is_written_only_when_it_is_not_the_sedan() {
+        let sedan = edited_scene().to_json().expect("serializes");
+        assert!(
+            !sedan.contains("type") && !sedan.contains("sedan"),
+            "{sedan}"
+        );
+        let crossover = crossover_scene().to_json().expect("serializes");
+        assert!(
+            crossover.contains("\"car\": {\n    \"type\": \"crossover\",\n    \"position\""),
+            "{crossover}"
+        );
+        // Only that line differs from the sedan's file.
+        assert_eq!(
+            crossover.replace("    \"type\": \"crossover\",\n", ""),
+            sedan
+        );
+    }
+
+    #[test]
+    fn a_crossover_scene_round_trips_bit_for_bit() {
+        let scene = crossover_scene();
+        let text = scene.to_json().expect("serializes");
+        let back = SceneData::from_json(&text).expect("loads");
+        assert_eq!(back.car_type, CarType::Crossover);
+        assert_bits_equal(&scene, &back);
+        assert_eq!(back.to_json().expect("serializes"), text);
+        // The layout of a sim built from it, and the scene captured from that, keep the type.
+        let mut sim = CarSim::for_type(CarType::Crossover, None);
+        back.apply(&mut sim);
+        assert_eq!(sim.layout().car_type, CarType::Crossover);
+        let again = SceneData::capture(sim.layout(), 77, Direction::Left, back.sun)
+            .with_spin(back.launch_spin_dps);
+        assert_eq!(again, back);
+    }
+
+    #[test]
+    fn a_file_without_a_type_is_a_sedan_and_the_name_is_checked() {
+        let plain = default_scene().to_json().expect("serializes");
+        assert!(!plain.contains("type"));
+        assert_eq!(
+            SceneData::from_json(&plain).expect("loads").car_type,
+            CarType::Sedan
+        );
+        // Written out by hand, "sedan" is the same as leaving it out.
+        let marked = edited("\"car\": {\n", "\"car\": {\n    \"type\": \"sedan\",\n");
+        assert_eq!(
+            SceneData::from_json(&marked).expect("loads"),
+            SceneData::from_json(&plain).expect("loads")
+        );
+        for bad in ["suv", "Sedan", "", "crossover "] {
+            let text = edited(
+                "\"car\": {\n",
+                &format!("\"car\": {{\n    \"type\": \"{bad}\",\n"),
+            );
+            let message = match error_of(&text) {
+                error @ SceneError::UnknownCarType(_) => error.to_string(),
+                other => panic!("{bad:?}: {other}"),
+            };
+            assert!(
+                message.contains(&format!("\"{bad}\"")) && message.contains("sedan, crossover"),
+                "{message}"
+            );
+        }
+        let wrong = edited("\"car\": {\n", "\"car\": {\n    \"type\": 3,\n");
+        assert!(matches!(error_of(&wrong), SceneError::Json(_)));
+    }
+
+    #[test]
+    fn the_pose_is_checked_against_the_bounds_of_the_type() {
+        // A car upside down 0.7 m up: its sedan roof is 0.65 m, its crossover roof 0.85 m.
+        let upside_down = "[0.0, 0.0, 1.0, 0.0]";
+        let text = edited("[0.0, 1.0, 0.0, 0.0]", upside_down)
+            .replace("[50.0, 0.845, 0.0]", "[50.0, 0.7, 0.0]");
+        assert!(SceneData::from_json(&text).is_ok());
+        let crossover = text.replace("\"car\": {\n", "\"car\": {\n    \"type\": \"crossover\",\n");
+        let message = error_of(&crossover).to_string();
+        assert!(
+            message.starts_with("car: position (50, 0.7, 0)"),
+            "{message}"
+        );
+        let higher = crossover.replace("[50.0, 0.7, 0.0]", "[50.0, 0.86, 0.0]");
+        assert!(SceneData::from_json(&higher).is_ok());
+    }
+
+    /// Every scene of the repository reads and is written again as it is, so adding the
+    /// optional type changed none of them.
+    #[test]
+    fn the_scenes_of_the_repository_are_written_as_they_are() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes");
+        let mut count = 0;
+        for entry in fs::read_dir(&dir).expect("scenes directory") {
+            let path = entry.expect("entry").path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let text = fs::read_to_string(&path)
+                .expect("read")
+                .replace("\r\n", "\n");
+            let scene = SceneData::from_json(&text).expect("loads");
+            assert_eq!(scene.car_type, CarType::Sedan, "{}", path.display());
+            assert_eq!(
+                scene.to_json().expect("serializes"),
+                text,
+                "{}",
+                path.display()
+            );
+            count += 1;
+        }
+        assert!(count >= 5, "{count} scenes");
+    }
+
     #[test]
     fn each_kind_of_bad_file_is_rejected() {
         assert!(matches!(error_of("not json"), SceneError::Json(_)));
@@ -1035,7 +1177,7 @@ mod tests {
             assert!(error.to_string().contains("out of range"), "{error}");
         }
         // Non-finite values that get past the parser anyway are caught.
-        let bounds = editor::CAR_BOUNDS;
+        let bounds = CarType::Sedan.bounds();
         let nan = checked_pose("car", [f32::NAN, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0], bounds);
         assert!(matches!(nan, Err(SceneError::NotFinite { .. })));
         let inf = checked_pose(

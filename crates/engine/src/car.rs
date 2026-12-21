@@ -29,6 +29,7 @@ use crate::breakage::{Breakage, Impact, Pane, PaneKind, PaneState};
 use crate::car_body::{self, PART_COUNT, PartKind, Section, Surface};
 use crate::car_model::CarModel;
 use crate::car_params::{BreakageParams, CarParams, MassParams};
+use crate::car_type::CarType;
 use crate::crease::{self, Creases};
 use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
@@ -185,6 +186,9 @@ pub struct Obstacle {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub car: Pose,
+    /// The type of the car. A change shows in the running car only when `CarSim` is
+    /// rebuilt for it (`CarSim::wanted_type`, `CarSim::switch_type`).
+    pub car_type: CarType,
     pub obstacles: Vec<Obstacle>,
 }
 
@@ -210,6 +214,7 @@ impl Default for Layout {
                 position: CAR_START,
                 rotation: CAR_START_ROTATION,
             },
+            car_type: CarType::Sedan,
             obstacles: vec![
                 first(DEFAULT_WALL, ObstacleKind::Wall),
                 first(DEFAULT_PILLAR, ObstacleKind::Pillar),
@@ -369,6 +374,9 @@ pub struct CarSim {
     surface: Surface,
     /// The loaded model the surface came from; `None` for the generated body.
     model: Option<Arc<CarModel>>,
+    /// The type the model, the car data, the hulls and the folds are those of; that of
+    /// `layout` once the car has been rebuilt for it.
+    model_type: CarType,
     /// Undamaged positions of `surface.points`.
     rest: Vec<Vec3>,
     /// The positions as dented, before the hood buckles: what later dents act on, and
@@ -429,14 +437,20 @@ impl CarSim {
         Self::with_start(CAR_START, Vec3::ZERO)
     }
 
-    /// Same scene with the car's surface taken from a loaded model.
+    /// Same scene with the car's surface taken from a loaded model of the sedan.
     pub fn with_model(model: Arc<CarModel>) -> Self {
-        Self::build(
-            Layout::default(),
-            Vec3::ZERO,
-            Some(model),
-            CarParams::default(),
-        )
+        Self::for_type(CarType::Sedan, Some(model))
+    }
+
+    /// Same scene with a car of `car_type`, whose surface is taken from `model` if there
+    /// is one (else the generated body). The car data are the built-in defaults until
+    /// `set_params`.
+    pub fn for_type(car_type: CarType, model: Option<Arc<CarModel>>) -> Self {
+        let layout = Layout {
+            car_type,
+            ..Layout::default()
+        };
+        Self::build(layout, Vec3::ZERO, model, CarParams::default())
     }
 
     /// Same scene with a different initial car velocity (used to test fast impacts).
@@ -457,14 +471,18 @@ impl CarSim {
         model: Option<Arc<CarModel>>,
         params: CarParams,
     ) -> Self {
-        Self::build_reusing(layout, start_velocity, model, params, None)
+        let car_type = layout.car_type;
+        Self::build_reusing(layout, start_velocity, model, car_type, params, None)
     }
 
-    /// `build`, with the paint's topology of an earlier build of the same car if given.
+    /// `build` for a model of `model_type` (which may differ from the type of the layout
+    /// until the car is rebuilt for it), with the paint's topology of an earlier build of
+    /// the same car if given.
     fn build_reusing(
         layout: Layout,
         start_velocity: Vec3,
         model: Option<Arc<CarModel>>,
+        model_type: CarType,
         params: CarParams,
         paint: Option<Arc<PaintTopology>>,
     ) -> Self {
@@ -504,7 +522,7 @@ impl CarSim {
         body.set_rotation(to_rapier_rotation(layout.car.rotation), false);
         let car = world.insert_body(body);
         let profile = match model {
-            Some(_) => &car_body::SEDAN,
+            Some(_) => model_type.profile(),
             None => &car_body::GENERATED,
         };
         let parts = car_body::collision_parts(profile)
@@ -550,7 +568,7 @@ impl CarSim {
         let surface = match &model {
             Some(model) => {
                 let mut surface = model.surface.clone();
-                crease::cut(&mut surface);
+                crease::cut(&mut surface, model_type.has_authored_folds());
                 surface.unweld(PartKind::Hood);
                 surface
             }
@@ -562,9 +580,9 @@ impl CarSim {
             .map(|(i, _)| i)
             .collect();
         let hood = HoodFold::new(&hood_points, &surface.points);
-        // The lines are authored on the sedan.
+        // The lines are authored on the sedan; other types have none yet.
         let creases = match model {
-            Some(_) => Creases::new(&surface),
+            Some(_) => Creases::new(&surface, model_type.has_authored_folds()),
             None => Creases::default(),
         };
         let detachable = Parts::new(&surface);
@@ -594,6 +612,7 @@ impl CarSim {
             shown: surface.points.clone(),
             surface,
             model,
+            model_type,
             damage_version: 0,
             contacts: Vec::with_capacity(128),
             car_points: Vec::with_capacity(128),
@@ -625,8 +644,50 @@ impl CarSim {
             self.layout.clone(),
             self.start_velocity,
             model,
+            self.model_type,
             self.params,
             paint,
+        );
+        self.next_id = self.next_id.max(next_id);
+        self.restarts = restarts + 1;
+    }
+
+    /// The type of the car as built: that of the model, the car data, the hulls and the
+    /// folds in use.
+    pub fn car_type(&self) -> CarType {
+        self.model_type
+    }
+
+    /// The type that the layout asks for, if the car is not built for it yet (the editor
+    /// changed it, or a scene or an undo step did). The owner of the car's assets then
+    /// calls `switch_type` with those of that type.
+    pub fn wanted_type(&self) -> Option<CarType> {
+        (self.layout.car_type != self.model_type).then_some(self.layout.car_type)
+    }
+
+    /// Asks for a car of `car_type`: only the layout changes; see `wanted_type`.
+    pub fn set_car_type(&mut self, car_type: CarType) {
+        self.layout.car_type = car_type;
+    }
+
+    /// The loaded model in use; `None` for the generated body.
+    pub fn model_handle(&self) -> Option<Arc<CarModel>> {
+        self.model.clone()
+    }
+
+    /// Rebuilds the scene for the type of the layout, with that type's `model` (`None`:
+    /// the generated body) and car data. The car is undamaged and at rest at its place in
+    /// the layout, as after `reset`; the obstacles are as they were.
+    pub fn switch_type(&mut self, model: Option<Arc<CarModel>>, params: CarParams) {
+        let (next_id, restarts) = (self.next_id, self.restarts);
+        *self = Self::build_reusing(
+            self.layout.clone(),
+            self.start_velocity,
+            model,
+            self.layout.car_type,
+            params,
+            // The topology belongs to the other body.
+            None,
         );
         self.next_id = self.next_id.max(next_id);
         self.restarts = restarts + 1;
@@ -686,6 +747,7 @@ impl CarSim {
     pub fn load(
         &mut self,
         car: Pose,
+        car_type: CarType,
         obstacles: impl IntoIterator<Item = (ObstacleKind, u32, Pose)>,
     ) {
         let mut next_id = self.next_id;
@@ -703,7 +765,11 @@ impl CarSim {
                 }
             })
             .collect();
-        self.layout = Layout { car, obstacles };
+        self.layout = Layout {
+            car,
+            car_type,
+            obstacles,
+        };
         self.next_id = next_id;
         self.start_velocity = Vec3::ZERO;
         self.reset();
@@ -782,6 +848,7 @@ impl CarSim {
     /// Changes the scene to `layout` (undo and redo) without touching the car's damage.
     /// The car is moved only if the layout has it somewhere else than the current one.
     pub fn set_layout(&mut self, layout: &Layout) {
+        self.layout.car_type = layout.car_type;
         if layout.car != self.layout.car {
             self.place_car(layout.car);
         }
@@ -2985,6 +3052,97 @@ mod tests {
                 assert!((0.1..0.3).contains(&high), "{name}: {high}");
             }
         }
+    }
+
+    fn crossover_model() -> Arc<CarModel> {
+        let path = crate::car_model::shipped_for(CarType::Crossover);
+        Arc::new(crate::car_model::load(&path).expect("loads"))
+    }
+
+    /// A crossover with its own hulls, dropped from `height` above where it just touches
+    /// the ground with its body rolled by `roll` degrees, and let to settle.
+    fn dropped_crossover(roll: f32, floor: f32, height: f32) -> CarSim {
+        let layout = Layout {
+            car: Pose {
+                position: Vec3::new(30.0, floor + height, 0.0),
+                rotation: CAR_START_ROTATION * Quat::from_rotation_x(roll.to_radians()),
+            },
+            car_type: CarType::Crossover,
+            ..Layout::default()
+        };
+        let params = CarParams::default();
+        let mut sim = CarSim::build(layout, Vec3::ZERO, Some(crossover_model()), params);
+        run(&mut sim, NONE, 240);
+        sim
+    }
+
+    #[test]
+    fn a_crossover_rolled_onto_its_roof_or_dropped_stays_on_its_hulls() {
+        let hull_top = car_body::collision_parts(&car_body::CROSSOVER)
+            .iter()
+            .flat_map(|part| part.points.iter().map(|p| p.y))
+            .fold(f32::MIN, f32::max);
+        assert!((0.8..0.85).contains(&hull_top), "{hull_top}");
+        // The same drop with the sedan's hulls on the crossover's body would sink its roof
+        // 0.18 m into the ground: the centre would settle near 0.64 instead.
+        for height in [0.0, 0.5, 2.0] {
+            let sim = dropped_crossover(180.0, hull_top, height);
+            let up = sim.car_pose().rotation * Vec3::Y;
+            assert!(up.y < -0.9, "{height} m: rolled back, up is {up}");
+            let y = sim.car_pose().position.y;
+            // The hulls' roof rests on the ground (the body above it is only the thin skin
+            // and the dent it takes), and nothing of it is under the ground.
+            // A drop from 2 m dents the roof (see `drops_dent_the_roof_and_either_side`) and
+            // the hulls follow it down.
+            let least = if height < 1.0 {
+                hull_top - 0.08
+            } else {
+                hull_top - 0.2
+            };
+            assert!((least..hull_top + 0.06).contains(&y), "{height} m: y {y}");
+            let lowest = sim
+                .body()
+                .points
+                .iter()
+                .map(|p| sim.car_pose().position.y + (sim.car_pose().rotation * *p).y)
+                .fold(f32::MAX, f32::min);
+            println!("drop {height} m: centre {y:.3} m, lowest point of the body {lowest:.3} m");
+            // The roof rails stand 3 cm higher than the hull of the roof, so they reach
+            // that far into the ground; a harder drop also dents the roof towards it.
+            let allowed = if height < 1.0 { -0.06 } else { -0.2 };
+            assert!(
+                lowest > allowed,
+                "{height} m: a point of the body is at {lowest}"
+            );
+        }
+        // On its side, and upright after a drop onto its wheels.
+        let side = dropped_crossover(90.0, 0.93, 1.0);
+        println!("on its side: centre {:.3} m", side.car_pose().position.y);
+        assert!(
+            (0.8..1.0).contains(&side.car_pose().position.y),
+            "{}",
+            side.car_pose().position.y
+        );
+        let upright = dropped_crossover(0.0, CAR_REST_HEIGHT, 0.5);
+        let y = upright.car_pose().position.y;
+        assert!((y - CAR_REST_HEIGHT).abs() < 0.04, "{y}");
+        assert!(
+            upright.damage_version() == 0,
+            "an upright drop of 0.5 m dents the crossover"
+        );
+    }
+
+    #[test]
+    fn a_crossover_has_no_authored_folds_but_keeps_the_hood_buckle() {
+        let sedan = CarSim::with_model(model());
+        let crossover = CarSim::for_type(CarType::Crossover, Some(crossover_model()));
+        assert_eq!(crossover.car_type(), CarType::Crossover);
+        assert_eq!(crossover.layout().car_type, CarType::Crossover);
+        assert!(crossover.creases.folds_count() == 0 && sedan.creases.folds_count() > 0);
+        // The cut along the buckle's crease adds points to both bodies.
+        let plain = crossover_model().surface.points.len();
+        assert!(crossover.body().points.len() > plain);
+        assert_eq!(sedan.model_type, CarType::Sedan);
     }
 
     #[test]

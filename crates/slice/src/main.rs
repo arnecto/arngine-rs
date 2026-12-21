@@ -9,7 +9,8 @@ use std::process::ExitCode;
 use engine::assets;
 use engine::car::{self, CarSim};
 use engine::car_model;
-use engine::car_params::{self, CarFile};
+use engine::car_params::CarFile;
+use engine::car_type::CarType;
 use engine::renderer::RenderOptions;
 use engine::scene_file::{self, SceneData};
 use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
@@ -39,6 +40,9 @@ usage: slice [options]
                               speed, T launch direction, Enter start, R restore edited
                               layout, Backspace default, Ctrl+Z/Ctrl+Y undo/redo, Ctrl+S
                               save the scene file named in the panel (scenes/<name>.json)
+  --car-type <sedan|crossover>
+                              the type of the car (default sedan; needs --car; not with
+                              --scene, whose file names the type)
   --scene <path>              start the car scene from a scene file (needs --car; also
                               with --ticks/--headless-hash); a launch speed in the file
                               is applied at the start, as Enter would
@@ -55,6 +59,7 @@ struct Args {
     no_textures: bool,
     physics: bool,
     car: bool,
+    car_type: Option<CarType>,
     scene: Option<PathBuf>,
     frames: Option<u32>,
     ticks: Option<u64>,
@@ -82,6 +87,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             "--no-textures" => parsed.no_textures = true,
             "--physics" => parsed.physics = true,
             "--car" => parsed.car = true,
+            "--car-type" => parsed.car_type = Some(parse_car_type(iter.next())?),
             "--scene" => parsed.scene = Some(parse_value(&arg, iter.next())?),
             "--shadow-size" => {
                 let size: u32 = parse_value(&arg, iter.next())?;
@@ -119,7 +125,24 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     if parsed.scene.is_some() && !parsed.car {
         return Err("--scene needs --car".to_string());
     }
+    if parsed.car_type.is_some() && !parsed.car {
+        return Err("--car-type needs --car".to_string());
+    }
+    if parsed.car_type.is_some() && parsed.scene.is_some() {
+        return Err("--car-type cannot be combined with --scene: the file names the type".into());
+    }
     Ok(parsed)
+}
+
+/// The value of `--car-type`: the name of a car type.
+fn parse_car_type(value: Option<String>) -> Result<CarType, String> {
+    let value = value.ok_or("--car-type needs a value")?;
+    CarType::from_name(&value).ok_or_else(|| {
+        format!(
+            "unknown car type for --car-type: {value} (allowed: {})",
+            CarType::names()
+        )
+    })
 }
 
 fn parse_value<T: std::str::FromStr>(flag: &str, value: Option<String>) -> Result<T, String> {
@@ -139,17 +162,17 @@ fn simulation(args: &Args) -> Simulation {
     }
 }
 
-/// The car scene with the model from the assets; without one, with the generated body
-/// and one error line. The car data comes from its file there, or else from the built-in
-/// defaults with one error line.
-fn car_simulation() -> (CarSim, CarFile) {
+/// The car scene with a car of `car_type` and its model from the assets; without one, with
+/// the generated body and one error line. The car data comes from the type's file there,
+/// or else from the built-in defaults with one error line.
+fn car_simulation(car_type: CarType) -> (CarSim, CarFile) {
     let dir = assets::find_assets_dir();
-    let model = dir.as_ref().map(|dir| dir.join(car_model::FILE));
-    let (mut sim, error) = car_model::sim_with_model_or_fallback(model.as_deref());
+    let model = dir.as_ref().map(|dir| dir.join(car_type.model_file()));
+    let (mut sim, error) = car_model::sim_with_model_or_fallback(car_type, model.as_deref());
     if let Some(error) = error {
         eprintln!("error: {error}; using the generated car body");
     }
-    let car_file = CarFile::start(dir.map(|dir| dir.join(car_params::FILE)), &mut sim);
+    let car_file = CarFile::start(dir, &mut sim);
     if car_file.status().error {
         eprintln!("error: {}", car_file.status().text);
     }
@@ -179,11 +202,17 @@ fn main() -> ExitCode {
         },
         None => None,
     };
+    // A scene file names the type of its car; otherwise `--car-type` does.
+    let car_type = scene
+        .as_ref()
+        .map(|scene| scene.car_type)
+        .or(args.car_type)
+        .unwrap_or_default();
     if args.headless_hash {
         // No window and no GPU: only the simulation runs.
         let ticks = args.ticks.unwrap_or(0);
         let hash = if args.car {
-            let (mut sim, _) = car_simulation();
+            let (mut sim, _) = car_simulation(car_type);
             if let Some(scene) = &scene {
                 scene.start(&mut sim);
             }
@@ -215,7 +244,7 @@ fn main() -> ExitCode {
         frame_limit: args.frames,
     };
     let result = if args.car {
-        let (mut sim, car_file) = car_simulation();
+        let (mut sim, car_file) = car_simulation(car_type);
         if let Some(scene) = &scene {
             scene.start(&mut sim);
         }
@@ -318,6 +347,34 @@ mod tests {
         assert!(parse(&["--car", "--physics"]).is_err());
         assert!(parse(&["--car", "--entities", "5"]).is_err());
         assert!(parse(&["--car", "--no-textures"]).is_err());
+    }
+
+    #[test]
+    fn car_type_option() {
+        assert_eq!(parse(&["--car"]).expect("valid").car_type, None);
+        let crossover = parse(&["--car", "--car-type", "crossover"]).expect("valid");
+        assert_eq!(crossover.car_type, Some(CarType::Crossover));
+        let sedan = parse(&[
+            "--car-type",
+            "sedan",
+            "--car",
+            "--ticks",
+            "5",
+            "--headless-hash",
+        ]);
+        assert_eq!(sedan.expect("valid").car_type, Some(CarType::Sedan));
+        // Needs --car and a value, and the value must be a type.
+        assert!(parse(&["--car-type", "crossover"]).is_err());
+        assert!(parse(&["--car", "--car-type"]).is_err());
+        // Not with --scene, whose file names the type.
+        let both = parse(&["--car", "--car-type", "sedan", "--scene", "a.json"]);
+        assert!(both.expect_err("must fail").contains("--scene"));
+        let unknown = parse(&["--car", "--car-type", "suv"]).expect_err("must fail");
+        assert!(
+            unknown.contains("suv") && unknown.contains("sedan, crossover"),
+            "{unknown}"
+        );
+        assert!(parse(&["--car", "--car-type", "Sedan"]).is_err());
     }
 
     #[test]
