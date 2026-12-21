@@ -8,7 +8,7 @@ helpers, and follows the conventions of crates/engine/src/car_model.rs: the car 
 forward, +y up, +z right with the origin at the body centre (the same height above the wheels
 as the sedan's, so the wheels and their constants are unchanged), parts are separate nodes,
 and the outer surface of all body parts is one closed surface when welded by position. Under
-the hood, the tailgate and the bumpers, Body carries a sunk "Inner" copy of the part; under
+the hood, the tailgate and the bumpers, the body carries a sunk "Inner" copy of the part; under
 the doors it carries frames (jambs and B pillars), so that a missing door leaves an open
 doorway. Each door has a card on its inner side, and the cabin, with a luggage area behind the
 rear seats, is the rigid node "Interior". The underside is the nodes "Underbody",
@@ -27,11 +27,17 @@ curves over x (heights and half widths below, in metres above the ground). Colum
 (per row) so that they follow door edges and window bases. The cells are about 4 cm, so that
 dents have enough points to crease smoothly; borders between zones are given as positions,
 not as cell numbers, so that the density can change without moving them.
+
+The body is not one node: it is split into its sheet-metal panels, the nodes "Body_Front",
+"Body_Rear", "Body_Roof", "Body_Side_L", "Body_Side_R" and "Body_Floor" (`split_body`), by
+the bands of crates/engine/src/car_type.rs, so that the engine reads each face's panel from
+its node. The triangles, their corners and normals are those of the whole body.
 """
 
 import bisect
 import math
 import os
+import struct
 
 import bpy
 from mathutils import Vector
@@ -2206,6 +2212,131 @@ def add_object(collection, parent, name, origin, faces, materials, sharp=()):
     return obj
 
 
+# The body's panels (crates/engine/src/panels.rs): the faces of the body are split into these
+# nodes by bands of x and height, so that the engine reads each face's panel from its node.
+# The bands are the car type's `Bands` in crates/engine/src/car_type.rs, and the test is the
+# same code in single precision, so that a face lands where those bands put it; keep both in
+# step. The faces stay as they are (the same triangles, corners and normals): the body is
+# built whole, triangulated the way the glTF exporter does it, and its triangles are shared out.
+BODY_PANELS = ("Body_Front", "Body_Rear", "Body_Roof", "Body_Side_L", "Body_Side_R", "Body_Floor")
+
+
+def f32(x):
+    """`x` rounded to single precision, as the engine reads the model."""
+    return struct.unpack("<f", struct.pack("<f", x))[0]
+
+
+def along(points, x):
+    """The engine's `car_body::along` in single precision: straight between the points."""
+    previous = points[0]
+    if x <= previous[0]:
+        return previous[1]
+    for x1, y1 in points[1:]:
+        x0, y0 = previous
+        if x <= x1:
+            return f32(y0 + f32(f32(f32(y1 - y0) * f32(x - x0)) / f32(x1 - x0)))
+        previous = (x1, y1)
+    return previous[1]
+
+
+def body_panel(bands, corners):
+    """The engine's `Bands::body`: the panel node of a body triangle, corners in the car frame
+    (single precision values)."""
+    x, y, z = (f32(f32(f32(a + b) + c) / 3.0) for a, b, c in zip(*corners))
+    height = f32(y + f32(0.845))
+    side = "Body_Side_L" if z < 0.0 else "Body_Side_R"
+    slack = f32(0.02)
+    if height < f32(along(bands["floor_edge"], x) + f32(0.04)) and abs(z) < f32(0.6):
+        return "Body_Floor"
+    if x > bands["cowl_x"]:
+        frame = x < bands["cowl_top_x"] and height > f32(along(bands["window_base"], x) + slack)
+        return side if frame else "Body_Front"
+    if (bands["roof_rear_x"] <= x < bands["wind_top_x"]
+            and height > f32(along(bands["roof_rail"], x) - slack)
+            and abs(z) < f32(f32(0.875) * along(bands["rail_half_width"], x))):
+        return "Body_Roof"
+    if x < bands["post_r_x"] and (not bands["rear_end_below_window"]
+                                  or height < f32(along(bands["window_base"], x) + slack)):
+        return "Body_Rear"
+    return side
+
+
+def single(bands):
+    """The bands with every number in single precision, as the engine has them."""
+    return {key: [(f32(a), f32(b)) for a, b in value] if isinstance(value, list)
+            else value if isinstance(value, bool) else f32(value)
+            for key, value in bands.items()}
+
+
+def split_body(collection, body, bands):
+    """Replaces the object `body` by one object per panel (`BODY_PANELS`) with the same
+    origin, parent and materials. Each triangle keeps its corners, their order and their
+    normals; vertices on a border between panels are in both, at the same position."""
+    bands = single(bands)
+    mesh = body.data
+    mesh.calc_loop_triangles()
+    normals = [tuple(n.vector) for n in mesh.corner_normals]
+    shares = {name: [] for name in BODY_PANELS}
+    for triangle in mesh.loop_triangles:
+        corners = [mesh.vertices[v].co for v in triangle.vertices]
+        # Blender's Z-up frame to the car frame (exact: a swap and a sign).
+        name = body_panel(bands, [(c.x, c.z, -c.y) for c in corners])
+        shares[name].append(triangle)
+    for name, triangles in shares.items():
+        if not triangles:
+            raise RuntimeError(f"{name}: no faces")
+        slots = sorted({t.material_index for t in triangles})
+        index, verts, polys, loop_normals = {}, [], [], []
+        for triangle in triangles:
+            poly = []
+            for v, loop in zip(triangle.vertices, triangle.loops):
+                if v not in index:
+                    index[v] = len(verts)
+                    verts.append(mesh.vertices[v].co.copy())
+                poly.append(index[v])
+                loop_normals.append(normals[loop])
+            polys.append(poly)
+        part = bpy.data.meshes.new(name)
+        part.from_pydata(verts, [], polys)
+        for slot in slots:
+            part.materials.append(mesh.materials[slot])
+        for polygon, triangle in zip(part.polygons, triangles):
+            polygon.material_index = slots.index(triangle.material_index)
+            polygon.use_smooth = True
+        if part.validate():
+            raise RuntimeError(f"{name}: invalid mesh")
+        # Free corner normals, stored as given (a split custom normal would be rounded).
+        free = part.attributes.new("custom_normal", "FLOAT_VECTOR", "CORNER")
+        free.data.foreach_set("vector", [c for n in loop_normals for c in n])
+        obj = bpy.data.objects.new(name, part)
+        obj.location = body.location.copy()
+        obj.parent = body.parent
+        collection.objects.link(obj)
+    bpy.data.objects.remove(body)
+    bpy.data.meshes.remove(mesh)
+
+# `CROSSOVER_PANELS` in crates/engine/src/car_type.rs (heights above the ground).
+BODY_BANDS = {
+    "floor_edge": [(-2.25, 0.34), (-2.15, 0.315), (-1.9, 0.275), (0.0, 0.26), (1.9, 0.265),
+                   (2.15, 0.29), (2.25, 0.31)],
+    "window_base": [(-2.25, 1.12), (-2.15, 1.13), (-1.9, 1.16), (-1.5, 1.175), (-1.0, 1.17),
+                    (0.0, 1.145), (0.8, 1.115), (1.0, 1.10), (1.15, 1.08), (1.4, 1.035),
+                    (1.7, 0.985), (2.0, 0.935), (2.15, 0.91), (2.25, 0.90)],
+    "roof_rail": [(-2.25, 1.52), (-2.1, 1.54), (-1.9, 1.555), (-1.6, 1.565), (-1.0, 1.57),
+                  (0.0, 1.565), (0.14, 1.56), (0.35, 1.505), (0.6, 1.40), (0.8, 1.29),
+                  (0.97, 1.17), (1.15, 1.14), (1.4, 1.11), (1.8, 1.075), (2.1, 1.03),
+                  (2.25, 1.005)],
+    "rail_half_width": [(-2.25, 0.60), (-2.05, 0.655), (-1.6, 0.695), (-1.0, 0.70), (0.1, 0.70),
+                        (0.5, 0.735), (0.9, 0.775), (1.1, 0.785), (1.4, 0.77), (1.8, 0.735),
+                        (2.1, 0.68), (2.25, 0.64)],
+    "cowl_x": 0.97,
+    "cowl_top_x": 1.15,
+    "wind_top_x": 0.27,
+    "roof_rear_x": -2.3,
+    "post_r_x": -1.82,
+    "rear_end_below_window": True,
+}
+
 def to_blender_origin(obj):
     """World position of an object in an unrotated hierarchy."""
     total = Vector()
@@ -2277,6 +2408,7 @@ def build():
     for name, origin in origins().items():
         objects[name] = add_object(collection, root, name, origin, node_faces[name], materials,
                                    node_sharp[name])
+    split_body(collection, objects.pop("Body"), BODY_BANDS)
     add_object(collection, root, "Interior", (0.0, GROUND, 0.0), interior(), materials)
     bay, block = engine_bay(SKIN[0], shell)
     add_object(collection, root, "EngineBay", (0.0, GROUND, 0.0), bay, materials)
@@ -2316,8 +2448,8 @@ def report(collection):
         if obj.type == "MESH":
             triangles = sum(len(p.vertices) - 2 for p in obj.data.polygons)
             total += triangles
-            print(f"  {obj.name:10} {triangles:6} triangles")
-    print(f"  total      {total:6} triangles")
+            print(f"  {obj.name:11} {triangles:6} triangles")
+    print(f"  total       {total:6} triangles")
 
 
 if __name__ == "__main__":

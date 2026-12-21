@@ -7,6 +7,7 @@ use glam::Vec3;
 
 use crate::car::CAR_REST_HEIGHT;
 use crate::car_body::{self, Profile};
+#[cfg(test)]
 use crate::panels::Bands;
 
 /// A kind of car that can be put in the scene.
@@ -74,7 +75,10 @@ impl CarType {
         }
     }
 
-    /// Where the panels of the type's `Body` node lie (`panels`).
+    /// Where the panels of the type's body lie by bands (`panels`). The shipped models carry
+    /// the panels as nodes (`Body_*`), split by the generator scripts with these same bands;
+    /// the bands stay as the reference that tests hold the nodes against.
+    #[cfg(test)]
     pub fn panels(self) -> &'static Bands {
         match self {
             Self::Sedan => &SEDAN_PANELS,
@@ -108,7 +112,8 @@ impl CarType {
 /// The panel bands of the sedan, from `make_sedan.py`: the cowl and the windscreen's top
 /// from its `cowl` and `wind_top` keys (window base and centre line), the roof's rear from
 /// `quarter` (the rear window's foot at the centre line), the rear end from `post_r`; the
-/// rear end reaches up to the boot lid's deck.
+/// rear end reaches up to the boot lid's deck. `make_sedan.py` has a copy (`BODY_BANDS`).
+#[cfg(test)]
 const SEDAN_PANELS: Bands = Bands {
     floor_edge: &[
         (-2.22, 0.31),
@@ -179,7 +184,8 @@ const SEDAN_PANELS: Bands = Bands {
 /// The panel bands of the crossover, from `make_crossover.py`: the same keys as the
 /// sedan's. Its roof runs back to the tailgate (the top behind `end_r` is the tailgate's
 /// lip, the `Trunk` node), and the tailgate stands upright between the D pillars, so the
-/// rear end stops at the window base.
+/// rear end stops at the window base. `make_crossover.py` has a copy (`BODY_BANDS`).
+#[cfg(test)]
 const CROSSOVER_PANELS: Bands = Bands {
     floor_edge: &[
         (-2.25, 0.34),

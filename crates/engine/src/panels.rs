@@ -1,15 +1,18 @@
 //! Body panels (step D1 of `docs/PLAN_PANEL_CAGE.md`, spec section 3.12): every visible
-//! face of the car body belongs to one sheet-metal panel. The detachable parts and the
-//! front fenders are panels by their node in the model; the rest of the body (the `Body`
-//! node) is split into panels by bands of x and height taken from the key columns and level
-//! lines of the type's generator script (`assets/models/make_<type>.py`); the bands of each
-//! type are in the car type registry (`CarType::panels`). The models are not changed:
-//! points stay welded, and a point used by faces of two panels belongs to the panel of the
-//! higher rank. Car frame: +x forward, +y up, +z right.
+//! face of the car body belongs to one sheet-metal panel. In the shipped models every panel
+//! is a node of its own: the detachable parts, the front fenders and the body's panel nodes
+//! (`Body_Front`, `Body_Rear`, `Body_Roof`, `Body_Side_L`, `Body_Side_R`, `Body_Floor`). The
+//! generator scripts (`assets/models/make_<type>.py`) split the body into those nodes by
+//! bands of x and height taken from their key columns and level lines; the same bands are
+//! kept here (`Bands`, per type in `CarType::panels`) as the reference for the tests. Points
+//! stay welded, and a point used by faces of two panels belongs to the panel of the higher
+//! rank. Car frame: +x forward, +y up, +z right.
 
 use glam::Vec3;
 
-use crate::car_body::{PartKind, along};
+use crate::car_body::PartKind;
+#[cfg(test)]
+use crate::car_body::along;
 use crate::damage::{CORE_MAX, CORE_MIN};
 
 /// A sheet-metal panel of the body.
@@ -115,22 +118,28 @@ impl Panel {
 /// How high the model's ground is below the car frame's origin (m): the generator scripts
 /// give heights above the ground, the car frame has its origin `GROUND` above it (both
 /// models stand on their wheels the same way).
+#[cfg(test)]
 const GROUND: f32 = 0.845;
 /// The roof is the top between the rails, a little inside them (`RAIL` of both scripts is
 /// 0.875 of the half width; the rails themselves stay with the body sides).
+#[cfg(test)]
 const ROOF_INSIDE_RAIL: f32 = 0.875;
 /// Faces this little above a level line still count as below it (m).
+#[cfg(test)]
 const LEVEL_SLACK: f32 = 0.02;
 /// Floor faces lie below the floor edge plus the first (m) and within the second of the
 /// centre line (m).
+#[cfg(test)]
 const FLOOR_ABOVE_EDGE: f32 = 0.04;
+#[cfg(test)]
 const FLOOR_HALF_WIDTH: f32 = 0.6;
 
-/// Where the panels of a car type's `Body` node lie: level lines and key columns of its
+/// Where the panels of a car type's body lie: level lines and key columns of its
 /// generator script (`assets/models/make_<type>.py`), heights above the model's ground.
 /// Each type has one in the registry (`CarType::panels`). The level lines are straight
 /// between their points (the scripts' curves are smooth through the same points; a band
 /// needs no more).
+#[cfg(test)]
 #[derive(Debug)]
 pub struct Bands {
     /// Level line 1, the floor edge: (x, height).
@@ -157,8 +166,9 @@ pub struct Bands {
     pub rear_end_below_window: bool,
 }
 
+#[cfg(test)]
 impl Bands {
-    /// The panel of a face of the `Body` node whose corners are `corners` (car frame).
+    /// The panel of a face of the body whose corners are `corners` (car frame).
     pub fn body(&self, corners: [Vec3; 3]) -> Panel {
         let c = (corners[0] + corners[1] + corners[2]) / 3.0;
         let height = c.y + GROUND;

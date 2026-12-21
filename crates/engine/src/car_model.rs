@@ -22,72 +22,39 @@ use crate::car_body::{
 use crate::car_params::CarFile;
 use crate::car_type::CarType;
 use crate::engine_bay::{BAY_COLOUR_COUNT, BayMesh, EngineBay};
-use crate::panels::{Bands, Panel};
+use crate::panels::Panel;
 use crate::underside::Underside;
 use crate::vehicle::WHEEL_COUNT;
 
-/// The nodes of the body and the part that each belongs to. The front fenders are not
-/// detachable: they are dented with the body.
-const BODY_NODES: [(&str, Option<PartKind>, NodePanel); 13] = [
-    ("Body", None, NodePanel::Bands),
+/// The nodes of the body, the part that each belongs to and the panel of their faces. The
+/// body itself is split into panel nodes (`Body_*`) by the generator scripts
+/// (`assets/models/make_<type>.py`); the front fenders are not detachable: they are dented
+/// with the body.
+const BODY_NODES: [(&str, Option<PartKind>, Panel); 18] = [
+    ("Body_Front", None, Panel::FrontEnd),
+    ("Body_Rear", None, Panel::RearEnd),
+    ("Body_Roof", None, Panel::Roof),
+    ("Body_Side_L", None, Panel::BodySideL),
+    ("Body_Side_R", None, Panel::BodySideR),
+    ("Body_Floor", None, Panel::Floor),
     // The front fenders are part of the deforming body, but panels of their own.
-    ("Fender_FL", None, NodePanel::Fixed(Panel::FenderFL)),
-    ("Fender_FR", None, NodePanel::Fixed(Panel::FenderFR)),
-    (
-        "Bumper_F",
-        Some(PartKind::FrontBumper),
-        NodePanel::Fixed(Panel::BumperF),
-    ),
-    (
-        "Bumper_R",
-        Some(PartKind::RearBumper),
-        NodePanel::Fixed(Panel::BumperR),
-    ),
-    ("Hood", Some(PartKind::Hood), NodePanel::Fixed(Panel::Hood)),
-    (
-        "Door_L",
-        Some(PartKind::LeftDoor),
-        NodePanel::Fixed(Panel::DoorL),
-    ),
-    (
-        "Door_R",
-        Some(PartKind::RightDoor),
-        NodePanel::Fixed(Panel::DoorR),
-    ),
-    (
-        "Door_RL",
-        Some(PartKind::LeftRearDoor),
-        NodePanel::Fixed(Panel::DoorRL),
-    ),
-    (
-        "Door_RR",
-        Some(PartKind::RightRearDoor),
-        NodePanel::Fixed(Panel::DoorRR),
-    ),
-    (
-        "Trunk",
-        Some(PartKind::Trunk),
-        NodePanel::Fixed(Panel::Trunk),
-    ),
+    ("Fender_FL", None, Panel::FenderFL),
+    ("Fender_FR", None, Panel::FenderFR),
+    ("Bumper_F", Some(PartKind::FrontBumper), Panel::BumperF),
+    ("Bumper_R", Some(PartKind::RearBumper), Panel::BumperR),
+    ("Hood", Some(PartKind::Hood), Panel::Hood),
+    ("Door_L", Some(PartKind::LeftDoor), Panel::DoorL),
+    ("Door_R", Some(PartKind::RightDoor), Panel::DoorR),
+    ("Door_RL", Some(PartKind::LeftRearDoor), Panel::DoorRL),
+    ("Door_RR", Some(PartKind::RightRearDoor), Panel::DoorRR),
+    ("Trunk", Some(PartKind::Trunk), Panel::Trunk),
     // Children of the front doors in the file.
-    (
-        "Mirror_L",
-        Some(PartKind::LeftDoor),
-        NodePanel::Fixed(Panel::DoorL),
-    ),
-    (
-        "Mirror_R",
-        Some(PartKind::RightDoor),
-        NodePanel::Fixed(Panel::DoorR),
-    ),
+    ("Mirror_L", Some(PartKind::LeftDoor), Panel::DoorL),
+    ("Mirror_R", Some(PartKind::RightDoor), Panel::DoorR),
 ];
-/// How the faces of a node get their panel: all the same, or by the car type's bands
-/// (`CarType::panels`).
-#[derive(Clone, Copy)]
-enum NodePanel {
-    Fixed(Panel),
-    Bands,
-}
+/// The body's own nodes start with this; they carry the dark faces that show where a part
+/// is missing.
+const BODY_NODE_PREFIX: &str = "Body_";
 /// The node origins that are the hinges of their parts.
 const HINGE_NODES: [(&str, PartKind); 6] = [
     ("Hood", PartKind::Hood),
@@ -248,12 +215,15 @@ impl CarLibrary {
     }
 }
 
-/// Loads the model of a car of `car_type` (whose panel bands split its body). Never
-/// panics: every problem is returned as a message.
+/// Loads the model of a car of `car_type`. Never panics: every problem is returned as a
+/// message.
 pub fn load(path: &Path, car_type: CarType) -> Result<CarModel, String> {
-    let fail = |what: String| format!("cannot load car model {}: {what}", path.display());
+    let fail = |what: String| {
+        let name = car_type.name();
+        format!("cannot load the {name} model {}: {what}", path.display())
+    };
     read(path)
-        .and_then(|(document, buffers)| build(&document, &buffers, car_type.panels()))
+        .and_then(|(document, buffers)| build(&document, &buffers))
         .map_err(fail)
 }
 
@@ -427,11 +397,7 @@ impl Weld {
     }
 }
 
-fn build(
-    document: &gltf::Document,
-    buffers: &[gltf::buffer::Data],
-    bands: &Bands,
-) -> Result<CarModel, String> {
+fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<CarModel, String> {
     let mut colours = [[0.0; 3]; MATERIALS.len()];
     let mut weld = Weld::default();
     let mut surface = Surface {
@@ -444,7 +410,7 @@ fn build(
         splits: Vec::new(),
     };
     let mut origins = [None; PART_COUNT];
-    for (name, part, node_panel) in BODY_NODES {
+    for (name, part, panel) in BODY_NODES {
         let (triangles, origin) = node_triangles(document, buffers, name, &mut colours)?;
         if let Some(&(_, kind)) = HINGE_NODES.iter().find(|&&(node, _)| node == name) {
             origins[kind as usize] = Some(origin);
@@ -456,12 +422,8 @@ fn build(
             if a == b || b == c || c == a {
                 continue;
             }
-            let panel = match node_panel {
-                NodePanel::Fixed(panel) => panel,
-                NodePanel::Bands => bands.body(corners),
-            };
             // The body carries the dark faces that show where a part is missing.
-            if material == DARK && name == "Body" {
+            if material == DARK && name.starts_with(BODY_NODE_PREFIX) {
                 surface.inner.push(triangle);
                 continue;
             }
@@ -1553,6 +1515,125 @@ mod tests {
                     _ => {}
                 }
             }
+        }
+    }
+
+    /// The body's panel nodes hold exactly the faces that the type's bands gave the old
+    /// single `Body` node (the computation kept as the reference, on the same corners as the
+    /// loader reads them), and no face of the body is left out of them.
+    #[test]
+    fn the_panel_nodes_hold_the_faces_the_bands_gave() {
+        for car_type in CarType::ALL {
+            let path = shipped_for(car_type);
+            let (document, buffers) = read(&path).expect("reads");
+            let mut colours = [[0.0; 3]; MATERIALS.len()];
+            let bands = car_type.panels();
+            let mut faces = 0;
+            for (name, part, panel) in BODY_NODES {
+                if !name.starts_with(BODY_NODE_PREFIX) {
+                    continue;
+                }
+                assert_eq!(part, None, "{name}");
+                let (triangles, _) =
+                    node_triangles(&document, &buffers, name, &mut colours).expect("node");
+                for (_, corners) in &triangles {
+                    assert_eq!(bands.body(*corners), panel, "{name}: {corners:?}");
+                }
+                faces += triangles.len();
+            }
+            // The faces of the old `Body` node (`make_<type>.py`, all looks).
+            let expected = match car_type {
+                CarType::Sedan => 39_248,
+                CarType::Crossover => 43_720,
+            };
+            assert_eq!(faces, expected, "{}", car_type.name());
+            assert!(document.nodes().all(|node| node.name() != Some("Body")));
+        }
+    }
+
+    /// Splitting the body into panel nodes regrouped its triangles and nothing else: the
+    /// same number of triangles in the file and of welded points and faces, as before.
+    #[test]
+    fn the_split_body_keeps_its_triangle_and_point_counts() {
+        for car_type in CarType::ALL {
+            let path = shipped_for(car_type);
+            let (document, _) = read(&path).expect("reads");
+            let in_file: usize = document
+                .nodes()
+                .filter_map(|node| node.mesh())
+                .flat_map(|mesh| mesh.primitives())
+                .filter_map(|primitive| primitive.indices())
+                .map(|indices| indices.count() / 3)
+                .sum();
+            let surface = load(&path, car_type).expect("loads").surface;
+            let looks: usize = surface.looks.iter().map(|f| f.triangles.len()).sum();
+            let lining: usize = surface.lining.iter().map(|f| f.triangles.len()).sum();
+            let counts = (
+                in_file,
+                surface.points.len(),
+                looks,
+                lining,
+                surface.inner.len(),
+            );
+            // Measured on the models before the split (`feature/sheet-d0`, 4827630).
+            let expected = match car_type {
+                CarType::Sedan => (123_670, 39_398, 62_928, 3_640, 10_812),
+                CarType::Crossover => (124_054, 39_523, 62_656, 3_544, 11_440),
+            };
+            assert_eq!(counts, expected, "{}", car_type.name());
+        }
+    }
+
+    /// The welded points of the body, in any order, are the points that the model had before
+    /// its body was split into panel nodes. The reference (`testdata/body_points_<type>.bin`,
+    /// taken from the models of `feature/sheet-d0`, 4827630) holds every point rounded to
+    /// 0.1 mm as three little-endian `i16` (x, y, z in units of 0.1 mm), sorted. A point
+    /// matches a reference point whose coordinates are within 1e-4 m (one unit) of its own
+    /// rounded ones; each reference point is used once. The split only changes which of two
+    /// positions 1e-7 m apart a weld keeps, so nearly all match exactly.
+    #[test]
+    fn the_welded_points_are_the_points_before_the_split() {
+        const UNIT: f32 = 1.0e-4;
+        for car_type in CarType::ALL {
+            let name = car_type.name();
+            let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("testdata/body_points_{name}.bin"));
+            let bytes = std::fs::read(&file).expect("reference points");
+            let mut left: HashMap<[i16; 3], u32> = HashMap::new();
+            for point in bytes.as_chunks::<6>().0 {
+                let at = |i: usize| i16::from_le_bytes([point[i], point[i + 1]]);
+                *left.entry([at(0), at(2), at(4)]).or_default() += 1;
+            }
+            let surface = load(&shipped_for(car_type), car_type)
+                .expect("loads")
+                .surface;
+            assert_eq!(surface.points.len(), bytes.len() / 6, "{name}");
+            let mut inexact = 0;
+            for p in &surface.points {
+                let own = (*p / UNIT)
+                    .round()
+                    .as_ivec3()
+                    .to_array()
+                    .map(|v| i16::try_from(v).expect("within the model's size"));
+                // The point's own rounded cell first, then its neighbours.
+                let found = std::iter::once(13)
+                    .chain(0..27)
+                    .map(|i: i16| {
+                        let d = [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1];
+                        [own[0] + d[0], own[1] + d[1], own[2] + d[2]]
+                    })
+                    .find(|cell| left.get(cell).is_some_and(|&n| n > 0));
+                let cell = found.unwrap_or_else(|| panic!("{name}: no point near {p}"));
+                inexact += usize::from(cell != own);
+                if let Some(n) = left.get_mut(&cell) {
+                    *n -= 1;
+                }
+            }
+            println!(
+                "{name}: {} points, {inexact} matched a neighbouring cell",
+                surface.points.len()
+            );
+            assert!(left.values().all(|&n| n == 0), "{name}");
         }
     }
 }
