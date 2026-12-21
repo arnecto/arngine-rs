@@ -3,6 +3,17 @@
 // shadows from two shadow maps (a sharp one around the car, a wide one for the rest)
 // rendered by `vs_shadow` and `vs_shadow_far`, and a sky gradient behind everything.
 
+// The shade on the ground under one car.
+struct ContactShade {
+    // xy: the car's centre (x, z); zw: its heading (x, z).
+    place: vec4<f32>,
+    // x: how much of the sky the car hides from the ground below it.
+    strength: vec4<f32>,
+}
+
+// Room for this many shades under cars: `MAX_CARS` in `car.rs`.
+const MAX_CARS: u32 = 4u;
+
 struct Uniforms {
     view_proj: mat4x4<f32>,
     inverse_view_proj: mat4x4<f32>,
@@ -18,10 +29,9 @@ struct Uniforms {
     // rgb: colours of the lamps, for their remains.
     headlight: vec4<f32>,
     taillight: vec4<f32>,
-    // The car over the ground: xy: its centre (x, z); zw: its heading (x, z).
-    car: vec4<f32>,
-    // x: how much of the sky the car hides from the ground below it.
-    contact: vec4<f32>,
+    // x: how many entries of `contact` are in use, one per car.
+    contact_count: vec4<f32>,
+    contact: array<ContactShade, MAX_CARS>,
 }
 
 // Set to false at pipeline creation by `--no-shadows`.
@@ -183,12 +193,19 @@ fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
     return 1.0;
 }
 
-// Share of the sky that stays visible from a point of the ground next to the car.
+// Share of the sky that stays visible from a point of the ground next to the cars: what
+// each car leaves of it, multiplied.
 fn under_car(world: vec3<f32>) -> f32 {
-    let offset = world.xz - u.car.xy;
-    let local = vec2<f32>(dot(offset, u.car.zw), dot(offset, vec2<f32>(-u.car.w, u.car.z)));
-    let outside = length(max(abs(local) - vec2<f32>(1.75, 0.4), vec2<f32>(0.0))) - 0.5;
-    return 1.0 - u.contact.x * (1.0 - smoothstep(-0.5, 0.35, outside));
+    var open = 1.0;
+    let count = min(u32(u.contact_count.x), MAX_CARS);
+    for (var i = 0u; i < count; i += 1u) {
+        let car = u.contact[i].place;
+        let offset = world.xz - car.xy;
+        let local = vec2<f32>(dot(offset, car.zw), dot(offset, vec2<f32>(-car.w, car.z)));
+        let outside = length(max(abs(local) - vec2<f32>(1.75, 0.4), vec2<f32>(0.0))) - 0.5;
+        open *= 1.0 - u.contact[i].strength.x * (1.0 - smoothstep(-0.5, 0.35, outside));
+    }
+    return open;
 }
 
 @fragment

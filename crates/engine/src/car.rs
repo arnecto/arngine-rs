@@ -54,6 +54,9 @@ pub const CAR_REST_HEIGHT: f32 = 0.845;
 pub const CAR_START: Vec3 = Vec3::new(50.0, CAR_REST_HEIGHT, 0.0);
 /// Half a turn about +y, so the car's front (+x) points along world -x.
 const CAR_START_ROTATION: Quat = Quat::from_xyzw(0.0, 1.0, 0.0, 0.0);
+/// The most cars a scene is meant to hold (`docs/PLAN_MULTI_CAR.md`, section 8); the
+/// renderer has room for this many shades under cars. Not enforced yet: there is one car.
+pub const MAX_CARS: usize = 4;
 
 const FRICTION: f32 = 0.6;
 /// Of the static boxes; the car's parts have none, so crushed metal does not bounce.
@@ -576,6 +579,27 @@ impl CarSim {
         &self.cars[self.driven]
     }
 
+    /// What can be read of each car (for drawing), in the order of the cars; never empty.
+    pub fn cars(&self) -> impl ExactSizeIterator<Item = CarView<'_>> + '_ {
+        self.cars.iter().map(|car| CarView {
+            car,
+            world: &self.world,
+        })
+    }
+
+    /// The index in `cars` of the car the driver controls.
+    pub fn driven_index(&self) -> usize {
+        self.driven
+    }
+
+    /// What can be read of the car the driver controls.
+    pub fn driven_car(&self) -> CarView<'_> {
+        CarView {
+            car: self.car(),
+            world: &self.world,
+        }
+    }
+
     fn car_mut(&mut self) -> &mut Car {
         &mut self.cars[self.driven]
     }
@@ -603,7 +627,7 @@ impl CarSim {
     /// The type of the car as built: that of the model, the car data, the hulls and the
     /// folds in use.
     pub fn car_type(&self) -> CarType {
-        self.car().model_type
+        self.driven_car().car_type()
     }
 
     /// The type that the layout asks for, if the car is not built for it yet (the editor
@@ -886,12 +910,12 @@ impl CarSim {
 
     /// The paint damage (looks only).
     pub fn paint(&self) -> &PaintDamage {
-        &self.car().paint
+        self.driven_car().paint()
     }
 
     /// The windows and lamps.
     pub fn breakage(&self) -> &Breakage {
-        &self.car().breakage
+        self.driven_car().breakage()
     }
 
     /// The loose shards, chips and sparks.
@@ -899,14 +923,9 @@ impl CarSim {
         &self.debris
     }
 
-    /// The folded ridges of the sides, for drawing their sharp edges.
-    pub(crate) fn side_ridges(&self) -> impl Iterator<Item = Ridge> + '_ {
-        self.car().creases.side_ridges()
-    }
-
     /// Undamaged positions of the points of `body`.
     pub fn body_rest(&self) -> &[Vec3] {
-        &self.car().rest
+        self.driven_car().body_rest()
     }
 
     /// The summary of a hit that has ended since the last call.
@@ -931,12 +950,12 @@ impl CarSim {
 
     /// The detachable parts, in `PartKind::ALL` order.
     pub fn detachable_parts(&self) -> &[Part; PART_COUNT] {
-        self.car().detachable.all()
+        self.driven_car().detachable_parts()
     }
 
     /// World pose of a part that is loose or off.
     pub fn part_pose(&self, part: &Part) -> Option<Pose> {
-        part.pose(&self.world)
+        self.driven_car().part_pose(part)
     }
 
     /// Share of the engine force that is left after crash damage.
@@ -951,41 +970,32 @@ impl CarSim {
 
     /// The loaded model, if the car uses one.
     pub fn model(&self) -> Option<&CarModel> {
-        self.car().model.as_deref()
+        self.driven_car().model()
     }
 
     /// The body surface in the car frame, as currently dented.
     pub fn body(&self) -> &Surface {
-        &self.car().surface
+        self.driven_car().body()
     }
 
     /// The points of `body` as they are drawn: with the whole-body bending.
     pub fn body_shown(&self) -> &[Vec3] {
-        &self.car().shown
-    }
-
-    pub(crate) fn lattice(&self) -> &Lattice {
-        &self.car().lattice
-    }
-
-    /// Counts the changes of the drawn points of parts that came loose or off.
-    pub(crate) fn parts_version(&self) -> u64 {
-        self.car().detachable.version()
+        self.driven_car().body_shown()
     }
 
     /// The body as dented, without the buckling of the hood (see `body`).
     pub fn body_dented(&self) -> &[Vec3] {
-        &self.car().dented
+        self.driven_car().body_dented()
     }
 
     /// Height of the crease of the buckled hood (m); 0 while it is flat.
     pub fn hood_height(&self) -> f32 {
-        self.car().hood_height
+        self.driven_car().hood_height()
     }
 
     /// Counts the changes of the body shape; 0 means undamaged.
     pub fn damage_version(&self) -> u64 {
-        self.car().damage_version
+        self.driven_car().damage_version()
     }
 
     /// Simulation time in seconds since the start or the last reset.
@@ -994,7 +1004,7 @@ impl CarSim {
     }
 
     pub fn car_pose(&self) -> Pose {
-        self.car().pose(&self.world)
+        self.driven_car().pose()
     }
 
     /// Linear and angular velocity of the car.
@@ -1004,14 +1014,12 @@ impl CarSim {
 
     /// World poses of the four wheels (local z is the axle).
     pub fn wheel_poses(&self) -> [Pose; WHEEL_COUNT] {
-        let car = self.car();
-        car.vehicle.wheel_poses(car.pose(&self.world))
+        self.driven_car().wheel_poses()
     }
 
     /// World poses of what stands still on each wheel: `wheel_poses` without the rolling.
     pub fn hub_poses(&self) -> [Pose; WHEEL_COUNT] {
-        let car = self.car();
-        car.vehicle.hub_poses(car.pose(&self.world))
+        self.driven_car().hub_poses()
     }
 
     /// FNV-1a 64-bit hash of the state of the cars, one after the other in their order
@@ -1023,6 +1031,108 @@ impl CarSim {
             car.hash_state(&self.world, &mut hasher);
         }
         hasher.finish()
+    }
+}
+
+/// Read access to one car of the scene, with the physics world it is in, for drawing it.
+/// `CarSim::cars` gives one per car; the accessors of `CarSim` that name no car are these
+/// of the driven car.
+#[derive(Clone, Copy)]
+pub struct CarView<'a> {
+    car: &'a Car,
+    world: &'a PhysicsWorld,
+}
+
+impl<'a> CarView<'a> {
+    /// The type of the car as built: that of the model, the car data, the hulls and the
+    /// folds in use.
+    pub fn car_type(self) -> CarType {
+        self.car.model_type
+    }
+
+    /// The loaded model, if the car uses one.
+    pub fn model(self) -> Option<&'a CarModel> {
+        self.car.model.as_deref()
+    }
+
+    /// The body surface in the car frame, as currently dented.
+    pub fn body(self) -> &'a Surface {
+        &self.car.surface
+    }
+
+    /// Undamaged positions of the points of `body`.
+    pub fn body_rest(self) -> &'a [Vec3] {
+        &self.car.rest
+    }
+
+    /// The points of `body` as they are drawn: with the whole-body bending.
+    pub fn body_shown(self) -> &'a [Vec3] {
+        &self.car.shown
+    }
+
+    /// The body as dented, without the buckling of the hood (see `body`).
+    pub fn body_dented(self) -> &'a [Vec3] {
+        &self.car.dented
+    }
+
+    /// Height of the crease of the buckled hood (m); 0 while it is flat.
+    pub fn hood_height(self) -> f32 {
+        self.car.hood_height
+    }
+
+    /// Counts the changes of the body shape; 0 means undamaged.
+    pub fn damage_version(self) -> u64 {
+        self.car.damage_version
+    }
+
+    /// The bending of the whole body.
+    pub(crate) fn lattice(self) -> &'a Lattice {
+        &self.car.lattice
+    }
+
+    /// Counts the changes of the drawn points of parts that came loose or off.
+    pub(crate) fn parts_version(self) -> u64 {
+        self.car.detachable.version()
+    }
+
+    /// The folded ridges of the sides, for drawing their sharp edges.
+    pub(crate) fn side_ridges(self) -> impl Iterator<Item = Ridge> + 'a {
+        self.car.creases.side_ridges()
+    }
+
+    /// The windows and lamps.
+    pub fn breakage(self) -> &'a Breakage {
+        &self.car.breakage
+    }
+
+    /// The paint damage (looks only).
+    pub fn paint(self) -> &'a PaintDamage {
+        &self.car.paint
+    }
+
+    /// The detachable parts, in `PartKind::ALL` order.
+    pub fn detachable_parts(self) -> &'a [Part; PART_COUNT] {
+        self.car.detachable.all()
+    }
+
+    /// World pose of a part that is loose or off.
+    pub fn part_pose(self, part: &Part) -> Option<Pose> {
+        part.pose(self.world)
+    }
+
+    /// World pose of the car's body.
+    pub fn pose(self) -> Pose {
+        self.car.pose(self.world)
+    }
+
+    /// World poses of the four wheels (local z is the axle).
+    pub fn wheel_poses(self) -> [Pose; WHEEL_COUNT] {
+        self.car.vehicle.wheel_poses(self.pose())
+    }
+
+    /// World poses of what stands still on each wheel: `wheel_poses` without the rolling.
+    pub fn hub_poses(self) -> [Pose; WHEEL_COUNT] {
+        self.car.vehicle.hub_poses(self.pose())
     }
 }
 
@@ -3566,7 +3676,7 @@ mod tests {
         let bands = CarType::Crossover.side_bands();
         let start = Vec3::new(PILLAR.centre.x, CAR_REST_HEIGHT, -2.8);
         let mut sim = crossover_run(start, Vec3::NEG_Z * (50.0 / 3.6));
-        let ridges: Vec<_> = sim.side_ridges().collect();
+        let ridges: Vec<_> = sim.driven_car().side_ridges().collect();
         println!("crossover side hit at 50 km/h: {} ridges", ridges.len());
         assert!(!ridges.is_empty());
         for ridge in &ridges {
@@ -4544,6 +4654,34 @@ mod tests {
             side.reset();
             assert_calm(&format!("side pillar {speed}"), side);
             assert_calm(&format!("front pillar {speed}"), front_pole(speed));
+        }
+    }
+
+    #[test]
+    fn the_car_views_read_the_cars_of_the_scene() {
+        let mut sim = CarSim::new();
+        sim.launch(Vec3::new(-14.0, 0.0, 0.0));
+        for tick in 0..120 {
+            sim.step(scripted_input(tick));
+        }
+        assert_eq!(sim.cars().len(), 1);
+        assert_eq!(sim.driven_index(), 0);
+        let view = sim.cars().next().expect("the scene has a car");
+        let driven = sim.driven_car();
+        assert_eq!(view.pose(), sim.car_pose());
+        assert_eq!(driven.wheel_poses(), sim.wheel_poses());
+        assert_eq!(driven.hub_poses(), sim.hub_poses());
+        assert_eq!(view.car_type(), sim.car_type());
+        assert!(std::ptr::eq(view.body(), sim.body()));
+        assert!(std::ptr::eq(view.body_shown(), sim.body_shown()));
+        assert!(std::ptr::eq(view.body_rest(), sim.body_rest()));
+        assert!(std::ptr::eq(view.lattice(), &sim.cars[0].lattice));
+        assert_eq!(view.damage_version(), sim.damage_version());
+        assert_eq!(view.parts_version(), sim.cars[0].detachable.version());
+        assert_eq!(view.breakage().version(), sim.breakage().version());
+        assert_eq!(view.paint().version(), sim.paint().version());
+        for part in view.detachable_parts() {
+            assert_eq!(view.part_pose(part), sim.part_pose(part));
         }
     }
 }
