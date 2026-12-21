@@ -820,7 +820,8 @@ impl CarFile {
         };
         self.status = match CarParams::load(&path) {
             Ok(params) => {
-                sim.set_params(params);
+                // Every car of the type, whichever is driven.
+                sim.set_type_params(self.car_type, params);
                 Status {
                     text: "Car parameters reloaded.".to_string(),
                     error: false,

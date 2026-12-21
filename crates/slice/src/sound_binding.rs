@@ -6,6 +6,10 @@
 //! break, parts clank, an engine loop follows speed and throttle through made-up gears,
 //! and tyre and scrape loops follow how fast a tyre or the body slides. Edit mode pauses
 //! the loops, a restart (R, Enter, loading a scene) cuts the one-shots, M mutes.
+//!
+//! With several cars the three loops follow the driven car (`CarSim::drive_status`, which
+//! changes with Tab), while the one-shots play for every car, where it is. A hit between two
+//! cars gives one impact event for each of them at about the same place; it plays once.
 
 use engine::assets;
 use engine::audio::{self, Audio, LoopId, PlayParams, SoundId};
@@ -125,6 +129,7 @@ impl SoundBinding {
                 kind,
                 state,
                 position,
+                ..
             } => match (kind, state) {
                 (_, PaneState::Intact) => return,
                 (PaneKind::Window, PaneState::Cracked) => {
@@ -151,8 +156,11 @@ impl SoundBinding {
 impl CarHooks for SoundBinding {
     fn after_step(&mut self, sim: &CarSim) {
         self.follow_restart(sim);
-        for event in sim.step_events() {
-            self.play_event(event);
+        let events = sim.step_events();
+        for (index, event) in events.iter().enumerate() {
+            if !is_twin(&events[..index], event) {
+                self.play_event(event);
+            }
         }
     }
 
@@ -215,6 +223,26 @@ impl CarHooks for SoundBinding {
             eprintln!("info: sound {}", if muted { "muted" } else { "on" });
         }
     }
+}
+
+/// Impacts of two cars closer than this (m) are one hit between them.
+const TWIN_DISTANCE: f32 = 1.5;
+
+/// Whether `event` is the second report of a hit already in `earlier` (the events of the
+/// same step, before it): an impact of another car at about the same place. A hit between
+/// two cars gives each of them an impact, but should sound once.
+fn is_twin(earlier: &[SimEvent], event: &SimEvent) -> bool {
+    let SimEvent::Impact { car, position, .. } = *event else {
+        return false;
+    };
+    earlier.iter().any(|other| match *other {
+        SimEvent::Impact {
+            car: other_car,
+            position: other_position,
+            ..
+        } => other_car != car && other_position.distance(position) < TWIN_DISTANCE,
+        _ => false,
+    })
 }
 
 /// Which impact sound, how loud and how high for a closing speed in m/s: a knock for light
@@ -287,6 +315,49 @@ mod tests {
             last = pitch;
         }
         assert!(idle.volume < top.volume && top.volume <= 1.0);
+    }
+
+    /// An impact of `car` at the car start scaled by `scale`: 50 m from the origin at 1.
+    fn impact(car: usize, scale: f32) -> SimEvent {
+        SimEvent::Impact {
+            car,
+            position: engine::car::CAR_START * scale,
+            normal: engine::car::CAR_START.normalize(),
+            speed: 8.0,
+            impulse: 1000.0,
+            ground: false,
+        }
+    }
+
+    /// How many sounds the one-shots of a step make.
+    fn one_shots(events: &[SimEvent]) -> usize {
+        (0..events.len())
+            .filter(|&i| !is_twin(&events[..i], &events[i]))
+            .count()
+    }
+
+    #[test]
+    fn an_impact_of_every_car_plays_but_a_hit_between_two_cars_plays_once() {
+        // Cars hitting something each, in two places: two sounds.
+        assert_eq!(one_shots(&[impact(0, 1.0), impact(1, 0.5)]), 2);
+        // One hit between cars reported for each of them at the same place: one sound.
+        assert_eq!(one_shots(&[impact(0, 1.0), impact(1, 1.005)]), 1);
+        // The same car's two impacts at a place are two hits.
+        assert_eq!(one_shots(&[impact(0, 1.0), impact(0, 1.005)]), 2);
+        // Glass and parts of any car always play.
+        let pane = SimEvent::Pane {
+            car: 1,
+            kind: PaneKind::Window,
+            state: PaneState::Broken,
+            position: engine::car::CAR_START * 0.0,
+        };
+        let part = SimEvent::Part {
+            car: 0,
+            kind: engine::car_body::PartKind::Hood,
+            state: PartState::Off,
+            position: engine::car::CAR_START * 0.0,
+        };
+        assert_eq!(one_shots(&[impact(0, 1.0), pane, part, pane, part]), 5);
     }
 
     #[test]

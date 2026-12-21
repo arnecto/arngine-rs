@@ -729,6 +729,10 @@ pub struct CarRenderer {
     /// Scratch space for the instances of the debris.
     debris_instances: Vec<f32>,
     camera: ChaseCamera,
+    /// The driven car of the last frame: the chase camera snaps when it changes.
+    driven: usize,
+    /// `CarSim::roster` of the last frame: the cars are built anew when it changes.
+    roster: u64,
     orbit: OrbitCamera,
     /// Eye and target of the last frame, for picking; `None` before the first one.
     view: Option<(Vec3, Vec3)>,
@@ -1597,6 +1601,8 @@ impl CarRenderer {
             debris_buffer,
             debris_instances: Vec::with_capacity(most_debris * FLOATS_PER_INSTANCE),
             camera: ChaseCamera::default(),
+            driven: 0,
+            roster: 0,
             orbit: OrbitCamera::default(),
             view: None,
             editing: false,
@@ -1657,6 +1663,12 @@ impl CarRenderer {
     /// The eye and the look-at point of this frame. The free camera starts from the view
     /// of the frame before, so entering edit mode does not jump.
     fn view(&mut self, sim: &CarSim) -> (Vec3, Vec3) {
+        // Another car is driven now: the chase camera starts from its heading (the orbit
+        // offset stays).
+        if sim.driven_index() != self.driven {
+            self.driven = sim.driven_index();
+            self.camera = ChaseCamera::default();
+        }
         if self.editing
             && let Some((eye, target)) = self.view
         {
@@ -1797,8 +1809,14 @@ impl CarRenderer {
     /// editor changed it), and keeps one per car of the scene. Returns whether the cars
     /// can be drawn.
     fn sync_cars(&mut self, sim: &CarSim) -> bool {
-        self.cars.truncate(sim.cars().len());
-        for (index, car) in sim.cars().enumerate() {
+        // Cars were added or taken out: what is kept per index may belong to another car.
+        if sim.roster() != self.roster {
+            self.roster = sim.roster();
+            self.cars.clear();
+        }
+        // The scene never holds more than `MAX_CARS`; the uniform block has room for no more.
+        self.cars.truncate(sim.cars().len().min(MAX_CARS));
+        for (index, car) in sim.cars().enumerate().take(MAX_CARS) {
             if self
                 .cars
                 .get(index)
@@ -1845,8 +1863,9 @@ impl CarRenderer {
             .update_instances(&self.gpu, sim.layout(), self.highlight);
         let restarts = sim.restarts();
         for (index, (built, car)) in self.cars.iter_mut().zip(sim.cars()).enumerate() {
-            // The editor's car is the driven one until it can select a car of several.
-            let highlighted = index == driven && self.highlight == Some(Object::Car);
+            // The editor's car object is the first car, which the layout and the scene file
+            // know; it is not necessarily the driven one.
+            let highlighted = index == 0 && self.highlight == Some(Object::Car);
             built.update_instances(&self.gpu, car, highlighted);
             built.update_body(&self.gpu, car, &mut self.scratch);
             built.update_paint(&self.gpu, car, restarts);
@@ -1865,15 +1884,19 @@ impl CarRenderer {
         if self.shadows_enabled
             && let Some(pipelines) = &self.pipelines
         {
-            // The near map follows the driven car; other cars shade only through the far
-            // map (`docs/PLAN_MULTI_CAR.md`, section 6.1).
+            // The near map follows the driven car. Other cars shade through the far map,
+            // except those that reach into the near map's area: there the shader reads the
+            // near map only, so they are drawn into it too (same pass).
             let mut pass = shadow_pass(&mut encoder, &self.near_shadow_view);
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
             pass.set_pipeline(&pipelines.shadow);
             self.scene.draw(&mut pass, false);
             pass.set_pipeline(&pipelines.car_shadow);
-            if let Some(car) = self.cars.get(driven) {
-                car.draw(&mut pass, near_cast);
+            let centre = sim.car_pose().position;
+            for (index, (car, view)) in self.cars.iter().zip(sim.cars()).enumerate() {
+                if index == driven || in_near_shadow_map(view.pose().position, centre) {
+                    car.draw(&mut pass, near_cast);
+                }
             }
             drop(pass);
             let mut pass = shadow_pass(&mut encoder, &self.far_shadow_view);
@@ -1881,7 +1904,11 @@ impl CarRenderer {
             pass.set_pipeline(&pipelines.far_shadow);
             self.scene.draw(&mut pass, false);
             pass.set_pipeline(&pipelines.far_car_shadow);
-            for (index, car) in self.cars.iter().enumerate() {
+            for (index, (car, view)) in self.cars.iter().zip(sim.cars()).enumerate() {
+                // Beyond the far map there is nothing to shade; leave those cars out.
+                if !in_far_shadow_map(view.pose().position, centre) {
+                    continue;
+                }
                 let cast: fn(usize) -> bool = match index == driven {
                     true => parts_cast,
                     false => near_cast,
@@ -1960,6 +1987,19 @@ impl CarRenderer {
             .submit(buffers.into_iter().chain([encoder.finish()]));
         self.gpu.present(frame);
     }
+}
+
+/// Whether a car at `position` can reach into the near shadow map, which is centred on the
+/// driven car at `centre`: its box (corners at the radius times the square root of 2) plus
+/// the car's own half length (the longest, the crossover's nose, 2.31 m) with some margin.
+fn in_near_shadow_map(position: Vec3, centre: Vec3) -> bool {
+    position.distance(centre) <= NEAR_SHADOW_RADIUS * std::f32::consts::SQRT_2 + 2.5
+}
+
+/// Whether a car at `position` casts into the far shadow map, which is centred on the
+/// driven car at `centre`: only the cars within its radius do.
+fn in_far_shadow_map(position: Vec3, centre: Vec3) -> bool {
+    position.distance(centre) <= SHADOW_RADIUS
 }
 
 /// The shade on the ground under a car at `pose`, as `ContactShade` in `car.wgsl` reads
@@ -2453,6 +2493,32 @@ mod tests {
         assert!((contact_shade(lifted)[4] - CONTACT_SHADE * 0.5).abs() < 1e-6);
         lifted.position.y += 1.0;
         assert_eq!(contact_shade(lifted)[4], 0.0);
+    }
+
+    #[test]
+    fn cars_reaching_into_the_near_shadow_map_are_drawn_into_it() {
+        let driven = CarSim::new().car_pose().position;
+        // Side by side, bumper to bumper and touching: all in.
+        for gap in [0.0, 2.0, 4.5, 8.0] {
+            assert!(in_near_shadow_map(driven + Vec3::Z * gap, driven), "{gap}");
+        }
+        // A car 10 m away is far map only, as is one in the middle of the far map.
+        assert!(!in_near_shadow_map(driven + Vec3::Z * 10.0, driven));
+        assert!(!in_near_shadow_map(driven + Vec3::X * 30.0, driven));
+        // Everything the near map can see lies inside the far map's reach.
+        assert!(in_far_shadow_map(driven + Vec3::Z * 8.9, driven));
+    }
+
+    #[test]
+    fn only_cars_near_the_driven_one_cast_into_the_far_shadow_map() {
+        let driven = CarSim::new().car_pose().position;
+        assert!(in_far_shadow_map(driven, driven));
+        assert!(in_far_shadow_map(driven + Vec3::Z * 10.0, driven));
+        assert!(in_far_shadow_map(driven + Vec3::Z * SHADOW_RADIUS, driven));
+        assert!(!in_far_shadow_map(
+            driven + Vec3::Z * (SHADOW_RADIUS + 0.5),
+            driven
+        ));
     }
 
     #[test]

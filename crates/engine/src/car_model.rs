@@ -15,11 +15,11 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
-use crate::car::CarSim;
+use crate::car::{CarSim, Pose};
 use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Follower, LOOK_COUNT, PAINT, PART_COUNT, PartKind, Surface,
 };
-use crate::car_params::CarFile;
+use crate::car_params::{CarFile, CarParams};
 use crate::car_type::CarType;
 use crate::engine_bay::{BAY_COLOUR_COUNT, BayMesh, EngineBay};
 use crate::underside::Underside;
@@ -149,6 +149,10 @@ pub fn sim_with_model_or_fallback(
     }
 }
 
+/// How far apart the cars of `CarLibrary::add_cars_beside` stand along z (m): the wall ends
+/// 8 m from the first car's line, so the first added car stands clear of it.
+const ADDED_CAR_SPACING: f32 = 10.0;
+
 /// The model at `path`, or why it cannot be used, in one line.
 fn load_one_line(path: Option<&Path>) -> Result<Arc<CarModel>, String> {
     path.ok_or_else(|| "cannot find the `assets` directory".to_string())
@@ -189,6 +193,52 @@ impl CarLibrary {
             }
         }
         slot.clone()
+    }
+
+    /// Adds a car of `car_type` at `pose` to `sim`, built from that type's model and car
+    /// data (the generated body or the built-in defaults, with one error line logged, where
+    /// they cannot be read). Returns the new car's index; an error if the scene is full.
+    pub fn add_car(
+        &mut self,
+        sim: &mut CarSim,
+        car_type: CarType,
+        pose: Pose,
+    ) -> Result<usize, String> {
+        let model = self.model(car_type);
+        let path = self
+            .assets
+            .as_ref()
+            .map(|dir| dir.join(car_type.data_file()));
+        let params = match path.as_deref().map(CarParams::load) {
+            Some(Ok(params)) => params,
+            Some(Err(error)) => {
+                let line = format!("{error}")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                eprintln!("error: cannot load car parameters: {line}; using the built-in defaults");
+                CarParams::default()
+            }
+            None => CarParams::default(),
+        };
+        sim.add_car_built(car_type, pose, model, params)
+            .map_err(|error| error.to_string())
+    }
+
+    /// A development aid for `--add-car` until the editor can add cars: adds a car of each
+    /// of `types` to `sim`, in order, beside its first car: the same heading, at rest height
+    /// and at rest, `ADDED_CAR_SPACING` metres apart along z.
+    pub fn add_cars_beside(&mut self, sim: &mut CarSim, types: &[CarType]) -> Result<(), String> {
+        let first = sim.layout().car;
+        for (index, &car_type) in types.iter().enumerate() {
+            let offset = ADDED_CAR_SPACING * (index + 1) as f32;
+            let pose = Pose {
+                position: first.position + Vec3::Z * offset,
+                rotation: first.rotation,
+            };
+            self.add_car(sim, car_type, pose)?;
+        }
+        Ok(())
     }
 
     /// Builds `sim` anew for the type its layout asks for, if it is not built for it: with

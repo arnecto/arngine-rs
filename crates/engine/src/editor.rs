@@ -77,7 +77,8 @@ impl Object {
     /// Where the object is; `None` if it is gone.
     pub fn pose(self, sim: &CarSim) -> Option<Pose> {
         match self {
-            Self::Car => Some(sim.car_pose()),
+            // The editor knows one car for now: the first, the layout's.
+            Self::Car => Some(sim.first_car_pose()),
             Self::Obstacle(id) => sim.layout().obstacle(id).map(|o| o.pose),
         }
     }
@@ -595,7 +596,7 @@ impl Editor {
         if self.highlight() == Some(Object::Car) {
             let pose = Pose {
                 rotation: rotation_from_degrees(angles),
-                ..sim.car_pose()
+                ..sim.first_car_pose()
             };
             let bounds = sim.layout().car_type.bounds();
             self.edit(sim, |_, sim| sim.place_car(clamped(pose, bounds)));
@@ -809,7 +810,15 @@ impl Editor {
                 .map_or_else(|| "nothing".to_string(), |object| object.name(sim));
             format!("EDIT (E resume, Enter start) | selected: {selected}")
         } else {
-            "RUN (E edit, Enter replay, R restore, Backspace default)".to_string()
+            let driving = if sim.car_count() > 1 {
+                format!(
+                    " | driving {} (Tab switches)",
+                    sim.car_name(sim.driven_index())
+                )
+            } else {
+                String::new()
+            };
+            format!("RUN (E edit, Enter replay, R restore, Backspace default){driving}")
         };
         let [pitch, roll, yaw] = self.spin_dps;
         let spin = if self.spin_dps == [0; 3] {
@@ -827,7 +836,7 @@ impl Editor {
 
 /// The keys of the editor, for the stderr line.
 pub const KEYS: &str = "E edit/resume, Enter start with launch, R restore edited layout, \
-Backspace default scene, +/- launch speed, T launch direction; in edit mode: left click/drag \
+Backspace default scene, Tab next car (run mode, several cars), +/- launch speed, T launch direction; in edit mode: left click/drag \
 select and move, Delete removes the selected obstacle, Ctrl+Z undo, Ctrl+Y or \
 Ctrl+Shift+Z redo, Ctrl+S save the scene file; camera: W/A/S/D fly, Space up, Ctrl down, Shift faster, right drag look, \
 wheel forward/back, C centre on selection; Up/Down height, Left/Right yaw, Z/X roll, \

@@ -11,9 +11,12 @@
 //! (`damage::DriveDamage`).
 //!
 //! `CarSim` is the scene: the physics world, the static boxes, the layout and the debris.
-//! Each car in it is a `Car` (for now there is exactly one), whose methods take the world
-//! and whatever else of the scene they need; `CarSim::step` runs the cars in phases around
-//! the one physics step. Accessors of `CarSim` that name no car read the driven one.
+//! Each car in it is a `Car` (one to `MAX_CARS`, in one shared world), whose methods take
+//! the world and whatever else of the scene they need; `CarSim::step` runs the cars in
+//! phases around the one physics step. One car is driven; the others coast. Cars touch each
+//! other (their contacts are recorded) but do not damage each other yet. Accessors of
+//! `CarSim` that name no car read the driven one, except those of the layout's car, which is
+//! the first.
 //!
 //! Like `sim` and `physics`, this module has no window, GPU or wall-clock dependency, so
 //! it runs headless. Units are metres, kilograms and seconds. As in `physics`, values
@@ -54,9 +57,12 @@ pub const CAR_REST_HEIGHT: f32 = 0.845;
 pub const CAR_START: Vec3 = Vec3::new(50.0, CAR_REST_HEIGHT, 0.0);
 /// Half a turn about +y, so the car's front (+x) points along world -x.
 const CAR_START_ROTATION: Quat = Quat::from_xyzw(0.0, 1.0, 0.0, 0.0);
-/// The most cars a scene is meant to hold (`docs/PLAN_MULTI_CAR.md`, section 8); the
-/// renderer has room for this many shades under cars. Not enforced yet: there is one car.
+/// The most cars a scene holds (`docs/PLAN_MULTI_CAR.md`, section 8); the renderer has room
+/// for this many shades under cars. `CarSim::add_car` refuses more.
 pub const MAX_CARS: usize = 4;
+/// A car that nobody drives is held by its handbrake once it is slower than this (m/s), so
+/// that a light push leaves it parked; faster it coasts.
+const PARKED_SPEED: f32 = 0.5;
 
 const FRICTION: f32 = 0.6;
 /// Of the static boxes; the car's parts have none, so crushed metal does not bounce.
@@ -189,20 +195,48 @@ pub struct Obstacle {
     pub pose: Pose,
 }
 
+/// Where and of what type a car stands when the scene starts or is reset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarSpawn {
+    pub car_type: CarType,
+    pub pose: Pose,
+}
+
 /// Where everything stands when the scene starts or is reset (the editor changes it).
 /// Plain data: no physics handles.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
+    /// The first car's place, which the editor and the scene file know as "the car".
     pub car: Pose,
-    /// The type of the car. A change shows in the running car only when `CarSim` is
+    /// The type of the first car. A change shows in the running car only when `CarSim` is
     /// rebuilt for it (`CarSim::wanted_type`, `CarSim::switch_type`).
     pub car_type: CarType,
+    /// The cars after the first, in the order they are added to the world (at most
+    /// `MAX_CARS - 1`). Scene files and the editor do not know them yet (step 6 of the
+    /// multi-car plan).
+    pub extra_cars: Vec<CarSpawn>,
     pub obstacles: Vec<Obstacle>,
 }
 
 impl Layout {
     pub fn obstacle(&self, id: ObstacleId) -> Option<&Obstacle> {
         self.obstacles.iter().find(|o| o.id == id)
+    }
+
+    /// How many cars the layout has: the first and the extra ones.
+    pub fn car_count(&self) -> usize {
+        1 + self.extra_cars.len()
+    }
+
+    /// The spawn data of car `index` (0 is the first car).
+    pub fn spawn(&self, index: usize) -> Option<CarSpawn> {
+        match index.checked_sub(1) {
+            None => Some(CarSpawn {
+                car_type: self.car_type,
+                pose: self.car,
+            }),
+            Some(extra) => self.extra_cars.get(extra).copied(),
+        }
     }
 }
 
@@ -223,6 +257,7 @@ impl Default for Layout {
                 rotation: CAR_START_ROTATION,
             },
             car_type: CarType::Sedan,
+            extra_cars: Vec::new(),
             obstacles: vec![
                 first(DEFAULT_WALL, ObstacleKind::Wall),
                 first(DEFAULT_PILLAR, ObstacleKind::Pillar),
@@ -261,12 +296,14 @@ const IMPACT_GAP_STEPS: u8 = 12;
 
 /// What happened during one step, as plain data for whatever listens (the game layer's
 /// sounds or effects). The simulation does not know who listens; nothing here is part of
-/// the hash.
+/// the hash. Each event names the car it happened to (`car`, an index into `CarSim::cars`);
+/// a hit between two cars will give one event for each of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SimEvent {
     /// The body began to touch the ground or an obstacle, after at least `IMPACT_GAP_STEPS`
     /// steps without touching it.
     Impact {
+        car: usize,
         /// In the world: the mean of the contact points, weighted by impulse.
         position: Vec3,
         /// World direction from the car into what it hit.
@@ -280,16 +317,27 @@ pub enum SimEvent {
     },
     /// A window cracked or broke, or a lamp broke; `position` is a point of it in the world.
     Pane {
+        car: usize,
         kind: PaneKind,
         state: PaneState,
         position: Vec3,
     },
     /// A detachable part came loose or broke off; `position` is the car's.
     Part {
+        car: usize,
         kind: PartKind,
         state: PartState,
         position: Vec3,
     },
+}
+
+impl SimEvent {
+    /// The car the event happened to: an index into `CarSim::cars`.
+    pub fn car(&self) -> usize {
+        match *self {
+            Self::Impact { car, .. } | Self::Pane { car, .. } | Self::Part { car, .. } => car,
+        }
+    }
 }
 
 /// The car's driving state after the last step, as plain data for the game layer (engine and
@@ -318,16 +366,27 @@ pub struct DriveStatus {
 const HULL_BEND_SPEED: f32 = 0.6;
 const HULL_BEND_STEP_M: f32 = 0.001;
 
-/// One point of a contact between a car part and a static box.
+/// What a car part touches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Other {
+    /// The static box with this index in `CarSim::boxes`.
+    Box(usize),
+    /// A collision part of another car of the scene (no damage between cars yet: these
+    /// contacts only tell that the car is touching something).
+    Car { car: usize, part: usize },
+}
+
+/// One point of a contact between a car part and a static box or another car.
 #[derive(Clone, Copy)]
 struct Contact {
-    obstacle: usize,
+    other: Other,
+    /// The car's own part.
     part: usize,
     /// On the car, in the car frame.
     car_point: Vec3,
-    /// On the obstacle, in the world.
+    /// On the other body, in the world.
     world_point: Vec3,
-    /// World direction from the car into the obstacle.
+    /// World direction from the car into what it touches.
     normal: Vec3,
     /// Normal impulse of the last step in N s.
     impulse: f32,
@@ -380,6 +439,8 @@ struct StepCarry {
 /// alone (handling, damage, looks, what happened to it). The physics world, the static
 /// boxes and the debris belong to the scene (`CarSim`); methods that need them take them.
 struct Car {
+    /// The place of this car in `CarSim::cars`; it names the car in events.
+    index: usize,
     /// The car's data; `reset` builds with it.
     params: CarParams,
     /// The car's rigid body.
@@ -462,7 +523,47 @@ pub struct CarSim {
     debris: Debris,
     layout: Layout,
     ticks: u64,
+    /// The collision parts of all cars (collider, car, part), to tell whose a contact's
+    /// other collider is. Rebuilt whenever the cars change.
+    hulls: Vec<(ColliderHandle, usize, usize)>,
+    /// What happened to all cars in the last step, car by car.
+    step_events: Vec<SimEvent>,
+    /// Counts the cars added and removed (not resets), for whoever keeps data per car.
+    roster: u64,
+    /// The model and car data last used for each type: what a car of that type is built
+    /// from when none of its type is in the scene.
+    kits: [Option<Kit>; CarType::ALL.len()],
 }
+
+/// The assets a car of one type is built from.
+#[derive(Clone)]
+struct Kit {
+    model: Option<Arc<CarModel>>,
+    params: CarParams,
+}
+
+/// What `Car::new` needs besides the world and the place.
+struct CarBuild {
+    model: Option<Arc<CarModel>>,
+    /// The type the model, the car data, the hulls and the folds are those of.
+    model_type: CarType,
+    params: CarParams,
+    /// The paint's topology of an earlier build of the same car, if any.
+    paint: Option<Arc<PaintTopology>>,
+    start_velocity: Vec3,
+}
+
+/// `CarSim::add_car` was asked for more than `MAX_CARS` cars.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooManyCars;
+
+impl std::fmt::Display for TooManyCars {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a scene holds at most {MAX_CARS} cars")
+    }
+}
+
+impl std::error::Error for TooManyCars {}
 
 impl Default for CarSim {
     fn default() -> Self {
@@ -510,23 +611,32 @@ impl CarSim {
         params: CarParams,
     ) -> Self {
         let car_type = layout.car_type;
-        Self::build_reusing(layout, start_velocity, model, car_type, params, None)
+        let build = CarBuild {
+            model,
+            model_type: car_type,
+            params,
+            paint: None,
+            start_velocity,
+        };
+        Self::build_reusing(layout, vec![build], Default::default())
     }
 
-    /// `build` for a model of `model_type` (which may differ from the type of the layout
-    /// until the car is rebuilt for it), with the paint's topology of an earlier build of
-    /// the same car if given.
+    /// Builds the scene with one car for each of `builds` (each of the model, type, car
+    /// data, topology of paint and start velocity it holds; a build that may differ in
+    /// type from the layout's until the car is rebuilt for it). `kits` are the assets
+    /// remembered by an earlier build.
     ///
     /// The world is filled in a fixed order, which is part of the run: the ground, the
-    /// obstacles in the order of the layout, then the car.
+    /// obstacles in the order of the layout, then the cars in order, each with its body,
+    /// its collision parts and its wheel cylinders.
     fn build_reusing(
-        layout: Layout,
-        start_velocity: Vec3,
-        model: Option<Arc<CarModel>>,
-        model_type: CarType,
-        params: CarParams,
-        paint: Option<Arc<PaintTopology>>,
+        mut layout: Layout,
+        builds: Vec<CarBuild>,
+        mut kits: [Option<Kit>; CarType::ALL.len()],
     ) -> Self {
+        layout
+            .extra_cars
+            .truncate(builds.len().saturating_sub(1).min(MAX_CARS - 1));
         let mut world = PhysicsWorld {
             gravity: RapierVec3::new(0.0, -GRAVITY, 0.0),
             // The sphere scene's settings, plus continuous collision detection.
@@ -552,25 +662,106 @@ impl CarSim {
             .max()
             .unwrap_or(0)
             .max(DEFAULT_PILLAR.0 + 1);
-        let car = Car::new(
-            &mut world,
-            layout.car,
-            start_velocity,
-            model,
-            model_type,
-            params,
-            paint,
+        let max_pieces = builds.first().map_or_else(
+            || CarParams::default().breakage.max_pieces,
+            |build| build.params.breakage.max_pieces,
         );
-        Self {
+        let mut cars = Vec::with_capacity(MAX_CARS);
+        for (index, build) in builds.into_iter().take(MAX_CARS).enumerate() {
+            let pose = layout.spawn(index).map_or(layout.car, |spawn| spawn.pose);
+            kits[build.model_type.index()] = Some(Kit {
+                model: build.model.clone(),
+                params: build.params,
+            });
+            cars.push(Car::new(&mut world, index, pose, build));
+        }
+        let mut built = Self {
             world,
             boxes,
             next_id,
-            cars: vec![car],
+            cars,
             driven: 0,
             restarts: 0,
-            debris: Debris::new(params.breakage.max_pieces),
+            debris: Debris::new(max_pieces),
             layout,
             ticks: 0,
+            hulls: Vec::new(),
+            step_events: Vec::with_capacity(32),
+            roster: 0,
+            kits,
+        };
+        built.rebuild_hulls();
+        built
+    }
+
+    /// Builds the scene anew from `builds` and the layout, keeping what survives a reset:
+    /// the count of restarts, the ids of obstacles, the roster of cars, the remembered
+    /// assets and the driven car.
+    fn rebuild(&mut self, builds: Vec<CarBuild>) {
+        let (next_id, restarts, roster, driven) =
+            (self.next_id, self.restarts, self.roster, self.driven);
+        let kits = std::mem::take(&mut self.kits);
+        *self = Self::build_reusing(self.layout.clone(), builds, kits);
+        self.next_id = self.next_id.max(next_id);
+        self.restarts = restarts + 1;
+        self.roster = roster;
+        self.driven = driven.min(self.cars.len() - 1);
+    }
+
+    /// What each car of the layout is built from when the scene is rebuilt: a car that is
+    /// there and of the layout's type gives its own model, car data, topology of paint and
+    /// start velocity; any other is built from the assets last used for its type.
+    fn builds_for_layout(&mut self) -> Vec<CarBuild> {
+        let count = self.layout.car_count().min(MAX_CARS);
+        let mut builds = Vec::with_capacity(count);
+        for index in 0..count {
+            let car_type = self
+                .layout
+                .spawn(index)
+                .map_or(CarType::Sedan, |s| s.car_type);
+            let reuse = self
+                .cars
+                .get(index)
+                .is_some_and(|car| index == 0 || car.model_type == car_type);
+            builds.push(match self.cars.get_mut(index) {
+                Some(car) if reuse => CarBuild {
+                    model: car.model.take(),
+                    model_type: car.model_type,
+                    params: car.params,
+                    paint: Some(car.paint.topology()),
+                    start_velocity: car.start_velocity,
+                },
+                _ => {
+                    let kit = self.kit(car_type);
+                    CarBuild {
+                        model: kit.model,
+                        model_type: car_type,
+                        params: kit.params,
+                        paint: None,
+                        start_velocity: Vec3::ZERO,
+                    }
+                }
+            });
+        }
+        builds
+    }
+
+    /// The assets a car of `car_type` is built from: those last used for the type, else
+    /// the generated body and the built-in car data.
+    fn kit(&self, car_type: CarType) -> Kit {
+        self.kits[car_type.index()].clone().unwrap_or(Kit {
+            model: None,
+            params: CarParams::default(),
+        })
+    }
+
+    /// Fills `hulls` from the cars.
+    fn rebuild_hulls(&mut self) {
+        self.hulls.clear();
+        for (index, car) in self.cars.iter().enumerate() {
+            for (part, hull) in car.parts.iter().enumerate() {
+                self.hulls.push((hull.collider, index, part));
+            }
         }
     }
 
@@ -587,6 +778,11 @@ impl CarSim {
         })
     }
 
+    /// How many cars the scene has: one to `MAX_CARS`.
+    pub fn car_count(&self) -> usize {
+        self.cars.len()
+    }
+
     /// The index in `cars` of the car the driver controls.
     pub fn driven_index(&self) -> usize {
         self.driven
@@ -600,69 +796,208 @@ impl CarSim {
         }
     }
 
-    fn car_mut(&mut self) -> &mut Car {
-        &mut self.cars[self.driven]
+    /// Makes car `index` the one the driver controls; false (nothing changes) if there is
+    /// no such car.
+    pub fn set_driven(&mut self, index: usize) -> bool {
+        let found = index < self.cars.len();
+        if found {
+            self.driven = index;
+        }
+        found
     }
 
-    /// Puts the scene back to its layout, with an undamaged car.
-    pub fn reset(&mut self) {
-        let car = self.car_mut();
-        let model = car.model.take();
-        let paint = Some(car.paint.topology());
-        let (start_velocity, model_type, params) = (car.start_velocity, car.model_type, car.params);
-        let next_id = self.next_id;
-        let restarts = self.restarts;
-        *self = Self::build_reusing(
-            self.layout.clone(),
-            start_velocity,
+    /// Hands the driving to the next car, after the last to the first (Tab).
+    pub fn cycle_driven(&mut self) {
+        self.driven = (self.driven + 1) % self.cars.len();
+    }
+
+    /// The name of car `index` for the user: its type and its number among the cars of
+    /// that type, in the order of the cars (`sedan 1`, `crossover 1`, `sedan 2`).
+    pub fn car_name(&self, index: usize) -> String {
+        let Some(car) = self.cars.get(index) else {
+            return "nothing".to_string();
+        };
+        let number = self.cars[..=index]
+            .iter()
+            .filter(|other| other.model_type == car.model_type)
+            .count();
+        format!("{} {number}", car.model_type.name())
+    }
+
+    /// Counts the cars added and removed since the scene was made (a reset changes
+    /// nothing); whoever keeps data per car starts again when it changes.
+    pub fn roster(&self) -> u64 {
+        self.roster
+    }
+
+    /// Adds a car of `car_type` at `pose`, at rest, to the end of the cars, from the model
+    /// and car data last used for the type (the generated body and the built-in data if
+    /// there were none). Returns its index. The layout gets it too, so that a reset
+    /// brings it back.
+    pub fn add_car(&mut self, car_type: CarType, pose: Pose) -> Result<usize, TooManyCars> {
+        let kit = self.kit(car_type);
+        self.add_car_built(car_type, pose, kit.model, kit.params)
+    }
+
+    /// `add_car` with the model (`None`: the generated body) and car data to build it from.
+    pub fn add_car_built(
+        &mut self,
+        car_type: CarType,
+        pose: Pose,
+        model: Option<Arc<CarModel>>,
+        params: CarParams,
+    ) -> Result<usize, TooManyCars> {
+        if self.cars.len() >= MAX_CARS {
+            return Err(TooManyCars);
+        }
+        let spawn = CarSpawn { car_type, pose };
+        self.push_car(spawn, model, params);
+        self.layout.extra_cars.push(spawn);
+        Ok(self.cars.len() - 1)
+    }
+
+    /// Takes car `index` out of the scene and the layout; false (nothing changes) if there
+    /// is no such car or it is the only one. The cars after it move up one place; if it is
+    /// the first, the next becomes the layout's car. The driven car stays the same index
+    /// (the last one if that is gone).
+    pub fn remove_car(&mut self, index: usize) -> bool {
+        if self.cars.len() <= 1 || index >= self.cars.len() {
+            return false;
+        }
+        self.drop_car(index);
+        match index.checked_sub(1) {
+            Some(extra) => {
+                self.layout.extra_cars.remove(extra);
+            }
+            None => {
+                let next = self.layout.extra_cars.remove(0);
+                self.layout.car = next.pose;
+                self.layout.car_type = next.car_type;
+            }
+        }
+        true
+    }
+
+    /// Puts a car at the end of the world. The layout is the caller's to keep.
+    fn push_car(&mut self, spawn: CarSpawn, model: Option<Arc<CarModel>>, params: CarParams) {
+        // The same body of the same type has the same topology of paint.
+        let paint = self
+            .cars
+            .iter()
+            .find(|car| {
+                car.model_type == spawn.car_type
+                    && match (&car.model, &model) {
+                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+            .map(|car| car.paint.topology());
+        self.kits[spawn.car_type.index()] = Some(Kit {
+            model: model.clone(),
+            params,
+        });
+        let build = CarBuild {
             model,
-            model_type,
+            model_type: spawn.car_type,
             params,
             paint,
-        );
-        self.next_id = self.next_id.max(next_id);
-        self.restarts = restarts + 1;
+            start_velocity: Vec3::ZERO,
+        };
+        let car = Car::new(&mut self.world, self.cars.len(), spawn.pose, build);
+        self.cars.push(car);
+        self.rebuild_hulls();
+        self.roster += 1;
     }
 
-    /// The type of the car as built: that of the model, the car data, the hulls and the
-    /// folds in use.
+    /// Takes a car out of the world. The layout is the caller's to keep.
+    fn drop_car(&mut self, index: usize) {
+        let gone = self.cars.remove(index);
+        gone.remove_from(&mut self.world);
+        for (index, car) in self.cars.iter_mut().enumerate() {
+            car.index = index;
+            // What they touched may be the car that is gone, or have moved up.
+            car.contacts.retain(|c| matches!(c.other, Other::Box(_)));
+        }
+        if index < self.driven {
+            self.driven -= 1;
+        }
+        self.driven = self.driven.min(self.cars.len() - 1);
+        self.rebuild_hulls();
+        self.roster += 1;
+    }
+
+    /// Brings the cars after the first to `wanted` without touching the damage of those
+    /// that stay: a car whose type is the wanted one is moved to its place; the rest are
+    /// taken out and built anew from the assets last used for their types.
+    fn sync_extra_cars(&mut self, wanted: &[CarSpawn]) {
+        if self.layout.extra_cars == wanted {
+            return;
+        }
+        let wanted = &wanted[..wanted.len().min(MAX_CARS - 1)];
+        let keep = (0..wanted.len().min(self.cars.len() - 1))
+            .take_while(|&i| self.cars[i + 1].model_type == wanted[i].car_type)
+            .count();
+        for (i, spawn) in wanted.iter().enumerate().take(keep) {
+            if self.layout.extra_cars.get(i).map(|have| have.pose) != Some(spawn.pose) {
+                self.cars[i + 1].place(&mut self.world, spawn.pose);
+            }
+        }
+        while self.cars.len() > 1 + keep {
+            self.drop_car(self.cars.len() - 1);
+        }
+        for spawn in &wanted[keep..] {
+            let kit = self.kit(spawn.car_type);
+            self.push_car(*spawn, kit.model, kit.params);
+        }
+        self.layout.extra_cars = wanted.to_vec();
+    }
+
+    /// Puts the scene back to its layout, with undamaged cars (as many as the layout has).
+    pub fn reset(&mut self) {
+        let builds = self.builds_for_layout();
+        self.rebuild(builds);
+    }
+
+    /// The type of the driven car as built: that of the model, the car data, the hulls and
+    /// the folds in use.
     pub fn car_type(&self) -> CarType {
         self.driven_car().car_type()
     }
 
-    /// The type that the layout asks for, if the car is not built for it yet (the editor
-    /// changed it, or a scene or an undo step did). The owner of the car's assets then
-    /// calls `switch_type` with those of that type.
+    /// The type that the layout asks for the first car, if it is not built for it yet (the
+    /// editor changed it, or a scene or an undo step did). The owner of the car's assets
+    /// then calls `switch_type` with those of that type.
     pub fn wanted_type(&self) -> Option<CarType> {
-        (self.layout.car_type != self.car().model_type).then_some(self.layout.car_type)
+        (self.layout.car_type != self.cars[0].model_type).then_some(self.layout.car_type)
     }
 
-    /// Asks for a car of `car_type`: only the layout changes; see `wanted_type`.
+    /// Asks for a first car of `car_type`: only the layout changes; see `wanted_type`.
     pub fn set_car_type(&mut self, car_type: CarType) {
         self.layout.car_type = car_type;
     }
 
-    /// The loaded model in use; `None` for the generated body.
+    /// The loaded model in use by the driven car; `None` for the generated body.
     pub fn model_handle(&self) -> Option<Arc<CarModel>> {
         self.car().model.clone()
     }
 
-    /// Rebuilds the scene for the type of the layout, with that type's `model` (`None`:
-    /// the generated body) and car data. The car is undamaged and at rest at its place in
-    /// the layout, as after `reset`; the obstacles are as they were.
+    /// Rebuilds the scene for the type of the layout's first car, with that type's `model`
+    /// (`None`: the generated body) and car data. The cars are undamaged and at rest at
+    /// their places in the layout, as after `reset`; the obstacles are as they were.
     pub fn switch_type(&mut self, model: Option<Arc<CarModel>>, params: CarParams) {
-        let (next_id, restarts) = (self.next_id, self.restarts);
-        *self = Self::build_reusing(
-            self.layout.clone(),
-            self.car().start_velocity,
-            model,
-            self.layout.car_type,
-            params,
-            // The topology belongs to the other body.
-            None,
-        );
-        self.next_id = self.next_id.max(next_id);
-        self.restarts = restarts + 1;
+        let mut builds = self.builds_for_layout();
+        if let Some(first) = builds.first_mut() {
+            *first = CarBuild {
+                model,
+                model_type: self.layout.car_type,
+                params,
+                // The topology belongs to the other body.
+                paint: None,
+                start_velocity: first.start_velocity,
+            };
+        }
+        self.rebuild(builds);
     }
 
     /// How often the scene has been rebuilt by `reset` (also through R, Enter, loading a
@@ -671,20 +1006,36 @@ impl CarSim {
         self.restarts
     }
 
-    /// The car's data in use.
+    /// The car data in use by the driven car.
     pub fn params(&self) -> &CarParams {
         &self.car().params
     }
 
-    /// Changes the car's data while it runs, without repairing it. `params` must be
-    /// values that `CarParams::from_json` accepts.
+    /// Changes the car data of the driven car while it runs, without repairing it.
+    /// `params` must be values that `CarParams::from_json` accepts.
     ///
     /// At once: mass, engine, brakes, steering, suspension, tyres, hinge stretch and the
     /// bend of already damaged wheels. From the next crushing: damage zones, the loosen
     /// and break-off depths and the engine damage (power already lost stays lost). Parts
     /// that are already loose or off keep their mass until `reset`.
     pub fn set_params(&mut self, params: CarParams) {
-        let car = &mut self.cars[self.driven];
+        self.apply_params(self.driven, params);
+    }
+
+    /// `set_params` for every car of `car_type`: the file of a type changed.
+    pub fn set_type_params(&mut self, car_type: CarType, params: CarParams) {
+        for index in 0..self.cars.len() {
+            if self.cars[index].model_type == car_type {
+                self.apply_params(index, params);
+            }
+        }
+    }
+
+    fn apply_params(&mut self, index: usize, params: CarParams) {
+        let car = &mut self.cars[index];
+        if let Some(kit) = &mut self.kits[car.model_type.index()] {
+            kit.params = params;
+        }
         if params == car.params {
             return;
         }
@@ -699,15 +1050,16 @@ impl CarSim {
         car.reported.0 = car.wheel_toe();
     }
 
-    /// Forgets all editing: the default layout with an undamaged car.
+    /// Forgets all editing: the default layout with one undamaged car, which is driven.
     pub fn restore_default(&mut self) {
         self.layout = Layout::default();
-        self.car_mut().start_velocity = Vec3::ZERO;
+        self.cars[0].start_velocity = Vec3::ZERO;
+        self.driven = 0;
         self.reset();
     }
 
-    /// Replaces the whole scene (loading a scene file): an undamaged car at rest at `car`
-    /// and the obstacles given as kind, number and pose, in this order and with new ids
+    /// Replaces the whole scene (loading a scene file): one undamaged car at rest at `car`,
+    /// driven, and the obstacles given as kind, number and pose, in this order and with new ids
     /// (never ones used before, so undo and redo can tell them apart). At most
     /// `MAX_OBSTACLES` are taken. The world is built as `reset` builds it.
     pub fn load(
@@ -734,10 +1086,12 @@ impl CarSim {
         self.layout = Layout {
             car,
             car_type,
+            extra_cars: Vec::new(),
             obstacles,
         };
         self.next_id = next_id;
-        self.car_mut().start_velocity = Vec3::ZERO;
+        self.cars[0].start_velocity = Vec3::ZERO;
+        self.driven = 0;
         self.reset();
     }
 
@@ -746,11 +1100,16 @@ impl CarSim {
         &self.layout
     }
 
-    /// Moves the car to `pose` at rest, keeping its damage; hanging parts go with it.
-    /// `reset` then puts it there too.
+    /// Moves the first car (the layout's car) to `pose` at rest, keeping its damage;
+    /// hanging parts go with it. `reset` then puts it there too.
     pub fn place_car(&mut self, pose: Pose) {
-        self.cars[self.driven].place(&mut self.world, pose);
+        self.cars[0].place(&mut self.world, pose);
         self.layout.car = pose;
+    }
+
+    /// World pose of the first car, which the layout's `car` and the editor's car object are.
+    pub fn first_car_pose(&self) -> Pose {
+        self.cars[0].pose(&self.world)
     }
 
     /// Moves an obstacle; does nothing if there is none with this id.
@@ -798,13 +1157,15 @@ impl CarSim {
         true
     }
 
-    /// Changes the scene to `layout` (undo and redo) without touching the car's damage.
-    /// The car is moved only if the layout has it somewhere else than the current one.
+    /// Changes the scene to `layout` (undo and redo) without touching the cars' damage.
+    /// A car is moved only if the layout has it somewhere else than the current one; cars
+    /// that the layout has more or fewer of, or of other types, are added or taken out.
     pub fn set_layout(&mut self, layout: &Layout) {
         self.layout.car_type = layout.car_type;
         if layout.car != self.layout.car {
             self.place_car(layout.car);
         }
+        self.sync_extra_cars(&layout.extra_cars);
         // The boxes may change places.
         self.forget_box_contacts();
         let mut index = 0;
@@ -843,34 +1204,36 @@ impl CarSim {
         }
     }
 
-    /// Gives the car the velocity `velocity` without any spin.
+    /// Gives the driven car the velocity `velocity` without any spin.
     pub fn launch(&mut self, velocity: Vec3) {
         self.launch_spinning(velocity, Vec3::ZERO);
     }
 
-    /// Gives the car the velocity `velocity` and the spin `spin` (rad/s about the car's
-    /// own x, y and z axes: roll to the right, yaw to the left, pitch nose up).
+    /// Gives the driven car the velocity `velocity` and the spin `spin` (rad/s about the
+    /// car's own x, y and z axes: roll to the right, yaw to the left, pitch nose up).
     pub fn launch_spinning(&mut self, velocity: Vec3, spin: Vec3) {
         self.cars[self.driven].launch_spinning(&mut self.world, velocity, spin);
     }
 
-    /// Runs one fixed step of `DT` with the driver holding `input`; any other car would
-    /// get no input.
+    /// Runs one fixed step of `DT` with the driver holding `input`, which the driven car
+    /// gets; every other car gets no input (it coasts, and is held by its handbrake once it
+    /// is slower than `PARKED_SPEED`).
     ///
     /// The step runs in phases, each over the cars in their order: A, per car, the input,
     /// the wheels, the air and the velocities before the step; then the one physics step
-    /// of the world; B, per car, the hinges of its parts and its crushing against the
-    /// static boxes; C, per pair of cars, contacts between cars (nothing yet); D, per car,
-    /// the end of a hit, the collision shapes, the damage systems, the bend of the parts,
-    /// the paint, the impacts and the sparks; last the debris. With one car this is
-    /// exactly the order of the single-car step, which the hash depends on.
+    /// of the world; B, per car, the hinges of its parts and its contacts, with the static
+    /// boxes and the other cars, and its crushing against the boxes; C, per pair of cars,
+    /// damage between cars (nothing yet); D, per car, the end of a hit, the collision
+    /// shapes, the damage systems, the bend of the parts, the paint, the impacts and the
+    /// sparks; last the debris. With one car this is exactly the order of the single-car
+    /// step, which the hash depends on.
     pub fn step(&mut self, input: CarInput) {
         let driven = self.driven;
         for (index, car) in self.cars.iter_mut().enumerate() {
             let input = if index == driven {
                 input
             } else {
-                CarInput::default()
+                car.coast_input(&self.world)
             };
             car.begin_step(&mut self.world, input);
         }
@@ -880,14 +1243,15 @@ impl CarSim {
             car.crush_on_boxes(
                 &mut self.world,
                 &self.boxes,
+                &self.hulls,
                 &self.layout.obstacles,
                 &mut self.debris,
             );
         }
-        // Phase C, per pair of cars: nothing yet. Contacts between cars (step 5 of
-        // `docs/PLAN_MULTI_CAR.md`) and damage between them (step 8) go here, between the
-        // crushing against the boxes and the end of the step, with the pairs taken from
-        // `self.cars` by `split_at_mut`.
+        // Phase C, per pair of cars: nothing yet. Damage between cars (step 8 of
+        // `docs/PLAN_MULTI_CAR.md`) goes here, between the crushing against the boxes and
+        // the end of the step, with the pairs taken from `self.cars` by `split_at_mut`. The
+        // contacts between cars are already in each car's `contacts`.
         for car in &mut self.cars {
             car.finish_step(
                 &mut self.world,
@@ -895,6 +1259,10 @@ impl CarSim {
                 &self.layout.obstacles,
                 &mut self.debris,
             );
+        }
+        self.step_events.clear();
+        for car in &self.cars {
+            self.step_events.extend_from_slice(&car.step_events);
         }
         self.move_debris();
     }
@@ -928,19 +1296,21 @@ impl CarSim {
         self.driven_car().body_rest()
     }
 
-    /// The summary of a hit that has ended since the last call.
+    /// The summary of a hit that has ended since the last call, of any car (the first
+    /// car's first).
     pub fn take_hit_report(&mut self) -> Option<HitReport> {
-        self.car_mut().report.take()
+        self.cars.iter_mut().find_map(|car| car.report.take())
     }
 
-    /// The oldest event that has not been taken yet.
+    /// The oldest event that has not been taken yet, of any car (the first car's first).
     pub fn take_event(&mut self) -> Option<CarEvent> {
-        self.car_mut().events.pop_front()
+        self.cars.iter_mut().find_map(|car| car.events.pop_front())
     }
 
-    /// What happened in the last step (nothing before the first one).
+    /// What happened to all cars in the last step (nothing before the first one), car by
+    /// car; each event names its car.
     pub fn step_events(&self) -> &[SimEvent] {
-        &self.car().step_events
+        &self.step_events
     }
 
     /// The driving state after the last step.
@@ -1044,6 +1414,26 @@ pub struct CarView<'a> {
 }
 
 impl<'a> CarView<'a> {
+    /// The place of the car in `CarSim::cars`.
+    pub fn index(self) -> usize {
+        self.car.index
+    }
+
+    /// The driving state after the last step.
+    pub fn drive_status(self) -> DriveStatus {
+        self.car.drive_status(self.world)
+    }
+
+    /// Linear and angular velocity of the car.
+    pub fn velocity(self) -> (Vec3, Vec3) {
+        self.car.velocity(self.world)
+    }
+
+    /// The car's data in use.
+    pub fn params(self) -> &'a CarParams {
+        &self.car.params
+    }
+
     /// The type of the car as built: that of the model, the car data, the hulls and the
     /// folds in use.
     pub fn car_type(self) -> CarType {
@@ -1139,15 +1529,14 @@ impl<'a> CarView<'a> {
 impl Car {
     /// A car at `pose` moving at `start_velocity`, added to `world` in a fixed order (part
     /// of the run): its body, its collision parts, then its four wheel cylinders.
-    fn new(
-        world: &mut PhysicsWorld,
-        pose: Pose,
-        start_velocity: Vec3,
-        model: Option<Arc<CarModel>>,
-        model_type: CarType,
-        params: CarParams,
-        paint: Option<Arc<PaintTopology>>,
-    ) -> Self {
+    fn new(world: &mut PhysicsWorld, index: usize, pose: Pose, build: CarBuild) -> Self {
+        let CarBuild {
+            model,
+            model_type,
+            params,
+            paint,
+            start_velocity,
+        } = build;
         // All mass belongs to the body, so reshaping a part changes no handling.
         let mut body = RigidBodyBuilder::dynamic()
             .translation(to_rapier(pose.position))
@@ -1225,6 +1614,7 @@ impl Car {
         let breakage = Breakage::new(&surface);
         let paint = PaintDamage::new(&surface, paint);
         let built = Self {
+            index,
             breakage,
             paint,
             hits: 0,
@@ -1262,6 +1652,29 @@ impl Car {
         };
         built.move_wheel_shapes(world, true);
         built
+    }
+
+    /// Takes the car's bodies out of `world`: its body (with its collision parts and
+    /// hinges), its wheel cylinders and the bodies of its parts that came loose.
+    fn remove_from(&self, world: &mut PhysicsWorld) {
+        for part in self.detachable.all() {
+            if let Some(body) = part.body() {
+                world.remove_body(body);
+            }
+        }
+        for &wheel in &self.wheel_shapes {
+            world.remove_body(wheel);
+        }
+        world.remove_body(self.car);
+    }
+
+    /// The input of a car that nobody drives: none, but the handbrake once the car is slow,
+    /// so that a light push leaves it parked.
+    fn coast_input(&self, world: &PhysicsWorld) -> CarInput {
+        CarInput {
+            handbrake: self.velocity(world).0.length() < PARKED_SPEED,
+            ..CarInput::default()
+        }
     }
 
     /// Passes the engine and wheel damage on to the vehicle.
@@ -1319,27 +1732,33 @@ impl Car {
     }
 
     /// Phase B of the step, after the physics step: the hinges of the detachable parts,
-    /// then the contacts with the static boxes and the crushing against them.
+    /// then the contacts with the static boxes and the other cars (`hulls` are the
+    /// collision parts of all cars) and the crushing against the boxes.
     fn crush_on_boxes(
         &mut self,
         world: &mut PhysicsWorld,
         boxes: &[(RigidBodyHandle, ColliderHandle)],
+        hulls: &[(ColliderHandle, usize, usize)],
         obstacles: &[Obstacle],
         debris: &mut Debris,
     ) {
         let (events, step_events) = (&mut self.events, &mut self.step_events);
-        let position = from_rapier(world.bodies[self.car].translation());
+        let (car, position) = (
+            self.index,
+            from_rapier(world.bodies[self.car].translation()),
+        );
         self.detachable
             .check_hinges(world, self.car, &self.params.parts, |kind, state| {
                 events.push_back(CarEvent::Part(kind, state));
                 step_events.push(SimEvent::Part {
+                    car,
                     kind,
                     state,
                     position,
                 });
             });
         let velocity_before = self.carry.linear;
-        self.carry.crushed = self.crush(world, boxes, obstacles, debris, velocity_before);
+        self.carry.crushed = self.crush(world, boxes, hulls, obstacles, debris, velocity_before);
     }
 
     /// Phase D of the step, after the contacts between cars: ends a hit, reshapes the
@@ -1496,6 +1915,7 @@ impl Car {
             }
             if *quiet >= IMPACT_GAP_STEPS && speed >= IMPACT_MIN_SPEED {
                 self.step_events.push(SimEvent::Impact {
+                    car: self.index,
                     position: point / total,
                     normal: normal.normalize_or_zero(),
                     speed,
@@ -1658,7 +2078,10 @@ impl Car {
         self.drive.frame_bent(&self.lattice);
         self.apply_drive_damage();
         let (events, step_events) = (&mut self.events, &mut self.step_events);
-        let position = from_rapier(world.bodies[self.car].translation());
+        let (car, position) = (
+            self.index,
+            from_rapier(world.bodies[self.car].translation()),
+        );
         self.detachable.damage(
             world,
             self.car,
@@ -1668,6 +2091,7 @@ impl Car {
             |kind, state| {
                 events.push_back(CarEvent::Part(kind, state));
                 step_events.push(SimEvent::Part {
+                    car,
                     kind,
                     state,
                     position,
@@ -1692,11 +2116,13 @@ impl Car {
         self.reported = (toe, self.drive.power);
     }
 
-    /// Collects the contacts of the last step between the car and the static boxes.
+    /// Collects the contacts of the last step between the car and the static boxes and
+    /// the collision parts of other cars (`hulls`: collider, car, part, of all cars).
     fn collect_contacts(
         &mut self,
         world: &PhysicsWorld,
         boxes: &[(RigidBodyHandle, ColliderHandle)],
+        hulls: &[(ColliderHandle, usize, usize)],
         obstacles: &[Obstacle],
     ) {
         self.contacts.clear();
@@ -1704,6 +2130,7 @@ impl Car {
             position: GROUND.centre,
             rotation: Quat::IDENTITY,
         };
+        let pose = self.pose(world);
         for (part, collision) in self.parts.iter().enumerate() {
             for pair in world.contact_pairs_with(collision.collider) {
                 let car_first = pair.collider1 == collision.collider;
@@ -1712,12 +2139,22 @@ impl Car {
                 } else {
                     pair.collider1
                 };
-                let Some(obstacle) = boxes.iter().position(|&(_, h)| h == other) else {
-                    continue;
-                };
-                let pose = match obstacle.checked_sub(1) {
-                    Some(index) => obstacles[index].pose,
-                    None => ground,
+                let (target, box_pose) = match boxes.iter().position(|&(_, h)| h == other) {
+                    Some(obstacle) => {
+                        let box_pose = match obstacle.checked_sub(1) {
+                            Some(index) => obstacles[index].pose,
+                            None => ground,
+                        };
+                        (Other::Box(obstacle), Some(box_pose))
+                    }
+                    // Another car's collision part; anything else is not recorded.
+                    None => match hulls
+                        .iter()
+                        .find(|&&(h, car, _)| h == other && car != self.index)
+                    {
+                        Some(&(_, car, part)) => (Other::Car { car, part }, None),
+                        None => continue,
+                    },
                 };
                 for manifold in pair.solver_manifolds() {
                     if manifold.points.iter().all(|p| p.data.impulse <= 0.0) {
@@ -1738,11 +2175,16 @@ impl Car {
                         } else {
                             (point.local_p2, point.local_p1)
                         };
+                        let world_point = match box_pose {
+                            Some(at) => at.position + at.rotation * from_rapier(theirs),
+                            // On the other car the same place as on this one.
+                            None => pose.position + pose.rotation * from_rapier(mine),
+                        };
                         self.contacts.push(Contact {
-                            obstacle,
+                            other: target,
                             part,
                             car_point: from_rapier(mine),
-                            world_point: pose.position + pose.rotation * from_rapier(theirs),
+                            world_point,
                             normal: if car_first { normal } else { -normal },
                             impulse: impulse.max(0.0),
                         });
@@ -1753,16 +2195,18 @@ impl Car {
     }
 
     /// Lets the structure give way where the last step's impulses against the static boxes
-    /// exceeded it. Returns whether anything was crushed.
+    /// exceeded it. Returns whether anything was crushed. Contacts with other cars are
+    /// collected too but crush nothing (no damage between cars yet).
     fn crush(
         &mut self,
         world: &mut PhysicsWorld,
         boxes: &[(RigidBodyHandle, ColliderHandle)],
+        hulls: &[(ColliderHandle, usize, usize)],
         obstacles: &[Obstacle],
         debris: &mut Debris,
         velocity_before: Vec3,
     ) -> bool {
-        self.collect_contacts(world, boxes, obstacles);
+        self.collect_contacts(world, boxes, hulls, obstacles);
         let mut crushed = false;
         for obstacle in 0..boxes.len() {
             crushed |= self.crush_against(world, obstacles, debris, obstacle, velocity_before);
@@ -1922,6 +2366,7 @@ impl Car {
         let surface = &self.surface;
         let shown = &self.shown;
         let step_events = &mut self.step_events;
+        let car = self.index;
         let settings = self.params.breakage;
         let impact = Impact {
             contacts: &self.car_points,
@@ -1947,6 +2392,7 @@ impl Car {
                     .first()
                     .and_then(|t| points.get(t[0] as usize));
                 step_events.push(SimEvent::Pane {
+                    car,
                     kind: pane.kind,
                     state: pane.state,
                     position: at.position + at.rotation * corner.copied().unwrap_or(Vec3::ZERO),
@@ -2259,7 +2705,9 @@ fn insert_box(
 }
 
 fn contacts_of(contacts: &[Contact], obstacle: usize) -> impl Iterator<Item = &Contact> {
-    contacts.iter().filter(move |c| c.obstacle == obstacle)
+    contacts
+        .iter()
+        .filter(move |c| c.other == Other::Box(obstacle))
 }
 
 /// The convex hull of points in the car frame.
@@ -3793,13 +4241,14 @@ mod tests {
             .iter()
             .filter_map(|e| match *e {
                 SimEvent::Impact {
+                    car,
                     position,
                     speed,
                     ground,
                     normal,
                     impulse,
                 } => {
-                    assert!(normal.is_normalized() && impulse > 0.0, "{e:?}");
+                    assert!(normal.is_normalized() && impulse > 0.0 && car == 0, "{e:?}");
                     Some((position, speed, ground))
                 }
                 _ => None,
@@ -3834,11 +4283,12 @@ mod tests {
             .iter()
             .filter_map(|e| match *e {
                 SimEvent::Part {
+                    car,
                     kind,
                     state,
                     position,
                 } => {
-                    assert!(position.distance(sim.car_pose().position) < 1.0);
+                    assert!(car == 0 && position.distance(sim.car_pose().position) < 1.0);
                     Some(CarEvent::Part(kind, state))
                 }
                 _ => None,
@@ -3855,10 +4305,14 @@ mod tests {
             .iter()
             .filter_map(|e| match *e {
                 SimEvent::Pane {
+                    car,
                     kind,
                     state,
                     position,
-                } => Some((kind, state, position)),
+                } => {
+                    assert_eq!(car, 0);
+                    Some((kind, state, position))
+                }
                 _ => None,
             })
             .collect();
@@ -4682,6 +5136,424 @@ mod tests {
         assert_eq!(view.paint().version(), sim.paint().version());
         for part in view.detachable_parts() {
             assert_eq!(view.part_pose(part), sim.part_pose(part));
+        }
+    }
+
+    // ---- Several cars in one world (step 5 of the multi-car plan) ----
+
+    /// A pose at rest height at (x, z) facing the wall like the first car.
+    fn spot(x: f32, z: f32) -> Pose {
+        Pose {
+            position: Vec3::new(x, CAR_REST_HEIGHT, z),
+            rotation: CAR_START_ROTATION,
+        }
+    }
+
+    /// The sedan of the default scene and a crossover 10 m to its side, both from their
+    /// models.
+    fn two_cars() -> CarSim {
+        let mut sim = CarSim::with_model(model());
+        let added = sim.add_car_built(
+            CarType::Crossover,
+            spot(CAR_START.x, 10.0),
+            Some(crossover_model()),
+            CarParams::default(),
+        );
+        assert_eq!(added, Ok(1));
+        sim
+    }
+
+    fn pose_of(sim: &CarSim, index: usize) -> Pose {
+        sim.cars().nth(index).expect("there is such a car").pose()
+    }
+
+    fn speed_of(sim: &CarSim, index: usize) -> f32 {
+        sim.cars()
+            .nth(index)
+            .expect("there is such a car")
+            .velocity()
+            .0
+            .length()
+    }
+
+    /// Gives car `index` the velocity `velocity`, whichever car is driven.
+    fn launch_car(sim: &mut CarSim, index: usize, velocity: Vec3) {
+        let driven = sim.driven_index();
+        assert!(sim.set_driven(index));
+        sim.launch(velocity);
+        assert!(sim.set_driven(driven));
+    }
+
+    #[test]
+    fn two_cars_share_one_world_in_spawn_order() {
+        let sim = two_cars();
+        assert_eq!((sim.car_count(), sim.driven_index()), (2, 0));
+        let index = |h: RigidBodyHandle| h.into_raw_parts().0;
+        let boxes = sim.boxes.len() as u32;
+        // The first car's body, 14 hulls and 4 wheel cylinders, then the second's.
+        assert_eq!(index(sim.cars[0].car), boxes);
+        assert_eq!(index(sim.cars[1].car), boxes + 1 + 4);
+        assert_eq!(sim.hulls.len(), 28);
+        assert_eq!(sim.layout().extra_cars.len(), 1);
+        assert_eq!(sim.layout().car_count(), 2);
+        assert_eq!(sim.layout().spawn(1), Some(sim.layout().extra_cars[0]));
+        assert_eq!(sim.car_name(0), "sedan 1");
+        assert_eq!(sim.car_name(1), "crossover 1");
+        assert_eq!(sim.cars().map(|c| c.index()).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(
+            sim.cars().nth(1).map(|c| c.car_type()),
+            Some(CarType::Crossover)
+        );
+    }
+
+    #[test]
+    fn two_cars_stay_on_the_ground_and_the_undriven_one_coasts_to_rest() {
+        let mut sim = two_cars();
+        // The second car rolls on at 3 m/s while the first is driven slowly.
+        launch_car(&mut sim, 1, Vec3::NEG_X * 3.0);
+        let mut slowest = f32::MAX;
+        for tick in 0..2400 {
+            sim.step(if tick < 60 { THROTTLE } else { NONE });
+            for index in 0..2 {
+                let pose = pose_of(&sim, index);
+                assert!(pose.position.is_finite() && pose.rotation.is_finite());
+                assert!(
+                    (pose.position.y - CAR_REST_HEIGHT).abs() < 0.25,
+                    "car {index} at {}",
+                    pose.position
+                );
+            }
+            if tick == 60 {
+                slowest = speed_of(&sim, 1);
+            }
+        }
+        // It slowed down by itself, was held by the handbrake below `PARKED_SPEED`, and stays
+        // (the velocity of a car at rest on its suspension is not exactly zero).
+        assert!(slowest > 1.0, "{slowest}");
+        assert!(speed_of(&sim, 1) < 0.1, "{}", speed_of(&sim, 1));
+        let there = pose_of(&sim, 1);
+        for _ in 0..120 {
+            sim.step(NONE);
+        }
+        assert!(pose_of(&sim, 1).position.distance(there.position) < 0.02);
+        // The driven one answered the input.
+        assert!(pose_of(&sim, 0).position.x < CAR_START.x - 0.5);
+        // The cars did not touch: nothing is dented.
+        assert!(sim.cars().all(|c| c.damage_version() == 0));
+    }
+
+    #[test]
+    fn a_car_pushed_by_another_moves_without_damage_to_either() {
+        let mut sim = CarSim::with_model(model());
+        // A second sedan right ahead of the first, parked.
+        let ahead = spot(CAR_START.x - 7.0, 0.0);
+        assert_eq!(
+            sim.add_car_built(CarType::Sedan, ahead, Some(model()), CarParams::default()),
+            Ok(1)
+        );
+        let mut touched = false;
+        // Far enough from the wall (43 m) that the pushed car does not reach it.
+        for _ in 0..360 {
+            sim.step(THROTTLE);
+            touched |= sim.cars[0]
+                .contacts
+                .iter()
+                .any(|c| matches!(c.other, Other::Car { car: 1, .. }));
+            touched |= sim.cars[1]
+                .contacts
+                .iter()
+                .any(|c| matches!(c.other, Other::Car { car: 0, .. }));
+        }
+        assert!(touched, "no contact between the cars was recorded");
+        let moved = ahead.position.x - pose_of(&sim, 1).position.x;
+        assert!(moved > 2.0, "the car ahead moved {moved} m");
+        assert!(
+            pose_of(&sim, 1).position.x > 10.0,
+            "{}",
+            pose_of(&sim, 1).position
+        );
+        // No damage between cars, and the driven car did not stop at the other.
+        assert!(sim.cars().all(|c| c.damage_version() == 0));
+        assert!(sim.cars().all(|c| c.breakage().version() == 0));
+        assert!(sim.step_events().iter().all(|e| e.car() < 2));
+    }
+
+    #[test]
+    fn a_car_lying_on_another_counts_as_touching_for_the_air() {
+        let mut sim = CarSim::with_model(model());
+        // A second car dropped onto the roof of the first, over the hulls: the contact
+        // with the other car must keep the flight moment off it.
+        let roof = sim.first_car_pose().position + Vec3::Y * 1.9;
+        let pose = Pose {
+            position: roof,
+            rotation: CAR_START_ROTATION,
+        };
+        assert_eq!(
+            sim.add_car_built(CarType::Sedan, pose, Some(model()), CarParams::default()),
+            Ok(1)
+        );
+        let mut recorded = false;
+        for _ in 0..180 {
+            sim.step(NONE);
+            recorded |= sim.cars[1]
+                .contacts
+                .iter()
+                .any(|c| matches!(c.other, Other::Car { car: 0, .. }) && c.impulse > 0.0);
+        }
+        assert!(
+            recorded,
+            "the upper car recorded no contact with the lower one"
+        );
+        assert!(sim.cars().all(|c| c.damage_version() == 0));
+    }
+
+    #[test]
+    fn the_driven_car_gets_the_input_and_tab_cycles_through_the_cars() {
+        let mut sim = two_cars();
+        assert!(sim.add_car(CarType::Sedan, spot(CAR_START.x, 20.0)).is_ok());
+        assert_eq!(sim.car_name(2), "sedan 2");
+        sim.cycle_driven();
+        assert_eq!(sim.driven_index(), 1);
+        assert_eq!(sim.car_type(), CarType::Crossover);
+        let before: Vec<Vec3> = (0..3).map(|i| pose_of(&sim, i).position).collect();
+        for _ in 0..120 {
+            sim.step(THROTTLE);
+        }
+        let moved: Vec<f32> = (0..3)
+            .map(|i| pose_of(&sim, i).position.distance(before[i]))
+            .collect();
+        assert!(
+            moved[1] > 1.0 && moved[0] < 0.05 && moved[2] < 0.05,
+            "{moved:?}"
+        );
+        // The driven one reports its own drive status; the accessors follow it.
+        assert!(sim.drive_status().input.throttle);
+        assert!(
+            !sim.cars()
+                .next()
+                .expect("a car")
+                .drive_status()
+                .input
+                .throttle
+        );
+        assert_eq!(sim.car_pose(), pose_of(&sim, 1));
+        // The layout's car and the editor's car object stay the first.
+        assert_eq!(sim.first_car_pose(), pose_of(&sim, 0));
+        sim.cycle_driven();
+        sim.cycle_driven();
+        assert_eq!(sim.driven_index(), 0);
+        assert!(!sim.set_driven(3));
+        assert_eq!(sim.driven_index(), 0);
+        assert!(sim.set_driven(2));
+        assert_eq!(sim.driven_index(), 2);
+    }
+
+    #[test]
+    fn a_scene_holds_at_most_max_cars() {
+        let mut sim = CarSim::new();
+        for i in 1..MAX_CARS {
+            assert_eq!(
+                sim.add_car(CarType::Sedan, spot(CAR_START.x, 10.0 * i as f32)),
+                Ok(i)
+            );
+        }
+        assert_eq!(sim.car_count(), MAX_CARS);
+        assert_eq!(
+            sim.add_car(CarType::Crossover, spot(CAR_START.x, 50.0)),
+            Err(TooManyCars)
+        );
+        assert_eq!(sim.car_count(), MAX_CARS);
+        assert_eq!(sim.layout().extra_cars.len(), MAX_CARS - 1);
+        assert!(TooManyCars.to_string().contains(&MAX_CARS.to_string()));
+        for _ in 0..30 {
+            sim.step(NONE);
+        }
+    }
+
+    #[test]
+    fn a_car_can_be_removed_but_not_the_last() {
+        let mut sim = CarSim::new();
+        assert!(!sim.remove_car(0));
+        assert!(
+            sim.add_car(CarType::Crossover, spot(CAR_START.x, 10.0))
+                .is_ok()
+        );
+        assert!(sim.add_car(CarType::Sedan, spot(CAR_START.x, 20.0)).is_ok());
+        let bodies = sim.world.bodies.len();
+        assert!(sim.set_driven(2));
+        let (roster, last) = (sim.roster(), pose_of(&sim, 2));
+        assert!(!sim.remove_car(3));
+        // Out the middle one: the driven car keeps its place among the others.
+        assert!(sim.remove_car(1));
+        assert!(sim.roster() > roster);
+        assert_eq!((sim.car_count(), sim.driven_index()), (2, 1));
+        assert_eq!(sim.world.bodies.len(), bodies - 5);
+        assert_eq!(sim.car_pose(), last);
+        assert_eq!(sim.layout().extra_cars.len(), 1);
+        assert_eq!(sim.layout().extra_cars[0].car_type, CarType::Sedan);
+        assert_eq!(sim.car_name(1), "sedan 2");
+        assert_eq!(sim.cars().map(|c| c.index()).collect::<Vec<_>>(), [0, 1]);
+        for _ in 0..60 {
+            sim.step(THROTTLE);
+        }
+        // Out the first: the next becomes the layout's car and the driven index stays valid.
+        assert!(sim.remove_car(0));
+        assert_eq!((sim.car_count(), sim.driven_index()), (1, 0));
+        assert_eq!(sim.layout().car_type, CarType::Sedan);
+        assert!(sim.layout().extra_cars.is_empty());
+        assert!(!sim.remove_car(0));
+        sim.step(NONE);
+        sim.reset();
+        assert_eq!(sim.car_count(), 1);
+    }
+
+    #[test]
+    fn a_reset_rebuilds_all_cars_from_the_layout_and_keeps_the_driven_one() {
+        let mut sim = two_cars();
+        assert!(sim.set_driven(1));
+        // Wreck the first car against the wall, and move the second.
+        launch_car(&mut sim, 0, Vec3::NEG_X * 20.0);
+        for _ in 0..300 {
+            sim.step(THROTTLE);
+        }
+        assert!(sim.cars().next().expect("a car").damage_version() > 0);
+        assert!(
+            pose_of(&sim, 1)
+                .position
+                .distance(sim.layout().extra_cars[0].pose.position)
+                > 1.0
+        );
+        let restarts = sim.restarts();
+        sim.reset();
+        assert_eq!(sim.restarts(), restarts + 1);
+        assert_eq!((sim.car_count(), sim.driven_index()), (2, 1));
+        assert_eq!(pose_of(&sim, 0), sim.layout().car);
+        assert_eq!(pose_of(&sim, 1), sim.layout().extra_cars[0].pose);
+        assert!(sim.cars().all(|c| c.damage_version() == 0));
+        assert_eq!(
+            sim.cars().nth(1).map(|c| c.car_type()),
+            Some(CarType::Crossover)
+        );
+        assert!(sim.cars().all(|c| c.model().is_some()));
+        // The scene is as a freshly built one: the same hash after the same steps.
+        let fresh = |sim: &mut CarSim| {
+            for tick in 0..300 {
+                sim.step(scripted_input(tick));
+            }
+            sim.state_hash()
+        };
+        let mut again = two_cars();
+        assert!(again.set_driven(1));
+        assert_eq!(fresh(&mut sim), fresh(&mut again));
+        // Backspace: the default scene, one sedan, driven.
+        sim.restore_default();
+        assert_eq!((sim.car_count(), sim.driven_index()), (1, 0));
+        assert!(sim.layout().extra_cars.is_empty());
+        assert_eq!(sim.layout(), &Layout::default());
+        // Undo brings the second car back (a layout set from outside).
+        let mut with_extra = Layout::default();
+        with_extra.extra_cars.push(CarSpawn {
+            car_type: CarType::Crossover,
+            pose: spot(CAR_START.x, 10.0),
+        });
+        sim.set_layout(&with_extra);
+        assert_eq!(sim.car_count(), 2);
+        assert_eq!(
+            sim.cars().nth(1).map(|c| c.car_type()),
+            Some(CarType::Crossover)
+        );
+        assert!(sim.cars().nth(1).is_some_and(|c| c.model().is_some()));
+        assert_eq!(sim.layout(), &with_extra);
+        sim.set_layout(&Layout::default());
+        assert_eq!(sim.car_count(), 1);
+    }
+
+    #[test]
+    fn the_events_of_every_car_name_their_car() {
+        let mut sim = CarSim::with_model(model());
+        // A second sedan sent into the wall at the side of the first, which stays parked.
+        let pose = spot(2.6, 3.0);
+        assert!(
+            sim.add_car_built(CarType::Sedan, pose, Some(model()), CarParams::default())
+                .is_ok()
+        );
+        launch_car(&mut sim, 1, Vec3::NEG_X * (50.0 / 3.6));
+        let happened = run_collecting(&mut sim, NONE, 120);
+        let impacts: Vec<&SimEvent> = happened
+            .iter()
+            .filter(|e| matches!(e, SimEvent::Impact { ground: false, .. }))
+            .collect();
+        assert_eq!(impacts.len(), 1, "{impacts:?}");
+        assert_eq!(impacts[0].car(), 1);
+        assert!(
+            happened
+                .iter()
+                .any(|e| matches!(e, SimEvent::Part { car: 1, .. }))
+        );
+        assert!(
+            happened.iter().all(|e| e.car() == 1),
+            "the parked car reported something"
+        );
+        assert!(sim.cars().next().expect("a car").damage_version() == 0);
+        assert!(sim.cars().nth(1).expect("a car").damage_version() > 0);
+    }
+
+    #[test]
+    fn the_hash_with_a_second_car_differs_and_repeats() {
+        let run = |extra: Option<CarType>| {
+            let mut sim = CarSim::with_model(model());
+            if let Some(car_type) = extra {
+                let kit = match car_type {
+                    CarType::Sedan => model(),
+                    CarType::Crossover => crossover_model(),
+                };
+                let pose = spot(CAR_START.x, 10.0);
+                assert!(
+                    sim.add_car_built(car_type, pose, Some(kit), CarParams::default())
+                        .is_ok()
+                );
+            }
+            for tick in 0..400 {
+                sim.step(scripted_input(tick));
+            }
+            sim.state_hash()
+        };
+        let one = run(None);
+        assert_eq!(one, run(None));
+        for extra in [CarType::Sedan, CarType::Crossover] {
+            let two = run(Some(extra));
+            assert_ne!(one, two);
+            assert_eq!(two, run(Some(extra)));
+        }
+        assert_ne!(run(Some(CarType::Sedan)), run(Some(CarType::Crossover)));
+    }
+
+    /// The scripted 1,000 ticks of `--car --add-car <type> --headless-hash`, built the way
+    /// the binary builds them, keep the values recorded when several cars were added (the
+    /// Windows x86-64 ones, as for the one-car hashes).
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn the_scripted_runs_with_a_second_car_keep_their_recorded_hashes() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let recorded = [
+            (CarType::Crossover, 0x5a41_f9be_7647_4030_u64),
+            (CarType::Sedan, 0x31ff_a16a_7188_4978),
+        ];
+        for (added, hash) in recorded {
+            let model = assets.join(CarType::Sedan.model_file());
+            let (mut sim, error) =
+                crate::car_model::sim_with_model_or_fallback(CarType::Sedan, Some(&model));
+            assert_eq!(error, None);
+            let file = crate::car_params::CarFile::start(Some(assets.clone()), &mut sim);
+            assert!(!file.status().error, "{}", file.status().text);
+            let mut library = crate::car_model::CarLibrary::new(Some(assets.clone()), &sim);
+            library
+                .add_cars_beside(&mut sim, &[added])
+                .expect("the car is added");
+            for tick in 0..1000 {
+                sim.step(scripted_input(tick));
+            }
+            assert_eq!(sim.state_hash(), hash, "{}", added.name());
         }
     }
 }

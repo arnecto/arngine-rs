@@ -422,6 +422,13 @@ impl Scene {
                 eprintln!("info: {}", editor.status(sim));
             }
             KeyCode::Backspace if !repeat => editor.restore_default(sim),
+            // Edit mode leaves Tab to the panels (focus); the driver switches cars in run mode.
+            KeyCode::Tab if !repeat && !editor.active() => {
+                sim.cycle_driven();
+                if sim.car_count() > 1 {
+                    eprintln!("info: driving {}", sim.car_name(sim.driven_index()));
+                }
+            }
             KeyCode::KeyC => {
                 if let Some(renderer) = renderer {
                     renderer.centre_view(editor.centre(sim));

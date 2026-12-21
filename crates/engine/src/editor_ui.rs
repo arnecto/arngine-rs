@@ -257,7 +257,7 @@ fn car_type_buttons(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
 
 /// Rotation and launch speed of the car, inside the properties grid.
 fn car_fields(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
-    let [yaw, pitch, roll] = editor::euler_degrees(sim.car_pose().rotation);
+    let [yaw, pitch, roll] = editor::euler_degrees(sim.first_car_pose().rotation);
     let new_yaw = number(ui, "Yaw, deg", yaw, -360.0..=360.0, 0.5);
     let new_pitch = number(ui, "Pitch, deg", pitch, -90.0..=90.0, 0.5);
     let new_roll = number(ui, "Roll, deg", roll, -360.0..=360.0, 0.5);
