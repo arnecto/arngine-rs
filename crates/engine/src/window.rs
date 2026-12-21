@@ -15,8 +15,10 @@ use winit::window::{Window, WindowId};
 
 use crate::assets;
 use crate::car::{CarEvent, CarSim};
+use crate::car_model::CarLibrary;
 use crate::car_params::CarFile;
 use crate::car_renderer::{self, CarRenderer};
+use crate::car_type::CarType;
 use crate::editor::{self, Command, Editor};
 use crate::editor_ui;
 use crate::fly_camera::FlyInput;
@@ -170,14 +172,24 @@ enum Scene {
         editor: Editor,
         /// The file panel; also holds the sun the scene starts with.
         files: Box<SceneFiles>,
-        /// The car data file, hot reloaded.
+        /// The car data file of the car's type, hot reloaded.
         car_file: Box<CarFile>,
+        /// The models of the car types, for when the editor changes the type.
+        library: Box<CarLibrary>,
         /// Code outside the engine that follows the scene (`hooks`).
         hooks: Box<dyn CarHooks>,
     },
 }
 
 impl Scene {
+    /// The type of the scene's car (the sedan for the slice, which has none).
+    fn car_type(&self) -> CarType {
+        match self {
+            Scene::Slice { .. } => CarType::Sedan,
+            Scene::Car { sim, .. } => sim.car_type(),
+        }
+    }
+
     /// Name of this scene's file in `assets/shaders/`.
     fn shader_name(&self) -> &'static str {
         match self {
@@ -232,6 +244,29 @@ impl Scene {
                 }
             }
         }
+    }
+
+    /// Rebuilds the car for the type the layout asks for, if it is another one than the
+    /// car's. Returns the new type.
+    fn sync_car_type(&mut self) -> Option<CarType> {
+        let Scene::Car {
+            sim,
+            car_file,
+            library,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let car_type = library.sync(sim, car_file)?;
+        let status = car_file.status();
+        let level = if status.error { "error" } else { "info" };
+        eprintln!(
+            "{level}: car type {}: {}",
+            car_type.name(),
+            one_line(&status.text)
+        );
+        Some(car_type)
     }
 
     fn render(&mut self, ui: Option<&mut UiLayer>) {
@@ -632,6 +667,11 @@ impl App {
         {
             self.show_status(&status);
         }
+        if let Some(car_type) = self.scene.sync_car_type()
+            && let Some(watcher) = &mut self.watcher
+        {
+            watcher.set_car_type(car_type);
+        }
         self.scene.render(self.ui.as_mut());
         self.scene.frame_hooks(seconds);
         // A grabbed object stays under a still cursor while the camera moves.
@@ -864,6 +904,7 @@ pub fn run_car(
         &editor,
         sun,
     );
+    let library = CarLibrary::new(assets::find_assets_dir(), &sim);
     run_scene(
         config,
         Scene::Car {
@@ -872,6 +913,7 @@ pub fn run_car(
             editor,
             files: Box::new(files),
             car_file: Box::new(car_file),
+            library: Box::new(library),
             hooks,
         },
     )
@@ -882,7 +924,7 @@ fn run_scene(config: WindowConfig, scene: Scene) -> Result<Vec<f64>, String> {
     event_loop.set_control_flow(ControlFlow::Wait);
     let assets_dir = assets::find_assets_dir();
     let watcher = match &assets_dir {
-        Some(dir) => match AssetWatcher::start(dir, scene.shader_name()) {
+        Some(dir) => match AssetWatcher::start(dir, scene.shader_name(), scene.car_type()) {
             Ok(watcher) => Some(watcher),
             Err(err) => {
                 eprintln!("error: {err}; running without hot reload");

@@ -18,6 +18,7 @@ use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Faces, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PART_COUNT, PartKind,
     Surface, TAILLIGHT, TRIM,
 };
+use crate::car_type::CarType;
 use crate::debris::{MAX_PIECES, MAX_SPARKS, Material, Particle};
 use crate::editor::{self, Object, Ray};
 use crate::engine_bay::{self, BAY_COLOUR_COUNT, BayMesh, EngineBay};
@@ -643,25 +644,16 @@ struct Layouts {
     creases: wgpu::BindGroupLayout,
 }
 
-pub struct CarRenderer {
-    gpu: Gpu,
-    layouts: Layouts,
-    uniform_buffer: wgpu::Buffer,
-    uniform_bind_group: wgpu::BindGroup,
-    /// The sharp shadow map around the car and the wide one.
-    near_shadow_view: wgpu::TextureView,
-    far_shadow_view: wgpu::TextureView,
-    shadow_bind_group: wgpu::BindGroup,
-    shadows_enabled: bool,
-    shadow_size: u32,
-    /// `None` when the shader is missing or invalid; nothing is drawn then.
-    pipelines: Option<Pipelines>,
+/// What the GPU holds of one car type's body, wheels and interior, and the scene meshes
+/// in the same array. Built again when the car's type changes (`CarRenderer::sync_car`).
+struct CarGpu {
+    /// The type of the car whose model these were made from.
+    car_type: CarType,
     /// In instance order, as listed at `MESH_COUNT`.
     meshes: [Mesh; MESH_COUNT],
     /// The undamaged positions of the vertices of each paint mesh, which place the side
     /// creases on it.
     rest_buffers: [wgpu::Buffer; PAINT_MESHES],
-    crease_buffer: wgpu::Buffer,
     crease_bind_group: wgpu::BindGroup,
     /// The paint damage of every body point (`PaintDamage::pack`), the words last packed,
     /// and `CarSim::restarts` and `PaintDamage::version` of the uploaded damage.
@@ -671,10 +663,6 @@ pub struct CarRenderer {
     /// `CarSim::damage_version`, `Breakage::version` and `CarSim::parts_version` of the
     /// uploaded body; `None` before the first upload.
     body_version: Option<(u64, u64, u64)>,
-    shard_buffer: wgpu::Buffer,
-    debris_buffer: wgpu::Buffer,
-    /// Scratch space for the instances of the debris.
-    debris_instances: Vec<f32>,
     /// By look of the body surface.
     colours: [[f32; 3]; LOOK_COUNT],
     tyre_colour: [f32; 3],
@@ -700,6 +688,28 @@ pub struct CarRenderer {
     face_starts: FaceStarts,
     /// For each body point, the part it lies inside of (see `Surface::interior_points`).
     interior: Vec<Option<PartKind>>,
+}
+
+pub struct CarRenderer {
+    gpu: Gpu,
+    layouts: Layouts,
+    uniform_buffer: wgpu::Buffer,
+    uniform_bind_group: wgpu::BindGroup,
+    /// The sharp shadow map around the car and the wide one.
+    near_shadow_view: wgpu::TextureView,
+    far_shadow_view: wgpu::TextureView,
+    shadow_bind_group: wgpu::BindGroup,
+    shadows_enabled: bool,
+    shadow_size: u32,
+    /// `None` when the shader is missing or invalid; nothing is drawn then.
+    pipelines: Option<Pipelines>,
+    crease_buffer: wgpu::Buffer,
+    /// Everything that depends on the car's type: its meshes, colours and body buffers.
+    car: CarGpu,
+    shard_buffer: wgpu::Buffer,
+    debris_buffer: wgpu::Buffer,
+    /// Scratch space for the instances of the debris.
+    debris_instances: Vec<f32>,
     instance_buffer: wgpu::Buffer,
     /// `MESH_INSTANCES` with the obstacles of the last frame.
     instance_counts: [u32; MESH_COUNT],
@@ -714,6 +724,213 @@ pub struct CarRenderer {
     highlight: Option<Object>,
     sun: Sun,
     assets_dir: Option<PathBuf>,
+}
+
+impl CarGpu {
+    /// The GPU data for the car of `sim`: its body, wheels, interior and underside from
+    /// its model, and the scene's meshes. The body is filled by the first `update_body`.
+    fn new(
+        gpu: &Gpu,
+        layouts: &Layouts,
+        crease_buffer: &wgpu::Buffer,
+        sim: &CarSim,
+    ) -> Result<Self, String> {
+        let device = &gpu.device;
+        let points = sim.body().points.len();
+        let paint_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("car paint damage"),
+            size: (points.max(1) * PAINT_WORDS * size_of::<u32>()) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let crease_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("car side crease bind group"),
+            layout: &layouts.creases,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: crease_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: paint_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let surface = sim.body();
+        let interior = surface.interior_points();
+        let model = sim.model();
+        // The car's own meshes are filled by the first `update_body`.
+        let mut meshes: Vec<Mesh> = surface
+            .looks
+            .iter()
+            .map(|faces| empty_mesh(gpu, faces.triangles.len()))
+            .collect();
+        meshes.push(Mesh::new(gpu, box_mesh(GROUND.half_extents)));
+        meshes.extend(
+            ObstacleKind::ALL.map(|kind| Mesh::new(gpu, box_mesh(kind.shape().half_extents))),
+        );
+        match model {
+            Some(model) => {
+                meshes.extend(model.wheels.iter().map(|w| static_mesh(gpu, &w.tyre)));
+                meshes.extend(model.wheels.iter().map(|w| static_mesh(gpu, &w.hub)));
+                meshes.extend(model.wheels.iter().map(|w| static_mesh(gpu, &w.disc)));
+            }
+            None => {
+                meshes.extend((0..WHEEL_COUNT).map(|_| {
+                    let data = cylinder_mesh(WHEEL_RADIUS, WHEEL_WIDTH * 0.5, WHEEL_SEGMENTS);
+                    Mesh::new(gpu, data)
+                }));
+                meshes.extend((0..2 * WHEEL_COUNT).map(|_| empty_mesh(gpu, 1)));
+            }
+        }
+        let mut bar = Mesh::new(gpu, box_mesh(HUB_HALF));
+        if model.is_some() {
+            // The spokes of a model's wheels show that they turn.
+            bar.index_count = 0;
+        }
+        meshes.push(bar);
+        let under_parts = match model {
+            Some(_) => surface.inner.len(),
+            None => surface.triangles().filter(|(_, p)| p.is_some()).count(),
+        };
+        meshes.push(empty_mesh(gpu, under_parts));
+        meshes.push(empty_mesh(gpu, CABIN_TRIANGLES));
+        meshes.extend(
+            surface
+                .lining
+                .each_ref()
+                .map(|faces| empty_mesh(gpu, faces.triangles.len())),
+        );
+        // Filled by `update_body`, like the body.
+        let cabin: [RigidBuffers; CABIN_COLOUR_COUNT] = std::array::from_fn(|i| {
+            RigidBuffers::new(model.map_or(&[], |m| m.interior[i].as_slice()))
+        });
+        meshes.extend(cabin.iter().map(|c| empty_mesh(gpu, c.faces.max(1))));
+        let bay = model.map(|m| &m.bay).filter(|bay| !bay.is_empty());
+        for part in [bay.map(|b| &b.soft), bay.map(|b| &b.block)] {
+            meshes.extend((0..BAY_COLOUR_COUNT).map(|colour| {
+                empty_mesh(gpu, part.map_or(0, |mesh| mesh.faces[colour].len()).max(1))
+            }));
+        }
+        let underside = model.map(|m| &m.underside);
+        let underbody = underside
+            .map(|u| &u.soft)
+            .filter(|soft| !soft.points.is_empty());
+        meshes.extend((0..BAY_COLOUR_COUNT).map(|colour| {
+            empty_mesh(
+                gpu,
+                underbody.map_or(0, |mesh| mesh.faces[colour].len()).max(1),
+            )
+        }));
+        let gear = underside
+            .map(|u| &u.gear)
+            .filter(|gear| !gear.points.is_empty());
+        meshes.extend(static_bay_meshes(gpu, gear));
+        for wheel in 0..WHEEL_COUNT {
+            let caliper = underside.map(|u| &u.calipers[wheel]);
+            meshes.extend(static_bay_meshes(gpu, caliper));
+        }
+        let breakable = [GLASS, HEADLIGHT, TAILLIGHT];
+        let most_cracked = breakable.map(|look| surface.looks[look].triangles.len());
+        meshes.push(empty_mesh(gpu, most_cracked.iter().sum()));
+        let windows = surface.looks[GLASS].triangles.len();
+        meshes.push(empty_mesh_of(gpu, windows, FLOATS_PER_WINDOW_VERTEX));
+        for kind in PartKind::ALL {
+            let counts = surface
+                .looks
+                .each_ref()
+                .map(|faces| faces.parts.iter().filter(|&&p| p == Some(kind)).count());
+            meshes.extend(counts.map(|count| empty_mesh(gpu, count)));
+            meshes.extend(surface.lining.each_ref().map(|faces| {
+                let count = faces.parts.iter().filter(|&&p| p == Some(kind)).count();
+                empty_mesh(gpu, count)
+            }));
+            meshes.push(empty_mesh(
+                gpu,
+                breakable.iter().map(|&look| counts[look]).sum(),
+            ));
+            meshes.push(empty_mesh_of(gpu, counts[GLASS], FLOATS_PER_WINDOW_VERTEX));
+        }
+        let meshes: [Mesh; MESH_COUNT] = meshes
+            .try_into()
+            .map_err(|_| "wrong number of car scene meshes")?;
+        let largest = surface
+            .looks
+            .iter()
+            .chain(&surface.lining)
+            .map(|f| f.triangles.len())
+            .max();
+        let largest_in_bay = bay
+            .into_iter()
+            .flat_map(|bay| bay.soft.faces.iter().chain(&bay.block.faces))
+            .map(Vec::len)
+            .max();
+        let largest_below = underbody.and_then(|mesh| mesh.faces.iter().map(Vec::len).max());
+        let largest_of_gear = gear.and_then(|mesh| mesh.faces.iter().map(Vec::len).max());
+        let most = largest
+            .unwrap_or(0)
+            .max(largest_of_gear.unwrap_or(0))
+            .max(largest_in_bay.unwrap_or(0))
+            .max(largest_below.unwrap_or(0))
+            .max(most_cracked.iter().sum())
+            .max(CABIN_TRIANGLES)
+            .max(cabin.iter().map(|c| c.faces).max().unwrap_or(0));
+        let body_vertices = Vec::with_capacity(
+            (most * 3 * FLOATS_PER_VERTEX)
+                .max(surface.looks[GLASS].triangles.len() * 3 * FLOATS_PER_WINDOW_VERTEX),
+        );
+        // The generated body has only paint, windows and the dark side of its parts.
+        let mut colours = [PAINT_COLOUR; LOOK_COUNT];
+        colours[GLASS] = GLASS_COLOUR;
+        colours[DARK] = INNER_COLOUR;
+        let (colours, tyre_colour, hub_colour) = model
+            .map_or((colours, TYRE_COLOUR, HUB_COLOUR), |m| {
+                (m.colours.looks, m.colours.tyre, m.colours.hub)
+            });
+        let disc_colour = model.map_or(HUB_COLOUR, |m| m.colours.disc);
+        let cabin_colours = model.map_or([INNER_COLOUR; CABIN_COLOUR_COUNT], |m| m.colours.cabin);
+        let bay_colours = model.map_or([INNER_COLOUR; BAY_COLOUR_COUNT], |m| m.colours.bay);
+        let bay = bay.map(|b| [BayBuffers::new(&b.soft), BayBuffers::new(&b.block)]);
+        let underbody = underbody.map(BayBuffers::new);
+        let gear = gear.map(BayBuffers::new);
+        // `REST_FLOATS` a vertex beside the six of the mesh.
+        let rest_buffers = std::array::from_fn(|slot| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("car rest positions"),
+                size: meshes[paint_mesh(slot)].vertex_buffer.size() / FLOATS_PER_VERTEX as u64
+                    * REST_FLOATS as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let (shading, face_starts) = Shading::of_surface(surface);
+        Ok(Self {
+            car_type: sim.car_type(),
+            meshes,
+            rest_buffers,
+            crease_bind_group,
+            paint_buffer,
+            paint_words: Vec::with_capacity(points * PAINT_WORDS),
+            paint_version: None,
+            body_version: None,
+            colours,
+            tyre_colour,
+            hub_colour,
+            disc_colour,
+            cabin_colours,
+            bay_colours,
+            bay,
+            underbody,
+            gear,
+            cabin,
+            body_vertices,
+            shading,
+            turns: NormalTurns::new(surface.points.len()),
+            face_starts,
+            interior,
+        })
+    }
 }
 
 impl CarRenderer {
@@ -741,13 +958,6 @@ impl CarRenderer {
             label: Some("car side creases"),
             size: (CREASE_FLOATS * size_of::<f32>()) as wgpu::BufferAddress,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let points = sim.body().points.len();
-        let paint_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("car paint damage"),
-            size: (points.max(1) * PAINT_WORDS * size_of::<u32>()) as wgpu::BufferAddress,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let layouts = Layouts {
@@ -829,20 +1039,6 @@ impl CarRenderer {
                 resource: uniform_buffer.as_entire_binding(),
             }],
         });
-        let crease_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("car side crease bind group"),
-            layout: &layouts.creases,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: crease_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: paint_buffer.as_entire_binding(),
-                },
-            ],
-        });
         // Linear filtering: each tap blends the comparisons of four texels, which keeps
         // shadow edges free of stair steps.
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -870,6 +1066,7 @@ impl CarRenderer {
                 },
             ],
         });
+        let car = CarGpu::new(&gpu, &layouts, &crease_buffer, sim)?;
         let instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("car scene instances"),
             size: (MAX_INSTANCES * FLOATS_PER_INSTANCE * size_of::<f32>()) as wgpu::BufferAddress,
@@ -892,154 +1089,6 @@ impl CarRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let surface = sim.body();
-        let interior = surface.interior_points();
-        let model = sim.model();
-        // The car's own meshes are filled by the first `update_body`.
-        let mut meshes: Vec<Mesh> = surface
-            .looks
-            .iter()
-            .map(|faces| empty_mesh(&gpu, faces.triangles.len()))
-            .collect();
-        meshes.push(Mesh::new(&gpu, box_mesh(GROUND.half_extents)));
-        meshes.extend(
-            ObstacleKind::ALL.map(|kind| Mesh::new(&gpu, box_mesh(kind.shape().half_extents))),
-        );
-        match model {
-            Some(model) => {
-                meshes.extend(model.wheels.iter().map(|w| static_mesh(&gpu, &w.tyre)));
-                meshes.extend(model.wheels.iter().map(|w| static_mesh(&gpu, &w.hub)));
-                meshes.extend(model.wheels.iter().map(|w| static_mesh(&gpu, &w.disc)));
-            }
-            None => {
-                meshes.extend((0..WHEEL_COUNT).map(|_| {
-                    let data = cylinder_mesh(WHEEL_RADIUS, WHEEL_WIDTH * 0.5, WHEEL_SEGMENTS);
-                    Mesh::new(&gpu, data)
-                }));
-                meshes.extend((0..2 * WHEEL_COUNT).map(|_| empty_mesh(&gpu, 1)));
-            }
-        }
-        let mut bar = Mesh::new(&gpu, box_mesh(HUB_HALF));
-        if model.is_some() {
-            // The spokes of a model's wheels show that they turn.
-            bar.index_count = 0;
-        }
-        meshes.push(bar);
-        let under_parts = match model {
-            Some(_) => surface.inner.len(),
-            None => surface.triangles().filter(|(_, p)| p.is_some()).count(),
-        };
-        meshes.push(empty_mesh(&gpu, under_parts));
-        meshes.push(empty_mesh(&gpu, CABIN_TRIANGLES));
-        meshes.extend(
-            surface
-                .lining
-                .each_ref()
-                .map(|faces| empty_mesh(&gpu, faces.triangles.len())),
-        );
-        // Filled by `update_body`, like the body.
-        let cabin: [RigidBuffers; CABIN_COLOUR_COUNT] = std::array::from_fn(|i| {
-            RigidBuffers::new(model.map_or(&[], |m| m.interior[i].as_slice()))
-        });
-        meshes.extend(cabin.iter().map(|c| empty_mesh(&gpu, c.faces.max(1))));
-        let bay = model.map(|m| &m.bay).filter(|bay| !bay.is_empty());
-        for part in [bay.map(|b| &b.soft), bay.map(|b| &b.block)] {
-            meshes.extend((0..BAY_COLOUR_COUNT).map(|colour| {
-                empty_mesh(&gpu, part.map_or(0, |mesh| mesh.faces[colour].len()).max(1))
-            }));
-        }
-        let underside = model.map(|m| &m.underside);
-        let underbody = underside
-            .map(|u| &u.soft)
-            .filter(|soft| !soft.points.is_empty());
-        meshes.extend((0..BAY_COLOUR_COUNT).map(|colour| {
-            empty_mesh(
-                &gpu,
-                underbody.map_or(0, |mesh| mesh.faces[colour].len()).max(1),
-            )
-        }));
-        let gear = underside
-            .map(|u| &u.gear)
-            .filter(|gear| !gear.points.is_empty());
-        meshes.extend(static_bay_meshes(&gpu, gear));
-        for wheel in 0..WHEEL_COUNT {
-            let caliper = underside.map(|u| &u.calipers[wheel]);
-            meshes.extend(static_bay_meshes(&gpu, caliper));
-        }
-        let breakable = [GLASS, HEADLIGHT, TAILLIGHT];
-        let most_cracked = breakable.map(|look| surface.looks[look].triangles.len());
-        meshes.push(empty_mesh(&gpu, most_cracked.iter().sum()));
-        let windows = surface.looks[GLASS].triangles.len();
-        meshes.push(empty_mesh_of(&gpu, windows, FLOATS_PER_WINDOW_VERTEX));
-        for kind in PartKind::ALL {
-            let counts = surface
-                .looks
-                .each_ref()
-                .map(|faces| faces.parts.iter().filter(|&&p| p == Some(kind)).count());
-            meshes.extend(counts.map(|count| empty_mesh(&gpu, count)));
-            meshes.extend(surface.lining.each_ref().map(|faces| {
-                let count = faces.parts.iter().filter(|&&p| p == Some(kind)).count();
-                empty_mesh(&gpu, count)
-            }));
-            meshes.push(empty_mesh(
-                &gpu,
-                breakable.iter().map(|&look| counts[look]).sum(),
-            ));
-            meshes.push(empty_mesh_of(&gpu, counts[GLASS], FLOATS_PER_WINDOW_VERTEX));
-        }
-        let meshes: [Mesh; MESH_COUNT] = meshes
-            .try_into()
-            .map_err(|_| "wrong number of car scene meshes")?;
-        let largest = surface
-            .looks
-            .iter()
-            .chain(&surface.lining)
-            .map(|f| f.triangles.len())
-            .max();
-        let largest_in_bay = bay
-            .into_iter()
-            .flat_map(|bay| bay.soft.faces.iter().chain(&bay.block.faces))
-            .map(Vec::len)
-            .max();
-        let largest_below = underbody.and_then(|mesh| mesh.faces.iter().map(Vec::len).max());
-        let largest_of_gear = gear.and_then(|mesh| mesh.faces.iter().map(Vec::len).max());
-        let most = largest
-            .unwrap_or(0)
-            .max(largest_of_gear.unwrap_or(0))
-            .max(largest_in_bay.unwrap_or(0))
-            .max(largest_below.unwrap_or(0))
-            .max(most_cracked.iter().sum())
-            .max(CABIN_TRIANGLES)
-            .max(cabin.iter().map(|c| c.faces).max().unwrap_or(0));
-        let body_vertices = Vec::with_capacity(
-            (most * 3 * FLOATS_PER_VERTEX)
-                .max(surface.looks[GLASS].triangles.len() * 3 * FLOATS_PER_WINDOW_VERTEX),
-        );
-        // The generated body has only paint, windows and the dark side of its parts.
-        let mut colours = [PAINT_COLOUR; LOOK_COUNT];
-        colours[GLASS] = GLASS_COLOUR;
-        colours[DARK] = INNER_COLOUR;
-        let (colours, tyre_colour, hub_colour) = model
-            .map_or((colours, TYRE_COLOUR, HUB_COLOUR), |m| {
-                (m.colours.looks, m.colours.tyre, m.colours.hub)
-            });
-        let disc_colour = model.map_or(HUB_COLOUR, |m| m.colours.disc);
-        let cabin_colours = model.map_or([INNER_COLOUR; CABIN_COLOUR_COUNT], |m| m.colours.cabin);
-        let bay_colours = model.map_or([INNER_COLOUR; BAY_COLOUR_COUNT], |m| m.colours.bay);
-        let bay = bay.map(|b| [BayBuffers::new(&b.soft), BayBuffers::new(&b.block)]);
-        let underbody = underbody.map(BayBuffers::new);
-        let gear = gear.map(BayBuffers::new);
-        // `REST_FLOATS` a vertex beside the six of the mesh.
-        let rest_buffers = std::array::from_fn(|slot| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("car rest positions"),
-                size: meshes[paint_mesh(slot)].vertex_buffer.size() / FLOATS_PER_VERTEX as u64
-                    * REST_FLOATS as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        });
-        let (shading, face_starts) = Shading::of_surface(surface);
         let pipelines = assets_dir.as_deref().and_then(|dir| {
             build_pipelines(&gpu, &layouts, &shader_path(dir), shadows_enabled)
                 .map_err(|err| eprintln!("error: {err}"))
@@ -1056,34 +1105,13 @@ impl CarRenderer {
             shadows_enabled,
             shadow_size,
             pipelines,
-            meshes,
-            rest_buffers,
             crease_buffer,
-            crease_bind_group,
-            paint_buffer,
-            paint_words: Vec::with_capacity(points * PAINT_WORDS),
-            paint_version: None,
+            car,
             instance_buffer,
             instance_counts: MESH_INSTANCES,
-            body_version: None,
             shard_buffer,
             debris_buffer,
             debris_instances: Vec::with_capacity(most_debris * FLOATS_PER_INSTANCE),
-            colours,
-            tyre_colour,
-            hub_colour,
-            disc_colour,
-            cabin_colours,
-            bay_colours,
-            bay,
-            underbody,
-            gear,
-            cabin,
-            body_vertices,
-            shading,
-            turns: NormalTurns::new(surface.points.len()),
-            face_starts,
-            interior,
             camera: ChaseCamera::default(),
             orbit: OrbitCamera::default(),
             view: None,
@@ -1235,8 +1263,8 @@ impl CarRenderer {
             bias(FAR_BIAS),
         ]);
         data[72..75].copy_from_slice(&eye.to_array());
-        data[76..79].copy_from_slice(&self.colours[HEADLIGHT]);
-        data[80..83].copy_from_slice(&self.colours[TAILLIGHT]);
+        data[76..79].copy_from_slice(&self.car.colours[HEADLIGHT]);
+        data[80..83].copy_from_slice(&self.car.colours[TAILLIGHT]);
         data[84..88].copy_from_slice(&[car.x, car.z, heading.x, heading.z]);
         data[88] = contact;
         self.gpu
@@ -1252,10 +1280,10 @@ impl CarRenderer {
             breakage.version(),
             sim.parts_version(),
         );
-        if self.body_version == Some(version) {
+        if self.car.body_version == Some(version) {
             return;
         }
-        self.body_version = Some(version);
+        self.car.body_version = Some(version);
         let body = sim.body();
         let rest = sim.body_rest();
         let shown = sim.body_shown();
@@ -1281,20 +1309,20 @@ impl CarRenderer {
                     .any(|p| p.kind() == kind && p.state() != PartState::Attached)
             })
         };
-        let out = &mut self.body_vertices;
-        let shading = &mut self.shading;
-        let starts = &self.face_starts;
+        let out = &mut self.car.body_vertices;
+        let shading = &mut self.car.shading;
+        let starts = &self.car.face_starts;
         // Normals are made without the bending, so that only dented faces are computed
         // again, and are turned by it when written. The faces of parts that came off
         // follow from the part's own points, below.
-        self.turns.update(lattice, rest, Moved::WithBody);
-        let turns = self.turns.get();
+        self.car.turns.update(lattice, rest, Moved::WithBody);
+        let turns = self.car.turns.get();
         shading.update(&body.points, |group| {
             !parts
                 .iter()
                 .any(|p| !p.points().is_empty() && shading::group_of(Some(p.kind())) == group)
         });
-        for (look, (mesh, faces)) in self.meshes.iter_mut().zip(&body.looks).enumerate() {
+        for (look, (mesh, faces)) in self.car.meshes.iter_mut().zip(&body.looks).enumerate() {
             out.clear();
             let keep = |index, part| !missing(part) && opaque(look, index);
             let first = starts.looks[look];
@@ -1304,7 +1332,7 @@ impl CarRenderer {
                 out.clear();
                 let keep = |index, part| !missing(part) && opaque(look, index);
                 rest_vertices(faces, rest, keep, out);
-                write_floats(&self.gpu, &self.rest_buffers[0], out);
+                write_floats(&self.gpu, &self.car.rest_buffers[0], out);
             }
         }
         write_creases(&self.gpu, &self.crease_buffer, sim);
@@ -1312,7 +1340,7 @@ impl CarRenderer {
         // made where parts are missing: the same triangles, dark and sunk in. Their
         // borders stay, so there is no gap.
         out.clear();
-        let interior = &self.interior;
+        let interior = &self.car.interior;
         let model_bay: Option<&EngineBay> = sim.model().map(|m| &m.bay);
         for face in 0..body.inner.len() {
             // The dark copy of the hood would cover the engine.
@@ -1334,10 +1362,10 @@ impl CarRenderer {
                 })
             });
         flat_vertices(sunk, out);
-        self.meshes[INNER_MESH].write(&self.gpu, out);
+        self.car.meshes[INNER_MESH].write(&self.gpu, out);
 
         // The cabin is seen through the windows: the jambs and door cards.
-        let lining_meshes = &mut self.meshes[LINING_MESH..INTERIOR_MESH];
+        let lining_meshes = &mut self.car.meshes[LINING_MESH..INTERIOR_MESH];
         let lining = body.lining.iter().zip(&starts.lining);
         for (mesh, (faces, &first)) in lining_meshes.iter_mut().zip(lining) {
             out.clear();
@@ -1349,9 +1377,9 @@ impl CarRenderer {
         // The engine bay is seen only once the hood is buckled, loose or off. It lies
         // under the hood, so it follows the body without the buckling.
         let under_hood = sim.body_dented();
-        if let (Some(buffers), Some(bay)) = (&mut self.bay, model_bay) {
+        if let (Some(buffers), Some(bay)) = (&mut self.car.bay, model_bay) {
             let [soft, block] = buffers;
-            let meshes = &mut self.meshes[BAY_MESH..UNDERBODY_MESH];
+            let meshes = &mut self.car.meshes[BAY_MESH..UNDERBODY_MESH];
             if missing(Some(PartKind::Hood)) || sim.hood_height() > 0.0 {
                 let (soft_meshes, block_meshes) = meshes.split_at_mut(BAY_COLOUR_COUNT);
                 soft.points.copy_from_slice(&bay.soft.points);
@@ -1378,9 +1406,9 @@ impl CarRenderer {
         }
 
         // The underbody bends like the bay, but is always seen.
-        if let (Some(soft), Some(model)) = (&mut self.underbody, sim.model()) {
+        if let (Some(soft), Some(model)) = (&mut self.car.underbody, sim.model()) {
             let under = &model.underside;
-            let meshes = &mut self.meshes[UNDERBODY_MESH..GEAR_MESH];
+            let meshes = &mut self.car.meshes[UNDERBODY_MESH..GEAR_MESH];
             let body = (under_hood, rest);
             soft.points.copy_from_slice(&under.soft.points);
             engine_bay::bend(&under.soft, &under.followers, body, 1.0, &mut soft.points);
@@ -1393,9 +1421,9 @@ impl CarRenderer {
             soft.upload(&self.gpu, &under.soft, meshes, out);
         }
 
-        if let (Some(buffers), Some(model)) = (&mut self.gear, sim.model()) {
+        if let (Some(buffers), Some(model)) = (&mut self.car.gear, sim.model()) {
             let gear = &model.underside.gear;
-            let meshes = &mut self.meshes[GEAR_MESH..CALIPER_MESH];
+            let meshes = &mut self.car.meshes[GEAR_MESH..CALIPER_MESH];
             for (point, &at) in buffers.points.iter_mut().zip(&gear.points) {
                 *point = at + lattice.gear_offset(at);
             }
@@ -1420,11 +1448,11 @@ impl CarRenderer {
                 }
             }
         }
-        self.meshes[CABIN_MESH].write(&self.gpu, out);
+        self.car.meshes[CABIN_MESH].write(&self.gpu, out);
 
         // The model's seats and dashboard are rigid but for the bending of the body.
-        let interior_meshes = &mut self.meshes[INTERIOR_MESH..BAY_MESH];
-        for (mesh, cabin) in interior_meshes.iter_mut().zip(&mut self.cabin) {
+        let interior_meshes = &mut self.car.meshes[INTERIOR_MESH..BAY_MESH];
+        for (mesh, cabin) in interior_meshes.iter_mut().zip(&mut self.car.cabin) {
             cabin.upload(&self.gpu, lattice, mesh, out);
         }
 
@@ -1436,10 +1464,10 @@ impl CarRenderer {
             out.clear();
             let normals = (&*shading, starts, turns);
             pane_vertices(panes, body, normals, (shown, rest), breakage, attached, out);
-            self.meshes[mesh].write(&self.gpu, out);
+            self.car.meshes[mesh].write(&self.gpu, out);
         }
 
-        let part_meshes = self.meshes[WINDOW_MESH + 1..]
+        let part_meshes = self.car.meshes[WINDOW_MESH + 1..]
             .as_chunks_mut::<PART_MESHES>()
             .0;
         for (part, meshes) in parts.iter().zip(part_meshes) {
@@ -1471,7 +1499,7 @@ impl CarRenderer {
                     let keep = |index, p| own(p) && opaque(look, index);
                     rest_vertices(&body.looks[look], rest, keep, out);
                     let slot = 1 + part.kind() as usize;
-                    write_floats(&self.gpu, &self.rest_buffers[slot], out);
+                    write_floats(&self.gpu, &self.car.rest_buffers[slot], out);
                 }
             }
             let lining = body.lining.iter().zip(&starts.lining);
@@ -1507,19 +1535,19 @@ impl CarRenderer {
     fn update_paint(&mut self, sim: &CarSim) {
         let paint = sim.paint();
         let version = (sim.restarts(), paint.version());
-        if self.paint_version == Some(version) {
+        if self.car.paint_version == Some(version) {
             return;
         }
-        self.paint_version = Some(version);
-        self.paint_words.clear();
-        paint.pack(&mut self.paint_words);
+        self.car.paint_version = Some(version);
+        self.car.paint_words.clear();
+        paint.pack(&mut self.car.paint_words);
         // Never more than the buffer holds; the same car always fits.
-        let room = self.paint_buffer.size() as usize / size_of::<u32>();
-        let words = &self.paint_words[..self.paint_words.len().min(room)];
+        let room = self.car.paint_buffer.size() as usize / size_of::<u32>();
+        let words = &self.car.paint_words[..self.car.paint_words.len().min(room)];
         if !words.is_empty() {
             self.gpu
                 .queue
-                .write_buffer(&self.paint_buffer, 0, bytemuck::cast_slice(words));
+                .write_buffer(&self.car.paint_buffer, 0, bytemuck::cast_slice(words));
         }
     }
 
@@ -1539,14 +1567,17 @@ impl CarRenderer {
             }
             std::array::from_fn(|i| colour[i] + (HIGHLIGHT_COLOUR[i] - colour[i]) * HIGHLIGHT_SHARE)
         };
-        let colours = self.colours.map(|c| tint(Object::Car, c));
+        let colours = self.car.colours.map(|c| tint(Object::Car, c));
         let inner = colours[DARK];
-        let tyre = tint(Object::Car, self.tyre_colour);
-        let hub = tint(Object::Car, self.hub_colour);
-        let disc = tint(Object::Car, self.disc_colour);
-        let cabin = self.cabin_colours.map(|c| (car, tint(Object::Car, c), 0.0));
+        let tyre = tint(Object::Car, self.car.tyre_colour);
+        let hub = tint(Object::Car, self.car.hub_colour);
+        let disc = tint(Object::Car, self.car.disc_colour);
+        let cabin = self
+            .car
+            .cabin_colours
+            .map(|c| (car, tint(Object::Car, c), 0.0));
         let bay: [_; BAY_COLOUR_COUNT] = std::array::from_fn(|i| {
-            let colour = tint(Object::Car, self.bay_colours[i]);
+            let colour = tint(Object::Car, self.car.bay_colours[i]);
             (car, colour, BAY_MATERIALS[i])
         });
         // Pose, colour and material (above 0 the checker cell size), in mesh order.
@@ -1620,7 +1651,7 @@ impl CarRenderer {
     fn update_debris(&mut self, sim: &CarSim) -> u32 {
         let out = &mut self.debris_instances;
         out.clear();
-        let colours = &self.colours;
+        let colours = &self.car.colours;
         let mut push = |piece: &Particle| {
             let (colour, material) = match piece.material {
                 Material::Paint => (colours[PAINT], GLOSSY_PAINT),
@@ -1651,9 +1682,30 @@ impl CarRenderer {
         (out.len() / FLOATS_PER_INSTANCE) as u32
     }
 
+    /// Builds the car's GPU data again if the car was rebuilt for another type (the
+    /// editor changed it). Returns whether the car can be drawn.
+    fn sync_car(&mut self, sim: &CarSim) -> bool {
+        if self.car.car_type == sim.car_type() {
+            return true;
+        }
+        match CarGpu::new(&self.gpu, &self.layouts, &self.crease_buffer, sim) {
+            Ok(car) => {
+                self.car = car;
+                true
+            }
+            Err(err) => {
+                eprintln!("error: cannot build the meshes of the car: {err}");
+                false
+            }
+        }
+    }
+
     /// Renders one frame. Skips it when the surface is temporarily unavailable.
     /// The UI, if any, is drawn on top.
     pub fn render(&mut self, sim: &CarSim, ui: Option<&mut UiLayer>) {
+        if !self.sync_car(sim) {
+            return;
+        }
         let Some(frame) = self.gpu.acquire() else {
             return;
         };
@@ -1726,7 +1778,7 @@ impl CarRenderer {
                         && paint_slot(i).is_none()
                 });
                 pass.set_pipeline(&pipelines.paint);
-                pass.set_bind_group(2, &self.crease_bind_group, &[]);
+                pass.set_bind_group(2, &self.car.crease_bind_group, &[]);
                 self.draw_meshes(&mut pass, |i| paint_slot(i).is_some());
                 pass.set_pipeline(&pipelines.crack);
                 self.draw_meshes(&mut pass, is_crack_mesh);
@@ -1760,7 +1812,7 @@ impl CarRenderer {
     fn draw_meshes(&self, pass: &mut wgpu::RenderPass<'_>, drawn: impl Fn(usize) -> bool) {
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
         let mut first = 0;
-        for (index, (mesh, count)) in self.meshes.iter().zip(self.instance_counts).enumerate() {
+        for (index, (mesh, count)) in self.car.meshes.iter().zip(self.instance_counts).enumerate() {
             // Nothing to draw (and an empty buffer cannot be bound).
             if count == 0 || mesh.index_count == 0 || !drawn(index) {
                 first += count;
@@ -1769,7 +1821,7 @@ impl CarRenderer {
             pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
             // Read by the paint pipeline only.
             if let Some(slot) = paint_slot(index) {
-                pass.set_vertex_buffer(2, self.rest_buffers[slot].slice(..));
+                pass.set_vertex_buffer(2, self.car.rest_buffers[slot].slice(..));
             }
             pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, first..first + count);

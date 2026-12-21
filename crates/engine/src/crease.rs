@@ -64,6 +64,11 @@ const LINES: [Line; 9] = [
     line(ROOF, [0.3, 0.5], [-0.9, 0.4], 0.035),
 ];
 
+/// The authored folds of a body: the sedan's, or none.
+fn lines(authored: bool) -> &'static [Line] {
+    if authored { &LINES } else { &[] }
+}
+
 /// Where `p` lies on a sheet whose points are at least `lowest` high, if it belongs to it.
 fn on_sheet(lowest: f32, p: Vec3) -> Option<Vec2> {
     (p.y >= lowest).then(|| Vec2::new(p.x, p.z))
@@ -72,8 +77,9 @@ fn on_sheet(lowest: f32, p: Vec3) -> Option<Vec2> {
 /// Splits the painted triangles of `surface` along the middle and both feet of every
 /// crease, so that a fold is a straight chain of edges with flat slopes, whatever way the
 /// body's grid runs. The new points lie on old edges, so the shape stays, the surface stays
-/// closed, and the points that were there keep their places in the list.
-pub fn cut(surface: &mut Surface) {
+/// closed, and the points that were there keep their places in the list. The authored
+/// lines are the sedan's: without `authored` only the crease of the buckled hood is cut.
+pub fn cut(surface: &mut Surface, authored: bool) {
     // Edges that a triangle of another look shares are left whole.
     let mut other = vec![false; surface.points.len()];
     for faces in surface.looks.iter().skip(PAINT + 1) {
@@ -81,7 +87,7 @@ pub fn cut(surface: &mut Surface) {
             other[i as usize] = true;
         }
     }
-    for line in &LINES {
+    for line in lines(authored) {
         for beside in [0.0, HALF_WIDTH, -HALF_WIDTH] {
             cut_along(surface, line, beside, &other);
         }
@@ -201,9 +207,10 @@ fn offset(line: &Line, p: Vec3) -> Vec3 {
 }
 
 impl Creases {
-    /// For the undamaged `surface`. Glass, lamps and the points that follow others are
-    /// not folded by themselves.
-    pub fn new(surface: &Surface) -> Self {
+    /// For the undamaged `surface`, with the authored folds of the sedan if `authored`
+    /// (see `cut`). Glass, lamps and the points that follow others are not folded by
+    /// themselves.
+    pub fn new(surface: &Surface, authored: bool) -> Self {
         let rest = &surface.points;
         let mut stiff = vec![false; rest.len()];
         for look in [GLASS, HEADLIGHT, TAILLIGHT] {
@@ -225,7 +232,7 @@ impl Creases {
             .filter(|follower| !hidden[follower.point as usize])
             .copied()
             .collect();
-        let folds = LINES
+        let folds = lines(authored)
             .iter()
             .map(|line| Fold {
                 points: rest
@@ -244,6 +251,12 @@ impl Creases {
         let still: Vec<bool> = stiff.iter().zip(&hidden).map(|(&a, &b)| a || b).collect();
         let sides = SideCreases::new(rest, &still);
         Self { folds, sides, laid }
+    }
+
+    /// How many authored folds there are.
+    #[cfg(test)]
+    pub fn folds_count(&self) -> usize {
+        self.folds.len()
     }
 
     /// Notes where a hit struck, for the folds of the sides (`SideCreases::hit`).
@@ -304,15 +317,18 @@ mod tests {
     }
 
     fn folded(rest: &[Vec3], dented: &[Vec3]) -> Vec<Vec3> {
-        let mut creases = Creases::new(&Surface {
-            points: rest.to_vec(),
-            looks: Default::default(),
-            inner: Vec::new(),
-            lining: Default::default(),
-            followers: Vec::new(),
-            hinges: Default::default(),
-            splits: Vec::new(),
-        });
+        let mut creases = Creases::new(
+            &Surface {
+                points: rest.to_vec(),
+                looks: Default::default(),
+                inner: Vec::new(),
+                lining: Default::default(),
+                followers: Vec::new(),
+                hinges: Default::default(),
+                splits: Vec::new(),
+            },
+            true,
+        );
         let mut points = dented.to_vec();
         creases.fold(dented, rest, &mut points);
         points
@@ -348,7 +364,7 @@ mod tests {
                 .sum::<f32>()
         };
         let (before, points) = (area(&surface), surface.points.len());
-        cut(&mut surface);
+        cut(&mut surface, true);
         assert!(surface.points.len() > points + 100);
         assert!((area(&surface) - before).abs() < 1e-3 * before);
         let mut edges = std::collections::HashSet::new();

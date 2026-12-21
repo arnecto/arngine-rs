@@ -9,7 +9,8 @@ use std::f32::consts::PI;
 
 use glam::{EulerRot, Quat, Vec3};
 
-use crate::car::{self, CAR_REST_HEIGHT, CarSim, Layout, ObstacleId, ObstacleKind, Pose};
+use crate::car::{self, CarSim, Layout, ObstacleId, ObstacleKind, Pose};
+use crate::car_type::CarType;
 use crate::scene_file::SceneData;
 use crate::sun::Sun;
 
@@ -34,13 +35,6 @@ const HISTORY_LIMIT: usize = 100;
 /// How far ahead a new object is placed when the camera does not look at the ground.
 const SPAWN_DISTANCE: f32 = 20.0;
 
-/// The box used to pick the car and to keep it above the ground, as minimum and maximum
-/// corner in the car frame: the body and its wheels as they stand at rest.
-pub(crate) const CAR_BOUNDS: [Vec3; 2] = [
-    Vec3::new(-2.25, -CAR_REST_HEIGHT, -0.93),
-    Vec3::new(2.25, 0.65, 0.93),
-];
-
 /// What can be selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Object {
@@ -64,7 +58,7 @@ impl Object {
     /// The name in the object list, for example "wall 2".
     pub fn name(self, sim: &CarSim) -> String {
         match self {
-            Self::Car => "car".to_string(),
+            Self::Car => format!("{} 1", sim.layout().car_type.name()),
             Self::Obstacle(id) => sim.layout().obstacle(id).map_or_else(
                 || "nothing".to_string(),
                 |o| format!("{} {}", o.kind.name(), o.number),
@@ -75,7 +69,7 @@ impl Object {
     /// Minimum and maximum corner in the object's own frame; `None` if it is gone.
     fn bounds(self, sim: &CarSim) -> Option<[Vec3; 2]> {
         match self {
-            Self::Car => Some(CAR_BOUNDS),
+            Self::Car => Some(sim.layout().car_type.bounds()),
             Self::Obstacle(id) => sim.layout().obstacle(id).map(|o| obstacle_bounds(o.kind)),
         }
     }
@@ -603,8 +597,28 @@ impl Editor {
                 rotation: rotation_from_degrees(angles),
                 ..sim.car_pose()
             };
-            self.edit(sim, |_, sim| sim.place_car(clamped(pose, CAR_BOUNDS)));
+            let bounds = sim.layout().car_type.bounds();
+            self.edit(sim, |_, sim| sim.place_car(clamped(pose, bounds)));
         }
+    }
+
+    /// Asks for a car of another type: the layout gets the type, and the car's place in it
+    /// is brought inside the type's limits. The running scene is rebuilt for the type by
+    /// whoever owns the car's assets (`car_model::CarLibrary::sync`). Does nothing outside
+    /// edit mode. One undo step, which also brings the other type back.
+    pub fn set_car_type(&mut self, sim: &mut CarSim, car_type: CarType) {
+        if !self.active || car_type == sim.layout().car_type {
+            return;
+        }
+        self.end_step();
+        self.edit(sim, |_, sim| {
+            sim.set_car_type(car_type);
+            let pose = clamped(sim.layout().car, car_type.bounds());
+            if pose != sim.layout().car {
+                sim.place_car(pose);
+            }
+        });
+        self.commit();
     }
 
     pub fn speed_kmh(&self) -> u32 {
@@ -824,7 +838,7 @@ mod tests {
     use glam::{Mat4, camera};
 
     use super::*;
-    use crate::car::{DEFAULT_PILLAR, DEFAULT_WALL, MAX_OBSTACLES, WALL};
+    use crate::car::{CAR_REST_HEIGHT, DEFAULT_PILLAR, DEFAULT_WALL, MAX_OBSTACLES, WALL};
     use crate::vehicle::CarInput;
 
     /// A ray straight down onto (x, z).
@@ -1194,10 +1208,63 @@ mod tests {
     }
 
     #[test]
+    fn the_type_of_the_car_is_a_change_of_the_layout_that_can_be_undone() {
+        let mut sim = CarSim::new();
+        let mut sun = Sun::default();
+        let mut editor = Editor::default();
+        // Outside edit mode nothing changes.
+        editor.set_car_type(&mut sim, CarType::Crossover);
+        assert_eq!(sim.layout().car_type, CarType::Sedan);
+        editor.toggle();
+        editor.select(Some(Object::Car));
+        editor.set_car_type(&mut sim, CarType::Crossover);
+        assert_eq!(sim.layout().car_type, CarType::Crossover);
+        assert_eq!(sim.wanted_type(), Some(CarType::Crossover));
+        assert_eq!(names(&sim)[0], "crossover 1");
+        assert!(editor.status(&sim).contains("selected: crossover 1"));
+        // Asking again for the same type is not a step.
+        editor.set_car_type(&mut sim, CarType::Crossover);
+        editor.undo(&mut sim, &mut sun);
+        assert_eq!(sim.layout().car_type, CarType::Sedan);
+        assert_eq!(sim.wanted_type(), None);
+        assert!(!editor.can_undo());
+        editor.redo(&mut sim, &mut sun);
+        assert_eq!(sim.layout().car_type, CarType::Crossover);
+        // The limits that keep the car above the ground are those of its type: turned
+        // onto its roof, the crossover's is higher.
+        let roof_height = |sim: &CarSim| sim.layout().car.position.y;
+        editor.set_car_angles(&mut sim, [0.0, 0.0, 180.0]);
+        let low = Vec3::new(50.0, 0.0, 0.0);
+        editor.set_position(&mut sim, low);
+        assert!(
+            (roof_height(&sim) - 0.85).abs() < 1e-4,
+            "{}",
+            roof_height(&sim)
+        );
+        editor.set_car_type(&mut sim, CarType::Sedan);
+        editor.set_position(&mut sim, low);
+        assert!(
+            (roof_height(&sim) - 0.65).abs() < 1e-4,
+            "{}",
+            roof_height(&sim)
+        );
+        // Going to a taller type lifts a car that would then be in the ground.
+        editor.set_car_type(&mut sim, CarType::Crossover);
+        assert!(
+            (roof_height(&sim) - 0.85).abs() < 1e-4,
+            "{}",
+            roof_height(&sim)
+        );
+        // Loading the default scene brings the sedan back.
+        editor.restore_default(&mut sim);
+        assert_eq!(sim.layout().car_type, CarType::Sedan);
+    }
+
+    #[test]
     fn obstacles_are_added_and_deleted_and_the_car_cannot_be() {
         let mut sim = CarSim::new();
         let mut editor = editing();
-        assert_eq!(names(&sim), ["car", "wall 1", "pillar 1"]);
+        assert_eq!(names(&sim), ["sedan 1", "wall 1", "pillar 1"]);
         editor.add(&mut sim, ObstacleKind::Wall, Vec3::new(500.0, 7.0, 3.0));
         let added = editor.highlight().expect("selected");
         assert_eq!(added.name(&sim), "wall 2");
@@ -1209,11 +1276,11 @@ mod tests {
         editor.select(Some(WALL_OBJECT));
         editor.delete(&mut sim);
         assert_eq!(editor.highlight(), None);
-        assert_eq!(names(&sim), ["car", "pillar 1", "wall 2"]);
+        assert_eq!(names(&sim), ["sedan 1", "pillar 1", "wall 2"]);
         assert_eq!(added.name(&sim), "wall 2");
         editor.select(Some(Object::Car));
         editor.delete(&mut sim);
-        assert_eq!(names(&sim)[0], "car");
+        assert_eq!(names(&sim)[0], "sedan 1");
         for _ in 0..MAX_OBSTACLES + 3 {
             editor.add(&mut sim, ObstacleKind::Pillar, Vec3::new(30.0, 0.0, 30.0));
         }

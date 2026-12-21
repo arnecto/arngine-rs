@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn the_model_has_six_windows_and_two_quarter_lights_and_its_lamps() {
-        let surface = car_model::load(&car_model::shipped())
+        let surface = car_model::load(&car_model::shipped(), crate::car_type::CarType::Sedan)
             .expect("loads")
             .surface;
         let breakage = Breakage::new(&surface);

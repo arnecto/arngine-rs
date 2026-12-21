@@ -9,6 +9,7 @@ use glam::Vec3;
 
 use crate::car::{CarSim, MAX_OBSTACLES, ObstacleKind};
 use crate::car_params;
+use crate::car_type::CarType;
 use crate::editor::{self, Direction, Editor, Object};
 use crate::scene_file::{self, SceneFiles};
 use crate::sun::{self, Sun};
@@ -237,8 +238,20 @@ fn properties(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
     });
 }
 
-/// Rotation and launch speed of the car, inside the properties grid.
+/// Type, rotation and launch speed of the car, inside the properties grid.
 fn car_fields(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
+    // A change only asks for the type; the window rebuilds the car for it.
+    let mut car_type = sim.layout().car_type;
+    ui.label("Type");
+    egui::ComboBox::from_id_salt("car type")
+        .selected_text(car_type.label())
+        .show_ui(ui, |ui| {
+            for option in CarType::ALL {
+                ui.selectable_value(&mut car_type, option, option.label());
+            }
+        });
+    ui.end_row();
+    editor.set_car_type(sim, car_type);
     let [yaw, pitch, roll] = editor::euler_degrees(sim.car_pose().rotation);
     let new_yaw = number(ui, "Yaw, deg", yaw, -360.0..=360.0, 0.5);
     let new_pitch = number(ui, "Pitch, deg", pitch, -90.0..=90.0, 0.5);

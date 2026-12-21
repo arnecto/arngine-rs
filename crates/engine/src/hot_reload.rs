@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use notify::event::{AccessKind, AccessMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::car_params;
+use crate::car_type::CarType;
 
 /// Quiet period after the last change event before a reload runs. Editors often emit
 /// several events per save (truncate, write, rename); they are merged into one reload.
@@ -28,7 +28,7 @@ pub struct Changes {
     pub mesh: bool,
     /// An image file next to the meshes (a texture the glTF references).
     pub texture: bool,
-    /// The car data file.
+    /// The car data file of the type that is running.
     pub car: bool,
 }
 
@@ -50,23 +50,32 @@ impl Changes {
 pub struct WatchedFiles {
     shader_file: PathBuf,
     meshes_dir: PathBuf,
+    assets_dir: PathBuf,
     car_file: PathBuf,
 }
 
 impl WatchedFiles {
-    pub fn new(assets_dir: &Path, shader_name: &str) -> Self {
+    /// The files of a scene whose car is of `car_type`.
+    pub fn new(assets_dir: &Path, shader_name: &str, car_type: CarType) -> Self {
         Self {
             shader_file: assets_dir.join("shaders").join(shader_name),
             meshes_dir: assets_dir.join("meshes"),
-            car_file: assets_dir.join(car_params::FILE),
+            assets_dir: assets_dir.to_path_buf(),
+            car_file: assets_dir.join(car_type.data_file()),
         }
+    }
+
+    /// The car is now of `car_type`: its data file is the one that counts.
+    pub fn set_car_type(&mut self, car_type: CarType) {
+        self.car_file = self.assets_dir.join(car_type.data_file());
     }
 
     /// Classifies one changed path. The shader is the exact shader file; the mesh is
     /// any glTF, binary buffer or GLB file directly in the meshes directory (a mesh
     /// edit may touch the `.gltf`, its `.bin`, or both). A texture is any PNG or JPEG
     /// file directly in the meshes directory (the images a glTF there references).
-    /// The car data is exactly `car_params::FILE`. Other files, such as editor temporary
+    /// The car data is exactly the data file of the type that is running (the files of
+    /// other types are ignored while it runs). Other files, such as editor temporary
     /// files, are ignored.
     pub fn classify_path(&self, path: &Path) -> Changes {
         let shader = path == self.shader_file;
@@ -160,8 +169,8 @@ pub struct AssetWatcher {
 
 impl AssetWatcher {
     /// Starts a recursive watch on `assets_dir`. `shader_name` is the file in its
-    /// `shaders` directory that the running scene uses.
-    pub fn start(assets_dir: &Path, shader_name: &str) -> Result<Self, String> {
+    /// `shaders` directory that the running scene uses, `car_type` the type of its car.
+    pub fn start(assets_dir: &Path, shader_name: &str, car_type: CarType) -> Result<Self, String> {
         let (sender, events) = mpsc::channel();
         // Runs on the watcher thread. A send fails only after the receiver is gone,
         // i.e. while shutting down, so the result is ignored.
@@ -176,10 +185,15 @@ impl AssetWatcher {
         Ok(Self {
             _watcher: watcher,
             events,
-            files: WatchedFiles::new(assets_dir, shader_name),
+            files: WatchedFiles::new(assets_dir, shader_name, car_type),
             debouncer: Debouncer::default(),
             disconnected: false,
         })
+    }
+
+    /// The car of the scene is now of `car_type`: its data file is the one to watch.
+    pub fn set_car_type(&mut self, car_type: CarType) {
+        self.files.set_car_type(car_type);
     }
 
     /// Drains all queued events without blocking and returns a batch when it is ready
@@ -209,7 +223,11 @@ mod tests {
     use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
 
     fn files() -> WatchedFiles {
-        WatchedFiles::new(&Path::new("root").join("assets"), "mesh.wgsl")
+        WatchedFiles::new(
+            &Path::new("root").join("assets"),
+            "mesh.wgsl",
+            CarType::Sedan,
+        )
     }
 
     fn path(parts: &[&str]) -> PathBuf {
@@ -362,6 +380,19 @@ mod tests {
         assert!(!changes.shader && !changes.mesh && !changes.texture);
         assert!(!f.classify_path(&path(&["cars", "sedan.json.tmp"])).any());
         assert!(!f.classify_path(&path(&["cars", "other.json"])).any());
+        // The file of another type is not the one that is running.
+        assert!(!f.classify_path(&path(&["cars", "crossover.json"])).any());
+    }
+
+    #[test]
+    fn the_watched_car_file_follows_the_type() {
+        let mut f = files();
+        f.set_car_type(CarType::Crossover);
+        assert!(f.classify_path(&path(&["cars", "crossover.json"])).car);
+        assert!(!f.classify_path(&path(&["cars", "sedan.json"])).any());
+        f.set_car_type(CarType::Sedan);
+        assert!(f.classify_path(&path(&["cars", "sedan.json"])).car);
+        assert!(!f.classify_path(&path(&["cars", "crossover.json"])).any());
     }
 
     #[test]
