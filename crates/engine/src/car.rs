@@ -10,6 +10,11 @@
 //! Dents also loosen and break off body parts (`parts`), bend wheels and weaken the engine
 //! (`damage::DriveDamage`).
 //!
+//! `CarSim` is the scene: the physics world, the static boxes, the layout and the debris.
+//! Each car in it is a `Car` (for now there is exactly one), whose methods take the world
+//! and whatever else of the scene they need; `CarSim::step` runs the cars in phases around
+//! the one physics step. Accessors of `CarSim` that name no car read the driven one.
+//!
 //! Like `sim` and `physics`, this module has no window, GPU or wall-clock dependency, so
 //! it runs headless. Units are metres, kilograms and seconds. As in `physics`, values
 //! cross to rapier's own `glam` version as arrays.
@@ -355,17 +360,28 @@ fn face_of(direction: Vec3) -> usize {
     2 * axis + usize::from(direction[axis] < 0.0)
 }
 
-/// The car scene's simulation state.
-pub struct CarSim {
+/// What phase A of a car's step keeps for the later phases (see `CarSim::step`).
+#[derive(Clone, Copy, Default)]
+struct StepCarry {
+    /// The car's velocities and centre of mass before the physics step.
+    linear: Vec3,
+    angular: Vec3,
+    centre: Vec3,
+    /// `Car::damage_version` before the physics step.
+    damage_version: u64,
+    /// Phase B crushed the car against a static box.
+    crushed: bool,
+}
+
+/// One car of the scene: its body in the physics world and everything that belongs to it
+/// alone (handling, damage, looks, what happened to it). The physics world, the static
+/// boxes and the debris belong to the scene (`CarSim`); methods that need them take them.
+struct Car {
     /// The car's data; `reset` builds with it.
     params: CarParams,
-    world: PhysicsWorld,
+    /// The car's rigid body.
     car: RigidBodyHandle,
     vehicle: Vehicle,
-    /// The fixed boxes: `GROUND` first, then those of `layout.obstacles` in its order.
-    boxes: Vec<(RigidBodyHandle, ColliderHandle)>,
-    /// The id of the next added obstacle; it never goes back, so no id is used twice.
-    next_id: u32,
     parts: Vec<CollisionPart>,
     /// A kinematic cylinder per wheel that follows the wheel; only free parts collide with
     /// it (the wheels themselves are ray casts). Kinematic, so a part pressed between a
@@ -375,7 +391,7 @@ pub struct CarSim {
     /// The loaded model the surface came from; `None` for the generated body.
     model: Option<Arc<CarModel>>,
     /// The type the model, the car data, the hulls and the folds are those of; that of
-    /// `layout` once the car has been rebuilt for it.
+    /// the scene's layout once the car has been rebuilt for it.
     model_type: CarType,
     /// Undamaged positions of `surface.points`.
     rest: Vec<Vec3>,
@@ -406,23 +422,42 @@ pub struct CarSim {
     events: VecDeque<CarEvent>,
     /// What happened in the last step; cleared at the start of each step.
     step_events: Vec<SimEvent>,
-    /// Per static box (as `boxes`), steps since the body last pushed against it.
+    /// Per static box (as `CarSim::boxes`), steps since the body last pushed against it.
     quiet: [u8; 1 + MAX_OBSTACLES],
     /// What the driver held in the last step.
     input: CarInput,
-    /// How often `reset` has rebuilt the scene; kept through it.
-    restarts: u64,
-    /// Windows and lamps, and the loose pieces. Looks only: not part of the hash.
+    /// Windows and lamps. Looks only: not part of the hash.
     breakage: Breakage,
-    debris: Debris,
     /// Scuffs, scratches and chips of the paint. Looks only: not part of the hash.
     paint: PaintDamage,
     /// Hits that have begun, to tell them apart.
     hits: u32,
     /// Share of a chip of paint that the crushing so far has not yet thrown off.
     chips: f32,
-    layout: Layout,
+    /// The velocity the car was built with; `reset` gives it again.
     start_velocity: Vec3,
+    /// Handed from one phase of the step to the next.
+    carry: StepCarry,
+}
+
+/// The car scene's simulation state: the physics world with the ground and the obstacles,
+/// and the cars in it (for now always one).
+pub struct CarSim {
+    world: PhysicsWorld,
+    /// The fixed boxes: `GROUND` first, then those of `layout.obstacles` in its order.
+    boxes: Vec<(RigidBodyHandle, ColliderHandle)>,
+    /// The id of the next added obstacle; it never goes back, so no id is used twice.
+    next_id: u32,
+    /// The cars, in the order their bodies were added to the world; never empty. The
+    /// accessors that name no car (`car_pose`, `body`, ...) read the driven one.
+    cars: Vec<Car>,
+    /// The index into `cars` of the car the driver controls.
+    driven: usize,
+    /// How often `reset` has rebuilt the scene; kept through it.
+    restarts: u64,
+    /// The loose pieces of all cars. Looks only: not part of the hash.
+    debris: Debris,
+    layout: Layout,
     ticks: u64,
 }
 
@@ -478,6 +513,9 @@ impl CarSim {
     /// `build` for a model of `model_type` (which may differ from the type of the layout
     /// until the car is rebuilt for it), with the paint's topology of an earlier build of
     /// the same car if given.
+    ///
+    /// The world is filled in a fixed order, which is part of the run: the ground, the
+    /// obstacles in the order of the layout, then the car.
     fn build_reusing(
         layout: Layout,
         start_velocity: Vec3,
@@ -511,15 +549,504 @@ impl CarSim {
             .max()
             .unwrap_or(0)
             .max(DEFAULT_PILLAR.0 + 1);
+        let car = Car::new(
+            &mut world,
+            layout.car,
+            start_velocity,
+            model,
+            model_type,
+            params,
+            paint,
+        );
+        Self {
+            world,
+            boxes,
+            next_id,
+            cars: vec![car],
+            driven: 0,
+            restarts: 0,
+            debris: Debris::new(params.breakage.max_pieces),
+            layout,
+            ticks: 0,
+        }
+    }
+
+    /// The car the driver controls.
+    fn car(&self) -> &Car {
+        &self.cars[self.driven]
+    }
+
+    fn car_mut(&mut self) -> &mut Car {
+        &mut self.cars[self.driven]
+    }
+
+    /// Puts the scene back to its layout, with an undamaged car.
+    pub fn reset(&mut self) {
+        let car = self.car_mut();
+        let model = car.model.take();
+        let paint = Some(car.paint.topology());
+        let (start_velocity, model_type, params) = (car.start_velocity, car.model_type, car.params);
+        let next_id = self.next_id;
+        let restarts = self.restarts;
+        *self = Self::build_reusing(
+            self.layout.clone(),
+            start_velocity,
+            model,
+            model_type,
+            params,
+            paint,
+        );
+        self.next_id = self.next_id.max(next_id);
+        self.restarts = restarts + 1;
+    }
+
+    /// The type of the car as built: that of the model, the car data, the hulls and the
+    /// folds in use.
+    pub fn car_type(&self) -> CarType {
+        self.car().model_type
+    }
+
+    /// The type that the layout asks for, if the car is not built for it yet (the editor
+    /// changed it, or a scene or an undo step did). The owner of the car's assets then
+    /// calls `switch_type` with those of that type.
+    pub fn wanted_type(&self) -> Option<CarType> {
+        (self.layout.car_type != self.car().model_type).then_some(self.layout.car_type)
+    }
+
+    /// Asks for a car of `car_type`: only the layout changes; see `wanted_type`.
+    pub fn set_car_type(&mut self, car_type: CarType) {
+        self.layout.car_type = car_type;
+    }
+
+    /// The loaded model in use; `None` for the generated body.
+    pub fn model_handle(&self) -> Option<Arc<CarModel>> {
+        self.car().model.clone()
+    }
+
+    /// Rebuilds the scene for the type of the layout, with that type's `model` (`None`:
+    /// the generated body) and car data. The car is undamaged and at rest at its place in
+    /// the layout, as after `reset`; the obstacles are as they were.
+    pub fn switch_type(&mut self, model: Option<Arc<CarModel>>, params: CarParams) {
+        let (next_id, restarts) = (self.next_id, self.restarts);
+        *self = Self::build_reusing(
+            self.layout.clone(),
+            self.car().start_velocity,
+            model,
+            self.layout.car_type,
+            params,
+            // The topology belongs to the other body.
+            None,
+        );
+        self.next_id = self.next_id.max(next_id);
+        self.restarts = restarts + 1;
+    }
+
+    /// How often the scene has been rebuilt by `reset` (also through R, Enter, loading a
+    /// scene or the default scene), so that a listener can tell a restart.
+    pub fn restarts(&self) -> u64 {
+        self.restarts
+    }
+
+    /// The car's data in use.
+    pub fn params(&self) -> &CarParams {
+        &self.car().params
+    }
+
+    /// Changes the car's data while it runs, without repairing it. `params` must be
+    /// values that `CarParams::from_json` accepts.
+    ///
+    /// At once: mass, engine, brakes, steering, suspension, tyres, hinge stretch and the
+    /// bend of already damaged wheels. From the next crushing: damage zones, the loosen
+    /// and break-off depths and the engine damage (power already lost stays lost). Parts
+    /// that are already loose or off keep their mass until `reset`.
+    pub fn set_params(&mut self, params: CarParams) {
+        let car = &mut self.cars[self.driven];
+        if params == car.params {
+            return;
+        }
+        if params.mass != car.params.mass {
+            self.world.bodies[car.car]
+                .set_additional_mass_properties(mass_properties(&params.mass), true);
+        }
+        car.params = params;
+        self.debris.set_capacity(params.breakage.max_pieces);
+        car.vehicle.set_suspension(&params.suspension);
+        car.apply_drive_damage();
+        car.reported.0 = car.wheel_toe();
+    }
+
+    /// Forgets all editing: the default layout with an undamaged car.
+    pub fn restore_default(&mut self) {
+        self.layout = Layout::default();
+        self.car_mut().start_velocity = Vec3::ZERO;
+        self.reset();
+    }
+
+    /// Replaces the whole scene (loading a scene file): an undamaged car at rest at `car`
+    /// and the obstacles given as kind, number and pose, in this order and with new ids
+    /// (never ones used before, so undo and redo can tell them apart). At most
+    /// `MAX_OBSTACLES` are taken. The world is built as `reset` builds it.
+    pub fn load(
+        &mut self,
+        car: Pose,
+        car_type: CarType,
+        obstacles: impl IntoIterator<Item = (ObstacleKind, u32, Pose)>,
+    ) {
+        let mut next_id = self.next_id;
+        let obstacles = obstacles
+            .into_iter()
+            .take(MAX_OBSTACLES)
+            .map(|(kind, number, pose)| {
+                let id = ObstacleId(next_id);
+                next_id += 1;
+                Obstacle {
+                    id,
+                    kind,
+                    number,
+                    pose,
+                }
+            })
+            .collect();
+        self.layout = Layout {
+            car,
+            car_type,
+            obstacles,
+        };
+        self.next_id = next_id;
+        self.car_mut().start_velocity = Vec3::ZERO;
+        self.reset();
+    }
+
+    /// Where `reset` puts everything; the obstacles always stand there.
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// Moves the car to `pose` at rest, keeping its damage; hanging parts go with it.
+    /// `reset` then puts it there too.
+    pub fn place_car(&mut self, pose: Pose) {
+        self.cars[self.driven].place(&mut self.world, pose);
+        self.layout.car = pose;
+    }
+
+    /// Moves an obstacle; does nothing if there is none with this id.
+    pub fn place_obstacle(&mut self, id: ObstacleId, pose: Pose) {
+        let Some(index) = self.layout.obstacles.iter().position(|o| o.id == id) else {
+            return;
+        };
+        self.layout.obstacles[index].pose = pose;
+        let body = &mut self.world.bodies[self.boxes[index + 1].0];
+        body.set_translation(to_rapier(pose.position), true);
+        body.set_rotation(to_rapier_rotation(pose.rotation), true);
+    }
+
+    /// Adds an obstacle at `pose`, keeping the car as it is; `None` if the layout already
+    /// holds `MAX_OBSTACLES`.
+    pub fn add_obstacle(&mut self, kind: ObstacleKind, pose: Pose) -> Option<ObstacleId> {
+        if self.layout.obstacles.len() >= MAX_OBSTACLES {
+            return None;
+        }
+        let id = ObstacleId(self.next_id);
+        self.next_id += 1;
+        let same_kind = self.layout.obstacles.iter().filter(|o| o.kind == kind);
+        let number = same_kind.map(|o| o.number).max().unwrap_or(0) + 1;
+        self.layout.obstacles.push(Obstacle {
+            id,
+            kind,
+            number,
+            pose,
+        });
+        let added = insert_box(&mut self.world, kind.shape(), pose);
+        self.boxes.push(added);
+        Some(id)
+    }
+
+    /// Removes an obstacle, keeping the car as it is. Returns whether there was one.
+    pub fn remove_obstacle(&mut self, id: ObstacleId) -> bool {
+        let Some(index) = self.layout.obstacles.iter().position(|o| o.id == id) else {
+            return false;
+        };
+        self.layout.obstacles.remove(index);
+        let (body, _) = self.boxes.remove(index + 1);
+        self.world.remove_body(body);
+        // The boxes after it moved up one place.
+        self.forget_box_contacts();
+        true
+    }
+
+    /// Changes the scene to `layout` (undo and redo) without touching the car's damage.
+    /// The car is moved only if the layout has it somewhere else than the current one.
+    pub fn set_layout(&mut self, layout: &Layout) {
+        self.layout.car_type = layout.car_type;
+        if layout.car != self.layout.car {
+            self.place_car(layout.car);
+        }
+        // The boxes may change places.
+        self.forget_box_contacts();
+        let mut index = 0;
+        while index < self.layout.obstacles.len() {
+            let id = self.layout.obstacles[index].id;
+            if layout.obstacle(id).is_some() {
+                index += 1;
+            } else {
+                self.remove_obstacle(id);
+            }
+        }
+        // Bring the rest into the order of `layout`, which `reset` creates them in.
+        for (index, &target) in layout.obstacles.iter().enumerate() {
+            let found = self.layout.obstacles.iter().position(|o| o.id == target.id);
+            if let Some(found) = found {
+                let current = self.layout.obstacles.remove(found);
+                let handles = self.boxes.remove(found + 1);
+                self.layout.obstacles.insert(index, current);
+                self.boxes.insert(index + 1, handles);
+                if current.pose != target.pose {
+                    self.place_obstacle(target.id, target.pose);
+                }
+            } else {
+                let added = insert_box(&mut self.world, target.kind.shape(), target.pose);
+                self.layout.obstacles.insert(index, target);
+                self.boxes.insert(index + 1, added);
+                self.next_id = self.next_id.max(target.id.0 + 1);
+            }
+        }
+    }
+
+    /// Every car counts every static box as untouched for long (their order changed).
+    fn forget_box_contacts(&mut self) {
+        for car in &mut self.cars {
+            car.quiet = [u8::MAX; 1 + MAX_OBSTACLES];
+        }
+    }
+
+    /// Gives the car the velocity `velocity` without any spin.
+    pub fn launch(&mut self, velocity: Vec3) {
+        self.launch_spinning(velocity, Vec3::ZERO);
+    }
+
+    /// Gives the car the velocity `velocity` and the spin `spin` (rad/s about the car's
+    /// own x, y and z axes: roll to the right, yaw to the left, pitch nose up).
+    pub fn launch_spinning(&mut self, velocity: Vec3, spin: Vec3) {
+        self.cars[self.driven].launch_spinning(&mut self.world, velocity, spin);
+    }
+
+    /// Runs one fixed step of `DT` with the driver holding `input`; any other car would
+    /// get no input.
+    ///
+    /// The step runs in phases, each over the cars in their order: A, per car, the input,
+    /// the wheels, the air and the velocities before the step; then the one physics step
+    /// of the world; B, per car, the hinges of its parts and its crushing against the
+    /// static boxes; C, per pair of cars, contacts between cars (nothing yet); D, per car,
+    /// the end of a hit, the collision shapes, the damage systems, the bend of the parts,
+    /// the paint, the impacts and the sparks; last the debris. With one car this is
+    /// exactly the order of the single-car step, which the hash depends on.
+    pub fn step(&mut self, input: CarInput) {
+        let driven = self.driven;
+        for (index, car) in self.cars.iter_mut().enumerate() {
+            let input = if index == driven {
+                input
+            } else {
+                CarInput::default()
+            };
+            car.begin_step(&mut self.world, input);
+        }
+        self.world.step();
+        self.ticks += 1;
+        for car in &mut self.cars {
+            car.crush_on_boxes(
+                &mut self.world,
+                &self.boxes,
+                &self.layout.obstacles,
+                &mut self.debris,
+            );
+        }
+        // Phase C, per pair of cars: nothing yet. Contacts between cars (step 5 of
+        // `docs/PLAN_MULTI_CAR.md`) and damage between them (step 8) go here, between the
+        // crushing against the boxes and the end of the step, with the pairs taken from
+        // `self.cars` by `split_at_mut`.
+        for car in &mut self.cars {
+            car.finish_step(
+                &mut self.world,
+                &self.boxes,
+                &self.layout.obstacles,
+                &mut self.debris,
+            );
+        }
+        self.move_debris();
+    }
+
+    fn move_debris(&mut self) {
+        let mut boxes = [(self.layout.car, Vec3::ZERO); MAX_OBSTACLES];
+        let count = self.layout.obstacles.len().min(MAX_OBSTACLES);
+        for (slot, obstacle) in boxes.iter_mut().zip(&self.layout.obstacles) {
+            *slot = (obstacle.pose, obstacle.kind.shape().half_extents);
+        }
+        self.debris.step(DT, &boxes[..count]);
+    }
+
+    /// The paint damage (looks only).
+    pub fn paint(&self) -> &PaintDamage {
+        &self.car().paint
+    }
+
+    /// The windows and lamps.
+    pub fn breakage(&self) -> &Breakage {
+        &self.car().breakage
+    }
+
+    /// The loose shards, chips and sparks.
+    pub fn debris(&self) -> &Debris {
+        &self.debris
+    }
+
+    /// The folded ridges of the sides, for drawing their sharp edges.
+    pub(crate) fn side_ridges(&self) -> impl Iterator<Item = Ridge> + '_ {
+        self.car().creases.side_ridges()
+    }
+
+    /// Undamaged positions of the points of `body`.
+    pub fn body_rest(&self) -> &[Vec3] {
+        &self.car().rest
+    }
+
+    /// The summary of a hit that has ended since the last call.
+    pub fn take_hit_report(&mut self) -> Option<HitReport> {
+        self.car_mut().report.take()
+    }
+
+    /// The oldest event that has not been taken yet.
+    pub fn take_event(&mut self) -> Option<CarEvent> {
+        self.car_mut().events.pop_front()
+    }
+
+    /// What happened in the last step (nothing before the first one).
+    pub fn step_events(&self) -> &[SimEvent] {
+        &self.car().step_events
+    }
+
+    /// The driving state after the last step.
+    pub fn drive_status(&self) -> DriveStatus {
+        self.car().drive_status(&self.world)
+    }
+
+    /// The detachable parts, in `PartKind::ALL` order.
+    pub fn detachable_parts(&self) -> &[Part; PART_COUNT] {
+        self.car().detachable.all()
+    }
+
+    /// World pose of a part that is loose or off.
+    pub fn part_pose(&self, part: &Part) -> Option<Pose> {
+        part.pose(&self.world)
+    }
+
+    /// Share of the engine force that is left after crash damage.
+    pub fn engine_power(&self) -> f32 {
+        self.car().drive.power
+    }
+
+    /// Bent toe of each wheel as it steers, in radians, positive to the left.
+    pub fn wheel_toe(&self) -> [f32; WHEEL_COUNT] {
+        self.car().wheel_toe()
+    }
+
+    /// The loaded model, if the car uses one.
+    pub fn model(&self) -> Option<&CarModel> {
+        self.car().model.as_deref()
+    }
+
+    /// The body surface in the car frame, as currently dented.
+    pub fn body(&self) -> &Surface {
+        &self.car().surface
+    }
+
+    /// The points of `body` as they are drawn: with the whole-body bending.
+    pub fn body_shown(&self) -> &[Vec3] {
+        &self.car().shown
+    }
+
+    pub(crate) fn lattice(&self) -> &Lattice {
+        &self.car().lattice
+    }
+
+    /// Counts the changes of the drawn points of parts that came loose or off.
+    pub(crate) fn parts_version(&self) -> u64 {
+        self.car().detachable.version()
+    }
+
+    /// The body as dented, without the buckling of the hood (see `body`).
+    pub fn body_dented(&self) -> &[Vec3] {
+        &self.car().dented
+    }
+
+    /// Height of the crease of the buckled hood (m); 0 while it is flat.
+    pub fn hood_height(&self) -> f32 {
+        self.car().hood_height
+    }
+
+    /// Counts the changes of the body shape; 0 means undamaged.
+    pub fn damage_version(&self) -> u64 {
+        self.car().damage_version
+    }
+
+    /// Simulation time in seconds since the start or the last reset.
+    pub fn time(&self) -> f32 {
+        self.ticks as f32 * DT
+    }
+
+    pub fn car_pose(&self) -> Pose {
+        self.car().pose(&self.world)
+    }
+
+    /// Linear and angular velocity of the car.
+    pub fn car_velocity(&self) -> (Vec3, Vec3) {
+        self.car().velocity(&self.world)
+    }
+
+    /// World poses of the four wheels (local z is the axle).
+    pub fn wheel_poses(&self) -> [Pose; WHEEL_COUNT] {
+        let car = self.car();
+        car.vehicle.wheel_poses(car.pose(&self.world))
+    }
+
+    /// World poses of what stands still on each wheel: `wheel_poses` without the rolling.
+    pub fn hub_poses(&self) -> [Pose; WHEEL_COUNT] {
+        let car = self.car();
+        car.vehicle.hub_poses(car.pose(&self.world))
+    }
+
+    /// FNV-1a 64-bit hash of the state of the cars, one after the other in their order
+    /// (see `Car::hash_state`). The static boxes do not move by themselves and are left
+    /// out.
+    pub fn state_hash(&self) -> u64 {
+        let mut hasher = Fnv1a64::new();
+        for car in &self.cars {
+            car.hash_state(&self.world, &mut hasher);
+        }
+        hasher.finish()
+    }
+}
+
+impl Car {
+    /// A car at `pose` moving at `start_velocity`, added to `world` in a fixed order (part
+    /// of the run): its body, its collision parts, then its four wheel cylinders.
+    fn new(
+        world: &mut PhysicsWorld,
+        pose: Pose,
+        start_velocity: Vec3,
+        model: Option<Arc<CarModel>>,
+        model_type: CarType,
+        params: CarParams,
+        paint: Option<Arc<PaintTopology>>,
+    ) -> Self {
         // All mass belongs to the body, so reshaping a part changes no handling.
         let mut body = RigidBodyBuilder::dynamic()
-            .translation(to_rapier(layout.car.position))
+            .translation(to_rapier(pose.position))
             .linvel(to_rapier(start_velocity))
             .additional_mass_properties(mass_properties(&params.mass))
             .ccd_enabled(true)
             .can_sleep(false)
             .build();
-        body.set_rotation(to_rapier_rotation(layout.car.rotation), false);
+        body.set_rotation(to_rapier_rotation(pose.rotation), false);
         let car = world.insert_body(body);
         let profile = match model {
             Some(_) => model_type.profile(),
@@ -587,18 +1114,14 @@ impl CarSim {
         let detachable = Parts::new(&surface);
         let breakage = Breakage::new(&surface);
         let paint = PaintDamage::new(&surface, paint);
-        let mut sim = Self {
+        let built = Self {
             breakage,
             paint,
-            debris: Debris::new(params.breakage.max_pieces),
             hits: 0,
             chips: 0.0,
             params,
-            world,
             car,
             vehicle: Vehicle::new(car, &params.suspension),
-            boxes,
-            next_id,
             parts,
             wheel_shapes,
             rest: surface.points.clone(),
@@ -624,105 +1147,11 @@ impl CarSim {
             step_events: Vec::with_capacity(16),
             quiet: [u8::MAX; 1 + MAX_OBSTACLES],
             input: CarInput::default(),
-            restarts: 0,
-            layout,
             start_velocity,
-            ticks: 0,
+            carry: StepCarry::default(),
         };
-        sim.move_wheel_shapes(true);
-        sim
-    }
-
-    /// Puts the scene back to its layout, with an undamaged car.
-    pub fn reset(&mut self) {
-        let model = self.model.take();
-        let next_id = self.next_id;
-        let restarts = self.restarts;
-        let paint = Some(self.paint.topology());
-        *self = Self::build_reusing(
-            self.layout.clone(),
-            self.start_velocity,
-            model,
-            self.model_type,
-            self.params,
-            paint,
-        );
-        self.next_id = self.next_id.max(next_id);
-        self.restarts = restarts + 1;
-    }
-
-    /// The type of the car as built: that of the model, the car data, the hulls and the
-    /// folds in use.
-    pub fn car_type(&self) -> CarType {
-        self.model_type
-    }
-
-    /// The type that the layout asks for, if the car is not built for it yet (the editor
-    /// changed it, or a scene or an undo step did). The owner of the car's assets then
-    /// calls `switch_type` with those of that type.
-    pub fn wanted_type(&self) -> Option<CarType> {
-        (self.layout.car_type != self.model_type).then_some(self.layout.car_type)
-    }
-
-    /// Asks for a car of `car_type`: only the layout changes; see `wanted_type`.
-    pub fn set_car_type(&mut self, car_type: CarType) {
-        self.layout.car_type = car_type;
-    }
-
-    /// The loaded model in use; `None` for the generated body.
-    pub fn model_handle(&self) -> Option<Arc<CarModel>> {
-        self.model.clone()
-    }
-
-    /// Rebuilds the scene for the type of the layout, with that type's `model` (`None`:
-    /// the generated body) and car data. The car is undamaged and at rest at its place in
-    /// the layout, as after `reset`; the obstacles are as they were.
-    pub fn switch_type(&mut self, model: Option<Arc<CarModel>>, params: CarParams) {
-        let (next_id, restarts) = (self.next_id, self.restarts);
-        *self = Self::build_reusing(
-            self.layout.clone(),
-            self.start_velocity,
-            model,
-            self.layout.car_type,
-            params,
-            // The topology belongs to the other body.
-            None,
-        );
-        self.next_id = self.next_id.max(next_id);
-        self.restarts = restarts + 1;
-    }
-
-    /// How often the scene has been rebuilt by `reset` (also through R, Enter, loading a
-    /// scene or the default scene), so that a listener can tell a restart.
-    pub fn restarts(&self) -> u64 {
-        self.restarts
-    }
-
-    /// The car's data in use.
-    pub fn params(&self) -> &CarParams {
-        &self.params
-    }
-
-    /// Changes the car's data while it runs, without repairing it. `params` must be
-    /// values that `CarParams::from_json` accepts.
-    ///
-    /// At once: mass, engine, brakes, steering, suspension, tyres, hinge stretch and the
-    /// bend of already damaged wheels. From the next crushing: damage zones, the loosen
-    /// and break-off depths and the engine damage (power already lost stays lost). Parts
-    /// that are already loose or off keep their mass until `reset`.
-    pub fn set_params(&mut self, params: CarParams) {
-        if params == self.params {
-            return;
-        }
-        if params.mass != self.params.mass {
-            self.world.bodies[self.car]
-                .set_additional_mass_properties(mass_properties(&params.mass), true);
-        }
-        self.params = params;
-        self.debris.set_capacity(params.breakage.max_pieces);
-        self.vehicle.set_suspension(&params.suspension);
-        self.apply_drive_damage();
-        self.reported.0 = self.wheel_toe();
+        built.move_wheel_shapes(world, true);
+        built
     }
 
     /// Passes the engine and wheel damage on to the vehicle.
@@ -732,66 +1161,17 @@ impl CarSim {
             .set_damage(self.drive.drive_share(damage), self.drive.wheels(damage));
     }
 
-    /// Forgets all editing: the default layout with an undamaged car.
-    pub fn restore_default(&mut self) {
-        self.layout = Layout::default();
-        self.start_velocity = Vec3::ZERO;
-        self.reset();
-    }
-
-    /// Replaces the whole scene (loading a scene file): an undamaged car at rest at `car`
-    /// and the obstacles given as kind, number and pose, in this order and with new ids
-    /// (never ones used before, so undo and redo can tell them apart). At most
-    /// `MAX_OBSTACLES` are taken. The world is built as `reset` builds it.
-    pub fn load(
-        &mut self,
-        car: Pose,
-        car_type: CarType,
-        obstacles: impl IntoIterator<Item = (ObstacleKind, u32, Pose)>,
-    ) {
-        let mut next_id = self.next_id;
-        let obstacles = obstacles
-            .into_iter()
-            .take(MAX_OBSTACLES)
-            .map(|(kind, number, pose)| {
-                let id = ObstacleId(next_id);
-                next_id += 1;
-                Obstacle {
-                    id,
-                    kind,
-                    number,
-                    pose,
-                }
-            })
-            .collect();
-        self.layout = Layout {
-            car,
-            car_type,
-            obstacles,
-        };
-        self.next_id = next_id;
-        self.start_velocity = Vec3::ZERO;
-        self.reset();
-    }
-
-    /// Where `reset` puts everything; the obstacles always stand there.
-    pub fn layout(&self) -> &Layout {
-        &self.layout
-    }
-
     /// Moves the car to `pose` at rest, keeping its damage; hanging parts go with it.
-    /// `reset` then puts it there too.
-    pub fn place_car(&mut self, pose: Pose) {
-        let old = self.car_pose();
-        self.detachable.move_hanging(&mut self.world, old, pose);
-        let body = &mut self.world.bodies[self.car];
+    fn place(&mut self, world: &mut PhysicsWorld, pose: Pose) {
+        let old = self.pose(world);
+        self.detachable.move_hanging(world, old, pose);
+        let body = &mut world.bodies[self.car];
         body.set_translation(to_rapier(pose.position), true);
         body.set_rotation(to_rapier_rotation(pose.rotation), true);
         body.set_linvel(RapierVec3::ZERO, true);
         body.set_angvel(RapierVec3::ZERO, true);
-        self.layout.car = pose;
         self.start_velocity = Vec3::ZERO;
-        self.move_wheel_shapes(true);
+        self.move_wheel_shapes(world, true);
         // A hit cannot go on from somewhere else.
         if let Some((report, _)) = self.hit.take() {
             self.report = Some(report);
@@ -799,153 +1179,94 @@ impl CarSim {
         }
     }
 
-    /// Moves an obstacle; does nothing if there is none with this id.
-    pub fn place_obstacle(&mut self, id: ObstacleId, pose: Pose) {
-        let Some(index) = self.layout.obstacles.iter().position(|o| o.id == id) else {
-            return;
-        };
-        self.layout.obstacles[index].pose = pose;
-        let body = &mut self.world.bodies[self.boxes[index + 1].0];
-        body.set_translation(to_rapier(pose.position), true);
-        body.set_rotation(to_rapier_rotation(pose.rotation), true);
-    }
-
-    /// Adds an obstacle at `pose`, keeping the car as it is; `None` if the layout already
-    /// holds `MAX_OBSTACLES`.
-    pub fn add_obstacle(&mut self, kind: ObstacleKind, pose: Pose) -> Option<ObstacleId> {
-        if self.layout.obstacles.len() >= MAX_OBSTACLES {
-            return None;
-        }
-        let id = ObstacleId(self.next_id);
-        self.next_id += 1;
-        let same_kind = self.layout.obstacles.iter().filter(|o| o.kind == kind);
-        let number = same_kind.map(|o| o.number).max().unwrap_or(0) + 1;
-        self.layout.obstacles.push(Obstacle {
-            id,
-            kind,
-            number,
-            pose,
-        });
-        let added = insert_box(&mut self.world, kind.shape(), pose);
-        self.boxes.push(added);
-        Some(id)
-    }
-
-    /// Removes an obstacle, keeping the car as it is. Returns whether there was one.
-    pub fn remove_obstacle(&mut self, id: ObstacleId) -> bool {
-        let Some(index) = self.layout.obstacles.iter().position(|o| o.id == id) else {
-            return false;
-        };
-        self.layout.obstacles.remove(index);
-        let (body, _) = self.boxes.remove(index + 1);
-        self.world.remove_body(body);
-        // The boxes after it moved up one place.
-        self.quiet = [u8::MAX; 1 + MAX_OBSTACLES];
-        true
-    }
-
-    /// Changes the scene to `layout` (undo and redo) without touching the car's damage.
-    /// The car is moved only if the layout has it somewhere else than the current one.
-    pub fn set_layout(&mut self, layout: &Layout) {
-        self.layout.car_type = layout.car_type;
-        if layout.car != self.layout.car {
-            self.place_car(layout.car);
-        }
-        // The boxes may change places.
-        self.quiet = [u8::MAX; 1 + MAX_OBSTACLES];
-        let mut index = 0;
-        while index < self.layout.obstacles.len() {
-            let id = self.layout.obstacles[index].id;
-            if layout.obstacle(id).is_some() {
-                index += 1;
-            } else {
-                self.remove_obstacle(id);
-            }
-        }
-        // Bring the rest into the order of `layout`, which `reset` creates them in.
-        for (index, &target) in layout.obstacles.iter().enumerate() {
-            let found = self.layout.obstacles.iter().position(|o| o.id == target.id);
-            if let Some(found) = found {
-                let current = self.layout.obstacles.remove(found);
-                let handles = self.boxes.remove(found + 1);
-                self.layout.obstacles.insert(index, current);
-                self.boxes.insert(index + 1, handles);
-                if current.pose != target.pose {
-                    self.place_obstacle(target.id, target.pose);
-                }
-            } else {
-                let added = insert_box(&mut self.world, target.kind.shape(), target.pose);
-                self.layout.obstacles.insert(index, target);
-                self.boxes.insert(index + 1, added);
-                self.next_id = self.next_id.max(target.id.0 + 1);
-            }
-        }
-    }
-
-    /// Gives the car the velocity `velocity` without any spin.
-    pub fn launch(&mut self, velocity: Vec3) {
-        self.launch_spinning(velocity, Vec3::ZERO);
-    }
-
     /// Gives the car the velocity `velocity` and the spin `spin` (rad/s about the car's
-    /// own x, y and z axes: roll to the right, yaw to the left, pitch nose up).
-    pub fn launch_spinning(&mut self, velocity: Vec3, spin: Vec3) {
-        let rotation = self.car_pose().rotation;
-        let body = &mut self.world.bodies[self.car];
+    /// own x, y and z axes).
+    fn launch_spinning(&self, world: &mut PhysicsWorld, velocity: Vec3, spin: Vec3) {
+        let rotation = self.pose(world).rotation;
+        let body = &mut world.bodies[self.car];
         body.set_linvel(to_rapier(velocity), true);
         body.set_angvel(to_rapier(rotation * spin), true);
     }
 
-    /// Runs one fixed step of `DT` with the driver holding `input`.
-    pub fn step(&mut self, input: CarInput) {
+    /// Phase A of the step (`CarSim::step`): takes the driver's `input`, drives the wheels,
+    /// moves their cylinders, applies the air and keeps the velocities before the physics
+    /// step.
+    fn begin_step(&mut self, world: &mut PhysicsWorld, input: CarInput) {
         self.step_events.clear();
         self.input = input;
-        self.vehicle.update(input, &mut self.world, &self.params);
-        self.move_wheel_shapes(false);
-        self.apply_air();
-        let body = &self.world.bodies[self.car];
-        let velocity_before = from_rapier(body.linvel());
-        // Read only, for the impact events.
-        let spin_before = from_rapier(body.angvel());
-        let centre_before = from_rapier(body.center_of_mass());
-        self.world.step();
-        self.ticks += 1;
+        self.vehicle.update(input, world, &self.params);
+        self.move_wheel_shapes(world, false);
+        self.apply_air(world);
+        let body = &world.bodies[self.car];
+        self.carry = StepCarry {
+            linear: from_rapier(body.linvel()),
+            // Read only, for the impact events.
+            angular: from_rapier(body.angvel()),
+            centre: from_rapier(body.center_of_mass()),
+            damage_version: self.damage_version,
+            crushed: false,
+        };
+    }
+
+    /// Phase B of the step, after the physics step: the hinges of the detachable parts,
+    /// then the contacts with the static boxes and the crushing against them.
+    fn crush_on_boxes(
+        &mut self,
+        world: &mut PhysicsWorld,
+        boxes: &[(RigidBodyHandle, ColliderHandle)],
+        obstacles: &[Obstacle],
+        debris: &mut Debris,
+    ) {
         let (events, step_events) = (&mut self.events, &mut self.step_events);
-        let position = from_rapier(self.world.bodies[self.car].translation());
-        self.detachable.check_hinges(
-            &mut self.world,
-            self.car,
-            &self.params.parts,
-            |kind, state| {
+        let position = from_rapier(world.bodies[self.car].translation());
+        self.detachable
+            .check_hinges(world, self.car, &self.params.parts, |kind, state| {
                 events.push_back(CarEvent::Part(kind, state));
                 step_events.push(SimEvent::Part {
                     kind,
                     state,
                     position,
                 });
-            },
-        );
-        let version = self.damage_version;
-        self.crush(velocity_before);
+            });
+        let velocity_before = self.carry.linear;
+        self.carry.crushed = self.crush(world, boxes, obstacles, debris, velocity_before);
+    }
+
+    /// Phase D of the step, after the contacts between cars: ends a hit, reshapes the
+    /// collision parts, passes new damage on, and updates the paint, the impact events and
+    /// the sparks.
+    fn finish_step(
+        &mut self,
+        world: &mut PhysicsWorld,
+        boxes: &[(RigidBodyHandle, ColliderHandle)],
+        obstacles: &[Obstacle],
+        debris: &mut Debris,
+    ) {
+        let StepCarry {
+            linear: velocity_before,
+            angular: spin_before,
+            centre: centre_before,
+            damage_version: version,
+            crushed,
+        } = self.carry;
+        self.end_hit(crushed);
         // Before the parts get bodies of their own: the order in which colliders change
         // is part of the run.
-        self.shape_hulls();
+        self.shape_hulls(world);
         if self.damage_version != version {
-            self.damage_systems();
+            self.damage_systems(world);
         }
-        self.detachable
-            .bend(&mut self.world, &self.lattice, &self.rest);
+        self.detachable.bend(world, &self.lattice, &self.rest);
         self.paint.parts_changed(self.detachable.all());
-        self.wear_paint(velocity_before, spin_before);
-        self.detect_impacts(velocity_before, spin_before, centre_before);
-        self.scrape_sparks();
-        self.move_debris();
+        self.wear_paint(world, boxes, obstacles, velocity_before, spin_before);
+        self.detect_impacts(boxes.len(), velocity_before, spin_before, centre_before);
+        self.scrape_sparks(world, debris);
     }
 
     /// Gives the collision parts their dented and bent shapes, where either has changed.
     /// The bend comes in over several steps: a shape that grew into an obstacle at once
     /// would be thrown out of it.
-    fn shape_hulls(&mut self) {
+    fn shape_hulls(&mut self, world: &mut PhysicsWorld) {
         let bent = self.hull_bend.follow(&self.lattice, HULL_BEND_SPEED * DT);
         for part in &mut self.parts {
             let moved = bent
@@ -969,7 +1290,7 @@ impl CarSim {
             // A hull that cannot be built keeps its previous shape.
             if let (Some(shape), Some(collider)) = (
                 hull(&part.shape_points),
-                self.world.colliders.get_mut(part.collider),
+                world.colliders.get_mut(part.collider),
             ) {
                 collider.set_shape(shape);
             }
@@ -979,10 +1300,10 @@ impl CarSim {
     /// Air drag for one step and, in flight, the moment that turns the car's leading end
     /// towards its direction of travel (`AirParams`). Flight: no wheel on the ground and no
     /// body part touching anything in the last step.
-    fn apply_air(&mut self) {
+    fn apply_air(&self, world: &mut PhysicsWorld) {
         let air = self.params.air;
         let flying = self.vehicle.wheels_on_ground() == 0 && self.contacts.is_empty();
-        let body = &mut self.world.bodies[self.car];
+        let body = &mut world.bodies[self.car];
         let rotation = Quat::from_array(body.rotation().to_array());
         let velocity = from_rapier(body.linvel());
         let local = rotation.inverse() * velocity;
@@ -1016,9 +1337,9 @@ impl CarSim {
     /// (the car moving on at its present velocity): its height on the suspension, steering
     /// and camber. With `teleport` it is put there now, without a sweep that would hit what
     /// lies between. A cylinder's axis is its y, a wheel's z.
-    fn move_wheel_shapes(&mut self, teleport: bool) {
-        let body = &self.world.bodies[self.car];
-        let mut car = self.car_pose();
+    fn move_wheel_shapes(&self, world: &mut PhysicsWorld, teleport: bool) {
+        let body = &world.bodies[self.car];
+        let mut car = self.pose(world);
         if !teleport {
             let spin = from_rapier(body.angvel()) * DT;
             let centre = from_rapier(body.center_of_mass());
@@ -1030,7 +1351,7 @@ impl CarSim {
         let hubs = self.vehicle.hub_poses(car);
         let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
         for (hub, &handle) in hubs.iter().zip(&self.wheel_shapes) {
-            let Some(wheel) = self.world.bodies.get_mut(handle) else {
+            let Some(wheel) = world.bodies.get_mut(handle) else {
                 continue;
             };
             let pose = RapierPose::from_parts(
@@ -1045,11 +1366,11 @@ impl CarSim {
         }
     }
 
-    /// Queues an impact for each static box that the body pushes against again after
-    /// `IMPACT_GAP_STEPS` steps without; `linear`, `angular` and `centre` are the car's
-    /// velocities and centre of mass before the step.
-    fn detect_impacts(&mut self, linear: Vec3, angular: Vec3, centre: Vec3) {
-        let count = self.boxes.len().min(self.quiet.len());
+    /// Queues an impact for each of the first `box_count` static boxes that the body
+    /// pushes against again after `IMPACT_GAP_STEPS` steps without; `linear`, `angular` and
+    /// `centre` are the car's velocities and centre of mass before the step.
+    fn detect_impacts(&mut self, box_count: usize, linear: Vec3, angular: Vec3, centre: Vec3) {
+        let count = box_count.min(self.quiet.len());
         for (index, quiet) in self.quiet.iter_mut().enumerate().take(count) {
             let (mut total, mut point, mut normal, mut speed) = (0.0, Vec3::ZERO, Vec3::ZERO, 0.0);
             for c in contacts_of(&self.contacts, index).filter(|c| c.impulse > 0.0) {
@@ -1076,19 +1397,10 @@ impl CarSim {
         }
     }
 
-    fn move_debris(&mut self) {
-        let mut boxes = [(self.layout.car, Vec3::ZERO); MAX_OBSTACLES];
-        let count = self.layout.obstacles.len().min(MAX_OBSTACLES);
-        for (slot, obstacle) in boxes.iter_mut().zip(&self.layout.obstacles) {
-            *slot = (obstacle.pose, obstacle.kind.shape().half_extents);
-        }
-        self.debris.step(DT, &boxes[..count]);
-    }
-
     /// Sparks where the body slides along the ground or an obstacle.
-    fn scrape_sparks(&mut self) {
+    fn scrape_sparks(&self, world: &PhysicsWorld, debris: &mut Debris) {
         let settings = self.params.breakage;
-        let body = &self.world.bodies[self.car];
+        let body = &world.bodies[self.car];
         let linear = from_rapier(body.linvel());
         let angular = from_rapier(body.angvel());
         let centre = from_rapier(body.center_of_mass());
@@ -1105,41 +1417,31 @@ impl CarSim {
             if along.length() < settings.spark_scrape_speed_mps {
                 continue;
             }
-            let scatter = self.debris.rng.cube() * 1.5 - c.normal * self.debris.rng.range(0.5, 2.0);
-            let share = self.debris.rng.range(0.3, 0.8);
-            self.debris.spark(c.world_point, along * share + scatter);
+            let scatter = debris.rng.cube() * 1.5 - c.normal * debris.rng.range(0.5, 2.0);
+            let share = debris.rng.range(0.3, 0.8);
+            debris.spark(c.world_point, along * share + scatter);
             left -= 1;
-        }
-    }
-
-    /// The pose and half extents of the static box `index` of `boxes`.
-    fn box_of(&self, index: usize) -> (Pose, Vec3) {
-        match index
-            .checked_sub(1)
-            .and_then(|i| self.layout.obstacles.get(i))
-        {
-            Some(obstacle) => (obstacle.pose, obstacle.kind.shape().half_extents),
-            None => (
-                Pose {
-                    position: GROUND.centre,
-                    rotation: Quat::IDENTITY,
-                },
-                GROUND.half_extents,
-            ),
         }
     }
 
     /// Wears the paint where the body, or a part that came off, presses or slides against
     /// the ground or an obstacle (`PaintDamage`). `linear` and `angular` are the car's
     /// velocities before the step. Looks only: nothing here changes the physics.
-    fn wear_paint(&mut self, linear: Vec3, angular: Vec3) {
-        let pose = self.car_pose();
+    fn wear_paint(
+        &mut self,
+        world: &PhysicsWorld,
+        boxes: &[(RigidBodyHandle, ColliderHandle)],
+        obstacles: &[Obstacle],
+        linear: Vec3,
+        angular: Vec3,
+    ) {
+        let pose = self.pose(world);
         let into_car = pose.rotation.inverse();
-        let body = &self.world.bodies[self.car];
+        let body = &world.bodies[self.car];
         let centre = into_car * (from_rapier(body.center_of_mass()) - pose.position);
         let (linear, angular) = (into_car * linear, into_car * angular);
         let detached = PaintDamage::detached(self.detachable.all());
-        for obstacle in 0..self.boxes.len() {
+        for obstacle in 0..boxes.len() {
             let (mut normal, mut carried, mut count) = (Vec3::ZERO, Vec3::ZERO, 0_u32);
             for c in contacts_of(&self.contacts, obstacle).filter(|c| c.impulse > 0.0) {
                 normal += c.normal * c.impulse;
@@ -1152,7 +1454,7 @@ impl CarSim {
                 continue;
             }
             let carried = carried / count as f32;
-            let (block, half) = self.box_of(obstacle);
+            let (block, half) = box_of(obstacles, obstacle);
             let rub = Rub {
                 shape: ObstacleShape::new(
                     into_car * (block.position - pose.position) - carried,
@@ -1173,7 +1475,7 @@ impl CarSim {
             if part.state() != PartState::Off {
                 continue;
             }
-            let Some(body) = part.body().and_then(|h| self.world.bodies.get(h)) else {
+            let Some(body) = part.body().and_then(|h| world.bodies.get(h)) else {
                 continue;
             };
             let Some(&collider) = body.colliders().first() else {
@@ -1184,14 +1486,14 @@ impl CarSim {
             let centre = into_part * (from_rapier(body.center_of_mass()) - position);
             let linear = into_part * from_rapier(body.linvel());
             let angular = into_part * from_rapier(body.angvel());
-            for pair in self.world.contact_pairs_with(collider) {
+            for pair in world.contact_pairs_with(collider) {
                 let part_first = pair.collider1 == collider;
                 let other = if part_first {
                     pair.collider2
                 } else {
                     pair.collider1
                 };
-                let Some(obstacle) = self.boxes.iter().position(|&(_, h)| h == other) else {
+                let Some(obstacle) = boxes.iter().position(|&(_, h)| h == other) else {
                     continue;
                 };
                 let mut normal = Vec3::ZERO;
@@ -1208,7 +1510,7 @@ impl CarSim {
                 if normal == Vec3::ZERO {
                     continue;
                 }
-                let (block, half) = self.box_of(obstacle);
+                let (block, half) = box_of(obstacles, obstacle);
                 let rub = Rub {
                     shape: ObstacleShape::new(
                         into_part * (block.position - position),
@@ -1232,13 +1534,8 @@ impl CarSim {
         }
     }
 
-    /// The paint damage (looks only).
-    pub fn paint(&self) -> &PaintDamage {
-        &self.paint
-    }
-
     /// Passes new dents on to the engine, the wheels and the detachable parts.
-    fn damage_systems(&mut self) {
+    fn damage_systems(&mut self, world: &mut PhysicsWorld) {
         let front = self
             .surface
             .points
@@ -1251,9 +1548,9 @@ impl CarSim {
         self.drive.frame_bent(&self.lattice);
         self.apply_drive_damage();
         let (events, step_events) = (&mut self.events, &mut self.step_events);
-        let position = from_rapier(self.world.bodies[self.car].translation());
+        let position = from_rapier(world.bodies[self.car].translation());
         self.detachable.damage(
-            &mut self.world,
+            world,
             self.car,
             &self.surface,
             (&self.dented, &self.rest),
@@ -1286,25 +1583,30 @@ impl CarSim {
     }
 
     /// Collects the contacts of the last step between the car and the static boxes.
-    fn collect_contacts(&mut self) {
+    fn collect_contacts(
+        &mut self,
+        world: &PhysicsWorld,
+        boxes: &[(RigidBodyHandle, ColliderHandle)],
+        obstacles: &[Obstacle],
+    ) {
         self.contacts.clear();
         let ground = Pose {
             position: GROUND.centre,
             rotation: Quat::IDENTITY,
         };
         for (part, collision) in self.parts.iter().enumerate() {
-            for pair in self.world.contact_pairs_with(collision.collider) {
+            for pair in world.contact_pairs_with(collision.collider) {
                 let car_first = pair.collider1 == collision.collider;
                 let other = if car_first {
                     pair.collider2
                 } else {
                     pair.collider1
                 };
-                let Some(obstacle) = self.boxes.iter().position(|&(_, h)| h == other) else {
+                let Some(obstacle) = boxes.iter().position(|&(_, h)| h == other) else {
                     continue;
                 };
                 let pose = match obstacle.checked_sub(1) {
-                    Some(index) => self.layout.obstacles[index].pose,
+                    Some(index) => obstacles[index].pose,
                     None => ground,
                 };
                 for manifold in pair.solver_manifolds() {
@@ -1340,13 +1642,27 @@ impl CarSim {
         }
     }
 
-    /// Lets the structure give way where the last step's impulses exceeded it.
-    fn crush(&mut self, velocity_before: Vec3) {
-        self.collect_contacts();
+    /// Lets the structure give way where the last step's impulses against the static boxes
+    /// exceeded it. Returns whether anything was crushed.
+    fn crush(
+        &mut self,
+        world: &mut PhysicsWorld,
+        boxes: &[(RigidBodyHandle, ColliderHandle)],
+        obstacles: &[Obstacle],
+        debris: &mut Debris,
+        velocity_before: Vec3,
+    ) -> bool {
+        self.collect_contacts(world, boxes, obstacles);
         let mut crushed = false;
-        for obstacle in 0..self.boxes.len() {
-            crushed |= self.crush_against(obstacle, velocity_before);
+        for obstacle in 0..boxes.len() {
+            crushed |= self.crush_against(world, obstacles, debris, obstacle, velocity_before);
         }
+        crushed
+    }
+
+    /// Counts a step without crushing (`crushed` false) towards the end of the hit in
+    /// progress, and ends it after `HIT_END_STEPS` of them.
+    fn end_hit(&mut self, crushed: bool) {
         if !crushed && let Some((report, idle)) = &mut self.hit {
             *idle += 1;
             if *idle >= HIT_END_STEPS {
@@ -1358,7 +1674,14 @@ impl CarSim {
     }
 
     /// Returns whether the contacts with one static box crushed anything.
-    fn crush_against(&mut self, obstacle: usize, velocity_before: Vec3) -> bool {
+    fn crush_against(
+        &mut self,
+        world: &mut PhysicsWorld,
+        obstacles: &[Obstacle],
+        debris: &mut Debris,
+        obstacle: usize,
+        velocity_before: Vec3,
+    ) -> bool {
         let contacts = || contacts_of(&self.contacts, obstacle);
         let total: f32 = contacts().map(|c| c.impulse).sum();
         let Some(strongest) = contacts().max_by(|a, b| a.impulse.total_cmp(&b.impulse)) else {
@@ -1371,7 +1694,7 @@ impl CarSim {
         if total <= 0.0 || normal == Vec3::ZERO {
             return false;
         }
-        let rotation = self.car_pose().rotation;
+        let rotation = self.pose(world).rotation;
         let direction = (rotation.inverse() * normal).normalize();
         let face = face_of(direction);
         let used = contacts()
@@ -1397,7 +1720,7 @@ impl CarSim {
 
         // Hand the excess back to the car, but never more than would carry it further
         // than the structure can still give (a very fast car would tunnel).
-        let body = &mut self.world.bodies[self.car];
+        let body = &mut world.bodies[self.car];
         let closing = from_rapier(body.linvel()).dot(normal);
         let excess = excess.min(self.params.mass.mass_kg * (capacity / DT - closing).max(0.0));
         let share = excess / total;
@@ -1435,7 +1758,7 @@ impl CarSim {
         let mut dent = Dent::new(direction, &self.car_points, depth, zone.radius_m);
         // The first box is the ground, which leaves no imprint of its own.
         if let Some(index) = obstacle.checked_sub(1) {
-            let block = &self.layout.obstacles[index];
+            let block = &obstacles[index];
             let into_car = rotation.inverse();
             let shape = ObstacleShape::new(
                 into_car * (block.pose.position - position) - carried,
@@ -1459,8 +1782,8 @@ impl CarSim {
         let detached = PaintDamage::detached(self.detachable.all());
         let shapes = (&self.surface.points[..], &self.dented[..], &self.rest[..]);
         self.paint.crushed(shapes, speed, detached);
-        self.break_glass(speed);
-        self.throw_chips(depth, speed, normal, velocity_before);
+        self.break_glass(world, debris, speed);
+        self.throw_chips(world, debris, depth, speed, normal, velocity_before);
 
         match &mut self.hit {
             Some((report, idle)) => {
@@ -1482,11 +1805,11 @@ impl CarSim {
     }
 
     /// Cracks and breaks the windows and lamps that the dent in progress reaches.
-    fn break_glass(&mut self, speed: f32) {
-        let pose = self.car_pose();
-        let (velocity, _) = self.car_velocity();
+    fn break_glass(&mut self, world: &PhysicsWorld, debris: &mut Debris, speed: f32) {
+        let pose = self.pose(world);
+        let (velocity, _) = self.velocity(world);
         let parts = self.detachable.all();
-        let (world, debris, surface) = (&self.world, &mut self.debris, &self.surface);
+        let surface = &self.surface;
         let shown = &self.shown;
         let step_events = &mut self.step_events;
         let settings = self.params.breakage;
@@ -1524,8 +1847,16 @@ impl CarSim {
     }
 
     /// Throws chips of paint and plastic and sparks off the place of a dent.
-    fn throw_chips(&mut self, depth: f32, speed: f32, normal: Vec3, velocity: Vec3) {
-        let pose = self.car_pose();
+    fn throw_chips(
+        &mut self,
+        world: &PhysicsWorld,
+        debris: &mut Debris,
+        depth: f32,
+        speed: f32,
+        normal: Vec3,
+        velocity: Vec3,
+    ) {
+        let pose = self.pose(world);
         let settings = self.params.breakage;
         self.chips += depth * settings.body_pieces_per_m;
         let count = self.chips as u32;
@@ -1537,7 +1868,7 @@ impl CarSim {
             0
         };
         for i in 0..count + sparks {
-            let rng = &mut self.debris.rng;
+            let rng = &mut debris.rng;
             let pick = (rng.unit() * self.car_points.len() as f32) as usize;
             let Some(&point) = self.car_points.get(pick) else {
                 return;
@@ -1549,7 +1880,7 @@ impl CarSim {
                 + rng.cube() * (1.0 + speed * 0.2)
                 + Vec3::Y * rng.range(0.5, 3.0);
             if i >= count {
-                self.debris.spark(position, thrown);
+                debris.spark(position, thrown);
                 continue;
             }
             let material = if rng.unit() < 0.55 {
@@ -1559,28 +1890,8 @@ impl CarSim {
             };
             // Mostly crumbs and a few larger pieces.
             let size = 0.03 + 0.14 * rng.unit().powi(3);
-            self.debris.throw(material, position, thrown, size);
+            debris.throw(material, position, thrown, size);
         }
-    }
-
-    /// The windows and lamps.
-    pub fn breakage(&self) -> &Breakage {
-        &self.breakage
-    }
-
-    /// The loose shards, chips and sparks.
-    pub fn debris(&self) -> &Debris {
-        &self.debris
-    }
-
-    /// The folded ridges of the sides, for drawing their sharp edges.
-    pub(crate) fn side_ridges(&self) -> impl Iterator<Item = Ridge> + '_ {
-        self.creases.side_ridges()
-    }
-
-    /// Undamaged positions of the points of `body`.
-    pub fn body_rest(&self) -> &[Vec3] {
-        &self.rest
     }
 
     /// Deforms the visible body and the collision parts.
@@ -1623,24 +1934,9 @@ impl CarSim {
         self.damage_version += 1;
     }
 
-    /// The summary of a hit that has ended since the last call.
-    pub fn take_hit_report(&mut self) -> Option<HitReport> {
-        self.report.take()
-    }
-
-    /// The oldest event that has not been taken yet.
-    pub fn take_event(&mut self) -> Option<CarEvent> {
-        self.events.pop_front()
-    }
-
-    /// What happened in the last step (nothing before the first one).
-    pub fn step_events(&self) -> &[SimEvent] {
-        &self.step_events
-    }
-
     /// The driving state after the last step.
-    pub fn drive_status(&self) -> DriveStatus {
-        let body = &self.world.bodies[self.car];
+    fn drive_status(&self, world: &PhysicsWorld) -> DriveStatus {
+        let body = &world.bodies[self.car];
         let linear = from_rapier(body.linvel());
         let angular = from_rapier(body.angvel());
         let centre = from_rapier(body.center_of_mass());
@@ -1653,7 +1949,7 @@ impl CarSim {
                 (scrape_speed, scrape_position) = (along, c.world_point);
             }
         }
-        let slide = self.vehicle.tyre_slide(&self.world, self.input.handbrake);
+        let slide = self.vehicle.tyre_slide(world, self.input.handbrake);
         DriveStatus {
             input: self.input,
             forward_speed: linear.dot(heading),
@@ -1666,74 +1962,15 @@ impl CarSim {
         }
     }
 
-    /// The detachable parts, in `PartKind::ALL` order.
-    pub fn detachable_parts(&self) -> &[Part; PART_COUNT] {
-        self.detachable.all()
-    }
-
-    /// World pose of a part that is loose or off.
-    pub fn part_pose(&self, part: &Part) -> Option<Pose> {
-        part.pose(&self.world)
-    }
-
-    /// Share of the engine force that is left after crash damage.
-    pub fn engine_power(&self) -> f32 {
-        self.drive.power
-    }
-
     /// Bent toe of each wheel as it steers, in radians, positive to the left.
-    pub fn wheel_toe(&self) -> [f32; WHEEL_COUNT] {
+    fn wheel_toe(&self) -> [f32; WHEEL_COUNT] {
         self.drive
             .wheels(&self.params.driving_damage)
             .map(|wheel| wheel.toe)
     }
 
-    /// The loaded model, if the car uses one.
-    pub fn model(&self) -> Option<&CarModel> {
-        self.model.as_deref()
-    }
-
-    /// The body surface in the car frame, as currently dented.
-    pub fn body(&self) -> &Surface {
-        &self.surface
-    }
-
-    /// The points of `body` as they are drawn: with the whole-body bending.
-    pub fn body_shown(&self) -> &[Vec3] {
-        &self.shown
-    }
-
-    pub(crate) fn lattice(&self) -> &Lattice {
-        &self.lattice
-    }
-
-    /// Counts the changes of the drawn points of parts that came loose or off.
-    pub(crate) fn parts_version(&self) -> u64 {
-        self.detachable.version()
-    }
-
-    /// The body as dented, without the buckling of the hood (see `body`).
-    pub fn body_dented(&self) -> &[Vec3] {
-        &self.dented
-    }
-
-    /// Height of the crease of the buckled hood (m); 0 while it is flat.
-    pub fn hood_height(&self) -> f32 {
-        self.hood_height
-    }
-
-    /// Counts the changes of the body shape; 0 means undamaged.
-    pub fn damage_version(&self) -> u64 {
-        self.damage_version
-    }
-
-    /// Simulation time in seconds since the start or the last reset.
-    pub fn time(&self) -> f32 {
-        self.ticks as f32 * DT
-    }
-
-    pub fn car_pose(&self) -> Pose {
-        let body = &self.world.bodies[self.car];
+    fn pose(&self, world: &PhysicsWorld) -> Pose {
+        let body = &world.bodies[self.car];
         Pose {
             position: from_rapier(body.translation()),
             rotation: Quat::from_array(body.rotation().to_array()),
@@ -1741,32 +1978,21 @@ impl CarSim {
     }
 
     /// Linear and angular velocity of the car.
-    pub fn car_velocity(&self) -> (Vec3, Vec3) {
-        let body = &self.world.bodies[self.car];
+    fn velocity(&self, world: &PhysicsWorld) -> (Vec3, Vec3) {
+        let body = &world.bodies[self.car];
         (from_rapier(body.linvel()), from_rapier(body.angvel()))
     }
 
-    /// World poses of the four wheels (local z is the axle).
-    pub fn wheel_poses(&self) -> [Pose; WHEEL_COUNT] {
-        self.vehicle.wheel_poses(self.car_pose())
-    }
-
-    /// World poses of what stands still on each wheel: `wheel_poses` without the rolling.
-    pub fn hub_poses(&self) -> [Pose; WHEEL_COUNT] {
-        self.vehicle.hub_poses(self.car_pose())
-    }
-
-    /// FNV-1a 64-bit hash of the car's state: the little-endian bytes of the f32 bits of
-    /// position x, y, z, rotation x, y, z, w, linear and angular velocity x, y, z, then
-    /// per wheel the suspension length, rolling angle and steering angle, then x, y, z of
-    /// every body point in the car frame, then the wheel mountings and engine power, then per
-    /// detachable part its state, position, rotation and velocities (zeros while attached),
-    /// then the displacements of the lattice that bends the drawn body.
-    /// The static boxes do not move by themselves and are left out.
-    pub fn state_hash(&self) -> u64 {
-        let pose = self.car_pose();
-        let (linear, angular) = self.car_velocity();
-        let mut hasher = Fnv1a64::new();
+    /// Writes the car's state to `hasher` (FNV-1a 64-bit, `CarSim::state_hash`): the
+    /// little-endian bytes of the f32 bits of position x, y, z, rotation x, y, z, w, linear
+    /// and angular velocity x, y, z, then per wheel the suspension length, rolling angle and
+    /// steering angle, then x, y, z of every body point in the car frame, then the wheel
+    /// mountings and engine power, then per detachable part its state, position, rotation
+    /// and velocities (zeros while attached), then the displacements of the lattice that
+    /// bends the drawn body.
+    fn hash_state(&self, world: &PhysicsWorld, hasher: &mut Fnv1a64) {
+        let pose = self.pose(world);
+        let (linear, angular) = self.velocity(world);
         for value in pose
             .position
             .to_array()
@@ -1777,12 +2003,26 @@ impl CarSim {
             .chain(self.vehicle.wheel_state())
             .chain(self.surface.points.iter().flat_map(|p| p.to_array()))
             .chain(self.drive.state())
-            .chain(self.detachable.state(&self.world))
+            .chain(self.detachable.state(world))
             .chain(self.lattice.state())
         {
             hasher.write(&value.to_bits().to_le_bytes());
         }
-        hasher.finish()
+    }
+}
+
+/// The pose and half extents of the static box `index` of `CarSim::boxes`, whose
+/// obstacles are `obstacles`.
+fn box_of(obstacles: &[Obstacle], index: usize) -> (Pose, Vec3) {
+    match index.checked_sub(1).and_then(|i| obstacles.get(i)) {
+        Some(obstacle) => (obstacle.pose, obstacle.kind.shape().half_extents),
+        None => (
+            Pose {
+                position: GROUND.centre,
+                rotation: Quat::IDENTITY,
+            },
+            GROUND.half_extents,
+        ),
     }
 }
 
@@ -2225,11 +2465,19 @@ mod tests {
     fn the_loaded_model_dents_and_its_inner_faces_follow() {
         let sim = crash_model(50.0);
         let (tail, nose) = extent(&sim);
-        let front = sim.rest.iter().map(|p| p.x).fold(f32::MIN, f32::max);
-        let back = sim.rest.iter().map(|p| p.x).fold(f32::MAX, f32::min);
+        let front = sim.cars[0]
+            .rest
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::MIN, f32::max);
+        let back = sim.cars[0]
+            .rest
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::MAX, f32::min);
         assert!((0.3..0.85).contains(&(front - nose)), "{nose}");
         assert_eq!(tail, back);
-        for (p, rest) in sim.body().points.iter().zip(&sim.rest) {
+        for (p, rest) in sim.body().points.iter().zip(&sim.cars[0].rest) {
             assert!(p.is_finite());
             if rest.x.abs() <= 0.9 && rest.z.abs() <= 0.55 && rest.y <= 0.25 {
                 assert_eq!(p, rest, "the passenger cell moved");
@@ -2243,9 +2491,9 @@ mod tests {
                     .sum();
                 points[follower.point as usize] - on
             };
-            assert!(gap(sim.body_dented()).distance(gap(&sim.rest)) < 1e-5);
+            assert!(gap(sim.body_dented()).distance(gap(&sim.cars[0].rest)) < 1e-5);
             let point = follower.point as usize;
-            moved += usize::from(sim.body().points[point] != sim.rest[point]);
+            moved += usize::from(sim.body().points[point] != sim.cars[0].rest[point]);
         }
         assert!(moved > 50, "{moved}");
     }
@@ -2277,10 +2525,10 @@ mod tests {
             let (mut pieces, mut dented, mut sunk, mut buried) = (0, 0, 0, 0);
             for follower in &surface.followers {
                 let point = follower.point as usize;
-                let rest = sim.rest[point];
+                let rest = sim.cars[0].rest[point];
                 let (anchors, weights) = (follower.anchors, follower.weights);
                 // The visible side of a piece on this end: proud of the paint.
-                if rest.x * end < 1.7 || height(&sim.rest, rest, anchors, weights) < 0.004 {
+                if rest.x * end < 1.7 || height(&sim.cars[0].rest, rest, anchors, weights) < 0.004 {
                     continue;
                 }
                 pieces += 1;
@@ -2441,7 +2689,7 @@ mod tests {
         let Some(pose) = sim.part_pose(part) else {
             return (part.state(), 0);
         };
-        let members = sim.detachable.members(PartKind::FrontBumper);
+        let members = sim.cars[0].detachable.members(PartKind::FrontBumper);
         let wheels = sim.wheel_poses();
         let inside = members
             .iter()
@@ -2481,12 +2729,84 @@ mod tests {
         assert_eq!(a.state_hash(), b.state_hash());
     }
 
+    /// The scripted 1,000 ticks of `--car --headless-hash` (sedan and `--car-type
+    /// crossover`), built the way the binary builds them, keep the values recorded before
+    /// the car was split off the scene (`Car`, step 3 of the multi-car plan). The values
+    /// are the Windows x86-64 ones; other platforms have given other car hashes before,
+    /// so they are checked there only.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn the_scripted_runs_keep_their_recorded_hashes() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let recorded = [
+            (CarType::Sedan, 0x6bad_f3cf_6249_af1c_u64),
+            (CarType::Crossover, 0x16c6_3d4a_d30e_11fb),
+        ];
+        for (car_type, hash) in recorded {
+            let model = assets.join(car_type.model_file());
+            let (mut sim, error) =
+                crate::car_model::sim_with_model_or_fallback(car_type, Some(&model));
+            assert_eq!(error, None);
+            let file = crate::car_params::CarFile::start(Some(assets.clone()), &mut sim);
+            assert!(!file.status().error, "{}", file.status().text);
+            for tick in 0..1000 {
+                sim.step(scripted_input(tick));
+            }
+            assert_eq!(sim.state_hash(), hash, "{}", car_type.name());
+        }
+    }
+
+    /// The world is filled in the order the hash depends on: the ground, the obstacles in
+    /// the order of the layout, then the car's body, its collision parts and its wheel
+    /// cylinders. Also after a reset and after a scene is loaded.
+    #[test]
+    fn the_world_holds_the_scene_first_and_then_the_one_car() {
+        let check = |sim: &CarSim| {
+            assert_eq!((sim.cars.len(), sim.driven), (1, 0));
+            let index = |h: RigidBodyHandle| h.into_raw_parts().0;
+            let collider = |h: ColliderHandle| h.into_raw_parts().0;
+            let boxes = sim.boxes.len() as u32;
+            assert_eq!(boxes as usize, 1 + sim.layout().obstacles.len());
+            for (i, &(body, shape)) in (0..).zip(&sim.boxes) {
+                assert_eq!((index(body), collider(shape)), (i, i));
+            }
+            let car = &sim.cars[0];
+            assert_eq!(index(car.car), boxes);
+            for (i, part) in (0..).zip(&car.parts) {
+                assert_eq!(collider(part.collider), boxes + i);
+            }
+            let hulls = car.parts.len() as u32;
+            assert_eq!(hulls, 14);
+            for (i, &wheel) in (0..).zip(&car.wheel_shapes) {
+                assert_eq!(index(wheel), boxes + 1 + i);
+                let shape = sim.world.bodies[wheel].colliders()[0];
+                assert_eq!(collider(shape), boxes + hulls + i);
+            }
+        };
+        let mut sim = CarSim::with_model(model());
+        check(&sim);
+        sim.reset();
+        check(&sim);
+        let pose = |x: f32| Pose {
+            position: Vec3::new(x, 2.0, 10.0),
+            rotation: Quat::IDENTITY,
+        };
+        let obstacles = [
+            (ObstacleKind::LowBlock, 1, pose(5.0)),
+            (ObstacleKind::Pillar, 1, pose(-5.0)),
+            (ObstacleKind::Ramp, 1, pose(15.0)),
+        ];
+        sim.load(sim.layout().car, CarType::Sedan, obstacles);
+        check(&sim);
+        assert_eq!(sim.boxes.len(), 4);
+    }
+
     /// Largest movement of any body point from its undamaged position.
     fn deepest_dent(sim: &CarSim) -> f32 {
         sim.body()
             .points
             .iter()
-            .zip(&sim.rest)
+            .zip(&sim.cars[0].rest)
             .map(|(p, rest)| p.distance(*rest))
             .fold(0.0, f32::max)
     }
@@ -2525,7 +2845,7 @@ mod tests {
         assert!(report.steps >= 4, "{report:?}");
         assert!(bounce < 1.5, "{bounce}");
         assert_eq!(tail, -car_body::HALF_LENGTH);
-        for (p, rest) in sim.body().points.iter().zip(&sim.rest) {
+        for (p, rest) in sim.body().points.iter().zip(&sim.cars[0].rest) {
             if rest.x.abs() <= 0.9 {
                 assert_eq!(p, rest, "the passenger cell moved");
             }
@@ -2537,7 +2857,7 @@ mod tests {
     fn a_rear_hit_shortens_the_tail() {
         let start = Vec3::new(2.6, CAR_REST_HEIGHT, 0.0);
         let mut sim = CarSim::with_start(start, Vec3::NEG_X * 12.0);
-        sim.world.bodies[sim.car].set_rotation(RapierRotation::IDENTITY, true);
+        sim.world.bodies[sim.cars[0].car].set_rotation(RapierRotation::IDENTITY, true);
         run(&mut sim, NONE, 90);
         let (tail, nose) = extent(&sim);
         assert!(tail > -car_body::HALF_LENGTH + 0.2, "{tail}");
@@ -2595,7 +2915,7 @@ mod tests {
             extent(&sim),
             (-car_body::HALF_LENGTH, car_body::HALF_LENGTH)
         );
-        for (p, rest) in sim.body().points.iter().zip(&sim.rest) {
+        for (p, rest) in sim.body().points.iter().zip(&sim.cars[0].rest) {
             if rest.z.abs() <= 0.55 {
                 assert_eq!(p, rest, "the core moved");
             }
@@ -2610,7 +2930,7 @@ mod tests {
         let mut noses = vec![car_body::HALF_LENGTH];
         for _ in 0..8 {
             // Back to the same spot and hit again, keeping the damage.
-            let body = &mut sim.world.bodies[sim.car];
+            let body = &mut sim.world.bodies[sim.cars[0].car];
             body.set_translation(RapierVec3::new(2.6, CAR_REST_HEIGHT, 0.0), true);
             body.set_rotation(
                 RapierRotation::from_array(CAR_START_ROTATION.to_array()),
@@ -2661,7 +2981,7 @@ mod tests {
         let old = sim.car_pose();
         let new = Vec3::new(60.0, CAR_REST_HEIGHT, 20.0);
         let turn = CAR_START_ROTATION * old.rotation.inverse();
-        for handle in sim.detachable.hanging_bodies() {
+        for handle in sim.cars[0].detachable.hanging_bodies() {
             let part = &mut sim.world.bodies[handle];
             let position = from_rapier(part.translation());
             let rotation = turn * Quat::from_array(part.rotation().to_array());
@@ -2670,7 +2990,7 @@ mod tests {
             part.set_linvel(RapierVec3::ZERO, true);
             part.set_angvel(RapierVec3::ZERO, true);
         }
-        let body = &mut sim.world.bodies[sim.car];
+        let body = &mut sim.world.bodies[sim.cars[0].car];
         body.set_translation(to_rapier(new), true);
         body.set_rotation(
             RapierRotation::from_array(CAR_START_ROTATION.to_array()),
@@ -3025,7 +3345,7 @@ mod tests {
         sim.body()
             .points
             .iter()
-            .zip(&sim.rest)
+            .zip(&sim.cars[0].rest)
             .filter(|(_, rest)| rest.dot(axis) > 0.0)
             .map(|(p, rest)| (*rest - *p).dot(axis))
             .fold(0.0, f32::max)
@@ -3137,12 +3457,12 @@ mod tests {
         let crossover = CarSim::for_type(CarType::Crossover, Some(crossover_model()));
         assert_eq!(crossover.car_type(), CarType::Crossover);
         assert_eq!(crossover.layout().car_type, CarType::Crossover);
-        assert_eq!(sedan.creases.folds_count(), 9);
-        assert_eq!(crossover.creases.folds_count(), 6);
+        assert_eq!(sedan.cars[0].creases.folds_count(), 9);
+        assert_eq!(crossover.cars[0].creases.folds_count(), 6);
         // The cut along the buckle's crease adds points to both bodies.
         let plain = crossover_model().surface.points.len();
         assert!(crossover.body().points.len() > plain);
-        assert_eq!(sedan.model_type, CarType::Sedan);
+        assert_eq!(sedan.cars[0].model_type, CarType::Sedan);
     }
 
     /// A crossover driving at `speed` (m/s) from `start`, along `velocity`'s direction, let
@@ -3169,7 +3489,8 @@ mod tests {
     fn folded_points(sim: &mut CarSim) -> Vec<(Vec3, Vec3)> {
         let dented = sim.body_dented().to_vec();
         let mut points = dented.clone();
-        sim.creases.fold(&dented, &sim.rest, &mut points);
+        let car = &mut sim.cars[0];
+        car.creases.fold(&dented, &car.rest, &mut points);
         let laid: Vec<usize> = sim
             .body()
             .followers
@@ -3178,7 +3499,7 @@ mod tests {
             .collect();
         (0..points.len())
             .filter(|&i| points[i] != dented[i] && !laid.contains(&i))
-            .map(|i| (sim.rest[i], points[i] - dented[i]))
+            .map(|i| (sim.cars[0].rest[i], points[i] - dented[i]))
             .collect()
     }
 
@@ -3187,7 +3508,11 @@ mod tests {
         for speed in [30.0, 50.0] {
             let start = Vec3::new(2.6, CAR_REST_HEIGHT, 0.0);
             let sim = crossover_run(start, Vec3::NEG_X * (speed / 3.6));
-            let front = sim.rest.iter().map(|p| p.x).fold(f32::MIN, f32::max);
+            let front = sim.cars[0]
+                .rest
+                .iter()
+                .map(|p| p.x)
+                .fold(f32::MIN, f32::max);
             let nose = sim
                 .body()
                 .points
@@ -3204,7 +3529,7 @@ mod tests {
                 front - nose
             );
             assert_eq!(state_of(&sim, PartKind::Hood), PartState::Attached);
-            for (p, rest) in sim.body().points.iter().zip(&sim.rest) {
+            for (p, rest) in sim.body().points.iter().zip(&sim.cars[0].rest) {
                 if rest.x.abs() <= 0.9 && rest.z.abs() <= 0.55 && rest.y <= 0.25 {
                     assert_eq!(p, rest, "{speed} km/h: the passenger cell moved");
                 }
@@ -3286,10 +3611,10 @@ mod tests {
             let mut version = 0;
             for _ in 0..90 {
                 run(&mut sim, NONE, 1);
-                if sim.damage_version == version {
+                if sim.cars[0].damage_version == version {
                     continue;
                 }
-                version = sim.damage_version;
+                version = sim.cars[0].damage_version;
                 let pose = sim.car_pose();
                 for &p in &sim.body().points {
                     let at = pose.position + pose.rotation * p - PILLAR.centre;
@@ -3306,7 +3631,7 @@ mod tests {
                 sim.body()
                     .points
                     .iter()
-                    .zip(&sim.rest)
+                    .zip(&sim.cars[0].rest)
                     .filter(|(_, rest)| (rest.z - z).abs() < 0.04 && rest.x > 1.5)
                     .map(|(p, _)| p.x)
                     .fold(f32::MIN, f32::max)
@@ -3564,7 +3889,7 @@ mod tests {
         layout.obstacles[1].pose.position = Vec3::new(10.0, 2.0, 2.5 * side);
         let velocity = Vec3::Z * (side * speed / 3.6);
         let mut sim = CarSim::build(layout, velocity, Some(model()), CarParams::default());
-        sim.lattice.off = !bending;
+        sim.cars[0].lattice.off = !bending;
         run(&mut sim, NONE, 180);
         sim
     }
@@ -3610,7 +3935,7 @@ mod tests {
                 ..THROTTLE
             };
             run(sim, input, 1);
-            steered += sim.vehicle.wheel_state().nth(2).unwrap_or(0.0) - toe;
+            steered += sim.cars[0].vehicle.wheel_state().nth(2).unwrap_or(0.0) - toe;
             let velocity = sim.car_velocity().0;
             if velocity.length() > 3.0 {
                 slide = slide.max(velocity.angle_between(sim.car_pose().rotation * Vec3::X));
@@ -3726,7 +4051,7 @@ mod tests {
             assert!(lean > 1.5, "wheel {i}: {lean}");
         }
         // The cylinders that fallen parts meet stand as the drawn wheels do.
-        for (hub, &handle) in bent.hub_poses().iter().zip(&bent.wheel_shapes) {
+        for (hub, &handle) in bent.hub_poses().iter().zip(&bent.cars[0].wheel_shapes) {
             let shape = &bent.world.bodies[handle];
             assert!(hub.position.distance(from_rapier(shape.translation())) < 0.01);
             let axis = Quat::from_array(shape.rotation().to_array()) * Vec3::Y;
@@ -3739,15 +4064,18 @@ mod tests {
         let mut wall = crash_model(50.0);
         let mut tap = side_pole(8.0, 1.0, true);
         for sim in [&mut wall, &mut tap] {
-            assert_eq!(sim.lattice.version(), 0);
-            let params = sim.params.driving_damage;
-            for wheel in sim.drive.wheels(&params) {
+            assert_eq!(sim.cars[0].lattice.version(), 0);
+            let params = sim.cars[0].params.driving_damage;
+            for wheel in sim.cars[0].drive.wheels(&params) {
                 assert_eq!(
                     (wheel.shift, wheel.shown_toe, wheel.scrub),
                     (Vec3::ZERO, 0.0, 0.0)
                 );
             }
-            assert_eq!(sim.drive.drive_share(&params), sim.drive.power);
+            assert_eq!(
+                sim.cars[0].drive.drive_share(&params),
+                sim.cars[0].drive.power
+            );
         }
     }
 
@@ -3787,9 +4115,9 @@ mod tests {
         bent.reset();
         assert_eq!(bent.body_shown(), bent.body_rest());
         assert_eq!(bent.wheel_toe(), [0.0; WHEEL_COUNT]);
-        let params = bent.params.driving_damage;
+        let params = bent.cars[0].params.driving_damage;
         assert_eq!(
-            bent.drive.wheels(&params),
+            bent.cars[0].drive.wheels(&params),
             [Default::default(); WHEEL_COUNT]
         );
         assert_eq!(bent.state_hash(), straight.state_hash());
@@ -3829,8 +4157,11 @@ mod tests {
             let block = sim.layout().obstacles[0].pose.position;
             let car = sim.car_pose().position;
             let dent = deepest(&sim, |_| true);
-            println!("{name}: dent {dent:.3} m, car at {car}, {:?}", sim.report);
-            assert!(sim.hits >= 1 && dent > 0.2, "{name}: {dent}");
+            println!(
+                "{name}: dent {dent:.3} m, car at {car}, {:?}",
+                sim.cars[0].report
+            );
+            assert!(sim.cars[0].hits >= 1 && dent > 0.2, "{name}: {dent}");
             if name.ends_with("front") {
                 assert!(car.x < block.x - 1.0, "{name}: {car}");
             } else {
@@ -3877,7 +4208,7 @@ mod tests {
 
     /// Whether the point `at` of the car frame is inside a collision hull of the body.
     fn in_hulls(sim: &CarSim, at: Vec3) -> bool {
-        sim.parts.iter().any(|part| {
+        sim.cars[0].parts.iter().any(|part| {
             let shape = sim.world.colliders[part.collider].shape();
             shape.contains_local_point(to_rapier(at))
         })
@@ -3897,8 +4228,13 @@ mod tests {
     fn the_collision_hulls_take_the_bend_of_the_drawn_body() {
         let mut sim = side_pole(50.0, 1.0, true);
         run(&mut sim, NONE, 120);
-        assert!(sim.hull_bend.state().eq(sim.lattice.state()));
-        for part in &sim.parts {
+        assert!(
+            sim.cars[0]
+                .hull_bend
+                .state()
+                .eq(sim.cars[0].lattice.state())
+        );
+        for part in &sim.cars[0].parts {
             for (&point, &rest) in part.points.iter().zip(&part.rest) {
                 let given = part
                     .rest
@@ -3906,7 +4242,7 @@ mod tests {
                     .position(|&r| r == rest)
                     .map(|i| part.shape_points[i])
                     .expect("its own point");
-                let wanted = point + sim.lattice.offset(rest);
+                let wanted = point + sim.cars[0].lattice.offset(rest);
                 assert!(given.distance(wanted) < 0.005, "{given} {wanted}");
             }
         }
@@ -3932,14 +4268,14 @@ mod tests {
         // Reset gives the original hulls back.
         sim.reset();
         let fresh = CarSim::with_model(model());
-        for (part, new) in sim.parts.iter().zip(&fresh.parts) {
+        for (part, new) in sim.cars[0].parts.iter().zip(&fresh.cars[0].parts) {
             let aabb = |sim: &CarSim, p: &CollisionPart| {
                 sim.world.colliders[p.collider].shape().compute_local_aabb()
             };
             assert_eq!(aabb(&sim, part), aabb(&fresh, new));
             assert_eq!(part.shape_points, new.rest);
         }
-        assert!(sim.hull_bend.state().all(|v| v == 0.0));
+        assert!(sim.cars[0].hull_bend.state().all(|v| v == 0.0));
     }
 
     #[test]
@@ -3955,17 +4291,17 @@ mod tests {
                 position: Vec3::new(at.x, 1.5, at.z + gap + 0.5),
                 rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
             };
-            let bend: Vec<f32> = sim.lattice.state().collect();
+            let bend: Vec<f32> = sim.cars[0].lattice.state().collect();
             sim.add_obstacle(ObstacleKind::Wall, wall)
                 .expect("there is room for a wall");
             let index = sim.boxes.len() - 1;
             let mut touched = false;
             for _ in 0..3 {
                 run(&mut sim, NONE, 1);
-                touched |= contacts_of(&sim.contacts, index).any(|c| c.impulse > 0.0);
+                touched |= contacts_of(&sim.cars[0].contacts, index).any(|c| c.impulse > 0.0);
             }
             assert_eq!(touched, touches, "gap {gap}");
-            assert!(sim.lattice.state().eq(bend.iter().copied()));
+            assert!(sim.cars[0].lattice.state().eq(bend.iter().copied()));
         }
     }
 
@@ -3974,10 +4310,11 @@ mod tests {
         for mut sim in [front_pole(50.0), front_pole(30.0)] {
             run(&mut sim, NONE, 300);
             run(&mut sim, THROTTLE, 120);
-            let (hits, bend): (u32, Vec<f32>) = (sim.hits, sim.lattice.state().collect());
+            let (hits, bend): (u32, Vec<f32>) =
+                (sim.cars[0].hits, sim.cars[0].lattice.state().collect());
             run(&mut sim, THROTTLE, 600);
-            assert_eq!(sim.hits, hits);
-            assert!(sim.lattice.state().eq(bend.iter().copied()));
+            assert_eq!(sim.cars[0].hits, hits);
+            assert!(sim.cars[0].lattice.state().eq(bend.iter().copied()));
             let (linear, _) = sim.car_velocity();
             assert!(linear.with_y(0.0).length() < 0.1, "{linear}");
         }
@@ -3993,7 +4330,7 @@ mod tests {
                     continue;
                 }
                 off += 1;
-                let members = sim.detachable.members(part.kind());
+                let members = sim.cars[0].detachable.members(part.kind());
                 let (low, high) = members.iter().map(|&i| part.drawn()[i]).fold(
                     (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
                     |(low, high), p| (low.min(p), high.max(p)),
@@ -4017,9 +4354,9 @@ mod tests {
     /// The largest scuff, scratch and chip of the paint among the points whose rest place
     /// `at` takes.
     fn wear(sim: &CarSim, at: impl Fn(Vec3) -> bool) -> [f32; 3] {
-        let paint = &sim.paint;
+        let paint = &sim.cars[0].paint;
         let mut most = [0.0_f32; 3];
-        for (i, &rest) in sim.rest.iter().enumerate() {
+        for (i, &rest) in sim.cars[0].rest.iter().enumerate() {
             if at(rest) {
                 most[0] = most[0].max(paint.scuff()[i]);
                 most[1] = most[1].max(paint.scratch()[i]);
@@ -4031,7 +4368,7 @@ mod tests {
 
     /// Prints how many points carry how much of each kind of paint damage.
     fn print_wear(name: &str, sim: &CarSim) {
-        let paint = &sim.paint;
+        let paint = &sim.cars[0].paint;
         let count = |values: &[f32], low: f32| values.iter().filter(|&&v| v > low).count();
         for (kind, values) in [
             ("scuff", paint.scuff()),
@@ -4079,7 +4416,7 @@ mod tests {
     fn parts_that_come_off_keep_their_paint_and_reset_clears_it() {
         let mut sim = crash_model(70.0);
         assert_eq!(state_of(&sim, PartKind::FrontBumper), PartState::Off);
-        let bumper: Vec<usize> = sim
+        let bumper: Vec<usize> = sim.cars[0]
             .paint
             .part_points(PartKind::FrontBumper)
             .iter()
@@ -4088,7 +4425,7 @@ mod tests {
         let chipped = |sim: &CarSim| {
             bumper
                 .iter()
-                .map(|&i| sim.paint.chip()[i])
+                .map(|&i| sim.cars[0].paint.chip()[i])
                 .collect::<Vec<_>>()
         };
         let before = chipped(&sim);
@@ -4102,7 +4439,7 @@ mod tests {
         let after = chipped(&sim);
         assert!(before.iter().zip(&after).all(|(b, a)| a >= b));
         sim.reset();
-        assert_eq!(sim.paint.version(), 0);
+        assert_eq!(sim.cars[0].paint.version(), 0);
         assert_eq!(wear(&sim, |_| true), [0.0; 3]);
     }
 
@@ -4126,12 +4463,12 @@ mod tests {
         let [_, below, _] = wear(&sim, |rest| rest.y < -0.2);
         assert!(below < 0.05, "{below}");
         // Across the lines is across the car: it slid along its length.
-        for (i, &rest) in sim.rest.iter().enumerate() {
-            if roof(rest) && sim.paint.scratch()[i] > 0.3 {
+        for (i, &rest) in sim.cars[0].rest.iter().enumerate() {
+            if roof(rest) && sim.cars[0].paint.scratch()[i] > 0.3 {
                 assert!(
-                    sim.paint.across()[i].z.abs() > 0.8,
+                    sim.cars[0].paint.across()[i].z.abs() > 0.8,
                     "{}",
-                    sim.paint.across()[i]
+                    sim.cars[0].paint.across()[i]
                 );
             }
         }
@@ -4149,11 +4486,11 @@ mod tests {
             fastest = fastest.max(linear.length());
             spin = spin.max(angular.length());
             rise = rise.max(linear.y);
-            if sim.hit.is_none() && sim.hits > 0 {
+            if sim.cars[0].hit.is_none() && sim.cars[0].hits > 0 {
                 after = after.max(linear.length());
             }
         }
-        let bend: Vec<f32> = sim.lattice.state().collect();
+        let bend: Vec<f32> = sim.cars[0].lattice.state().collect();
         let rested = sim.car_pose().position;
         run(&mut sim, NONE, 300);
         let (linear, angular) = sim.car_velocity();
@@ -4161,8 +4498,8 @@ mod tests {
             "{name}: fastest {fastest:.2} of {start:.2}, spin {spin:.2}, rise {rise:.2}, after              the hit {after:.2}, end {:.3} and {:.3}, hits {}, bend {}, at {}",
             linear.length(),
             angular.length(),
-            sim.hits,
-            sim.lattice.version(),
+            sim.cars[0].hits,
+            sim.cars[0].lattice.version(),
             sim.car_pose().position,
         );
         assert!(fastest < start + 1.0, "{name}: {fastest}");
@@ -4174,8 +4511,17 @@ mod tests {
         );
         let drift = sim.car_pose().position.distance(rested);
         assert!(drift < 0.05, "{name}: {drift}");
-        assert!(sim.lattice.state().eq(bend.iter().copied()), "{name}");
-        assert!(sim.hull_bend.state().eq(sim.lattice.state()), "{name}");
+        assert!(
+            sim.cars[0].lattice.state().eq(bend.iter().copied()),
+            "{name}"
+        );
+        assert!(
+            sim.cars[0]
+                .hull_bend
+                .state()
+                .eq(sim.cars[0].lattice.state()),
+            "{name}"
+        );
     }
 
     #[test]
