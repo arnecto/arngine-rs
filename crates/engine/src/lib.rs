@@ -11,6 +11,7 @@ pub mod car_type;
 mod crease;
 pub mod damage;
 pub mod debris;
+mod deform;
 pub mod editor;
 pub mod editor_ui;
 pub mod engine_bay;
