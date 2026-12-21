@@ -20,6 +20,7 @@ use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Follower, LOOK_COUNT, PAINT, PART_COUNT, PartKind, Surface,
 };
 use crate::engine_bay::{BAY_COLOUR_COUNT, BayMesh, EngineBay};
+use crate::panels::{self, Panel};
 use crate::underside::Underside;
 use crate::vehicle::WHEEL_COUNT;
 
@@ -28,22 +29,66 @@ pub const FILE: &str = "models/sedan.glb";
 
 /// The nodes of the body and the part that each belongs to. The front fenders are not
 /// detachable: they are dented with the body.
-const BODY_NODES: [(&str, Option<PartKind>); 13] = [
-    ("Body", None),
-    ("Fender_FL", None),
-    ("Fender_FR", None),
-    ("Bumper_F", Some(PartKind::FrontBumper)),
-    ("Bumper_R", Some(PartKind::RearBumper)),
-    ("Hood", Some(PartKind::Hood)),
-    ("Door_L", Some(PartKind::LeftDoor)),
-    ("Door_R", Some(PartKind::RightDoor)),
-    ("Door_RL", Some(PartKind::LeftRearDoor)),
-    ("Door_RR", Some(PartKind::RightRearDoor)),
-    ("Trunk", Some(PartKind::Trunk)),
+const BODY_NODES: [(&str, Option<PartKind>, NodePanel); 13] = [
+    ("Body", None, NodePanel::Bands),
+    // The front fenders are part of the deforming body, but panels of their own.
+    ("Fender_FL", None, NodePanel::Fixed(Panel::FenderFL)),
+    ("Fender_FR", None, NodePanel::Fixed(Panel::FenderFR)),
+    (
+        "Bumper_F",
+        Some(PartKind::FrontBumper),
+        NodePanel::Fixed(Panel::BumperF),
+    ),
+    (
+        "Bumper_R",
+        Some(PartKind::RearBumper),
+        NodePanel::Fixed(Panel::BumperR),
+    ),
+    ("Hood", Some(PartKind::Hood), NodePanel::Fixed(Panel::Hood)),
+    (
+        "Door_L",
+        Some(PartKind::LeftDoor),
+        NodePanel::Fixed(Panel::DoorL),
+    ),
+    (
+        "Door_R",
+        Some(PartKind::RightDoor),
+        NodePanel::Fixed(Panel::DoorR),
+    ),
+    (
+        "Door_RL",
+        Some(PartKind::LeftRearDoor),
+        NodePanel::Fixed(Panel::DoorRL),
+    ),
+    (
+        "Door_RR",
+        Some(PartKind::RightRearDoor),
+        NodePanel::Fixed(Panel::DoorRR),
+    ),
+    (
+        "Trunk",
+        Some(PartKind::Trunk),
+        NodePanel::Fixed(Panel::Trunk),
+    ),
     // Children of the front doors in the file.
-    ("Mirror_L", Some(PartKind::LeftDoor)),
-    ("Mirror_R", Some(PartKind::RightDoor)),
+    (
+        "Mirror_L",
+        Some(PartKind::LeftDoor),
+        NodePanel::Fixed(Panel::DoorL),
+    ),
+    (
+        "Mirror_R",
+        Some(PartKind::RightDoor),
+        NodePanel::Fixed(Panel::DoorR),
+    ),
 ];
+/// How the faces of a node get their panel: all the same, or by the bands of
+/// `panels::sedan_body`.
+#[derive(Clone, Copy)]
+enum NodePanel {
+    Fixed(Panel),
+    Bands,
+}
 /// The node origins that are the hinges of their parts.
 const HINGE_NODES: [(&str, PartKind); 6] = [
     ("Hood", PartKind::Hood),
@@ -344,7 +389,7 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
         splits: Vec::new(),
     };
     let mut origins = [None; PART_COUNT];
-    for (name, part) in BODY_NODES {
+    for (name, part, node_panel) in BODY_NODES {
         let (triangles, origin) = node_triangles(document, buffers, name, &mut colours)?;
         if let Some(&(_, kind)) = HINGE_NODES.iter().find(|&&(node, _)| node == name) {
             origins[kind as usize] = Some(origin);
@@ -356,6 +401,10 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
             if a == b || b == c || c == a {
                 continue;
             }
+            let panel = match node_panel {
+                NodePanel::Fixed(panel) => panel,
+                NodePanel::Bands => panels::sedan_body(corners),
+            };
             // The body carries the dark faces that show where a part is missing.
             if material == DARK && name == "Body" {
                 surface.inner.push(triangle);
@@ -368,6 +417,7 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
                     .ok_or_else(|| format!("node `{name}` has an unexpected material"))?;
                 faces.triangles.push(triangle);
                 faces.parts.push(part);
+                faces.panels.push(panel);
                 continue;
             }
             let Some(faces) = surface.looks.get_mut(material) else {
@@ -375,6 +425,7 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
             };
             faces.triangles.push(triangle);
             faces.parts.push(part);
+            faces.panels.push(panel);
             outer += 1;
         }
         if outer == 0 {
@@ -1128,5 +1179,42 @@ mod tests {
             assert_eq!(sim.state_hash(), generated);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_face_has_a_panel_and_the_front_fenders_are_their_own() {
+        let model = load(&shipped()).expect("shipped model loads");
+        let surface = &model.surface;
+        let mut faces_of = [0_usize; crate::panels::PANEL_COUNT];
+        for faces in surface.looks.iter().chain(&surface.lining) {
+            assert_eq!(faces.panels.len(), faces.triangles.len());
+            for (&part, &panel) in faces.parts.iter().zip(&faces.panels) {
+                faces_of[panel as usize] += 1;
+                match part {
+                    Some(kind) => assert_eq!(panel, Panel::of_part(kind)),
+                    None => assert!(panel.rank() > 1, "{panel:?} without a part"),
+                }
+            }
+        }
+        for panel in Panel::ALL {
+            println!("{panel:?}: {} faces", faces_of[panel as usize]);
+            assert!(faces_of[panel as usize] > 0, "{panel:?}");
+        }
+        // The fenders are on the sides ahead of the doors, the front end ahead of the cowl.
+        let paint = &surface.looks[PAINT];
+        for (triangle, &panel) in paint.triangles.iter().zip(&paint.panels) {
+            let centre = triangle
+                .iter()
+                .map(|&i| surface.points[i as usize])
+                .sum::<Vec3>()
+                / 3.0;
+            match panel {
+                Panel::FenderFL => assert!(centre.z < 0.0 && centre.x > 0.8, "{centre}"),
+                Panel::FenderFR => assert!(centre.z > 0.0 && centre.x > 0.8, "{centre}"),
+                Panel::FrontEnd => assert!(centre.x > 0.9, "{centre}"),
+                Panel::RearEnd => assert!(centre.x < -1.8, "{centre}"),
+                _ => {}
+            }
+        }
     }
 }

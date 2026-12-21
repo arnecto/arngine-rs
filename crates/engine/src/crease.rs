@@ -145,10 +145,11 @@ fn cut_along(surface: &mut Surface, line: &Line, beside: f32, other: &[bool]) {
             .find(|&i| split[i].is_some() && (cut_sides == 1 || split[(i + 2) % 3].is_none()))
             .unwrap_or(0);
         let [a, b, c] = std::array::from_fn(|i| triangle[(i + turn) % 3]);
-        let part = faces.parts[face];
+        let (part, panel) = (faces.parts[face], faces.panels[face]);
         let mut add = |triangle| {
             faces.triangles.push(triangle);
             faces.parts.push(part);
+            faces.panels.push(panel);
         };
         match (split[turn], split[(turn + 1) % 3]) {
             (Some(ab), Some(bc)) => {
@@ -361,6 +362,7 @@ mod tests {
         assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
         for faces in &surface.looks {
             assert_eq!(faces.triangles.len(), faces.parts.len());
+            assert_eq!(faces.triangles.len(), faces.panels.len());
         }
     }
 

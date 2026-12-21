@@ -1872,6 +1872,7 @@ pub(crate) fn from_rapier(v: RapierVec3) -> Vec3 {
 mod tests {
     use super::*;
     use crate::car_params::AirParams;
+    use crate::sheet::SheetTopology;
 
     const NONE: CarInput = CarInput {
         throttle: false,
@@ -3921,6 +3922,118 @@ mod tests {
             side.reset();
             assert_calm(&format!("side pillar {speed}"), side);
             assert_calm(&format!("front pillar {speed}"), front_pole(speed));
+        }
+    }
+    /// The scene `scenes/<name>.json` with the loaded model, started.
+    fn scene_sim(name: &str) -> CarSim {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../scenes/{name}.json"));
+        let scene = crate::scene_file::load_file(&path).expect("the scene loads");
+        let mut sim = CarSim::with_model(model());
+        scene.start(&mut sim);
+        sim
+    }
+
+    /// The largest stretch, the 99th percentile of the stretch and the strongest
+    /// shortening among `strains` (length over undamaged length, less 1).
+    fn strain_summary(strains: impl Iterator<Item = f32>) -> (f32, f32, f32) {
+        let mut sorted: Vec<f32> = strains.collect();
+        sorted.sort_unstable_by(f32::total_cmp);
+        let last = sorted.len() - 1;
+        let p99 = sorted[(last as f32 * 0.99).round() as usize];
+        (sorted[last], p99, sorted[0])
+    }
+
+    /// Edges inside the front panels (both ends kept by the panel, no glass or lamps) after
+    /// a 50 km/h hit with the loaded model, as drawn. The dents and the imprint stretch the
+    /// sheet at the edge of the wrap far beyond what sheet metal does; this guards against
+    /// it getting worse. Measured before step D1 (Linux, equal to Windows for the car hash):
+    /// thin pillar max 483.18 %, 99th percentile 281.93 %; offset barrier 262.36 % and
+    /// 177.64 %. The target is at most 5 % and a 99th percentile of at most 2 %, for D2
+    /// (panel cages); a relaxation of the drawn sheet alone could not reach it (journal,
+    /// 2026-12-21). Shortening is reported, not limited, until D3.
+    #[test]
+    fn front_sheet_keeps_its_edge_lengths() {
+        for (name, most_before, p99_before) in [
+            ("test-thin-front", 4.8319, 2.8194),
+            ("test-offset-front", 2.6237, 1.7765),
+        ] {
+            let mut sim = scene_sim(name);
+            run(&mut sim, NONE, 300);
+            let mut undamaged = sim.body().clone();
+            undamaged.points.clone_from(&sim.rest);
+            let sheet = SheetTopology::new(&undamaged);
+            let (most, p99, shortest) = strain_summary(sheet.strains(&sim.body().points));
+            println!(
+                "{name}: stretch max {:.4} %, p99 {:.4} %, shortening max {:.2} %",
+                100.0 * most,
+                100.0 * p99,
+                -100.0 * shortest
+            );
+            assert!(
+                most <= most_before && p99 <= p99_before,
+                "{name}: {most} {p99}"
+            );
+        }
+    }
+
+    /// FNV-1a 64-bit hash of what the physics sees, without the drawn shape: pose,
+    /// velocities, wheels, collision hull points and the depth they have given, wheel
+    /// mountings and engine power, parts, and the bend (the drawn one and the hulls').
+    fn physics_digest(sim: &CarSim) -> u64 {
+        let pose = sim.car_pose();
+        let (linear, angular) = sim.car_velocity();
+        let mut hasher = Fnv1a64::new();
+        for value in pose
+            .position
+            .to_array()
+            .into_iter()
+            .chain(pose.rotation.to_array())
+            .chain(linear.to_array())
+            .chain(angular.to_array())
+            .chain(sim.vehicle.wheel_state())
+            .chain(
+                sim.parts
+                    .iter()
+                    .flat_map(|part| part.points.iter().chain(&part.shape_points))
+                    .flat_map(|p| p.to_array()),
+            )
+            .chain(sim.parts.iter().flat_map(|part| part.used))
+            .chain(sim.drive.state())
+            .chain(sim.detachable.state(&sim.world))
+            .chain(sim.lattice.state())
+            .chain(sim.hull_bend.state())
+        {
+            hasher.write(&value.to_bits().to_le_bytes());
+        }
+        hasher.finish()
+    }
+
+    /// Steps that only change the drawing (D1, D3, D4 of `docs/PLAN_PANEL_CAGE.md`) must
+    /// keep these. Recorded on Linux before step D1, where the car hash equals the Windows
+    /// one; if a platform gives other values for an unchanged build, record them here.
+    #[test]
+    fn the_physics_digest_stays_as_recorded() {
+        let expected: [(&str, u64, u64); 4] = [
+            ("test-thin-front", 400, 0x8f94_5a75_01c1_c414),
+            ("test-offset-front", 400, 0xad74_9fb7_fe5d_8d03),
+            ("test-thin-side", 400, 0x9411_686f_c281_858a),
+            ("default", 1000, 0x295d_7fef_091d_a77c),
+        ];
+        for (name, ticks, digest) in expected {
+            let mut sim = scene_sim(name);
+            for tick in 0..ticks {
+                // The default scene stands still; it runs the scripted drive into the wall.
+                let input = if name == "default" {
+                    scripted_input(tick)
+                } else {
+                    NONE
+                };
+                sim.step(input);
+            }
+            let now = physics_digest(&sim);
+            println!("{name}: {now:#018x}");
+            assert_eq!(now, digest, "{name}: {now:#018x}");
         }
     }
 }
