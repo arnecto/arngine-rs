@@ -1586,7 +1586,7 @@ impl CarSim {
             part.used[face] += moved;
             part.dented = true;
         }
-        self.deform.show(&self.surface.points);
+        self.deform.show();
         self.damage_version += 1;
     }
 
@@ -3608,12 +3608,13 @@ mod tests {
     #[test]
     fn the_bend_is_drawn_and_repaired_by_reset() {
         let (bent, mut straight) = (side_pole(50.0, 1.0, true), side_pole(50.0, 1.0, false));
-        assert_eq!(straight.body_shown(), &straight.body().points[..]);
+        // Without the bend the drawing is the drawn sheet (the body's points drawn in).
+        assert_eq!(straight.body_shown(), &straight.deform.visible[..]);
         assert_ne!(bent.state_hash(), straight.state_hash());
         // The same hit gives the same state.
         assert_eq!(bent.state_hash(), side_pole(50.0, 1.0, true).state_hash());
         // What is drawn is bent: the ends towards the pillar.
-        let moved = |i: usize| bent.body_shown()[i] - bent.body().points[i];
+        let moved = |i: usize| bent.body_shown()[i] - bent.deform.visible[i];
         for (i, rest) in bent.body_rest().iter().enumerate() {
             if rest.x.abs() > 2.0 {
                 assert!(moved(i).z > 0.08, "{rest} {}", moved(i));
@@ -4080,37 +4081,198 @@ mod tests {
         (sorted[last], p99, sorted[0])
     }
 
+    /// The scene `scenes/<name>.json` with `model`, started.
+    fn scene_sim_with(name: &str, model: Arc<CarModel>) -> CarSim {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../scenes/{name}.json"));
+        let scene = crate::scene_file::load_file(&path).expect("the scene loads");
+        let mut sim = CarSim::with_model(model);
+        scene.start(&mut sim);
+        sim
+    }
+
+    /// The front sheet's edges of `sim` and its body's points: as the physics has them
+    /// (`body`), as drawn before the whole-body bending (`visible`) and as drawn.
+    fn sheet_and_shapes(sim: &CarSim) -> (SheetTopology, [(&'static str, &[Vec3]); 3]) {
+        let mut undamaged = sim.body().clone();
+        undamaged.points.clone_from(&sim.deform.rest);
+        let shapes = [
+            ("body", &sim.body().points[..]),
+            ("visible", &sim.deform.visible[..]),
+            ("shown", sim.body_shown()),
+        ];
+        (SheetTopology::new(&undamaged), shapes)
+    }
+
     /// Edges inside the front panels (both ends kept by the panel, no glass or lamps) after
-    /// a 50 km/h hit with the loaded model, as drawn. The dents and the imprint stretch the
-    /// sheet at the edge of the wrap far beyond what sheet metal does; this guards against
-    /// it getting worse. Measured before step D1 (Linux, equal to Windows for the car hash):
-    /// thin pillar max 483.18 %, 99th percentile 281.93 %; offset barrier 262.36 % and
-    /// 177.64 %. The target is at most 5 % and a 99th percentile of at most 2 %, for D2
-    /// (panel cages); a relaxation of the drawn sheet alone could not reach it (journal,
-    /// 2026-12-21). Shortening is reported, not limited, until D3.
+    /// a 50 km/h hit, as drawn before the whole-body bending (`Deform::visible`). The dents
+    /// and the imprint stretched the sheet at the edge of the wrap far beyond what sheet
+    /// metal does: before the draw-in (step D1 measures, body points, Linux = Windows) the
+    /// sedan's thin pillar gave max 483.18 %, 99th percentile 281.93 %, the offset barrier
+    /// 262.36 % and 177.64 %; the crossover 677.54 % / 324.11 % and 1500.03 % / 280.56 %.
+    /// The drawn sheet is drawn in towards the obstacle (`Dent::draw_in`); the limits below
+    /// are what it reaches (feature/sheet-drawin, Linux), to guard against it getting
+    /// worse. The target stays at most 5 % and a 99th percentile of at most 2 % (see
+    /// `docs/JOURNAL.md`, 2026-12-21, for what still stretches). Shortening is reported,
+    /// not limited.
     #[test]
     fn front_sheet_keeps_its_edge_lengths() {
-        for (name, most_before, p99_before) in [
-            ("test-thin-front", 4.8319, 2.8194),
-            ("test-offset-front", 2.6237, 1.7765),
+        for (car, make, name, most_now, p99_now) in [
+            (
+                "sedan",
+                model as fn() -> Arc<CarModel>,
+                "test-thin-front",
+                1.37,
+                0.34,
+            ),
+            ("sedan", model, "test-offset-front", 1.85, 0.59),
+            ("crossover", crossover_model, "test-thin-front", 1.41, 0.49),
+            (
+                "crossover",
+                crossover_model,
+                "test-offset-front",
+                6.41,
+                1.46,
+            ),
         ] {
-            let mut sim = scene_sim(name);
+            let mut sim = scene_sim_with(name, make());
             run(&mut sim, NONE, 300);
-            let mut undamaged = sim.body().clone();
-            undamaged.points.clone_from(&sim.deform.rest);
-            let sheet = SheetTopology::new(&undamaged);
-            let (most, p99, shortest) = strain_summary(sheet.strains(&sim.body().points));
-            println!(
-                "{name}: stretch max {:.4} %, p99 {:.4} %, shortening max {:.2} %",
-                100.0 * most,
-                100.0 * p99,
-                -100.0 * shortest
-            );
-            assert!(
-                most <= most_before && p99 <= p99_before,
-                "{name}: {most} {p99}"
-            );
+            let (sheet, shapes) = sheet_and_shapes(&sim);
+            for (shape, points) in shapes {
+                let (most, p99, shortest) = strain_summary(sheet.strains(points));
+                println!(
+                    "{car} {name} {shape}: stretch max {:.2} %, p99 {:.2} %, shortening max {:.2} %",
+                    100.0 * most,
+                    100.0 * p99,
+                    -100.0 * shortest
+                );
+                if shape == "visible" {
+                    assert!(
+                        most <= most_now && p99 <= p99_now,
+                        "{car} {name}: {most} {p99}"
+                    );
+                }
+            }
         }
+    }
+
+    /// Where the stretch of the front sheet comes from (measurement for
+    /// `docs/JOURNAL.md`, 2026-12-21; run with `--ignored --nocapture`): for the most
+    /// stretched edges of the body's points, the stretch that the push along the dent's
+    /// direction alone gives (the rest of the move left out), that of the rest of the move
+    /// alone, and the slope of the push across the edge (its change over the edge's length
+    /// across the direction). A stretch of `sqrt(1 + slope^2) - 1` comes from the slope.
+    #[test]
+    #[ignore = "a measurement that prints; run on demand"]
+    fn front_sheet_stretch_follows_the_slope_of_the_push() {
+        for (car, make) in [
+            ("sedan", model as fn() -> Arc<CarModel>),
+            ("crossover", crossover_model),
+        ] {
+            for name in ["test-thin-front", "test-offset-front"] {
+                let mut sim = scene_sim_with(name, make());
+                run(&mut sim, NONE, 300);
+                let (sheet, _) = sheet_and_shapes(&sim);
+                let (rest, body) = (&sim.deform.rest, &sim.body().points);
+                // The mean direction the dented points were pushed in.
+                let pushed: Vec3 = rest.iter().zip(body).map(|(r, p)| *r - *p).sum();
+                let n = pushed.normalize();
+                let mut edges: Vec<[f32; 4]> = sheet
+                    .inner_edges()
+                    .map(|(a, b, length)| {
+                        let undamaged = rest[b] - rest[a];
+                        let moved = (body[b] - rest[b]) - (body[a] - rest[a]);
+                        let along = n * moved.dot(n);
+                        let across = (undamaged - n * undamaged.dot(n)).length().max(1e-6);
+                        [
+                            body[a].distance(body[b]) / length - 1.0,
+                            (undamaged + along).length() / length - 1.0,
+                            (undamaged + moved - along).length() / length - 1.0,
+                            moved.dot(n) / across,
+                        ]
+                    })
+                    .collect();
+                edges.sort_unstable_by(|x, y| y[0].total_cmp(&x[0]));
+                println!("{car} {name}: push direction {n}");
+                for [stretch, push, rest_of_move, slope] in edges.iter().take(8) {
+                    println!(
+                        "  stretch {:6.1} %, push alone {:6.1} %, rest of the move alone {:6.1} %, slope {:5.2}, sqrt(1 + slope^2) - 1 = {:6.1} %",
+                        100.0 * stretch,
+                        100.0 * push,
+                        100.0 * rest_of_move,
+                        slope,
+                        100.0 * ((1.0 + slope * slope).sqrt() - 1.0)
+                    );
+                }
+                let stretched: Vec<_> = edges.iter().filter(|e| e[0] > 0.05).collect();
+                let by_push = stretched.iter().filter(|e| e[1] >= 0.5 * e[0]).count();
+                println!(
+                    "  edges stretched over 5 %: {}, of which the push alone gives at least half: {}",
+                    stretched.len(),
+                    by_push
+                );
+            }
+        }
+    }
+
+    /// The time the drawing's own dent takes per crushing step (`Deform::dent_body` after
+    /// the plain dent), on the sedan's points after the thin pillar hit, against the plain
+    /// crumple and imprint (run with `--release --ignored --nocapture`).
+    #[test]
+    #[ignore = "a timing that prints; run on demand"]
+    fn drawn_dent_cost() {
+        let mut sim = scene_sim_with("test-thin-front", model());
+        run(&mut sim, NONE, 300);
+        let rest = sim.deform.rest.clone();
+        // The pillar where it stands against the crushed nose, and a step's dent into it.
+        let face = sim
+            .deform
+            .drawn
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::MIN, f32::max)
+            + 0.01;
+        let pillar = ObstacleShape::new(
+            Vec3::new(face + THIN_PILLAR.half_extents.x, 0.0, 0.0),
+            Quat::IDENTITY,
+            THIN_PILLAR.half_extents,
+        );
+        let contacts = [Vec3::new(face, -0.3, -0.12), Vec3::new(face, 0.2, 0.12)];
+        let radius = CarParams::default().damage_zones.crumple.radius_m;
+        let dent = Dent::new(Vec3::X, &contacts, 0.02, radius).against(pillar);
+        let rounds = 200;
+        let time = |work: &mut dyn FnMut()| {
+            let start = std::time::Instant::now();
+            for _ in 0..rounds {
+                work();
+            }
+            start.elapsed().as_secs_f64() * 1000.0 / f64::from(rounds)
+        };
+        let mut plain = sim.deform.drawn.clone();
+        let plain_ms = time(&mut || {
+            for (p, &r) in plain.iter_mut().zip(&rest) {
+                *p = dent.crumple(*p, r);
+            }
+            dent.imprint(&mut plain);
+        });
+        let mut drawn = sim.deform.drawn.clone();
+        let mut offsets = sim.deform.drawn_in.clone();
+        let mut visible = drawn.clone();
+        let drawn_ms = time(&mut || {
+            for (p, &r) in drawn.iter_mut().zip(&rest) {
+                *p = dent.crumple_drawn(*p, r);
+            }
+            dent.imprint_drawn(&mut drawn);
+            dent.draw_in(&drawn, &rest, &mut offsets);
+            for ((out, &p), &by) in visible.iter_mut().zip(&drawn).zip(&offsets) {
+                *out = p + by;
+            }
+        });
+        let draw_in_ms = time(&mut || dent.draw_in(&drawn, &rest, &mut offsets));
+        println!(
+            "{} points: plain crumple + imprint {plain_ms:.3} ms; drawn crumple + imprint + draw-in {drawn_ms:.3} ms, of which draw-in {draw_in_ms:.3} ms",
+            rest.len()
+        );
     }
 
     /// FNV-1a 64-bit hash of what the physics sees, without the drawn shape: pose,

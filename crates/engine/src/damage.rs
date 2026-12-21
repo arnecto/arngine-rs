@@ -216,6 +216,22 @@ impl ObstacleShape {
         (local.abs() - self.half).max(Vec3::ZERO).length()
     }
 
+    /// How far the line through `p` along the aimed direction passes beside the box (0 if
+    /// it goes through it), and the unit vector across that direction from the line
+    /// towards the box (zero if it goes through it). Car frame.
+    fn toward(&self, p: Vec3) -> (f32, Vec3) {
+        let along = self.along;
+        let offset = self.into_box * (p - self.centre);
+        let local = offset - along * offset.dot(along);
+        let apart = local.clamp(-self.half, self.half) - local;
+        let across = apart - along * apart.dot(along);
+        let beside = across.length();
+        if beside <= 0.0 {
+            return (0.0, Vec3::ZERO);
+        }
+        (beside, self.into_box.transpose() * (across / beside))
+    }
+
     fn contains(&self, p: Vec3) -> bool {
         let local = self.into_box * (p - self.centre);
         local.abs().cmplt(self.half).all()
@@ -226,6 +242,15 @@ impl ObstacleShape {
     /// direction of the side of the box facing against it, on that line or, beside the box,
     /// next to it.
     fn facing(&self, p: Vec3) -> (f32, f32) {
+        self.facing_with(p, false)
+    }
+
+    /// `facing`, where `drawn` leaves out of the search for the side facing against the
+    /// direction the sides that the line passes beside: for a line beside the box and a
+    /// direction tilted a little towards it, the plain search finds that the line enters
+    /// the box through its side, level with its middle, and so puts the surface beside the
+    /// box deeper than in front of it, by a jump at the outline.
+    fn facing_with(&self, p: Vec3, drawn: bool) -> (f32, f32) {
         let along = self.along;
         // The point of the line level with the box's centre, where the box is widest.
         let offset = self.into_box * (p - self.centre);
@@ -237,7 +262,7 @@ impl ObstacleShape {
         let mut back = f32::MAX;
         for axis in 0..3 {
             let per = self.per_along[axis];
-            if per != 0.0 {
+            if per != 0.0 && !(drawn && local[axis].abs() > self.half[axis]) {
                 let side = -self.half[axis].copysign(per);
                 back = back.min((nearest[axis] - side) * per);
             }
@@ -355,12 +380,21 @@ impl Dent {
     /// undamaged position) selects the wrinkle, so it is the same every time. Beside the
     /// obstacle, and where its face recedes, the push is weaker.
     pub fn crumple(&self, p: Vec3, rest: Vec3) -> Vec3 {
+        self.crumple_with(p, rest, false)
+    }
+
+    /// `crumple` for points that only the drawing uses (see `ObstacleShape::facing_with`).
+    pub fn crumple_drawn(&self, p: Vec3, rest: Vec3) -> Vec3 {
+        self.crumple_with(p, rest, true)
+    }
+
+    fn crumple_with(&self, p: Vec3, rest: Vec3, drawn: bool) -> Vec3 {
         let mut amount = self.amount(p);
         if amount == 0.0 {
             return p;
         }
         if let Some(obstacle) = &self.obstacle {
-            let (beside, surface) = obstacle.facing(p);
+            let (beside, surface) = obstacle.facing_with(p, drawn);
             let recess = (surface - self.obstacle_face).max(0.0);
             let near = (1.0 - recess / WRAP_RECESS).max(0.0);
             amount *= WRAP_REST + (1.0 - WRAP_REST) * wrap_weight(beside) * near;
@@ -381,6 +415,15 @@ impl Dent {
     /// point is compressed evenly, as in a dent, so nothing collapses onto the surface or
     /// changes its order; beside the obstacle this fades out.
     pub fn imprint(&self, points: &mut [Vec3]) {
+        self.imprint_with(points, false);
+    }
+
+    /// `imprint` for points that only the drawing uses (see `ObstacleShape::facing_with`).
+    pub fn imprint_drawn(&self, points: &mut [Vec3]) {
+        self.imprint_with(points, true);
+    }
+
+    fn imprint_with(&self, points: &mut [Vec3], drawn: bool) {
         let Some(obstacle) = &self.obstacle else {
             return;
         };
@@ -401,7 +444,7 @@ impl Dent {
             if behind <= 0.0 {
                 continue;
             }
-            let (beside, surface) = obstacle.facing(*p);
+            let (beside, surface) = obstacle.facing_with(*p, drawn);
             let weight = wrap_weight(beside);
             if weight == 0.0 {
                 continue;
@@ -411,6 +454,173 @@ impl Dent {
             let share = (behind / (front - core)).min(1.0);
             *p -= direction * (over * share).min(behind * 0.95);
         }
+    }
+}
+
+impl Dent {
+    /// How the visible sheet is drawn in from beside the obstacle towards it, as sheet
+    /// metal does when it is pressed round something: the material keeps its length along
+    /// the dent's profile instead of being stretched over it. `drawn` are the points as
+    /// dented for the drawing (`crumple_drawn`, `imprint_drawn`), `rest` the undamaged
+    /// ones; `offsets` keep, per point, the move that the drawing adds to `drawn`. A point
+    /// keeps the larger of its offset and the one this dent asks for, so an offset never
+    /// shrinks and a later hit elsewhere does not undo it. The collision hulls and the
+    /// parts' strain read the plain dent and never see this.
+    ///
+    /// The push across the direction is taken as `centre * W(b)`, where `b` is the
+    /// distance beside the obstacle's outline, `centre` the deepest push of a point on the
+    /// outline and `W` the shape of the dent's falloff (`DrawIn::profile`). A point that was
+    /// `b0` beside the outline undamaged belongs at the place `b` whose arc length along
+    /// that profile from the outline is `b0`: it is moved across by `b0 - b` towards the
+    /// obstacle and pushed in by `centre * (W(b) - W(b0))` more. It never passes the
+    /// outline, so it cannot end up inside the obstacle. Points behind the core keep their
+    /// place, and those between it and the front take the share of the depth they lie at,
+    /// as in a dent. Deterministic, without allocation: one pass for the depth at the
+    /// outline, a small table on the stack, one pass over the points.
+    pub fn draw_in(&self, drawn: &[Vec3], rest: &[Vec3], offsets: &mut [Vec3]) {
+        let Some(obstacle) = &self.obstacle else {
+            return;
+        };
+        let direction = self.direction;
+        let core = core_support(direction);
+        let mut centre = 0.0_f32;
+        let mut front = core;
+        for (p, r) in drawn.iter().zip(rest) {
+            front = front.max(r.dot(direction));
+            let push = (*r - *p).dot(direction);
+            if push > centre && obstacle.toward(*p).0 < DRAW_IN_OUTLINE {
+                centre = push;
+            }
+        }
+        let length = front - core;
+        if centre <= 0.0 || length <= 0.0 {
+            return;
+        }
+        let share = |r: Vec3| ((r.dot(direction) - core) / length).min(1.0);
+        let table = DrawIn::new(centre, self.radius);
+        for ((p, r), offset) in drawn.iter().zip(rest).zip(offsets) {
+            let share = share(*r);
+            if share <= 0.0 {
+                continue;
+            }
+            let (from, _) = obstacle.toward(*r);
+            if from <= 0.0 {
+                continue;
+            }
+            let across = from - table.place(from, share);
+            if across <= 0.0 {
+                continue;
+            }
+            let (beside, towards) = obstacle.toward(*p);
+            let across = across.min(beside);
+            if across <= 0.0 {
+                continue;
+            }
+            let deeper = centre
+                * share
+                * (DrawIn::profile(from - across, self.radius)
+                    - DrawIn::profile(from, self.radius));
+            let wanted = towards * across - direction * deeper.max(0.0);
+            if wanted.length_squared() > offset.length_squared() {
+                *offset = wanted;
+            }
+        }
+    }
+}
+
+/// Points this close beside the outline (m) count as on it when the depth of the dent at
+/// the outline is looked for.
+const DRAW_IN_OUTLINE: f32 = 0.02;
+/// Steps of the draw-in table across the falloff, and its rows for the share of the depth.
+const DRAW_IN_STEPS: usize = 32;
+const DRAW_IN_ROWS: usize = 9;
+/// Sub-steps of the arc length per table step (midpoint rule).
+const DRAW_IN_SUBSTEPS: usize = 4;
+
+/// The arc length along the profile of a dent from the obstacle's outline outwards, for
+/// a few depths: `arc[row][i]` is the length of the profile of depth
+/// `centre * row / (DRAW_IN_ROWS - 1)` from the outline to `i * step` beside it.
+struct DrawIn {
+    step: f32,
+    arc: [[f32; DRAW_IN_STEPS + 1]; DRAW_IN_ROWS],
+}
+
+impl DrawIn {
+    /// The table for a dent `centre` deep on the outline, of `radius` (`Dent::radius`).
+    fn new(centre: f32, radius: f32) -> Self {
+        let reach = radius.max(WRAP_RADIUS);
+        let step = reach / DRAW_IN_STEPS as f32;
+        let sub = step / DRAW_IN_SUBSTEPS as f32;
+        let mut arc = [[0.0; DRAW_IN_STEPS + 1]; DRAW_IN_ROWS];
+        for (row, lengths) in arc.iter_mut().enumerate() {
+            let depth = centre * row as f32 / (DRAW_IN_ROWS - 1) as f32;
+            for i in 0..DRAW_IN_STEPS {
+                let mut length = 0.0;
+                for k in 0..DRAW_IN_SUBSTEPS {
+                    let t = i as f32 * step + (k as f32 + 0.5) * sub;
+                    let slope = depth * Self::slope(t, radius);
+                    length += sub * (1.0 + slope * slope).sqrt();
+                }
+                lengths[i + 1] = lengths[i] + length;
+            }
+        }
+        Self { step, arc }
+    }
+
+    /// The share of the dent's depth at `beside` the outline: the falloff beside the
+    /// contact area (`Dent::amount`) times the wrap beside the obstacle (`Dent::crumple`).
+    fn profile(beside: f32, radius: f32) -> f32 {
+        let (contact, _) = smooth_fall(beside, radius);
+        let (wrap, _) = smooth_fall(beside, WRAP_RADIUS);
+        contact * (WRAP_REST + (1.0 - WRAP_REST) * wrap)
+    }
+
+    /// The slope of `profile` at `beside`.
+    fn slope(beside: f32, radius: f32) -> f32 {
+        let (contact, contact_slope) = smooth_fall(beside, radius);
+        let (wrap, wrap_slope) = smooth_fall(beside, WRAP_RADIUS);
+        contact_slope * (WRAP_REST + (1.0 - WRAP_REST) * wrap)
+            + contact * (1.0 - WRAP_REST) * wrap_slope
+    }
+
+    /// Where a point `beside` the outline undamaged belongs (its distance beside the
+    /// outline), in a dent of `share` of the depth at the outline.
+    fn place(&self, beside: f32, share: f32) -> f32 {
+        let at = share.clamp(0.0, 1.0) * (DRAW_IN_ROWS - 1) as f32;
+        let low = (at.floor() as usize).min(DRAW_IN_ROWS - 2);
+        let t = at - low as f32;
+        let a = self.row_place(low, beside);
+        let b = self.row_place(low + 1, beside);
+        a + (b - a) * t
+    }
+
+    fn row_place(&self, row: usize, beside: f32) -> f32 {
+        let lengths = &self.arc[row];
+        let end = lengths[DRAW_IN_STEPS];
+        let reach = self.step * DRAW_IN_STEPS as f32;
+        if beside >= end {
+            // Past the profile the sheet is flat: it moves by the whole surplus.
+            return reach + (beside - end);
+        }
+        // The last table place whose arc length is at most `beside`.
+        let i = lengths
+            .partition_point(|&l| l <= beside)
+            .saturating_sub(1)
+            .min(DRAW_IN_STEPS - 1);
+        let span = (lengths[i + 1] - lengths[i]).max(1e-9);
+        (i as f32 + (beside - lengths[i]) / span) * self.step
+    }
+}
+
+/// `smoothstep` falling from 1 at 0 to 0 at `reach`, and its slope.
+fn smooth_fall(x: f32, reach: f32) -> (f32, f32) {
+    let u = 1.0 - x / reach;
+    if u <= 0.0 {
+        (0.0, 0.0)
+    } else if u >= 1.0 {
+        (1.0, 0.0)
+    } else {
+        (u * u * (3.0 - 2.0 * u), -6.0 * u * (1.0 - u) / reach)
     }
 }
 
@@ -715,6 +925,71 @@ mod tests {
         let mut points = nose();
         dent.imprint(&mut points);
         assert_eq!(points, nose());
+    }
+
+    /// A front face across the car at x = 2.25 (rows across at a few heights) and rows
+    /// along the car behind it, pressed into a pillar in steps.
+    fn pressed_into_pillar(steps: usize) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec3>, Dent) {
+        let mut rest = Vec::new();
+        for k in -40..=40 {
+            let z = 0.02 * k as f32;
+            for y in [-0.2, -0.1, 0.0] {
+                rest.push(Vec3::new(2.25, y, z));
+            }
+            for i in 0..10 {
+                rest.push(Vec3::new(0.6 + 0.15 * i as f32, -0.1, z));
+            }
+        }
+        let radius = CarParams::default().damage_zones.crumple.radius_m;
+        let mut points = rest.clone();
+        let mut offsets = vec![Vec3::ZERO; rest.len()];
+        let mut last = None;
+        for step in 0..steps {
+            let face = 2.25 - 0.05 * step as f32;
+            // The pillar's near face just inside the nose, as when the car drives into it.
+            let block = pillar(face - 0.04, 0.0);
+            let contacts = [Vec3::new(face, -0.2, -0.125), Vec3::new(face, 0.0, 0.125)];
+            let dent = Dent::new(Vec3::X, &contacts, 0.05, radius).against(block);
+            for (p, &r) in points.iter_mut().zip(&rest) {
+                *p = dent.crumple_drawn(*p, r);
+            }
+            dent.imprint_drawn(&mut points);
+            dent.draw_in(&points, &rest, &mut offsets);
+            last = Some(dent);
+        }
+        let drawn = points.iter().zip(&offsets).map(|(p, o)| *p + *o).collect();
+        (rest, points, drawn, last.expect("a step"))
+    }
+
+    /// The largest stretch between neighbours across the front row at mid height.
+    fn front_row_stretch(rest: &[Vec3], points: &[Vec3]) -> f32 {
+        let row: Vec<usize> = (0..rest.len())
+            .filter(|&i| rest[i].x > 2.0 && rest[i].y == -0.1)
+            .collect();
+        row.windows(2)
+            .map(|pair| {
+                let (a, b) = (pair[0], pair[1]);
+                points[a].distance(points[b]) / rest[a].distance(rest[b]) - 1.0
+            })
+            .fold(f32::MIN, f32::max)
+    }
+
+    #[test]
+    fn drawing_in_keeps_the_sheet_round_a_pillar_from_stretching() {
+        let (rest, dented, drawn, dent) = pressed_into_pillar(12);
+        let before = front_row_stretch(&rest, &dented);
+        let after = front_row_stretch(&rest, &drawn);
+        assert!(before > 1.0, "{before}");
+        assert!(after < 0.6 * before, "{before} {after}");
+        let block = dent.obstacle.expect("against a pillar");
+        for ((&r, &d), &p) in rest.iter().zip(&dented).zip(&drawn) {
+            assert!(!block.contains(p), "{r}: {p}");
+            if r.x <= CORE_MAX.x {
+                assert_eq!(p, d, "the core moved");
+            }
+            // Drawn in across the direction towards the pillar, never away from it.
+            assert!(p.z.abs() <= d.z.abs() + 1e-6, "{r}: {d} {p}");
+        }
     }
 
     /// A flat hood from x = 1 to 2, its points, and its fold.

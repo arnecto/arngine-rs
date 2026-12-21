@@ -26,7 +26,17 @@ pub(crate) struct Deform {
     pub(crate) hood_height: f32,
     /// The bending of the whole body, and the drawn body points with it.
     pub(crate) lattice: Lattice,
-    /// The drawn points: the body's points with the whole-body bending.
+    /// The dented positions for the drawing: like `dented`, dented by `Dent::crumple_drawn`
+    /// and `Dent::imprint_drawn`. Only the drawing uses them; the collision hulls, the
+    /// parts' strain and everything else of the physics read `dented` and the body's points.
+    pub(crate) drawn: Vec<Vec3>,
+    /// The move of each point of `drawn` that draws the sheet in towards an obstacle
+    /// (`Dent::draw_in`).
+    pub(crate) drawn_in: Vec<Vec3>,
+    /// The body's points as drawn: `drawn` drawn in, with the followers and with the folds
+    /// and the hood's buckle of the body's points, before the whole-body bending.
+    pub(crate) visible: Vec<Vec3>,
+    /// The drawn points: `visible` with the whole-body bending.
     pub(crate) shown: Vec<Vec3>,
     /// The bend the collision hulls have: it follows `lattice` at `HULL_BEND_SPEED`
     /// (`car.rs`).
@@ -49,6 +59,9 @@ impl Deform {
             creases,
             hood_height: 0.0,
             lattice: Lattice::new(&surface.points),
+            drawn: surface.points.clone(),
+            drawn_in: vec![Vec3::ZERO; surface.points.len()],
+            visible: surface.points.clone(),
             shown: surface.points.clone(),
             hull_bend: Lattice::new(&surface.points),
         }
@@ -77,10 +90,43 @@ impl Deform {
             .fold(&self.dented, &self.rest, &mut surface.points);
         self.hood_height = self.hood.height(&self.dented, &self.rest);
         self.hood.raise(self.hood_height, &mut surface.points);
+        self.dent_drawn(dent, surface);
     }
 
-    /// Bends the drawn points (`shown`) with the whole body from the body's `points`.
-    pub(crate) fn show(&mut self, points: &[Vec3]) {
-        self.lattice.bend(points, &self.rest, &mut self.shown);
+    /// The same dent on the drawn copy, with the sheet drawn in towards the obstacle.
+    fn dent_drawn(&mut self, dent: &Dent, surface: &Surface) {
+        for (point, &rest) in self.drawn.iter_mut().zip(&self.rest) {
+            *point = dent.crumple_drawn(*point, rest);
+        }
+        dent.imprint_drawn(&mut self.drawn);
+        dent.draw_in(&self.drawn, &self.rest, &mut self.drawn_in);
+        for ((out, &drawn), &by) in self.visible.iter_mut().zip(&self.drawn).zip(&self.drawn_in) {
+            *out = drawn + by;
+        }
+        for follower in &surface.followers {
+            let mut moved = Vec3::ZERO;
+            for (&anchor, &weight) in follower.anchors.iter().zip(&follower.weights) {
+                let anchor = anchor as usize;
+                moved += (self.visible[anchor] - self.rest[anchor]) * weight;
+            }
+            let point = follower.point as usize;
+            self.visible[point] = self.rest[point] + moved;
+        }
+        // The folds and the hood's buckle as the body's points have them: their state
+        // stays with the plain dent, which the physics reads.
+        for ((out, &folded), &dented) in self
+            .visible
+            .iter_mut()
+            .zip(&surface.points)
+            .zip(&self.dented)
+        {
+            *out += folded - dented;
+        }
+    }
+
+    /// Bends the drawn points (`shown`) with the whole body from `visible`.
+    pub(crate) fn show(&mut self) {
+        self.lattice
+            .bend(&self.visible, &self.rest, &mut self.shown);
     }
 }
