@@ -568,7 +568,7 @@ impl CarSim {
         let surface = match &model {
             Some(model) => {
                 let mut surface = model.surface.clone();
-                crease::cut(&mut surface, model_type.has_authored_folds());
+                crease::cut(&mut surface, model_type.folds());
                 surface.unweld(PartKind::Hood);
                 surface
             }
@@ -580,9 +580,8 @@ impl CarSim {
             .map(|(i, _)| i)
             .collect();
         let hood = HoodFold::new(&hood_points, &surface.points);
-        // The lines are authored on the sedan; other types have none yet.
         let creases = match model {
-            Some(_) => Creases::new(&surface, model_type.has_authored_folds()),
+            Some(_) => Creases::new(&surface, model_type.folds(), model_type.side_bands()),
             None => Creases::default(),
         };
         let detachable = Parts::new(&surface);
@@ -3133,16 +3132,136 @@ mod tests {
     }
 
     #[test]
-    fn a_crossover_has_no_authored_folds_but_keeps_the_hood_buckle() {
+    fn a_crossover_has_its_own_folds_and_keeps_the_hood_buckle() {
         let sedan = CarSim::with_model(model());
         let crossover = CarSim::for_type(CarType::Crossover, Some(crossover_model()));
         assert_eq!(crossover.car_type(), CarType::Crossover);
         assert_eq!(crossover.layout().car_type, CarType::Crossover);
-        assert!(crossover.creases.folds_count() == 0 && sedan.creases.folds_count() > 0);
+        assert_eq!(sedan.creases.folds_count(), 9);
+        assert_eq!(crossover.creases.folds_count(), 6);
         // The cut along the buckle's crease adds points to both bodies.
         let plain = crossover_model().surface.points.len();
         assert!(crossover.body().points.len() > plain);
         assert_eq!(sedan.model_type, CarType::Sedan);
+    }
+
+    /// A crossover driving at `speed` (m/s) from `start`, along `velocity`'s direction, let
+    /// run for 1.5 s.
+    fn crossover_run(start: Vec3, velocity: Vec3) -> CarSim {
+        let mut layout = Layout {
+            car_type: CarType::Crossover,
+            ..Layout::default()
+        };
+        layout.car.position = start;
+        let mut sim = CarSim::build(
+            layout,
+            velocity,
+            Some(crossover_model()),
+            CarParams::default(),
+        );
+        run(&mut sim, NONE, 90);
+        sim
+    }
+
+    /// The points the authored folds and the sides' ridges move in `sim`, as rest position
+    /// and movement, with the buckle of the hood left out, and the pieces laid on the
+    /// body (mirrors, handles), which move with the folded metal under them.
+    fn folded_points(sim: &mut CarSim) -> Vec<(Vec3, Vec3)> {
+        let dented = sim.body_dented().to_vec();
+        let mut points = dented.clone();
+        sim.creases.fold(&dented, &sim.rest, &mut points);
+        let laid: Vec<usize> = sim
+            .body()
+            .followers
+            .iter()
+            .map(|f| f.point as usize)
+            .collect();
+        (0..points.len())
+            .filter(|&i| points[i] != dented[i] && !laid.contains(&i))
+            .map(|i| (sim.rest[i], points[i] - dented[i]))
+            .collect()
+    }
+
+    #[test]
+    fn a_crossover_wall_hit_dents_the_nose_and_leaves_the_core_box() {
+        for speed in [30.0, 50.0] {
+            let start = Vec3::new(2.6, CAR_REST_HEIGHT, 0.0);
+            let sim = crossover_run(start, Vec3::NEG_X * (speed / 3.6));
+            let front = sim.rest.iter().map(|p| p.x).fold(f32::MIN, f32::max);
+            let nose = sim
+                .body()
+                .points
+                .iter()
+                .map(|p| p.x)
+                .fold(f32::MIN, f32::max);
+            println!(
+                "crossover wall hit at {speed} km/h: nose pushed in {:.3} m",
+                front - nose
+            );
+            assert!(
+                (0.1..0.85).contains(&(front - nose)),
+                "{speed} km/h: {}",
+                front - nose
+            );
+            assert_eq!(state_of(&sim, PartKind::Hood), PartState::Attached);
+            for (p, rest) in sim.body().points.iter().zip(&sim.rest) {
+                if rest.x.abs() <= 0.9 && rest.z.abs() <= 0.55 && rest.y <= 0.25 {
+                    assert_eq!(p, rest, "{speed} km/h: the passenger cell moved");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_crossover_pillar_hit_folds_its_hood_and_no_roof() {
+        let start = Vec3::new(6.2, CAR_REST_HEIGHT, PILLAR.centre.z);
+        let mut sim = crossover_run(start, Vec3::NEG_X * (50.0 / 3.6));
+        let folded = folded_points(&mut sim);
+        println!(
+            "crossover pillar hit at 50 km/h: {} points folded",
+            folded.len()
+        );
+        assert!(folded.len() > 30, "{}", folded.len());
+        for (rest, by) in &folded {
+            // Only the hood folds, upwards and by a few centimetres.
+            assert!(
+                (1.0..2.1).contains(&rest.x) && (0.15..0.4).contains(&rest.y),
+                "{rest}"
+            );
+            assert!(
+                by.x == 0.0 && by.z == 0.0 && by.y > 0.0 && by.y < 0.06,
+                "{by}"
+            );
+        }
+        assert!(sim.hood_height() > 0.0);
+    }
+
+    #[test]
+    fn a_crossover_side_hit_folds_its_side_between_the_bands() {
+        let bands = CarType::Crossover.side_bands();
+        let start = Vec3::new(PILLAR.centre.x, CAR_REST_HEIGHT, -2.8);
+        let mut sim = crossover_run(start, Vec3::NEG_Z * (50.0 / 3.6));
+        let ridges: Vec<_> = sim.side_ridges().collect();
+        println!("crossover side hit at 50 km/h: {} ridges", ridges.len());
+        assert!(!ridges.is_empty());
+        for ridge in &ridges {
+            assert_eq!(ridge.side, 1.0, "the hit side");
+            let [start, ..] = ridge.path;
+            // Each starts near the place of the hit, which is held between the bands.
+            assert!(
+                (bands.hit_heights[0] - 0.3..bands.hit_heights[1] + 0.3).contains(&start.y),
+                "{start}"
+            );
+        }
+        let folded = folded_points(&mut sim);
+        assert!(folded.len() > 30, "{}", folded.len());
+        for (rest, by) in &folded {
+            assert!(
+                rest.z > 0.7 && by.x == 0.0 && by.y == 0.0 && by.z > 0.0,
+                "{rest} {by}"
+            );
+            assert!((bands.sill..bands.belt).contains(&rest.y), "{rest}");
+        }
     }
 
     #[test]

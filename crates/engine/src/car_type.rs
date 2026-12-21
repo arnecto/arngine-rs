@@ -7,6 +7,8 @@ use glam::Vec3;
 
 use crate::car::CAR_REST_HEIGHT;
 use crate::car_body::{self, Profile};
+use crate::crease::{CROSSOVER_FOLDS, CreaseSet, SEDAN_FOLDS};
+use crate::side_crease::SideBands;
 
 /// A kind of car that can be put in the scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -73,10 +75,20 @@ impl CarType {
         }
     }
 
-    /// Whether the authored fold lines of the hood, boot lid and roof (`crease`) belong to
-    /// this type's body: only the sedan has them so far.
-    pub fn has_authored_folds(self) -> bool {
-        self == Self::Sedan
+    /// The authored fold lines of the hood, boot lid and roof (`crease`) of this type's body.
+    pub fn folds(self) -> &'static CreaseSet {
+        match self {
+            Self::Sedan => &SEDAN_FOLDS,
+            Self::Crossover => &CROSSOVER_FOLDS,
+        }
+    }
+
+    /// The heights that bound the folds of this type's sides (`side_crease`).
+    pub fn side_bands(self) -> SideBands {
+        match self {
+            Self::Sedan => SideBands::SEDAN,
+            Self::Crossover => SideBands::CROSSOVER,
+        }
     }
 
     /// The box used to pick the car and to keep it above the ground, as minimum and
