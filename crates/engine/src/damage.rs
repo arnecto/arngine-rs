@@ -5,11 +5,12 @@
 
 use glam::{Mat3, Quat, Vec3};
 
+use crate::car::CAR_REST_HEIGHT;
 use crate::car_body::Section;
 use crate::car_params::{DriveDamageParams, ZoneParams, ZoneSet};
 use crate::lattice::{Lattice, WheelBend};
 use crate::vehicle::WheelDamage;
-use crate::vehicle::{FRONT_AXLE_X, REAR_AXLE_X};
+use crate::vehicle::{FRONT_AXLE_X, REAR_AXLE_X, WHEEL_RADIUS, WHEEL_WIDTH, WHEEL_Z};
 
 /// The box that never deforms, as minimum and maximum corner.
 pub const CORE_MIN: Vec3 = Vec3::new(-0.9, -0.2, -0.55);
@@ -383,31 +384,73 @@ impl Dent {
         self.crumple_with(p, rest, false)
     }
 
-    /// `crumple` for points that only the drawing uses (see `ObstacleShape::facing_with`).
+    /// `crumple` for points that only the drawing uses: without the jump at the outline
+    /// (see `ObstacleShape::facing_with`) and without the weaker push where the obstacle's
+    /// face recedes.
     pub fn crumple_drawn(&self, p: Vec3, rest: Vec3) -> Vec3 {
         self.crumple_with(p, rest, true)
     }
 
     fn crumple_with(&self, p: Vec3, rest: Vec3, drawn: bool) -> Vec3 {
-        let mut amount = self.amount(p);
+        let amount = self.crumple_amount(p, drawn);
         if amount == 0.0 {
             return p;
+        }
+        p - self.direction * amount + self.wrinkle(rest) * amount
+    }
+
+    /// `crumple` of a body point at `plain` and `crumple_drawn` of the same point in the
+    /// drawing's copy at `drawn`, which share their wrinkle.
+    pub fn crumple_both(&self, plain: Vec3, drawn: Vec3, rest: Vec3) -> (Vec3, Vec3) {
+        let (a, b) = (
+            self.crumple_amount(plain, false),
+            self.crumple_amount(drawn, true),
+        );
+        if a == 0.0 && b == 0.0 {
+            return (plain, drawn);
+        }
+        let wrinkle = self.wrinkle(rest);
+        let crumpled = |p: Vec3, amount: f32| {
+            if amount == 0.0 {
+                p
+            } else {
+                p - self.direction * amount + wrinkle * amount
+            }
+        };
+        (crumpled(plain, a), crumpled(drawn, b))
+    }
+
+    /// How far `crumple` pushes a point at `p` in (`drawn`: for the drawing's copy).
+    fn crumple_amount(&self, p: Vec3, drawn: bool) -> f32 {
+        let mut amount = self.amount(p);
+        if amount == 0.0 {
+            return 0.0;
         }
         if let Some(obstacle) = &self.obstacle {
             let (beside, surface) = obstacle.facing_with(p, drawn);
             let recess = (surface - self.obstacle_face).max(0.0);
-            let near = (1.0 - recess / WRAP_RECESS).max(0.0);
+            // The drawing leaves the weaker push where the face recedes out: next to the
+            // outline of a box it made a ridge that no draw-in can lay flat.
+            let near = if drawn {
+                1.0
+            } else {
+                (1.0 - recess / WRAP_RECESS).max(0.0)
+            };
             amount *= WRAP_REST + (1.0 - WRAP_REST) * wrap_weight(beside) * near;
         }
+        amount
+    }
+
+    /// The sideways crumpling per metre of push of the point undamaged at `rest`.
+    fn wrinkle(&self, rest: Vec3) -> Vec3 {
         let [a, b] = self.tangents;
         let phase =
             rest.dot(self.direction) * (std::f32::consts::TAU / FOLD_LENGTH) + rest.dot(b) * 3.0;
         // A triangle wave rather than a sine, whose last bits depend on the maths library.
         let turns = phase / std::f32::consts::TAU;
         let fold = 4.0 * (turns - turns.floor() - 0.5).abs() - 1.0;
-        let wrinkle = a * (smooth_noise(rest, 17.3) * WRINKLE + fold * FOLD)
-            + b * (smooth_noise(rest, 41.9) * WRINKLE);
-        p - self.direction * amount + wrinkle * amount
+        a * (smooth_noise(rest, 17.3) * WRINKLE + fold * FOLD)
+            + b * (smooth_noise(rest, 41.9) * WRINKLE)
     }
 
     /// Pushes the visible points that are inside the obstacle back to its surface, after
@@ -462,21 +505,23 @@ impl Dent {
     /// metal does when it is pressed round something: the material keeps its length along
     /// the dent's profile instead of being stretched over it. `drawn` are the points as
     /// dented for the drawing (`crumple_drawn`, `imprint_drawn`), `rest` the undamaged
-    /// ones; `offsets` keep, per point, the move that the drawing adds to `drawn`. A point
-    /// keeps the larger of its offset and the one this dent asks for, so an offset never
-    /// shrinks and a later hit elsewhere does not undo it. The collision hulls and the
-    /// parts' strain read the plain dent and never see this.
+    /// ones; `offsets` keep, per point, the move that the drawing adds to `drawn`. The
+    /// collision hulls and the parts' strain read the plain dent and never see this.
     ///
     /// The push across the direction is taken as `centre * W(b)`, where `b` is the
     /// distance beside the obstacle's outline, `centre` the deepest push of a point on the
-    /// outline and `W` the shape of the dent's falloff (`DrawIn::profile`). A point that was
-    /// `b0` beside the outline undamaged belongs at the place `b` whose arc length along
-    /// that profile from the outline is `b0`: it is moved across by `b0 - b` towards the
-    /// obstacle and pushed in by `centre * (W(b) - W(b0))` more. It never passes the
-    /// outline, so it cannot end up inside the obstacle. Points behind the core keep their
-    /// place, and those between it and the front take the share of the depth they lie at,
-    /// as in a dent. Deterministic, without allocation: one pass for the depth at the
-    /// outline, a small table on the stack, one pass over the points.
+    /// outline and `W` the shape of the dent's falloff (`DrawIn::shape`). The sheet from
+    /// the outline to `DRAW_IN_ANCHOR` beside it keeps its place at both ends and is spread
+    /// evenly over the length of that profile: a point that was `b0` beside the outline
+    /// undamaged goes to the place `b` whose arc length from the outline is `b0` times the
+    /// arc length to the anchor over the anchor's distance. It moves across by `b0 - b`
+    /// (towards the obstacle, never past its outline, or away from it) and is pushed in by
+    /// `centre * (W(b) - W(b0))` more. What lies beyond the anchor, the front corners and
+    /// the wheel arches among it, does not move. Points behind the core keep their place,
+    /// and those between it and the front take the share of the depth they lie at, as in
+    /// a dent. A point within the anchor takes the move of the latest dent; one beyond it
+    /// keeps what an earlier obstacle gave it. Deterministic, without allocation: one pass
+    /// for the depth at the outline, a small table on the stack, one pass over the points.
     pub fn draw_in(&self, drawn: &[Vec3], rest: &[Vec3], offsets: &mut [Vec3]) {
         let Some(obstacle) = &self.obstacle else {
             return;
@@ -496,37 +541,94 @@ impl Dent {
         if centre <= 0.0 || length <= 0.0 {
             return;
         }
-        let share = |r: Vec3| ((r.dot(direction) - core) / length).min(1.0);
         let table = DrawIn::new(centre, self.radius);
         for ((p, r), offset) in drawn.iter().zip(rest).zip(offsets) {
-            let share = share(*r);
+            let share = (r.dot(direction) - core) / length;
             if share <= 0.0 {
                 continue;
             }
-            let (from, _) = obstacle.toward(*r);
-            if from <= 0.0 {
+            let (from, towards) = obstacle.toward(*r);
+            if from <= 0.0 || from >= DRAW_IN_ANCHOR {
                 continue;
             }
-            let across = from - table.place(from, share);
-            if across <= 0.0 {
-                continue;
-            }
-            let (beside, towards) = obstacle.toward(*p);
-            let across = across.min(beside);
-            if across <= 0.0 {
-                continue;
-            }
-            let deeper = centre
-                * share
-                * (DrawIn::profile(from - across, self.radius)
-                    - DrawIn::profile(from, self.radius));
-            let wanted = towards * across - direction * deeper.max(0.0);
-            if wanted.length_squared() > offset.length_squared() {
-                *offset = wanted;
-            }
+            let (across, rise) = table.movement(from, share.min(1.0));
+            // Never past the outline (the point is where its undamaged place was across
+            // the direction, but for its wrinkles).
+            let across = across.min(from);
+            let wanted = towards * across - direction * (centre * share.min(1.0) * rise);
+            *offset = wanted * clear_of_front_wheels(*p, wanted);
         }
     }
 }
+
+/// Room kept between the drawn-in sheet and a front wheel (m), beyond its radius and
+/// half its width.
+const WHEEL_CLEARANCE: f32 = 0.05;
+
+/// The share of the move `by` that a point at `p` can make before it enters the space of a
+/// front wheel: a cylinder round the axle, `WHEEL_CLEARANCE` larger than the wheel, at its
+/// place at rest. 1 if the whole move stays clear or `p` is in that space already (the
+/// dent put it there, not the draw-in).
+fn clear_of_front_wheels(p: Vec3, by: Vec3) -> f32 {
+    let radius = WHEEL_RADIUS + WHEEL_CLEARANCE;
+    let half = 0.5 * WHEEL_WIDTH + WHEEL_CLEARANCE;
+    // Most moves are nowhere near a wheel along the car.
+    if (p.x - FRONT_AXLE_X).abs() >= radius + by.x.abs() {
+        return 1.0;
+    }
+    let mut share = 1.0_f32;
+    for side in [-1.0, 1.0] {
+        let centre = Vec3::new(FRONT_AXLE_X, WHEEL_RADIUS - CAR_REST_HEIGHT, side * WHEEL_Z);
+        // The move's box misses the wheel's.
+        let size = Vec3::new(radius, radius, half);
+        let (low, high) = (p.min(p + by), p.max(p + by));
+        if (low - (centre + size)).max_element() > 0.0
+            || ((centre - size) - high).max_element() > 0.0
+        {
+            continue;
+        }
+        let q = p - centre;
+        // Where the move is within the wheel's round (seen along its axle) ...
+        let a = by.x * by.x + by.y * by.y;
+        let b = q.x * by.x + q.y * by.y;
+        let c = q.x * q.x + q.y * q.y - radius * radius;
+        let (round_in, round_out) = if a <= 1e-12 {
+            if c >= 0.0 {
+                continue;
+            }
+            (f32::MIN, f32::MAX)
+        } else {
+            let gap = b * b - a * c;
+            if gap <= 0.0 {
+                continue;
+            }
+            let root = gap.sqrt();
+            ((-b - root) / a, (-b + root) / a)
+        };
+        // ... and within its width.
+        let (wide_in, wide_out) = if by.z.abs() <= 1e-9 {
+            if q.z.abs() >= half {
+                continue;
+            }
+            (f32::MIN, f32::MAX)
+        } else {
+            let (t0, t1) = ((-half - q.z) / by.z, (half - q.z) / by.z);
+            (t0.min(t1), t0.max(t1))
+        };
+        let (enter, leave) = (round_in.max(wide_in), round_out.min(wide_out));
+        // Inside already (`enter <= 0 < leave`), or not within reach of this move.
+        if enter < leave && enter > 0.0 && enter < share {
+            share = enter;
+        }
+    }
+    share
+}
+
+/// How far beside the obstacle's outline the drawn sheet is drawn in (m): beyond it the
+/// sheet keeps its place, so that the front corners and the wheel arches stay where the
+/// dent put them (drawn in all the way, the corners came in by up to 25 cm and over the
+/// front wheels; see `docs/JOURNAL.md`, 2026-12-21).
+const DRAW_IN_ANCHOR: f32 = 0.75;
 
 /// Points this close beside the outline (m) count as on it when the depth of the dent at
 /// the outline is looked for.
@@ -537,22 +639,37 @@ const DRAW_IN_ROWS: usize = 9;
 /// Sub-steps of the arc length per table step (midpoint rule).
 const DRAW_IN_SUBSTEPS: usize = 4;
 
-/// The arc length along the profile of a dent from the obstacle's outline outwards, for
-/// a few depths: `arc[row][i]` is the length of the profile of depth
-/// `centre * row / (DRAW_IN_ROWS - 1)` from the outline to `i * step` beside it.
+/// The draw-in of one dent as tables: the profile of the dent across its direction, and
+/// for a few depths the move of points up to `DRAW_IN_ANCHOR` beside the outline.
 struct DrawIn {
+    /// Steps of `profile` (m).
     step: f32,
-    arc: [[f32; DRAW_IN_STEPS + 1]; DRAW_IN_ROWS],
+    /// `profile[i]` is `DrawIn::shape` at `i * step` beside the outline.
+    profile: [f32; DRAW_IN_STEPS + 1],
+    /// `moves[row][g]`, for a dent of depth `centre * row / (DRAW_IN_ROWS - 1)` and a
+    /// point `g * DRAW_IN_ANCHOR / DRAW_IN_STEPS` beside the outline undamaged: how far it
+    /// moves across towards the obstacle, and how much the profile rises from its old
+    /// place to its new one.
+    moves: [[(f32, f32); DRAW_IN_STEPS + 1]; DRAW_IN_ROWS],
 }
 
 impl DrawIn {
-    /// The table for a dent `centre` deep on the outline, of `radius` (`Dent::radius`).
+    /// The tables for a dent `centre` deep on the outline, of `radius` (`Dent::radius`).
     fn new(centre: f32, radius: f32) -> Self {
         let reach = radius.max(WRAP_RADIUS);
         let step = reach / DRAW_IN_STEPS as f32;
         let sub = step / DRAW_IN_SUBSTEPS as f32;
-        let mut arc = [[0.0; DRAW_IN_STEPS + 1]; DRAW_IN_ROWS];
-        for (row, lengths) in arc.iter_mut().enumerate() {
+        let mut profile = [0.0; DRAW_IN_STEPS + 1];
+        for (i, value) in profile.iter_mut().enumerate() {
+            *value = Self::shape(i as f32 * step, radius);
+        }
+        let mut table = Self {
+            step,
+            profile,
+            moves: [[(0.0, 0.0); DRAW_IN_STEPS + 1]; DRAW_IN_ROWS],
+        };
+        let mut arc = [0.0; DRAW_IN_STEPS + 1];
+        for row in 0..DRAW_IN_ROWS {
             let depth = centre * row as f32 / (DRAW_IN_ROWS - 1) as f32;
             for i in 0..DRAW_IN_STEPS {
                 let mut length = 0.0;
@@ -561,21 +678,47 @@ impl DrawIn {
                     let slope = depth * Self::slope(t, radius);
                     length += sub * (1.0 + slope * slope).sqrt();
                 }
-                lengths[i + 1] = lengths[i] + length;
+                arc[i + 1] = arc[i] + length;
+            }
+            // The arc length to the anchor, past the profile on flat sheet.
+            let to_anchor = if DRAW_IN_ANCHOR >= reach {
+                arc[DRAW_IN_STEPS] + (DRAW_IN_ANCHOR - reach)
+            } else {
+                let at = DRAW_IN_ANCHOR / step;
+                let i = (at as usize).min(DRAW_IN_STEPS - 1);
+                arc[i] + (arc[i + 1] - arc[i]) * (at - i as f32)
+            };
+            let stretch = to_anchor / DRAW_IN_ANCHOR;
+            // Both the wanted arc lengths and the table rise, so one walk finds them all.
+            let mut i = 0;
+            for g in 0..=DRAW_IN_STEPS {
+                let from = g as f32 * DRAW_IN_ANCHOR / DRAW_IN_STEPS as f32;
+                let wanted = from * stretch;
+                let place = if wanted >= arc[DRAW_IN_STEPS] {
+                    reach + (wanted - arc[DRAW_IN_STEPS])
+                } else {
+                    while i + 1 < DRAW_IN_STEPS && arc[i + 1] <= wanted {
+                        i += 1;
+                    }
+                    let span = (arc[i + 1] - arc[i]).max(1e-9);
+                    (i as f32 + (wanted - arc[i]) / span) * step
+                };
+                let rise = table.profile_at(place) - table.profile_at(from);
+                table.moves[row][g] = (from - place, rise);
             }
         }
-        Self { step, arc }
+        table
     }
 
     /// The share of the dent's depth at `beside` the outline: the falloff beside the
     /// contact area (`Dent::amount`) times the wrap beside the obstacle (`Dent::crumple`).
-    fn profile(beside: f32, radius: f32) -> f32 {
+    fn shape(beside: f32, radius: f32) -> f32 {
         let (contact, _) = smooth_fall(beside, radius);
         let (wrap, _) = smooth_fall(beside, WRAP_RADIUS);
         contact * (WRAP_REST + (1.0 - WRAP_REST) * wrap)
     }
 
-    /// The slope of `profile` at `beside`.
+    /// The slope of `shape` at `beside`.
     fn slope(beside: f32, radius: f32) -> f32 {
         let (contact, contact_slope) = smooth_fall(beside, radius);
         let (wrap, wrap_slope) = smooth_fall(beside, WRAP_RADIUS);
@@ -583,32 +726,33 @@ impl DrawIn {
             + contact * (1.0 - WRAP_REST) * wrap_slope
     }
 
-    /// Where a point `beside` the outline undamaged belongs (its distance beside the
-    /// outline), in a dent of `share` of the depth at the outline.
-    fn place(&self, beside: f32, share: f32) -> f32 {
-        let at = share.clamp(0.0, 1.0) * (DRAW_IN_ROWS - 1) as f32;
-        let low = (at.floor() as usize).min(DRAW_IN_ROWS - 2);
-        let t = at - low as f32;
-        let a = self.row_place(low, beside);
-        let b = self.row_place(low + 1, beside);
-        a + (b - a) * t
+    /// The profile at `beside` the outline, from its table.
+    fn profile_at(&self, beside: f32) -> f32 {
+        let at = beside.max(0.0) / self.step;
+        if at >= DRAW_IN_STEPS as f32 {
+            return 0.0;
+        }
+        let i = at as usize;
+        self.profile[i] + (self.profile[i + 1] - self.profile[i]) * (at - i as f32)
     }
 
-    fn row_place(&self, row: usize, beside: f32) -> f32 {
-        let lengths = &self.arc[row];
-        let end = lengths[DRAW_IN_STEPS];
-        let reach = self.step * DRAW_IN_STEPS as f32;
-        if beside >= end {
-            // Past the profile the sheet is flat: it moves by the whole surplus.
-            return reach + (beside - end);
-        }
-        // The last table place whose arc length is at most `beside`.
-        let i = lengths
-            .partition_point(|&l| l <= beside)
-            .saturating_sub(1)
-            .min(DRAW_IN_STEPS - 1);
-        let span = (lengths[i + 1] - lengths[i]).max(1e-9);
-        (i as f32 + (beside - lengths[i]) / span) * self.step
+    /// The move across and the rise of the profile for a point `from` beside the outline
+    /// undamaged (below `DRAW_IN_ANCHOR`), at `share` of the depth on the outline.
+    fn movement(&self, from: f32, share: f32) -> (f32, f32) {
+        let at = share.clamp(0.0, 1.0) * (DRAW_IN_ROWS - 1) as f32;
+        let row = (at as usize).min(DRAW_IN_ROWS - 2);
+        let t = at - row as f32;
+        let along = (from / DRAW_IN_ANCHOR * DRAW_IN_STEPS as f32).clamp(0.0, DRAW_IN_STEPS as f32);
+        let g = (along as usize).min(DRAW_IN_STEPS - 1);
+        let u = along - g as f32;
+        let mix = |row: usize| {
+            let (a0, r0) = self.moves[row][g];
+            let (a1, r1) = self.moves[row][g + 1];
+            (a0 + (a1 - a0) * u, r0 + (r1 - r0) * u)
+        };
+        let (a0, r0) = mix(row);
+        let (a1, r1) = mix(row + 1);
+        (a0 + (a1 - a0) * t, r0 + (r1 - r0) * t)
     }
 }
 
@@ -980,15 +1124,19 @@ mod tests {
         let before = front_row_stretch(&rest, &dented);
         let after = front_row_stretch(&rest, &drawn);
         assert!(before > 1.0, "{before}");
-        assert!(after < 0.6 * before, "{before} {after}");
+        // 226 % to 180 %: the sheet up to the anchor is spread evenly, the ends keep
+        // their place.
+        assert!(after < 0.85 * before, "{before} {after}");
         let block = dent.obstacle.expect("against a pillar");
         for ((&r, &d), &p) in rest.iter().zip(&dented).zip(&drawn) {
             assert!(!block.contains(p), "{r}: {p}");
             if r.x <= CORE_MAX.x {
                 assert_eq!(p, d, "the core moved");
             }
-            // Drawn in across the direction towards the pillar, never away from it.
-            assert!(p.z.abs() <= d.z.abs() + 1e-6, "{r}: {d} {p}");
+            // Beyond the anchor the sheet keeps its place.
+            if r.z.abs() - 0.125 >= DRAW_IN_ANCHOR {
+                assert_eq!(p, d, "{r}");
+            }
         }
     }
 

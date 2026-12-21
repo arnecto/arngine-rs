@@ -70,8 +70,9 @@ impl Deform {
     /// Dents the body by `dent`: the dented points, the followers, then the body's points
     /// with the folds and the hood's buckle on top.
     pub(crate) fn dent_body(&mut self, dent: &Dent, surface: &mut Surface) {
-        for (point, &rest) in self.dented.iter_mut().zip(&self.rest) {
-            *point = dent.crumple(*point, rest);
+        // The body's points and the drawing's copy share the wrinkles of the crumple.
+        for ((point, drawn), &rest) in self.dented.iter_mut().zip(&mut self.drawn).zip(&self.rest) {
+            (*point, *drawn) = dent.crumple_both(*point, *drawn, rest);
         }
         dent.imprint(&mut self.dented);
         // Not dented by themselves: their own wrinkles could carry them through the
@@ -93,11 +94,10 @@ impl Deform {
         self.dent_drawn(dent, surface);
     }
 
-    /// The same dent on the drawn copy, with the sheet drawn in towards the obstacle.
-    fn dent_drawn(&mut self, dent: &Dent, surface: &Surface) {
-        for (point, &rest) in self.drawn.iter_mut().zip(&self.rest) {
-            *point = dent.crumple_drawn(*point, rest);
-        }
+    /// The rest of the dent on the drawing's copy, after its crumple (`dent_body`): the
+    /// imprint, the draw-in towards the obstacle, the followers, and the folds and the
+    /// hood's buckle of the body's points.
+    pub(crate) fn dent_drawn(&mut self, dent: &Dent, surface: &Surface) {
         dent.imprint_drawn(&mut self.drawn);
         dent.draw_in(&self.drawn, &self.rest, &mut self.drawn_in);
         for ((out, &drawn), &by) in self.visible.iter_mut().zip(&self.drawn).zip(&self.drawn_in) {

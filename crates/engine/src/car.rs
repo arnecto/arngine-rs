@@ -4104,17 +4104,30 @@ mod tests {
         (SheetTopology::new(&undamaged), shapes)
     }
 
+    /// Whether `p` is in the space of a front wheel, `clearance` larger than the wheel.
+    fn in_front_wheel(p: Vec3, clearance: f32) -> bool {
+        let axle = Vec3::new(
+            crate::vehicle::FRONT_AXLE_X,
+            WHEEL_RADIUS - CAR_REST_HEIGHT,
+            0.0,
+        );
+        let round = (p - axle).with_z(0.0).length();
+        let across = (p.z.abs() - crate::vehicle::WHEEL_Z).abs();
+        round < WHEEL_RADIUS + clearance && across < 0.5 * WHEEL_WIDTH + clearance
+    }
+
     /// Edges inside the front panels (both ends kept by the panel, no glass or lamps) after
     /// a 50 km/h hit, as drawn before the whole-body bending (`Deform::visible`). The dents
     /// and the imprint stretched the sheet at the edge of the wrap far beyond what sheet
-    /// metal does: before the draw-in (step D1 measures, body points, Linux = Windows) the
-    /// sedan's thin pillar gave max 483.18 %, 99th percentile 281.93 %, the offset barrier
-    /// 262.36 % and 177.64 %; the crossover 677.54 % / 324.11 % and 1500.03 % / 280.56 %.
-    /// The drawn sheet is drawn in towards the obstacle (`Dent::draw_in`); the limits below
-    /// are what it reaches (feature/sheet-drawin, Linux), to guard against it getting
-    /// worse. The target stays at most 5 % and a 99th percentile of at most 2 % (see
-    /// `docs/JOURNAL.md`, 2026-12-21, for what still stretches). Shortening is reported,
-    /// not limited.
+    /// metal does: before the draw-in (body points, as step D1 measured them, Linux =
+    /// Windows) the sedan's thin pillar gave max 483.18 %, 99th percentile 281.93 %, the
+    /// offset barrier 262.36 % and 177.64 %; the crossover 677.54 % / 324.11 % and
+    /// 1500.03 % / 280.56 %. The drawn sheet is drawn in towards the obstacle up to
+    /// `DRAW_IN_ANCHOR` (`Dent::draw_in`); the limits below are what it reaches
+    /// (feature/sheet-drawin, Linux), so that it does not get worse. The target is still
+    /// at most 5 % and a 99th percentile of at most 2 % (`docs/JOURNAL.md`, 2026-12-21,
+    /// says what stands in the way). Shortening is reported, not limited. The draw-in moves
+    /// no point into the space of a front wheel (5 cm larger than the wheel).
     #[test]
     fn front_sheet_keeps_its_edge_lengths() {
         for (car, make, name, most_now, p99_now) in [
@@ -4122,17 +4135,17 @@ mod tests {
                 "sedan",
                 model as fn() -> Arc<CarModel>,
                 "test-thin-front",
-                1.37,
-                0.34,
+                1.41,
+                0.98,
             ),
-            ("sedan", model, "test-offset-front", 1.85, 0.59),
-            ("crossover", crossover_model, "test-thin-front", 1.41, 0.49),
+            ("sedan", model, "test-offset-front", 2.07, 0.91),
+            ("crossover", crossover_model, "test-thin-front", 2.32, 1.21),
             (
                 "crossover",
                 crossover_model,
                 "test-offset-front",
-                6.41,
-                1.46,
+                3.87,
+                1.53,
             ),
         ] {
             let mut sim = scene_sim_with(name, make());
@@ -4153,6 +4166,16 @@ mod tests {
                     );
                 }
             }
+            // The draw-in moves no point into a wheel's space (the dent itself does, where
+            // the obstacle stands in front of the wheel).
+            let deform = &sim.deform;
+            let into_wheels = deform
+                .drawn
+                .iter()
+                .zip(&deform.drawn_in)
+                .filter(|&(&p, &by)| in_front_wheel(p + by, 0.05) && !in_front_wheel(p, 0.05))
+                .count();
+            assert_eq!(into_wheels, 0, "{car} {name}");
         }
     }
 
@@ -4215,9 +4238,10 @@ mod tests {
         }
     }
 
-    /// The time the drawing's own dent takes per crushing step (`Deform::dent_body` after
-    /// the plain dent), on the sedan's points after the thin pillar hit, against the plain
-    /// crumple and imprint (run with `--release --ignored --nocapture`).
+    /// The time the drawing's own dent takes per crushing step (`Deform::dent_drawn`, all
+    /// that the draw-in adds to a step), on the sedan's points after the thin pillar hit,
+    /// against the plain crumple and imprint (run with `--release --ignored --nocapture`).
+    /// The budget is 1.5 ms on top of a step.
     #[test]
     #[ignore = "a timing that prints; run on demand"]
     fn drawn_dent_cost() {
@@ -4248,29 +4272,28 @@ mod tests {
             }
             start.elapsed().as_secs_f64() * 1000.0 / f64::from(rounds)
         };
-        let mut plain = sim.deform.drawn.clone();
+        let mut plain = sim.deform.dented.clone();
         let plain_ms = time(&mut || {
             for (p, &r) in plain.iter_mut().zip(&rest) {
                 *p = dent.crumple(*p, r);
             }
             dent.imprint(&mut plain);
         });
-        let mut drawn = sim.deform.drawn.clone();
-        let mut offsets = sim.deform.drawn_in.clone();
-        let mut visible = drawn.clone();
-        let drawn_ms = time(&mut || {
-            for (p, &r) in drawn.iter_mut().zip(&rest) {
-                *p = dent.crumple_drawn(*p, r);
+        let (mut both, mut drawn) = (sim.deform.dented.clone(), sim.deform.drawn.clone());
+        let both_ms = time(&mut || {
+            for ((p, d), &r) in both.iter_mut().zip(&mut drawn).zip(&rest) {
+                (*p, *d) = dent.crumple_both(*p, *d, r);
             }
-            dent.imprint_drawn(&mut drawn);
-            dent.draw_in(&drawn, &rest, &mut offsets);
-            for ((out, &p), &by) in visible.iter_mut().zip(&drawn).zip(&offsets) {
-                *out = p + by;
-            }
+            dent.imprint(&mut both);
         });
+        let surface = sim.body().clone();
+        let rest_of_drawn_ms = time(&mut || sim.deform.dent_drawn(&dent, &surface));
+        let drawn = sim.deform.drawn.clone();
+        let mut offsets = sim.deform.drawn_in.clone();
         let draw_in_ms = time(&mut || dent.draw_in(&drawn, &rest, &mut offsets));
+        let added = both_ms - plain_ms + rest_of_drawn_ms;
         println!(
-            "{} points: plain crumple + imprint {plain_ms:.3} ms; drawn crumple + imprint + draw-in {drawn_ms:.3} ms, of which draw-in {draw_in_ms:.3} ms",
+            "{} points: plain crumple + imprint {plain_ms:.3} ms, with the drawing's crumple {both_ms:.3} ms; the rest of the drawing's dent {rest_of_drawn_ms:.3} ms (of which draw-in {draw_in_ms:.3} ms); added per step {added:.3} ms",
             rest.len()
         );
     }
