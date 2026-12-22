@@ -1011,14 +1011,22 @@ impl CarSim {
             .filter_map(|car| Some((car.model_type, car.model.clone()?)))
     }
 
-    /// Rebuilds the scene for the `wanted_type`, with that type's `model` (`None`: the
-    /// generated body) and car data. The cars are undamaged and at rest at their places in
-    /// the layout, as after `reset`; the obstacles are as they were.
+    /// Builds anew each car that the layout wants of the `wanted_type`, with that type's
+    /// `model` (`None`: the generated body) and car data. Such a car is undamaged and at
+    /// rest at its place in the layout; every other car keeps its damage and motion.
     pub fn switch_type(&mut self, model: Option<Arc<CarModel>>, params: CarParams) {
-        if let Some(car_type) = self.wanted_type() {
-            self.set_kit(car_type, model, params);
-            self.reset();
+        let Some(car_type) = self.wanted_type() else {
+            return;
+        };
+        self.set_kit(car_type, model, params);
+        for index in 0..self.cars.len() {
+            let spawn = self.layout.cars[index];
+            if spawn.car_type == car_type && self.cars[index].model_type != car_type {
+                self.take_out(index);
+                self.insert_car(index, spawn);
+            }
         }
+        self.cars_changed();
     }
 
     /// How often the scene has been rebuilt by `reset` (also through R, Enter, loading a
@@ -2911,6 +2919,33 @@ mod tests {
             .iter()
             .map(|&p| (pose.position + pose.rotation * p).x)
             .fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn a_type_change_leaves_the_other_cars_as_they_are() {
+        let mut sim = CarSim::new();
+        let beside = Pose {
+            position: Vec3::new(20.0, CAR_REST_HEIGHT, 20.0),
+            rotation: Quat::IDENTITY,
+        };
+        sim.add_car(CarType::Sedan, beside).expect("room");
+        sim.launch(Vec3::NEG_X * 10.0);
+        for _ in 0..30 {
+            sim.step(CarInput::default());
+        }
+        let driven = sim.car_pose();
+        assert_ne!(driven.position, sim.layout().cars[0].pose.position);
+        let restarts = sim.restarts();
+        let id = sim.layout().cars[1].id;
+        sim.set_car_type(id, CarType::Crossover);
+        sim.switch_type(None, CarParams::default());
+        assert_eq!(sim.wanted_type(), None);
+        assert_eq!(
+            sim.cars().nth(1).expect("car").car_type(),
+            CarType::Crossover
+        );
+        assert_eq!(sim.car_pose(), driven);
+        assert_eq!(sim.restarts(), restarts);
     }
 
     #[test]
