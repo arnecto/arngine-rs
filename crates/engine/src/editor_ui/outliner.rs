@@ -18,7 +18,8 @@ enum Group {
     Obstacles,
 }
 
-pub(super) fn show(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
+/// `fill`: the list takes all the room there is, as in a docked panel.
+pub(super) fn show(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, fill: bool) {
     let search_id = egui::Id::unique("outliner search");
     // Taken out of the memory while it is edited, and put back, to copy nothing.
     let mut search =
@@ -32,7 +33,7 @@ pub(super) fn show(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
             ui.add(field);
         });
     ScrollArea::vertical()
-        .auto_shrink(false)
+        .auto_shrink([false, !fill])
         .show(ui, |ui| list(ui, editor, sim, search.trim()));
     ui.data_mut(|data| data.insert_temp(search_id, search));
 }

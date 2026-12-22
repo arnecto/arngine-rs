@@ -20,6 +20,8 @@ pub(super) struct Theme {
     pub dark: bool,
     /// Panels, bars and menus.
     pub panel: Color32,
+    /// Cards over the 3D view: `panel`, a little see-through (premultiplied alpha).
+    pub float: Color32,
     /// Section headers, boxed buttons and hovered rows.
     pub head: Color32,
     /// Text and number fields.
@@ -43,6 +45,7 @@ pub(super) struct Theme {
 const GRAPHITE: Theme = Theme {
     dark: true,
     panel: Color32::from_rgb(0x1e, 0x20, 0x23),
+    float: Color32::from_rgba_premultiplied(28, 30, 33, 237),
     head: Color32::from_rgb(0x25, 0x28, 0x2c),
     field: Color32::from_rgb(0x13, 0x14, 0x16),
     line: Color32::from_rgb(0x32, 0x35, 0x3a),
@@ -61,6 +64,7 @@ const GRAPHITE: Theme = Theme {
 const SLATE: Theme = Theme {
     dark: true,
     panel: Color32::from_rgb(0x24, 0x29, 0x35),
+    float: Color32::from_rgba_premultiplied(33, 38, 49, 237),
     head: Color32::from_rgb(0x2d, 0x33, 0x42),
     field: Color32::from_rgb(0x18, 0x1c, 0x25),
     line: Color32::from_rgb(0x39, 0x40, 0x52),
@@ -78,6 +82,7 @@ const SLATE: Theme = Theme {
 const LIGHT: Theme = Theme {
     dark: false,
     panel: Color32::from_rgb(0xf4, 0xf5, 0xf7),
+    float: Color32::from_rgba_premultiplied(233, 234, 236, 240),
     head: Color32::from_rgb(0xe8, 0xea, 0xee),
     field: Color32::WHITE,
     line: Color32::from_rgb(0xd0, 0xd3, 0xd9),

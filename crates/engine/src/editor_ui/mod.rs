@@ -2,6 +2,7 @@
 //! inspector and a status bar. It only reads and calls `Editor`, `CarSim`, `Sun` and
 //! `SceneFiles`; the rules (limits, what moves, file checks) stay in those.
 
+mod floating;
 mod icons;
 mod inspector;
 mod outliner;
@@ -19,7 +20,7 @@ use glam::Vec3;
 use crate::car::CarSim;
 use crate::car_params::CarFiles;
 use crate::editor::Editor;
-use crate::editor_settings::{self, Settings, ThemeName};
+use crate::editor_settings::{self, PanelLayout, Settings, ThemeName};
 use crate::scene_file::SceneFiles;
 use crate::sun::Sun;
 use icons::Icon;
@@ -121,38 +122,23 @@ impl EditorUi {
             files,
             car_data,
         } = model;
+        // The panels borrow the editor for a shorter time: it is needed below.
+        let model = Model {
+            editor: &mut *editor,
+            sim,
+            sun,
+            files,
+            car_data,
+        };
         if self.hidden {
             self.hidden = !show_chip(root);
         } else {
-            let fill = theme::of(root.ctx()).panel;
-            let bar = Frame::NONE.fill(fill).inner_margin(Margin::symmetric(8, 5));
-            let side = Frame::NONE.fill(fill);
-            Panel::top("editor toolbar").frame(bar).show(root, |ui| {
-                toolbar::show(ui, editor, sim, sun, files, frame.spawn, &mut self.settings);
-            });
-            Panel::bottom("editor status").frame(bar).show(root, |ui| {
-                status::show(ui, editor, sim, files, car_data, frame.seconds);
-            });
-            Panel::left("editor outliner")
-                .resizable(true)
-                .default_size(OUTLINER_WIDTH)
-                .size_range(SIDE_WIDTHS)
-                .frame(side)
-                .show(root, |ui| {
-                    panel_title(ui, "Outliner");
-                    outliner::show(ui, editor, sim);
-                });
-            Panel::right("editor inspector")
-                .resizable(true)
-                .default_size(INSPECTOR_WIDTH)
-                .size_range(SIDE_WIDTHS)
-                .frame(side)
-                .show(root, |ui| {
-                    panel_title(ui, "Inspector");
-                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                        inspector::show(ui, editor, sim, sun, car_data, &mut actions);
-                    });
-                });
+            match self.settings.layout {
+                PanelLayout::Docked => self.docked(root, model, frame, &mut actions),
+                PanelLayout::Float => {
+                    floating::show(root.ctx(), self, model, frame.spawn, &mut actions);
+                }
+            }
         }
         // A field being dragged is one undo step; a new press starts the next one.
         if root.input(|i| !i.pointer.any_down() || i.pointer.any_pressed()) {
@@ -160,6 +146,52 @@ impl EditorUi {
         }
         self.remember();
         actions
+    }
+
+    /// Panels along the edges of the window.
+    fn docked(
+        &mut self,
+        root: &mut Ui,
+        model: Model<'_>,
+        frame: FrameContext,
+        actions: &mut Actions,
+    ) {
+        let Model {
+            editor,
+            sim,
+            sun,
+            files,
+            car_data,
+        } = model;
+        let fill = theme::of(root.ctx()).panel;
+        let bar = Frame::NONE.fill(fill).inner_margin(Margin::symmetric(8, 5));
+        let side = Frame::NONE.fill(fill);
+        Panel::top("editor toolbar").frame(bar).show(root, |ui| {
+            toolbar::show(ui, editor, sim, sun, files, frame.spawn, &mut self.settings);
+        });
+        Panel::bottom("editor status").frame(bar).show(root, |ui| {
+            status::show(ui, editor, sim, files, car_data, frame.seconds);
+        });
+        Panel::left("editor outliner")
+            .resizable(true)
+            .default_size(OUTLINER_WIDTH)
+            .size_range(SIDE_WIDTHS)
+            .frame(side)
+            .show(root, |ui| {
+                panel_title(ui, "Outliner");
+                outliner::show(ui, editor, sim, true);
+            });
+        Panel::right("editor inspector")
+            .resizable(true)
+            .default_size(INSPECTOR_WIDTH)
+            .size_range(SIDE_WIDTHS)
+            .frame(side)
+            .show(root, |ui| {
+                panel_title(ui, "Inspector");
+                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    inspector::show(ui, editor, sim, sun, car_data, actions);
+                });
+            });
     }
 
     /// Writes the settings file when a setting changed.
@@ -231,6 +263,7 @@ mod tests {
     use glam::Quat;
 
     use super::*;
+    use crate::car::{MAX_OBSTACLES, ObstacleKind};
     use crate::car_type::CarType;
     use crate::editor::Object;
 
@@ -238,12 +271,11 @@ mod tests {
     fn showing_the_panels_without_input_changes_nothing() {
         let themes = [ThemeName::Graphite, ThemeName::Slate, ThemeName::Light];
         let sizes = [(853.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)];
-        let cases = themes.into_iter().flat_map(|theme| {
-            let settings = Settings {
-                theme,
-                ..Settings::default()
-            };
-            sizes.map(move |size| (settings, size))
+        let layouts = [PanelLayout::Docked, PanelLayout::Float];
+        let cases = layouts.into_iter().flat_map(|layout| {
+            themes
+                .into_iter()
+                .flat_map(move |theme| sizes.map(move |size| (Settings { layout, theme }, size)))
         });
         for (settings, size) in cases {
             let context = egui::Context::default();
@@ -295,9 +327,14 @@ mod tests {
                             let actions = panels.show(ui, model, frame);
                             assert_eq!(actions, Actions::default());
                             let view = ui.available_rect_before_wrap();
-                            let sides = OUTLINER_WIDTH + INSPECTOR_WIDTH;
-                            assert!(view.width() >= size.0 - sides - 8.0, "{view:?}");
-                            assert!(view.height() >= size.1 / 2.0, "{view:?}");
+                            if settings.layout == PanelLayout::Docked {
+                                let sides = OUTLINER_WIDTH + INSPECTOR_WIDTH;
+                                assert!(view.width() >= size.0 - sides - 8.0, "{view:?}");
+                                assert!(view.height() >= size.1 / 2.0, "{view:?}");
+                            } else {
+                                // The cards float: the 3D view is the whole window.
+                                assert_eq!(view.size(), egui::vec2(size.0, size.1));
+                            }
                         })
                         .drop_without_applying_deltas();
                 }
@@ -379,6 +416,7 @@ mod tests {
         sun: Sun,
         files: SceneFiles,
         data: CarFiles,
+        size: egui::Vec2,
     }
 
     impl Harness {
@@ -399,6 +437,7 @@ mod tests {
                 sun,
                 files,
                 data,
+                size: egui::vec2(1280.0, 720.0),
             };
             // The first passes only measure the panels.
             for _ in 0..3 {
@@ -407,13 +446,38 @@ mod tests {
             harness
         }
 
-        /// One 1280 x 720 frame with `events`; returns the texts drawn and their places.
+        /// In the floating layout, in a window of `size` points.
+        fn floating(size: (f32, f32)) -> Self {
+            let mut harness = Self::new();
+            harness.panels.settings.layout = PanelLayout::Float;
+            harness.size = egui::vec2(size.0, size.1);
+            harness.settle();
+            harness
+        }
+
+        fn settle(&mut self) {
+            for _ in 0..4 {
+                self.frame(Vec::new());
+            }
+        }
+
+        fn card(&self, name: &'static str) -> egui::Rect {
+            let id = floating::card_id(name);
+            let rect = self.context.memory(|memory| memory.area_rect(id));
+            rect.unwrap_or_else(|| panic!("no card {name}"))
+        }
+
+        /// Whether egui keeps a pointer at `at` for itself.
+        fn takes(&mut self, at: egui::Pos2) -> bool {
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.frame(Vec::new());
+            self.context.egui_wants_pointer_input()
+        }
+
+        /// One frame with `events`; returns the texts drawn and their places.
         fn frame(&mut self, events: Vec<Event>) -> Vec<(String, egui::Pos2)> {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 720.0),
-                )),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                 events,
                 ..Default::default()
             };
@@ -528,5 +592,107 @@ mod tests {
         let saved = editor_settings::load(&file).expect("loads");
         assert_eq!(saved.theme, ThemeName::Slate);
         std::fs::remove_file(file).expect("cleans up");
+    }
+
+    #[test]
+    fn the_floating_cards_keep_clear_of_each_other() {
+        for size in [(853.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
+            let mut harness = Harness::floating(size);
+            // A full scene, a selected car (the longest inspector) and a failed Save.
+            let car = harness.sim.layout().cars[0].id;
+            for _ in 0..MAX_OBSTACLES {
+                harness
+                    .editor
+                    .add(&mut harness.sim, ObstacleKind::Wall, Vec3::ZERO);
+            }
+            harness.editor.select(Some(Object::Car(car)));
+            harness.files.save(&harness.sim, harness.sun);
+            harness.settle();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, harness.size);
+            let names = [
+                floating::FILE,
+                floating::OUTLINER,
+                floating::INSPECTOR,
+                floating::ERRORS,
+                floating::BAR,
+            ];
+            let cards = names.map(|name| (name, harness.card(name)));
+            for (i, (name, card)) in cards.iter().enumerate() {
+                assert!(screen.contains_rect(*card), "{name} at {size:?}: {card:?}");
+                assert!(
+                    card.width() > 100.0 && card.height() > 20.0,
+                    "{name}: {card:?}"
+                );
+                for (other, rect) in &cards[i + 1..] {
+                    let common = card.intersect(*rect);
+                    assert!(
+                        !common.is_positive(),
+                        "{name} {card:?} and {other} {rect:?} at {size:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_pointer_is_taken_over_the_cards_and_not_over_the_view() {
+        let mut harness = Harness::floating((1280.0, 720.0));
+        for name in [
+            floating::FILE,
+            floating::OUTLINER,
+            floating::INSPECTOR,
+            // Without an assets folder the car data reports errors.
+            floating::ERRORS,
+            floating::BAR,
+        ] {
+            let centre = harness.card(name).center();
+            assert!(harness.takes(centre), "{name}");
+        }
+        let outliner = harness.card(floating::OUTLINER);
+        for view in [
+            egui::pos2(640.0, 360.0),
+            egui::pos2(800.0, 20.0),
+            egui::pos2(outliner.right() + 6.0, outliner.center().y),
+            egui::pos2(20.0, 710.0),
+        ] {
+            assert!(!harness.takes(view), "{view:?}");
+        }
+        // An open menu takes the pointer too.
+        let add = harness.place_of("Add");
+        harness.click(add);
+        let entry = harness.place_of("Low block");
+        assert!(harness.takes(entry));
+    }
+
+    #[test]
+    fn the_menus_of_the_bottom_bar_open_inside_the_window() {
+        let mut harness = Harness::floating((853.0, 480.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, harness.size);
+        for (button, entries) in [
+            ("Add", ["Sedan", "Low block"]),
+            ("Settings", ["Docked", "Light"]),
+        ] {
+            let at = harness.place_of(button);
+            harness.click(at);
+            for entry in entries {
+                let place = harness.place_of(entry);
+                assert!(screen.contains(place), "{entry} at {place:?}");
+            }
+            harness.click(at);
+        }
+    }
+
+    #[test]
+    fn a_card_folds_to_its_title_and_hide_ui_hides() {
+        let mut harness = Harness::floating((1280.0, 720.0));
+        let open = harness.card(floating::OUTLINER).height();
+        let title = harness.place_of("Outliner");
+        harness.click(title);
+        harness.settle();
+        let folded = harness.card(floating::OUTLINER).height();
+        assert!(folded < 40.0 && open > 100.0, "{open} then {folded}");
+        let hide = harness.place_of("Hide UI");
+        harness.click(hide);
+        assert!(harness.panels.hidden);
     }
 }

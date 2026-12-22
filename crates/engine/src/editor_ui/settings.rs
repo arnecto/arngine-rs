@@ -14,7 +14,10 @@ const MENU_WIDTH: f32 = 160.0;
 pub(super) fn menu(button: &Response, settings: &mut Settings) {
     Popup::menu(button).show(|ui| {
         heading(ui, "PANEL LAYOUT");
-        for (label, layout) in [("Docked", PanelLayout::Docked)] {
+        for (label, layout) in [
+            ("Docked", PanelLayout::Docked),
+            ("Floating", PanelLayout::Float),
+        ] {
             if entry(ui, label, settings.layout == layout) {
                 settings.layout = layout;
             }

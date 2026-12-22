@@ -942,3 +942,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Note: the `--car` hash on the merged `main` is still `b1569cf310f630a1` on Windows, as the `libm` change alters results on Linux only.
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 321 engine and 14 binary pass (6 new: settings file round trip, missing and broken; H; H in a text field; a theme chosen in the menu is saved), tests write only to the system temp folder; the three hashes unchanged; `slice --car` started and closed, exit code 0.
 - Not verified: Linux, the look of the themes on screen.
+
+### 2026-12-23 - editor new look, step E4: floating layout - Sonnet coder agent (delegated)
+- Done: the floating layout (new `editor_ui/floating.rs`): cards over the full 3D view and a bar at the bottom, sharing the Outliner, inspector and toolbar parts with the docked layout. No new crate. Spec 3.12 updated.
+- Differences from the plan and mockup: the inspector card is shown also with nothing selected (it then holds the sun); the file card is at the top left in its own row, with Load instead of an open list (step E8); the cards' places are fixed (no dragging); no blur behind them.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: a pointer test expected the game to get a point that lies under the errors card (the test harness has no assets, so car data errors show).
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 325 engine and 14 binary pass (4 new: cards and bar do not overlap at 853x480, 1280x720 and 1920x1080 points with a full scene and an error; the pointer is taken over cards and menus only; the bar's menus open inside a small window; folding a card and Hide UI; the no-input test runs both layouts, three themes and three sizes); the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the look on screen, the camera with a real mouse over the cards, resize and minimize of the window.

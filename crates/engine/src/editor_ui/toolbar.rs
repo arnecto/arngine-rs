@@ -29,52 +29,64 @@ pub(super) fn show(
     settings: &mut Settings,
 ) {
     ui.horizontal_wrapped(|ui| {
-        file_controls(ui, editor, sim, sun, files);
+        file_controls(ui, editor, sim, sun, files, false);
         ui.separator();
-        let undo = ui.add_enabled(editor.can_undo(), IconButton::new(Icon::Undo, ""));
-        if undo.on_hover_text("Undo (Ctrl+Z)").clicked() {
-            editor.undo(sim, sun);
-        }
-        let redo = ui.add_enabled(editor.can_redo(), IconButton::new(Icon::Redo, ""));
-        let redo = redo.on_hover_text("Redo (Ctrl+Y or Ctrl+Shift+Z)");
-        if redo.clicked() {
-            editor.redo(sim, sun);
-        }
+        history(ui, editor, sim, sun);
         ui.separator();
         add_menu(ui, editor, sim, spawn);
         ui.separator();
-        let theme = theme::of(ui.ctx());
-        let play = IconButton::new(Icon::Play, "Play (Enter)").fill(theme.play);
-        if ui
-            .add(play)
-            .on_hover_text("While playing, press E to return to the editor.")
-            .clicked()
-        {
-            editor.start(sim);
-            eprintln!("info: {}", editor.status(sim));
-        }
-        let restore = ui.add(IconButton::new(Icon::Reset, ""));
-        if restore.on_hover_text("Restore layout (R)").clicked() {
-            editor.reset(sim);
-        }
+        play(ui, editor, sim);
         ui.separator();
         let gear = ui.add(IconButton::new(Icon::Gear, "Settings"));
         settings::menu(&gear, settings);
     });
 }
 
+/// Undo and redo.
+pub(super) fn history(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun) {
+    let undo = ui.add_enabled(editor.can_undo(), IconButton::new(Icon::Undo, ""));
+    if undo.on_hover_text("Undo (Ctrl+Z)").clicked() {
+        editor.undo(sim, sun);
+    }
+    let redo = ui.add_enabled(editor.can_redo(), IconButton::new(Icon::Redo, ""));
+    let redo = redo.on_hover_text("Redo (Ctrl+Y or Ctrl+Shift+Z)");
+    if redo.clicked() {
+        editor.redo(sim, sun);
+    }
+}
+
+/// Play and Restore layout.
+pub(super) fn play(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
+    let theme = theme::of(ui.ctx());
+    let play = IconButton::new(Icon::Play, "Play (Enter)").fill(theme.play);
+    if ui
+        .add(play)
+        .on_hover_text("While playing, press E to return to the editor.")
+        .clicked()
+    {
+        editor.start(sim);
+        eprintln!("info: {}", editor.status(sim));
+    }
+    let restore = ui.add(IconButton::new(Icon::Reset, ""));
+    if restore.on_hover_text("Restore layout (R)").clicked() {
+        editor.reset(sim);
+    }
+}
+
 /// Name field, unsaved mark, Save, Load and the menu with the default scene.
-fn file_controls(
+pub(super) fn file_controls(
     ui: &mut Ui,
     editor: &mut Editor,
     sim: &mut CarSim,
     sun: &mut Sun,
     files: &mut SceneFiles,
+    // In a narrow card: a short name field, and icons without words.
+    compact: bool,
 ) {
     let name = TextEdit::singleline(&mut files.name)
         .char_limit(scene_file::MAX_NAME_LEN)
         .hint_text("Scene name")
-        .desired_width(NAME_WIDTH);
+        .desired_width(if compact { 84.0 } else { NAME_WIDTH });
     ui.add(name).on_hover_ui(|ui| {
         ui.label(format!(
             "Scene name, stored as {}/<name>.json",
@@ -88,12 +100,18 @@ fn file_controls(
             .circle_filled(rect.center(), 4.0, theme::of(ui.ctx()).accent);
         response.on_hover_text("Unsaved changes.");
     }
-    let save = ui.add(IconButton::new(Icon::Save, "Save"));
-    if save.on_hover_text("Ctrl+S").clicked() {
+    let save = ui.add(IconButton::new(
+        Icon::Save,
+        if compact { "" } else { "Save" },
+    ));
+    if save.on_hover_text("Save (Ctrl+S)").clicked() {
         files.save(sim, *sun);
     }
-    let load = ui.add(IconButton::new(Icon::Open, "Load"));
-    if load.on_hover_text("Ctrl+Z takes it back").clicked() {
+    let load = ui.add(IconButton::new(
+        Icon::Open,
+        if compact { "" } else { "Load" },
+    ));
+    if load.on_hover_text("Load (Ctrl+Z takes it back)").clicked() {
         files.load(sim, editor, sun);
     }
     let more = ui.add(IconButton::new(Icon::More, ""));
@@ -109,7 +127,7 @@ fn file_controls(
 }
 
 /// The car types and the obstacles; an entry is disabled when the scene is full.
-fn add_menu(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, spawn: Spawn) {
+pub(super) fn add_menu(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, spawn: Spawn) {
     let add = ui.add(IconButton::new(Icon::Plus, "Add").boxed());
     Popup::menu(&add).show(|ui| {
         let room = sim.car_count() < MAX_CARS;

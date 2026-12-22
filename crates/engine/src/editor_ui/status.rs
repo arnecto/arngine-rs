@@ -73,6 +73,28 @@ pub(super) fn show(
     });
 }
 
+/// Whether the last file action or the reading of a car data file failed.
+pub(super) fn has_errors(files: &SceneFiles, car_data: &CarFiles) -> bool {
+    files.message().is_some_and(|message| message.error)
+        || CarType::ALL
+            .iter()
+            .any(|&car_type| car_data.status(car_type).error)
+}
+
+/// What failed, one line each; where there is no status bar.
+pub(super) fn errors(ui: &mut Ui, files: &SceneFiles, car_data: &CarFiles) {
+    let color = theme::of(ui.ctx()).error;
+    if let Some(message) = files.message().filter(|message| message.error) {
+        ui.colored_label(color, message.text.as_str());
+    }
+    for car_type in CarType::ALL {
+        let status = car_data.status(car_type);
+        if status.error {
+            ui.colored_label(color, status.text.as_str());
+        }
+    }
+}
+
 /// A tick if every car data file was read; else what was wrong.
 fn car_data_result(ui: &mut Ui, files: &CarFiles) {
     let theme = theme::of(ui.ctx());
