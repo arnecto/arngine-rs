@@ -1862,10 +1862,8 @@ impl CarRenderer {
         self.scene
             .update_instances(&self.gpu, sim.layout(), self.highlight);
         let restarts = sim.restarts();
-        for (index, (built, car)) in self.cars.iter_mut().zip(sim.cars()).enumerate() {
-            // The editor's car object is the first car, which the layout and the scene file
-            // know; it is not necessarily the driven one.
-            let highlighted = index == 0 && self.highlight == Some(Object::Car);
+        for ((built, car), spawn) in self.cars.iter_mut().zip(sim.cars()).zip(&sim.layout().cars) {
+            let highlighted = self.highlight == Some(Object::Car(spawn.id));
             built.update_instances(&self.gpu, car, highlighted);
             built.update_body(&self.gpu, car, &mut self.scratch);
             built.update_paint(&self.gpu, car, restarts);

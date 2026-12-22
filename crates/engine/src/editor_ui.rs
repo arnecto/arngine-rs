@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 use egui::{Align, DragValue, Layout, Panel, ScrollArea, Slider, TextEdit, Ui};
 use glam::Vec3;
 
-use crate::car::{CarSim, MAX_OBSTACLES, ObstacleKind};
+use crate::car::{CarId, CarSim, MAX_CARS, MAX_OBSTACLES, ObstacleKind};
 use crate::car_params;
 use crate::car_type::CarType;
 use crate::editor::{self, Direction, Editor, Object};
@@ -17,8 +17,16 @@ use crate::sun::{self, Sun};
 /// Width of each side panel, in points.
 const PANEL_WIDTH: f32 = 190.0;
 
-/// Draws the panels of one frame; nothing outside edit mode. New objects are placed at
-/// `spawn`.
+/// Where the add buttons put things.
+#[derive(Clone, Copy, Debug)]
+pub struct Spawn {
+    /// New objects are placed here.
+    pub at: Vec3,
+    /// New cars head along this, the camera's view.
+    pub facing: Vec3,
+}
+
+/// Draws the panels of one frame; nothing outside edit mode.
 pub fn show(
     root: &mut Ui,
     editor: &mut Editor,
@@ -26,7 +34,7 @@ pub fn show(
     sun: &mut Sun,
     files: &mut SceneFiles,
     car_data: &car_params::Status,
-    spawn: Vec3,
+    spawn: Spawn,
 ) {
     if !editor.active() {
         return;
@@ -60,7 +68,7 @@ pub fn show(
 }
 
 /// The buttons and the object list.
-fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun, spawn: Vec3) {
+fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun, spawn: Spawn) {
     if ui.button("Play (Enter)").clicked() {
         editor.start(sim);
         eprintln!("info: {}", editor.status(sim));
@@ -83,6 +91,18 @@ fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun, spaw
             editor.redo(sim, sun);
         }
     });
+    let car_room = sim.car_count() < MAX_CARS;
+    for (label, car_type) in [
+        ("Add sedan", CarType::Sedan),
+        ("Add crossover", CarType::Crossover),
+    ] {
+        if ui.add_enabled(car_room, egui::Button::new(label)).clicked() {
+            editor.add_car(sim, car_type, spawn.at, spawn.facing);
+        }
+    }
+    if !car_room {
+        ui.label(format!("Limit of {MAX_CARS} cars reached."));
+    }
     let room = sim.layout().obstacles.len() < MAX_OBSTACLES;
     for (label, kind) in [
         ("Add wall", ObstacleKind::Wall),
@@ -93,13 +113,13 @@ fn scene(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun, spaw
         ("Add low block", ObstacleKind::LowBlock),
     ] {
         if ui.add_enabled(room, egui::Button::new(label)).clicked() {
-            editor.add(sim, kind, spawn);
+            editor.add(sim, kind, spawn.at);
         }
     }
     if !room {
         ui.label(format!("Limit of {MAX_OBSTACLES} obstacles reached."));
     }
-    let deletable = matches!(editor.highlight(), Some(Object::Obstacle(_)));
+    let deletable = editor.can_delete(sim);
     let delete = egui::Button::new("Delete (Del)");
     if ui.add_enabled(deletable, delete).clicked() {
         editor.delete(sim);
@@ -136,14 +156,14 @@ fn file_controls(
     ui.label(format!("Stored as {}/<name>.json", scene_file::DIR_NAME));
     ui.horizontal(|ui| {
         if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
-            files.save(sim, editor, *sun);
+            files.save(sim, *sun);
         }
         let load = ui.button("Load");
         if load.on_hover_text("Ctrl+Z takes it back").clicked() {
             files.load(sim, editor, sun);
         }
     });
-    if files.unsaved(sim, editor, *sun) {
+    if files.unsaved(sim, *sun) {
         ui.label("Unsaved changes.");
     }
     if let Some(message) = files.message() {
@@ -206,8 +226,8 @@ fn properties(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
         return;
     };
     ui.push_id(object, |ui| {
-        if object == Object::Car {
-            car_type_buttons(ui, editor, sim);
+        if let Object::Car(id) = object {
+            car_type_buttons(ui, editor, sim, id);
         }
         egui::Grid::new("pose").num_columns(2).show(ui, |ui| {
             let position = pose.position;
@@ -224,28 +244,39 @@ fn properties(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
                 );
                 editor.set_position(sim, edited);
             }
-            if object == Object::Car {
+            if matches!(object, Object::Car(_)) {
                 car_fields(ui, editor, sim);
             }
         });
-        if object == Object::Car {
+        if let Object::Car(id) = object {
             ui.label("Launch direction");
             ui.horizontal_wrapped(|ui| {
-                let mut direction = editor.direction();
+                let mut direction = editor.launch(sim).direction;
                 for option in Direction::ALL {
                     ui.selectable_value(&mut direction, option, option.name());
                 }
                 editor.set_direction(sim, direction);
             });
+            ui.separator();
+            let other = sim.layout().driven != id;
+            let drive = egui::Button::new("Drive this car");
+            if ui.add_enabled(other, drive).clicked() {
+                editor.drive(sim);
+            }
+            if !other {
+                ui.label("This is the driven car.");
+            }
         }
     });
 }
 
 /// The type of the car as buttons, like the launch direction: a combo box in the grid
 /// was wider than the panel.
-fn car_type_buttons(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
+fn car_type_buttons(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, id: CarId) {
     // A change only asks for the type; the window rebuilds the car for it.
-    let mut car_type = sim.layout().car_type;
+    let Some(mut car_type) = sim.layout().car(id).map(|c| c.car_type) else {
+        return;
+    };
     ui.label("Type");
     ui.horizontal_wrapped(|ui| {
         for option in CarType::ALL {
@@ -255,9 +286,12 @@ fn car_type_buttons(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
     editor.set_car_type(sim, car_type);
 }
 
-/// Rotation and launch speed of the car, inside the properties grid.
+/// Rotation and launch of the selected car, inside the properties grid.
 fn car_fields(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
-    let [yaw, pitch, roll] = editor::euler_degrees(sim.first_car_pose().rotation);
+    let Some(pose) = editor.highlight().and_then(|object| object.pose(sim)) else {
+        return;
+    };
+    let [yaw, pitch, roll] = editor::euler_degrees(pose.rotation);
     let new_yaw = number(ui, "Yaw, deg", yaw, -360.0..=360.0, 0.5);
     let new_pitch = number(ui, "Pitch, deg", pitch, -90.0..=90.0, 0.5);
     let new_roll = number(ui, "Roll, deg", roll, -360.0..=360.0, 0.5);
@@ -269,7 +303,7 @@ fn car_fields(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
         ];
         editor.set_car_angles(sim, angles);
     }
-    let mut speed = editor.speed_kmh();
+    let mut speed = editor.launch(sim).speed_kmh;
     ui.label("Launch, km/h");
     let range = 0..=editor::MAX_SPEED_KMH;
     if ui
@@ -280,7 +314,7 @@ fn car_fields(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
     }
     ui.end_row();
     // Pitch, roll and yaw, as in `editor::Spin`.
-    let mut spin = editor.spin_dps();
+    let mut spin = editor.launch(sim).spin_dps;
     let range = -editor::MAX_SPIN_DPS..=editor::MAX_SPIN_DPS;
     let mut changed = false;
     for (value, (label, hint)) in spin.iter_mut().zip([
@@ -353,14 +387,16 @@ mod tests {
         let mut editor = Editor::default();
         editor.toggle();
         let mut sun = Sun::default();
-        let mut files = SceneFiles::new(None, None, &sim, &editor, sun);
+        let mut files = SceneFiles::new(None, None, &sim, sun);
+        let added = sim.add_car(CarType::Crossover, sim.layout().cars[0].pose);
+        assert_eq!(added, Ok(1));
         let objects: Vec<Object> = Object::all(&sim).collect();
         for object in objects {
             // Values with more decimals than are shown, and outside the fields' ranges.
-            let mut pose = sim.layout().car;
+            let mut pose = sim.layout().cars[0].pose;
             pose.position = Vec3::new(10.123_456, 25.0, -0.000_123);
             pose.rotation = Quat::from_euler(glam::EulerRot::YZX, 1.234_567, 0.3, 2.9);
-            sim.place_car(pose);
+            sim.place_car(sim.layout().cars[1].id, pose);
             editor.select(Some(object));
             let hash = sim.state_hash();
             for _ in 0..4 {
@@ -377,7 +413,10 @@ mod tests {
                             text: String::new(),
                             error: false,
                         };
-                        let spawn = Vec3::ZERO;
+                        let spawn = Spawn {
+                            at: Vec3::ZERO,
+                            facing: Vec3::X,
+                        };
                         show(
                             ui,
                             &mut editor,

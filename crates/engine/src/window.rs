@@ -269,6 +269,14 @@ impl Scene {
         Some(car_type)
     }
 
+    /// Gives the car scene the assets of every car type, so that the editor can add, load
+    /// and bring back cars. Each file is read once.
+    fn provide_assets(&mut self) {
+        if let Scene::Car { sim, library, .. } = self {
+            library.provide(sim, CarType::ALL);
+        }
+    }
+
     fn render(&mut self, ui: Option<&mut UiLayer>) {
         match self {
             Scene::Slice {
@@ -306,15 +314,21 @@ impl Scene {
         else {
             return false;
         };
-        let before = (editor.summary(), sim.layout().car_type);
+        let before = editor.summary(sim);
         // The sun is edited on a copy, because the renderer also lends its device.
         let mut sun = *renderer.sun_mut();
-        let spawn = renderer.look_point();
+        let spawn = editor_ui::Spawn {
+            at: renderer.look_point(),
+            facing: renderer
+                .last_view()
+                .map_or(glam::Vec3::X, |(eye, target)| target - eye),
+        };
+        let status = car_file.status();
         layer.run(window, renderer.gpu(), |ui| {
-            editor_ui::show(ui, editor, sim, &mut sun, files, car_file.status(), spawn);
+            editor_ui::show(ui, editor, sim, &mut sun, files, status, spawn);
         });
         *renderer.sun_mut() = sun;
-        (editor.summary(), sim.layout().car_type) != before
+        editor.summary(sim) != before
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -385,6 +399,10 @@ impl Scene {
         repeat: bool,
         shortcut: Option<Shortcut>,
     ) -> Option<String> {
+        // Backspace works outside edit mode too and may need the sedan.
+        if self.editing() || key == KeyCode::Backspace {
+            self.provide_assets();
+        }
         let Scene::Car {
             sim,
             renderer,
@@ -403,7 +421,7 @@ impl Scene {
                 Shortcut::Redo => editor.redo(sim, renderer.sun_mut()),
                 // Like the panel's Save button, which only edit mode shows.
                 Shortcut::Save if editor.active() && !repeat => {
-                    files.save(sim, editor, *renderer.sun_mut());
+                    files.save(sim, *renderer.sun_mut());
                 }
                 Shortcut::Save => return None,
             }
@@ -668,6 +686,9 @@ impl App {
         if let Some(renderer) = self.scene.car_renderer_mut() {
             renderer.fly(self.keys.fly_input(), seconds);
         }
+        if self.scene.editing() {
+            self.scene.provide_assets();
+        }
         if let (Some(layer), Some(window)) = (&mut self.ui, &self.window)
             && self.scene.build_ui(layer, window)
             && let Some(status) = self.scene.status()
@@ -896,19 +917,12 @@ pub fn run_car(
     car_file: CarFile,
     hooks: Box<dyn CarHooks>,
 ) -> Result<Vec<f64>, String> {
-    let (editor, sun) = match scene {
-        Some((_, data)) => (
-            Editor::with_launch(data.launch_speed_kmh, data.launch_direction)
-                .with_spin(data.launch_spin_dps),
-            data.sun,
-        ),
-        None => (Editor::default(), Sun::default()),
-    };
+    let editor = Editor::default();
+    let sun = scene.map_or_else(Sun::default, |(_, data)| data.sun);
     let files = SceneFiles::new(
         scene_file::scenes_dir(),
         scene.map(|(path, _)| path),
         &sim,
-        &editor,
         sun,
     );
     let library = CarLibrary::new(assets::find_assets_dir(), &sim);

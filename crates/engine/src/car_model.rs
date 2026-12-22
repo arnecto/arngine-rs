@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
-use crate::car::{CarSim, Pose};
+use crate::car::CarSim;
 use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Follower, LOOK_COUNT, PAINT, PART_COUNT, PartKind, Surface,
 };
@@ -149,10 +149,6 @@ pub fn sim_with_model_or_fallback(
     }
 }
 
-/// How far apart the cars of `CarLibrary::add_cars_beside` stand along z (m): the wall ends
-/// 8 m from the first car's line, so the first added car stands clear of it.
-const ADDED_CAR_SPACING: f32 = 10.0;
-
 /// The model at `path`, or why it cannot be used, in one line.
 fn load_one_line(path: Option<&Path>) -> Result<Arc<CarModel>, String> {
     path.ok_or_else(|| "cannot find the `assets` directory".to_string())
@@ -170,11 +166,13 @@ pub struct CarLibrary {
 }
 
 impl CarLibrary {
-    /// The library of a scene that began with `sim`, whose own model counts as read.
+    /// The library of a scene that began with `sim`, whose own models count as read.
     /// `assets` is the assets directory.
     pub fn new(assets: Option<PathBuf>, sim: &CarSim) -> Self {
         let mut models: [Option<Arc<CarModel>>; CarType::ALL.len()] = Default::default();
-        models[sim.car_type().index()] = sim.model_handle();
+        for (car_type, model) in sim.models() {
+            models[car_type.index()] = Some(model);
+        }
         Self { assets, models }
     }
 
@@ -195,61 +193,59 @@ impl CarLibrary {
         slot.clone()
     }
 
-    /// Adds a car of `car_type` at `pose` to `sim`, built from that type's model and car
-    /// data (the generated body or the built-in defaults, with one error line logged, where
-    /// they cannot be read). Returns the new car's index; an error if the scene is full.
-    pub fn add_car(
-        &mut self,
-        sim: &mut CarSim,
-        car_type: CarType,
-        pose: Pose,
-    ) -> Result<usize, String> {
-        let model = self.model(car_type);
-        let path = self
-            .assets
-            .as_ref()
-            .map(|dir| dir.join(car_type.data_file()));
-        let params = match path.as_deref().map(CarParams::load) {
-            Some(Ok(params)) => params,
-            Some(Err(error)) => {
-                let line = format!("{error}")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                eprintln!("error: cannot load car parameters: {line}; using the built-in defaults");
-                CarParams::default()
+    /// Gives `sim` the model and car data of each of `types` that it has none for, so that
+    /// cars of them can be added, loaded or brought back (the generated body or the
+    /// built-in defaults, with one error line logged, where they cannot be read).
+    pub fn provide(&mut self, sim: &mut CarSim, types: impl IntoIterator<Item = CarType>) {
+        for car_type in types {
+            if sim.has_kit(car_type) {
+                continue;
             }
-            None => CarParams::default(),
-        };
-        sim.add_car_built(car_type, pose, model, params)
-            .map_err(|error| error.to_string())
-    }
-
-    /// A development aid for `--add-car` until the editor can add cars: adds a car of each
-    /// of `types` to `sim`, in order, beside its first car: the same heading, at rest height
-    /// and at rest, `ADDED_CAR_SPACING` metres apart along z.
-    pub fn add_cars_beside(&mut self, sim: &mut CarSim, types: &[CarType]) -> Result<(), String> {
-        let first = sim.layout().car;
-        for (index, &car_type) in types.iter().enumerate() {
-            let offset = ADDED_CAR_SPACING * (index + 1) as f32;
-            let pose = Pose {
-                position: first.position + Vec3::Z * offset,
-                rotation: first.rotation,
+            let model = self.model(car_type);
+            let path = self
+                .assets
+                .as_ref()
+                .map(|dir| dir.join(car_type.data_file()));
+            let params = match path.as_deref().map(CarParams::load) {
+                Some(Ok(params)) => params,
+                Some(Err(error)) => {
+                    let line = format!("{error}")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    eprintln!(
+                        "error: cannot load car parameters: {line}; using the built-in defaults"
+                    );
+                    CarParams::default()
+                }
+                None => CarParams::default(),
             };
-            self.add_car(sim, car_type, pose)?;
+            sim.set_kit(car_type, model, params);
         }
-        Ok(())
     }
 
-    /// Builds `sim` anew for the type its layout asks for, if it is not built for it: with
-    /// that type's model and car data (`car_file` follows to the type's file). Returns
-    /// the new type, or `None` if there was nothing to do.
+    /// Follows `sim`: builds it anew if a car's layout asks for another type than the car
+    /// is built for (with that type's model and car data), and keeps `car_file` at the
+    /// driven car's type, whose data it then applies. Returns the type `car_file` is now
+    /// at if anything was done, or `None`.
     pub fn sync(&mut self, sim: &mut CarSim, car_file: &mut CarFile) -> Option<CarType> {
-        let car_type = sim.wanted_type()?;
-        let model = self.model(car_type);
-        let params = car_file.switch(car_type);
-        sim.switch_type(model, params);
-        Some(car_type)
+        let mut done = false;
+        if let Some(car_type) = sim.wanted_type() {
+            let model = self.model(car_type);
+            let params = car_file.switch(car_type);
+            sim.switch_type(model, params);
+            done = true;
+        }
+        let driven = sim.car_type();
+        if car_file.car_type() != driven {
+            let params = car_file.switch(driven);
+            // A file that cannot be read leaves the running cars with their values.
+            if !car_file.status().error {
+                sim.set_type_params(driven, params);
+            }
+            done = true;
+        }
+        done.then(|| car_file.car_type())
     }
 }
 
@@ -1420,7 +1416,7 @@ mod tests {
         for tick in 0..50 {
             sim.step(crate::car::scripted_input(tick));
         }
-        sim.set_car_type(CarType::Crossover);
+        sim.set_car_type(crate::car::DEFAULT_CAR, CarType::Crossover);
         assert_eq!(sim.wanted_type(), Some(CarType::Crossover));
         assert_eq!(sim.car_type(), CarType::Sedan);
         assert_eq!(library.sync(&mut sim, &mut file), Some(CarType::Crossover));
@@ -1439,7 +1435,7 @@ mod tests {
             direct.step(crate::car::scripted_input(tick));
         }
         assert_eq!(sim.state_hash(), direct.state_hash());
-        sim.set_car_type(CarType::Sedan);
+        sim.set_car_type(crate::car::DEFAULT_CAR, CarType::Sedan);
         assert_eq!(library.sync(&mut sim, &mut file), Some(CarType::Sedan));
         let (fresh, _) = started(CarType::Sedan);
         assert_eq!(sim.state_hash(), fresh.state_hash());
@@ -1453,7 +1449,7 @@ mod tests {
         let lost = Some(PathBuf::from("no/such/assets"));
         let mut file = CarFile::start(lost.clone(), &mut sim);
         let mut library = CarLibrary::new(lost, &sim);
-        sim.set_car_type(CarType::Crossover);
+        sim.set_car_type(crate::car::DEFAULT_CAR, CarType::Crossover);
         assert_eq!(library.sync(&mut sim, &mut file), Some(CarType::Crossover));
         assert!(sim.model_handle().is_none());
         assert_eq!(sim.car_type(), CarType::Crossover);

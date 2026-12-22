@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use engine::assets;
-use engine::car::{self, CarSim, MAX_CARS};
+use engine::car::{self, CarSim};
 use engine::car_model::{self, CarLibrary};
 use engine::car_params::CarFile;
 use engine::car_type::CarType;
@@ -33,8 +33,9 @@ usage: slice [options]
                               temporary test binding).
                               Camera: drag with the left or right mouse button to orbit,
                               wheel to zoom, C for the chase view.
-                              Editor: E edit mode (paused): left click/drag selects and
-                              moves the car or an obstacle. Free camera: W/A/S/D fly,
+                              Editor: E edit mode (paused): add, delete, place and drive
+                              up to 4 cars; left click/drag selects and moves a car or an
+                              obstacle. Free camera: W/A/S/D fly,
                               Space up, Ctrl down, Shift faster, right drag look, wheel
                               forward/back, C centres on the selection. Up/Down height,
                               Left/Right yaw, Z/X roll and F/V pitch (car). +/- launch
@@ -44,11 +45,6 @@ usage: slice [options]
   --car-type <sedan|crossover>
                               the type of the car (default sedan; needs --car; not with
                               --scene, whose file names the type)
-  --add-car <sedan|crossover> add a car beside the first one (a development aid; needs
-                              --car, may be repeated up to 3 times, not with --scene).
-                              The cars stand 10 m apart along z, facing the wall, at rest.
-                              Tab switches the driven car; the others coast. The editor's
-                              \"Add car\" will replace this option
   --scene <path>              start the car scene from a scene file (needs --car; also
                               with --ticks/--headless-hash); a launch speed in the file
                               is applied at the start, as Enter would
@@ -66,8 +62,6 @@ struct Args {
     physics: bool,
     car: bool,
     car_type: Option<CarType>,
-    /// The types of the cars added beside the first one, in order.
-    add_cars: Vec<CarType>,
     scene: Option<PathBuf>,
     frames: Option<u32>,
     ticks: Option<u64>,
@@ -96,12 +90,6 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             "--physics" => parsed.physics = true,
             "--car" => parsed.car = true,
             "--car-type" => parsed.car_type = Some(parse_car_type(iter.next())?),
-            "--add-car" => {
-                let value = iter.next();
-                parsed
-                    .add_cars
-                    .push(parse_car_type_for("--add-car", value)?);
-            }
             "--scene" => parsed.scene = Some(parse_value(&arg, iter.next())?),
             "--shadow-size" => {
                 let size: u32 = parse_value(&arg, iter.next())?;
@@ -145,32 +133,15 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     if parsed.car_type.is_some() && parsed.scene.is_some() {
         return Err("--car-type cannot be combined with --scene: the file names the type".into());
     }
-    if !parsed.add_cars.is_empty() && !parsed.car {
-        return Err("--add-car needs --car".to_string());
-    }
-    if !parsed.add_cars.is_empty() && parsed.scene.is_some() {
-        return Err("--add-car cannot be combined with --scene: the file names the cars".into());
-    }
-    if parsed.add_cars.len() >= MAX_CARS {
-        return Err(format!(
-            "--add-car can be given at most {} times: a scene holds {MAX_CARS} cars",
-            MAX_CARS - 1
-        ));
-    }
     Ok(parsed)
 }
 
 /// The value of `--car-type`: the name of a car type.
 fn parse_car_type(value: Option<String>) -> Result<CarType, String> {
-    parse_car_type_for("--car-type", value)
-}
-
-/// The value of `flag`, which names a car type.
-fn parse_car_type_for(flag: &str, value: Option<String>) -> Result<CarType, String> {
-    let value = value.ok_or_else(|| format!("{flag} needs a value"))?;
+    let value = value.ok_or_else(|| "--car-type needs a value".to_string())?;
     CarType::from_name(&value).ok_or_else(|| {
         format!(
-            "unknown car type for {flag}: {value} (allowed: {})",
+            "unknown car type for --car-type: {value} (allowed: {})",
             CarType::names()
         )
     })
@@ -210,12 +181,16 @@ fn car_simulation(car_type: CarType) -> (CarSim, CarFile) {
     (sim, car_file)
 }
 
-/// Adds the cars of `--add-car` beside the first (see `CarLibrary::add_cars_beside`).
-fn add_cars(sim: &mut CarSim, types: &[CarType]) -> Result<(), String> {
-    if types.is_empty() {
-        return Ok(());
+/// `car_simulation` started with `scene`, if there is one: the cars of every type the file
+/// names are built from that type's assets.
+fn car_scene(car_type: CarType, scene: Option<&SceneData>) -> (CarSim, CarFile) {
+    let (mut sim, car_file) = car_simulation(car_type);
+    if let Some(scene) = scene {
+        let types = scene.cars.iter().map(|car| car.car_type);
+        CarLibrary::new(assets::find_assets_dir(), &sim).provide(&mut sim, types);
+        scene.start(&mut sim);
     }
-    CarLibrary::new(assets::find_assets_dir(), sim).add_cars_beside(sim, types)
+    (sim, car_file)
 }
 
 fn main() -> ExitCode {
@@ -244,21 +219,14 @@ fn main() -> ExitCode {
     // A scene file names the type of its car; otherwise `--car-type` does.
     let car_type = scene
         .as_ref()
-        .map(|scene| scene.car_type)
+        .map(SceneData::driven_type)
         .or(args.car_type)
         .unwrap_or_default();
     if args.headless_hash {
         // No window and no GPU: only the simulation runs.
         let ticks = args.ticks.unwrap_or(0);
         let hash = if args.car {
-            let (mut sim, _) = car_simulation(car_type);
-            if let Some(scene) = &scene {
-                scene.start(&mut sim);
-            }
-            if let Err(err) = add_cars(&mut sim, &args.add_cars) {
-                eprintln!("error: {err}");
-                return ExitCode::FAILURE;
-            }
+            let (mut sim, _) = car_scene(car_type, scene.as_ref());
             for tick in 0..ticks {
                 sim.step(car::scripted_input(tick));
             }
@@ -287,14 +255,7 @@ fn main() -> ExitCode {
         frame_limit: args.frames,
     };
     let result = if args.car {
-        let (mut sim, car_file) = car_simulation(car_type);
-        if let Some(scene) = &scene {
-            scene.start(&mut sim);
-        }
-        if let Err(err) = add_cars(&mut sim, &args.add_cars) {
-            eprintln!("error: {err}");
-            return ExitCode::FAILURE;
-        }
+        let (sim, car_file) = car_scene(car_type, scene.as_ref());
         let started = args.scene.as_deref().zip(scene.as_ref());
         // Temporary: the game layer will decide which sounds play.
         let sounds = Box::new(sound_binding::SoundBinding::new());
@@ -425,66 +386,9 @@ mod tests {
     }
 
     #[test]
-    fn add_car_option() {
-        assert!(parse(&["--car"]).expect("valid").add_cars.is_empty());
-        let one = parse(&["--car", "--add-car", "crossover"]).expect("valid");
-        assert_eq!(one.add_cars, [CarType::Crossover]);
-        // Repeatable, in order, next to the first car's own type.
-        let three = parse(&[
-            "--add-car",
-            "sedan",
-            "--car",
-            "--car-type",
-            "crossover",
-            "--add-car",
-            "crossover",
-            "--add-car",
-            "sedan",
-        ])
-        .expect("valid");
-        assert_eq!(
-            three.add_cars,
-            [CarType::Sedan, CarType::Crossover, CarType::Sedan]
-        );
-        assert_eq!(three.car_type, Some(CarType::Crossover));
-        let headless = parse(&[
-            "--car",
-            "--add-car",
-            "sedan",
-            "--ticks",
-            "1000",
-            "--headless-hash",
-        ]);
-        assert!(headless.is_ok());
-        // The first car and at most MAX_CARS - 1 more.
-        let mut full = vec!["--car"];
-        for _ in 0..MAX_CARS - 1 {
-            full.extend(["--add-car", "sedan"]);
-        }
-        assert!(parse(&full).is_ok());
-        full.extend(["--add-car", "sedan"]);
-        let too_many = parse(&full).expect_err("must fail");
-        assert!(
-            too_many.contains("--add-car") && too_many.contains('3'),
-            "{too_many}"
-        );
-    }
-
-    #[test]
-    fn add_car_option_errors() {
-        // Needs --car, a value and a known type; not with --scene (the file names the cars).
-        let alone = parse(&["--add-car", "sedan"]).expect_err("must fail");
-        assert!(alone.contains("--car"), "{alone}");
-        assert!(parse(&["--car", "--add-car"]).is_err());
-        let unknown = parse(&["--car", "--add-car", "suv"]).expect_err("must fail");
-        assert!(
-            unknown.contains("--add-car") && unknown.contains("suv"),
-            "{unknown}"
-        );
-        assert!(parse(&["--car", "--add-car", "Sedan"]).is_err());
-        let both = parse(&["--car", "--add-car", "sedan", "--scene", "a.json"]);
-        assert!(both.expect_err("must fail").contains("--scene"));
-        assert!(parse(&["--car", "--scene", "a.json", "--add-car", "sedan"]).is_err());
+    fn the_add_car_option_is_gone() {
+        // The editor adds cars; scene files hold them.
+        assert!(parse(&["--car", "--add-car", "sedan"]).is_err());
     }
 
     #[test]
