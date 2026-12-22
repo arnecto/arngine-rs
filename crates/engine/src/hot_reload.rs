@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use notify::event::{AccessKind, AccessMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::car_params;
+use crate::car_type::CarType;
 
 /// Quiet period after the last change event before a reload runs. Editors often emit
 /// several events per save (truncate, write, rename); they are merged into one reload.
@@ -28,20 +28,22 @@ pub struct Changes {
     pub mesh: bool,
     /// An image file next to the meshes (a texture the glTF references).
     pub texture: bool,
-    /// The car data file.
-    pub car: bool,
+    /// The car data file of each type, by `CarType::index`.
+    pub cars: [bool; CarType::ALL.len()],
 }
 
 impl Changes {
     pub fn any(self) -> bool {
-        self.shader || self.mesh || self.texture || self.car
+        self.shader || self.mesh || self.texture || self.cars.contains(&true)
     }
 
     fn merge(&mut self, other: Changes) {
         self.shader |= other.shader;
         self.mesh |= other.mesh;
         self.texture |= other.texture;
-        self.car |= other.car;
+        for (car, other) in self.cars.iter_mut().zip(other.cars) {
+            *car |= other;
+        }
     }
 }
 
@@ -50,15 +52,17 @@ impl Changes {
 pub struct WatchedFiles {
     shader_file: PathBuf,
     meshes_dir: PathBuf,
-    car_file: PathBuf,
+    car_files: [PathBuf; CarType::ALL.len()],
 }
 
 impl WatchedFiles {
+    /// The files of a scene that uses the shader `shader_name`; the data files of all car
+    /// types count, whatever is driven.
     pub fn new(assets_dir: &Path, shader_name: &str) -> Self {
         Self {
             shader_file: assets_dir.join("shaders").join(shader_name),
             meshes_dir: assets_dir.join("meshes"),
-            car_file: assets_dir.join(car_params::FILE),
+            car_files: CarType::ALL.map(|car_type| assets_dir.join(car_type.data_file())),
         }
     }
 
@@ -66,8 +70,8 @@ impl WatchedFiles {
     /// any glTF, binary buffer or GLB file directly in the meshes directory (a mesh
     /// edit may touch the `.gltf`, its `.bin`, or both). A texture is any PNG or JPEG
     /// file directly in the meshes directory (the images a glTF there references).
-    /// The car data is exactly `car_params::FILE`. Other files, such as editor temporary
-    /// files, are ignored.
+    /// The car data is exactly the data file of each car type. Other files, such as
+    /// editor temporary files, are ignored.
     pub fn classify_path(&self, path: &Path) -> Changes {
         let shader = path == self.shader_file;
         let in_meshes_dir = path.parent() == Some(self.meshes_dir.as_path());
@@ -82,7 +86,7 @@ impl WatchedFiles {
             shader,
             mesh,
             texture,
-            car: path == self.car_file,
+            cars: std::array::from_fn(|i| path == self.car_files[i]),
         }
     }
 
@@ -224,13 +228,13 @@ mod tests {
         shader: true,
         mesh: false,
         texture: false,
-        car: false,
+        cars: [false; 2],
     };
     const MESH: Changes = Changes {
         shader: false,
         mesh: true,
         texture: false,
-        car: false,
+        cars: [false; 2],
     };
 
     #[test]
@@ -254,7 +258,7 @@ mod tests {
         shader: false,
         mesh: false,
         texture: true,
-        car: false,
+        cars: [false; 2],
     };
 
     #[test]
@@ -307,7 +311,7 @@ mod tests {
                 shader: false,
                 mesh: true,
                 texture: true,
-                car: false
+                cars: [false; 2]
             }
         );
     }
@@ -349,19 +353,34 @@ mod tests {
                 shader: true,
                 mesh: true,
                 texture: false,
-                car: false
+                cars: [false; 2]
             }
         );
     }
 
     #[test]
-    fn classify_the_car_file() {
+    fn classify_the_car_files() {
         let f = files();
-        let changes = f.classify_path(&path(&["cars", "sedan.json"]));
-        assert!(changes.car && changes.any());
-        assert!(!changes.shader && !changes.mesh && !changes.texture);
+        for car_type in CarType::ALL {
+            let name = format!("{}.json", car_type.name());
+            let changes = f.classify_path(&path(&["cars", &name]));
+            assert_eq!(changes.cars, CarType::ALL.map(|t| t == car_type));
+            assert!(changes.any());
+            assert!(!changes.shader && !changes.mesh && !changes.texture);
+        }
         assert!(!f.classify_path(&path(&["cars", "sedan.json.tmp"])).any());
         assert!(!f.classify_path(&path(&["cars", "other.json"])).any());
+    }
+
+    #[test]
+    fn changes_to_both_car_files_are_released_together() {
+        let f = files();
+        let t0 = Instant::now();
+        let mut d = Debouncer::default();
+        d.record(f.classify_path(&path(&["cars", "sedan.json"])), t0);
+        d.record(f.classify_path(&path(&["cars", "crossover.json"])), t0);
+        let ready = d.poll(t0 + DEBOUNCE).expect("ready");
+        assert_eq!(ready.changes.cars, [true; 2]);
     }
 
     #[test]
@@ -382,7 +401,7 @@ mod tests {
                 shader: true,
                 mesh: true,
                 texture: false,
-                car: false
+                cars: [false; 2]
             }
         );
         // Latency is measured from the first change, not the last.

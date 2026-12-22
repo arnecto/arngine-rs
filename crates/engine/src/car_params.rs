@@ -1,5 +1,5 @@
-//! The car's parameters as data (spec section 3.12): `assets/cars/sedan.json`, read at
-//! start and hot reloaded.
+//! The car's parameters as data (spec section 3.12): `assets/cars/<type>.json` (see
+//! `CarType::data_file`), read at start and hot reloaded.
 //!
 //! The field names below are the keys of the file and carry the units. Change them only
 //! together with `FORMAT_VERSION`. `CarParams::default` holds the built-in values, used
@@ -21,11 +21,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::car::{CarSim, GRAVITY};
+use crate::car_type::CarType;
 use crate::debris::MAX_PIECES;
 use crate::vehicle::WHEEL_COUNT;
 
-/// Path of the file below the assets directory.
-pub const FILE: &str = "cars/sedan.json";
 /// The only version that can be read.
 pub const FORMAT_VERSION: u32 = 6;
 /// Larger files are not read.
@@ -725,65 +724,107 @@ pub struct Status {
     pub error: bool,
 }
 
-/// The car data file of the running scene and what the last reading of it gave.
+/// The car data files of all types: the values last read from each and what its last
+/// reading gave. The only reader of the files: cars are built from these values.
 #[derive(Debug)]
-pub struct CarFile {
-    path: Option<PathBuf>,
-    status: Status,
+pub struct CarFiles {
+    /// The assets directory, if there is one.
+    assets: Option<PathBuf>,
+    /// The last good values of each type; the built-in defaults before there are any.
+    params: [CarParams; CarType::ALL.len()],
+    statuses: [Status; CarType::ALL.len()],
 }
 
-impl CarFile {
-    /// Reads the file for a scene that is about to start and builds `sim` with its
-    /// values (an undamaged car, so call it before `sim` is used). If there is no good
-    /// file, `sim` keeps the built-in defaults and the status says why.
-    pub fn start(path: Option<PathBuf>, sim: &mut CarSim) -> Self {
-        let loaded = match &path {
-            Some(path) => CarParams::load(path)
-                .map_err(|e| format!("cannot load car parameters {}: {e}", path.display())),
-            None => Err("cannot find the `assets` directory".to_string()),
+impl CarFiles {
+    /// Reads the file of every type for a scene that is about to start and builds `sim`
+    /// with the values of its cars' types (undamaged cars, so call it before `sim` is
+    /// used). `assets` is the assets directory. A type without a good file has the
+    /// built-in defaults, and its status says why.
+    pub fn start(assets: Option<PathBuf>, sim: &mut CarSim) -> Self {
+        let mut files = Self {
+            assets,
+            params: [CarParams::default(); CarType::ALL.len()],
+            statuses: std::array::from_fn(|_| Status {
+                text: String::new(),
+                error: false,
+            }),
         };
-        let status = match loaded {
-            Ok(params) => {
-                sim.set_params(params);
-                sim.reset();
-                Status {
-                    text: format!("Loaded {FILE}."),
-                    error: false,
+        let mut rebuild = false;
+        for car_type in CarType::ALL {
+            files.statuses[car_type.index()] = match files.read(car_type) {
+                Ok(params) => {
+                    files.params[car_type.index()] = params;
+                    sim.set_type_params(car_type, params);
+                    rebuild |= car_type == sim.car_type();
+                    Self::loaded_status(car_type)
                 }
-            }
-            Err(error) => Status {
-                text: one_line(&format!("{error}; using the built-in defaults")),
-                error: true,
-            },
-        };
-        Self { path, status }
+                Err(error) => Status {
+                    text: one_line(&format!("{error}; using the built-in defaults")),
+                    error: true,
+                },
+            };
+        }
+        if rebuild {
+            sim.reset();
+        }
+        files
     }
 
-    /// Reads the file again and applies it to the running car. A file that cannot be used
+    /// The values that cars of `car_type` are built from.
+    pub fn params(&self, car_type: CarType) -> CarParams {
+        self.params[car_type.index()]
+    }
+
+    pub fn status(&self, car_type: CarType) -> &Status {
+        &self.statuses[car_type.index()]
+    }
+
+    /// The path of a type's file, if there is an assets directory.
+    fn path(&self, car_type: CarType) -> Option<PathBuf> {
+        self.assets
+            .as_ref()
+            .map(|dir| dir.join(car_type.data_file()))
+    }
+
+    fn read(&self, car_type: CarType) -> Result<CarParams, String> {
+        match self.path(car_type) {
+            Some(path) => CarParams::load(&path)
+                .map_err(|e| format!("cannot load car parameters {}: {e}", path.display())),
+            None => Err(format!(
+                "cannot load car parameters {}: cannot find the `assets` directory",
+                car_type.data_file()
+            )),
+        }
+    }
+
+    fn loaded_status(car_type: CarType) -> Status {
+        Status {
+            text: format!("Loaded {}.", car_type.data_file()),
+            error: false,
+        }
+    }
+
+    /// Reads the file of `car_type` again and applies it to every car of that type in
+    /// `sim`, whichever is driven, and to those built later. A file that cannot be used
     /// changes nothing: the last good values stay. The status tells which it was.
-    pub fn reload(&mut self, sim: &mut CarSim) {
-        let Some(path) = &self.path else {
+    pub fn reload(&mut self, car_type: CarType, sim: &mut CarSim) {
+        let Some(path) = self.path(car_type) else {
             return;
         };
-        self.status = match CarParams::load(path) {
+        self.statuses[car_type.index()] = match CarParams::load(&path) {
             Ok(params) => {
-                sim.set_params(params);
-                Status {
-                    text: "Car parameters reloaded.".to_string(),
-                    error: false,
-                }
+                self.params[car_type.index()] = params;
+                sim.set_type_params(car_type, params);
+                Self::loaded_status(car_type)
             }
             Err(error) => Status {
                 text: one_line(&format!(
-                    "car parameters reload failed, keeping the last good values: {error}"
+                    "{} reload failed, keeping the last good values: {error}",
+                    car_type.data_file()
                 )),
                 error: true,
             },
         };
-    }
-
-    pub fn status(&self) -> &Status {
-        &self.status
     }
 }
 
@@ -797,10 +838,12 @@ mod tests {
     use crate::car::{CAR_REST_HEIGHT, scripted_input};
     use crate::vehicle::CarInput;
 
+    fn assets() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+    }
+
     fn shipped() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets")
-            .join(FILE)
+        assets().join(CarType::Sedan.data_file())
     }
 
     fn text() -> String {
@@ -828,18 +871,67 @@ mod tests {
         let marked = format!("\u{feff}{}", text());
         assert_eq!(CarParams::from_json(&marked).expect("loads"), loaded);
         let mut sim = CarSim::new();
-        let file = CarFile::start(Some(shipped()), &mut sim);
-        assert!(!file.status().error, "{}", file.status().text);
+        let files = CarFiles::start(Some(assets()), &mut sim);
+        for car_type in CarType::ALL {
+            let status = files.status(car_type);
+            assert!(!status.error, "{}", status.text);
+        }
         assert_eq!(scripted_hash(&mut sim), scripted_hash(&mut CarSim::new()));
+    }
+
+    #[test]
+    fn the_crossover_file_is_the_sedans_with_its_own_mass_and_drag() {
+        let path = assets().join(CarType::Crossover.data_file());
+        let loaded = CarParams::load(&path).expect("loads");
+        let mut expected = CarParams {
+            mass: MassParams {
+                mass_kg: 1600.0,
+                centre_of_mass_height_m: 0.66,
+                inertia_roll_kgm2: 693.3,
+                inertia_yaw_kgm2: 3131.7,
+                inertia_pitch_kgm2: 2961.1,
+            },
+            ..CarParams::default()
+        };
+        expected.air.drag_area_front_m2 = 0.78;
+        assert_eq!(loaded, expected);
+        // The inertias are the sedan's scaled by the ratio of the masses.
+        let sedan = CarParams::default().mass;
+        let ratio = loaded.mass.mass_kg / sedan.mass_kg;
+        for (new, old) in [
+            (loaded.mass.inertia_roll_kgm2, sedan.inertia_roll_kgm2),
+            (loaded.mass.inertia_yaw_kgm2, sedan.inertia_yaw_kgm2),
+            (loaded.mass.inertia_pitch_kgm2, sedan.inertia_pitch_kgm2),
+        ] {
+            assert!((new / old - ratio).abs() < 1e-3, "{new} {old}");
+        }
+    }
+
+    #[test]
+    fn every_types_file_is_read_at_the_start() {
+        let mut sim = CarSim::new();
+        let files = CarFiles::start(Some(assets()), &mut sim);
+        for car_type in CarType::ALL {
+            assert_eq!(
+                files.status(car_type).text,
+                format!("Loaded {}.", car_type.data_file())
+            );
+        }
+        assert_eq!(files.params(CarType::Crossover).mass.mass_kg, 1600.0);
+        assert_eq!(*sim.params(), files.params(CarType::Sedan));
     }
 
     #[test]
     fn a_missing_file_gives_the_defaults_and_one_line() {
         let mut sim = CarSim::new();
-        for path in [None, Some(PathBuf::from("no/such/car.json"))] {
-            let file = CarFile::start(path, &mut sim);
-            assert!(file.status().error);
-            assert!(!file.status().text.contains('\n'));
+        for dir in [None, Some(PathBuf::from("no/such"))] {
+            let files = CarFiles::start(dir, &mut sim);
+            for car_type in CarType::ALL {
+                let status = files.status(car_type);
+                assert!(status.error && status.text.contains(car_type.name()));
+                assert!(!status.text.contains('\n'));
+                assert_eq!(files.params(car_type), CarParams::default());
+            }
             assert_eq!(*sim.params(), CarParams::default());
         }
     }
@@ -888,37 +980,86 @@ mod tests {
         }
     }
 
+    /// A directory of car files for one test: the shipped ones, to be edited.
+    fn temp_assets(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("arngine-car-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("cars")).expect("temp dir");
+        for car_type in CarType::ALL {
+            std::fs::copy(
+                assets().join(car_type.data_file()),
+                dir.join(car_type.data_file()),
+            )
+            .expect("copy");
+        }
+        dir
+    }
+
     #[test]
     fn reload_keeps_the_last_good_values() {
-        let dir = std::env::temp_dir().join(format!("arngine-car-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let path = dir.join("car.json");
+        let dir = temp_assets("reload");
+        let path = dir.join(CarType::Sedan.data_file());
         std::fs::write(
             &path,
             edited("\"drive_force_n\": 6000.0", "\"drive_force_n\": 9000.0"),
         )
         .expect("write");
         let mut sim = CarSim::new();
-        let mut file = CarFile::start(Some(path.clone()), &mut sim);
+        let mut files = CarFiles::start(Some(dir.clone()), &mut sim);
         assert_eq!(sim.params().engine.drive_force_n, 9000.0);
+        let other = files.status(CarType::Crossover).clone();
+        let kept = |files: &CarFiles, sim: &CarSim| {
+            let status = files.status(CarType::Sedan);
+            assert!(status.error && status.text.starts_with("cars/sedan.json"));
+            assert!(!status.text.contains('\n'));
+            assert_eq!(files.params(CarType::Sedan).engine.drive_force_n, 9000.0);
+            assert_eq!(sim.params().engine.drive_force_n, 9000.0);
+            assert_eq!(files.status(CarType::Crossover), &other);
+        };
         for bad in [
             "{ not json".to_string(),
             edited("\"mass_kg\": 1500.0", "\"mass_kg\": -5.0"),
         ] {
             std::fs::write(&path, bad).expect("write");
-            file.reload(&mut sim);
-            assert!(file.status().error);
-            assert!(!file.status().text.contains('\n'));
-            assert_eq!(sim.params().engine.drive_force_n, 9000.0);
+            files.reload(CarType::Sedan, &mut sim);
+            kept(&files, &sim);
         }
         std::fs::remove_file(&path).expect("remove");
-        file.reload(&mut sim);
-        assert!(file.status().error);
-        assert_eq!(sim.params().engine.drive_force_n, 9000.0);
+        files.reload(CarType::Sedan, &mut sim);
+        kept(&files, &sim);
         std::fs::write(&path, text()).expect("write");
-        file.reload(&mut sim);
-        assert!(!file.status().error);
+        files.reload(CarType::Sedan, &mut sim);
+        assert!(!files.status(CarType::Sedan).error);
         assert_eq!(*sim.params(), CarParams::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_to_the_file_of_a_type_that_is_not_driven_applies() {
+        let dir = temp_assets("other-type");
+        let mut sim = CarSim::new();
+        let mut files = CarFiles::start(Some(dir.clone()), &mut sim);
+        let pose = sim.layout().cars[0].pose;
+        let mut beside = pose;
+        beside.position.z += 4.0;
+        let path = dir.join(CarType::Crossover.data_file());
+        let text = std::fs::read_to_string(&path).expect("read");
+        let heavier = |kg: &str| text.replacen("\"mass_kg\": 1600.0", kg, 1);
+        // Before there is a car of the type or assets for one.
+        std::fs::write(&path, heavier("\"mass_kg\": 1700.0")).expect("write");
+        files.reload(CarType::Crossover, &mut sim);
+        assert_eq!(files.params(CarType::Crossover).mass.mass_kg, 1700.0);
+        sim.set_kit(CarType::Crossover, None, files.params(CarType::Crossover));
+        assert_eq!(sim.add_car(CarType::Crossover, beside), Ok(1));
+        std::fs::write(&path, heavier("\"mass_kg\": 1800.0")).expect("write");
+        files.reload(CarType::Crossover, &mut sim);
+        let mass =
+            |sim: &CarSim, index: usize| sim.cars().nth(index).expect("car").params().mass.mass_kg;
+        assert_eq!(sim.driven_index(), 0);
+        assert_eq!((mass(&sim, 0), mass(&sim, 1)), (1500.0, 1800.0));
+        // A car added later gets them too.
+        beside.position.z += 4.0;
+        assert_eq!(sim.add_car(CarType::Crossover, beside), Ok(2));
+        assert_eq!(mass(&sim, 2), 1800.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,13 +1,18 @@
 {
-  "version": 1,
-  "car": {
-    "position": [50.0, 0.845, 0.0],
-    "rotation": [0.0, 1.0, 0.0, 0.0]
-  },
-  "launch": {
-    "speed_kmh": 0,
-    "direction": "forward"
-  },
+  "version": 2,
+  "cars": [
+    {
+      "type": "sedan",
+      "number": 1,
+      "position": [50.0, 0.845, 0.0],
+      "rotation": [0.0, 1.0, 0.0, 0.0],
+      "launch": {
+        "speed_kmh": 0,
+        "direction": "forward"
+      }
+    }
+  ],
+  "driven": "sedan 1",
   "sun": null,
   "obstacles": [
     {
