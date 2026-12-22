@@ -325,10 +325,14 @@ impl Scene {
                 .last_view()
                 .map_or(glam::Vec3::X, |(eye, target)| target - eye),
         };
+        let mut focus = false;
         layer.run(window, renderer.gpu(), |ui| {
-            editor_ui::show(ui, editor, sim, &mut sun, files, car_files, spawn);
+            focus |= editor_ui::show(ui, editor, sim, &mut sun, files, car_files, spawn).focus;
         });
         *renderer.sun_mut() = sun;
+        if focus {
+            renderer.centre_view(editor.centre(sim));
+        }
         editor.summary(sim) != before
     }
 

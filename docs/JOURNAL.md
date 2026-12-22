@@ -879,3 +879,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: the split script left two spots that `cargo fmt` had to reformat.
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 313 engine and 14 binary pass; hashes at 1,000 ticks unchanged (`--car` `b1569cf310f630a1`, default `d3a9a58b38f4fb59`, `--physics` `616b5caecf5dbdfd`); `slice --car` started and closed, exit code 0.
 - Not verified: Linux, hand use of the panels.
+
+### 2026-12-22 - editor new look, step E1: theme, icons, inspector - Sonnet coder agent (delegated)
+- Done: Graphite theme in one struct (`editor_ui/theme.rs`), eight painter icons, own widgets (icon button, foldable section, tagged X/Y/Z fields, segmented choice) and the new inspector with Focus and Delete. `window.rs`: the panels return `Actions`, and `focus` centres the camera. `ui_layer.rs` installs the theme. No new crate. Spec 3.12 updated.
+- Differences from the plan and mockup: launch directions read Fwd/Right/Back/Left (full name on hover); no bold section titles (egui's default fonts have none); in a narrow panel labels go above the controls and the three numbers one below another.
+- Time spent: not timed; most of it waiting for builds of other sessions. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: used the deprecated `egui::Id::new` (egui 0.38 wants `Id::unique`); clippy caught it.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 313 engine and 14 binary pass; the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the look on screen and clicking through the inspector.

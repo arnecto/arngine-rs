@@ -1,20 +1,111 @@
-//! The right panel: the fields of the selection, and the sun.
+//! The inspector: the fields of the selected object, or else the light and the car data.
 
 use std::ops::RangeInclusive;
 
-use egui::{DragValue, Slider, Ui};
+use egui::{Align, DragValue, Layout, Sense, Slider, TextStyle, Ui, vec2};
 use glam::Vec3;
 
+use super::Actions;
+use super::icons::{self, Icon};
+use super::theme::{self, ROW_HEIGHT};
+use super::widgets::{IconButton, Tag, field, number_style, section, segmented, triple};
 use crate::car::{CarId, CarSim};
+use crate::car_params::CarFiles;
 use crate::car_type::CarType;
 use crate::editor::{self, Direction, Editor, Object};
 use crate::sun::{self, Sun};
 
-/// A labelled number in a two-column grid. Returns the new value only when the user
-/// changed it.
+/// Everything below the panel's title.
+pub(super) fn show(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    sim: &mut CarSim,
+    sun: &mut Sun,
+    car_data: &CarFiles,
+    actions: &mut Actions,
+) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let selected = editor.highlight().and_then(|o| o.pose(sim).map(|_| o));
+    let Some(object) = selected else {
+        title(ui, Icon::Sun, "Sun", |_| {});
+        spaced(ui, "Light", |ui| sun_controls(ui, sun));
+        spaced(ui, "Car data", |ui| car_data_lines(ui, car_data));
+        return;
+    };
+    // Widget identities depend on the object, so that text typed for one object is never
+    // applied to another.
+    ui.push_id(object, |ui| {
+        if !header(ui, editor, sim, object, actions) {
+            return;
+        }
+        spaced(ui, "Transform", |ui| transform(ui, editor, sim, object));
+        if let Object::Car(id) = object {
+            spaced(ui, "Vehicle", |ui| vehicle(ui, editor, sim, id));
+            spaced(ui, "Launch", |ui| launch(ui, editor, sim));
+        }
+    });
+}
+
+/// A section whose rows keep the usual spacing.
+fn spaced(ui: &mut Ui, name: &'static str, add: impl FnOnce(&mut Ui)) {
+    let spacing = ui.ctx().global_style().spacing.item_spacing;
+    section(ui, name, |ui| {
+        ui.spacing_mut().item_spacing = spacing;
+        add(ui);
+    });
+    ui.add_space(1.0);
+}
+
+/// The icon and name of what is shown, and `buttons` at the right.
+fn title(ui: &mut Ui, icon: Icon, name: &str, buttons: impl FnOnce(&mut Ui)) {
+    let theme = theme::current();
+    ui.horizontal(|ui| {
+        ui.set_min_height(ROW_HEIGHT + 12.0);
+        ui.add_space(10.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(icons::SIZE, icons::SIZE), Sense::hover());
+        icons::paint(ui.painter(), rect, icon, theme.text);
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(name).text_style(TextStyle::Heading));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(8.0);
+            buttons(ui);
+        });
+    });
+}
+
+/// The title of an object with Focus and Delete. Returns `false` if it was deleted.
+fn header(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    sim: &mut CarSim,
+    object: Object,
+    actions: &mut Actions,
+) -> bool {
+    let icon = match object {
+        Object::Car(_) => Icon::Car,
+        Object::Obstacle(_) => Icon::Cube,
+    };
+    let deletable = editor.can_delete(sim);
+    let mut delete = false;
+    title(ui, icon, &object.name(sim), |ui| {
+        let button = ui.add_enabled(deletable, IconButton::new(Icon::Trash, ""));
+        delete = button
+            .on_hover_text("Delete (Del)")
+            .on_disabled_hover_text("The last car cannot be deleted.")
+            .clicked();
+        let button = ui.add(IconButton::new(Icon::Focus, ""));
+        actions.focus |= button.on_hover_text("Focus (C)").clicked();
+    });
+    if delete {
+        editor.delete(sim);
+    }
+    !delete
+}
+
+/// A number field. Returns the new value only when the user changed it.
 fn number(
     ui: &mut Ui,
-    label: &str,
+    size: egui::Vec2,
     value: f32,
     range: RangeInclusive<f64>,
     speed: f64,
@@ -23,8 +114,8 @@ fn number(
     // does not count as an edit. A value outside the range is shown as it is.
     // Adding zero turns -0.0 into 0.0, which is shown without a sign.
     let mut shown = (f64::from(value) * 100.0).round() / 100.0 + 0.0;
-    ui.label(label);
-    let response = ui.add(
+    let response = ui.add_sized(
+        size,
         DragValue::new(&mut shown)
             .range(range)
             .clamp_existing_to_range(false)
@@ -32,156 +123,192 @@ fn number(
             .fixed_decimals(2)
             .update_while_editing(false),
     );
-    ui.end_row();
     response.changed().then_some(shown as f32)
 }
 
-/// The fields of the selected object.
-pub(super) fn properties(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
-    ui.heading("Properties");
-    let Some(object) = editor.highlight() else {
-        ui.label("Nothing selected.");
-        return;
-    };
-    // Widget identities depend on the object, so that text typed for one object is never
-    // applied to another.
+/// Position, and for a car the rotation.
+fn transform(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object) {
+    let theme = theme::current();
     let Some(pose) = object.pose(sim) else {
         return;
     };
-    ui.push_id(object, |ui| {
-        if let Object::Car(id) = object {
-            car_type_buttons(ui, editor, sim, id);
-        }
-        egui::Grid::new("pose").num_columns(2).show(ui, |ui| {
-            let position = pose.position;
-            let area = f64::from(editor::AREA);
-            let height = 0.0..=f64::from(editor::MAX_HEIGHT);
-            let x = number(ui, "X, m", position.x, -area..=area, 0.05);
-            let y = number(ui, "Y, m", position.y, height, 0.02);
-            let z = number(ui, "Z, m", position.z, -area..=area, 0.05);
-            if x.is_some() || y.is_some() || z.is_some() {
-                let edited = Vec3::new(
-                    x.unwrap_or(position.x),
-                    y.unwrap_or(position.y),
-                    z.unwrap_or(position.z),
-                );
-                editor.set_position(sim, edited);
-            }
-            if matches!(object, Object::Car(_)) {
-                car_fields(ui, editor, sim);
-            }
+    let position = pose.position;
+    field(ui, "Position", "Position, m", |ui| {
+        let area = f64::from(editor::AREA);
+        let height = 0.0..=f64::from(editor::MAX_HEIGHT);
+        let ranges = [(-area..=area, 0.05), (height, 0.02), (-area..=area, 0.05)];
+        let tags = [
+            Tag {
+                letter: "X",
+                color: theme.axis_x,
+                hint: "X, m",
+            },
+            Tag {
+                letter: "Y",
+                color: theme.axis_y,
+                hint: "Y, m (height)",
+            },
+            Tag {
+                letter: "Z",
+                color: theme.axis_z,
+                hint: "Z, m",
+            },
+        ];
+        let mut new = [None; 3];
+        triple(ui, tags, |ui, i, size| {
+            let (range, speed) = ranges[i].clone();
+            new[i] = number(ui, size, position[i], range, speed);
         });
-        if let Object::Car(id) = object {
-            ui.label("Launch direction");
-            ui.horizontal_wrapped(|ui| {
-                let mut direction = editor.launch(sim).direction;
-                for option in Direction::ALL {
-                    ui.selectable_value(&mut direction, option, option.name());
-                }
-                editor.set_direction(sim, direction);
-            });
-            ui.separator();
-            let other = sim.layout().driven != id;
-            let drive = egui::Button::new("Drive this car");
-            if ui.add_enabled(other, drive).clicked() {
-                editor.drive(sim);
-            }
-            if !other {
-                ui.label("This is the driven car.");
-            }
+        if new.iter().any(Option::is_some) {
+            let edited = Vec3::from_array(std::array::from_fn(|i| new[i].unwrap_or(position[i])));
+            editor.set_position(sim, edited);
+        }
+    });
+    if matches!(object, Object::Car(_)) {
+        rotation(ui, editor, sim, object);
+    }
+}
+
+fn rotation(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object) {
+    let theme = theme::current();
+    let Some(pose) = object.pose(sim) else {
+        return;
+    };
+    let angles = editor::euler_degrees(pose.rotation);
+    field(ui, "Rotation", "Rotation, degrees", |ui| {
+        let ranges = [-360.0..=360.0, -90.0..=90.0, -360.0..=360.0];
+        let tags = [
+            Tag {
+                letter: "Y",
+                color: theme.axis_y,
+                hint: "Yaw, deg",
+            },
+            Tag {
+                letter: "P",
+                color: theme.axis_z,
+                hint: "Pitch, deg",
+            },
+            Tag {
+                letter: "R",
+                color: theme.axis_x,
+                hint: "Roll, deg",
+            },
+        ];
+        let mut new = [None; 3];
+        triple(ui, tags, |ui, i, size| {
+            new[i] = number(ui, size, angles[i], ranges[i].clone(), 0.5);
+        });
+        if new.iter().any(Option::is_some) {
+            let edited = std::array::from_fn(|i| new[i].unwrap_or(angles[i]));
+            editor.set_car_angles(sim, edited);
         }
     });
 }
 
-/// The type of the car as buttons, like the launch direction: a combo box in the grid
-/// was wider than the panel.
-fn car_type_buttons(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, id: CarId) {
+/// The type of the car, and whether it is the driven one.
+fn vehicle(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, id: CarId) {
     // A change only asks for the type; the window rebuilds the car for it.
     let Some(mut car_type) = sim.layout().car(id).map(|c| c.car_type) else {
         return;
     };
-    ui.label("Type");
-    ui.horizontal_wrapped(|ui| {
-        for option in CarType::ALL {
-            ui.selectable_value(&mut car_type, option, option.label());
-        }
+    field(ui, "Type", "Car type", |ui| {
+        segmented(
+            ui,
+            &mut car_type,
+            &CarType::ALL,
+            CarType::label,
+            CarType::label,
+        );
     });
     editor.set_car_type(sim, car_type);
+    let other = sim.layout().driven != id;
+    let label = if other {
+        "Drive this car"
+    } else {
+        "This is the driven car"
+    };
+    let drive = IconButton::new(Icon::Car, label)
+        .boxed()
+        .min_width(ui.available_width());
+    if ui.add_enabled(other, drive).clicked() {
+        editor.drive(sim);
+    }
 }
 
-/// Rotation and launch of the selected car, inside the properties grid.
-fn car_fields(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
-    let Some(pose) = editor.highlight().and_then(|object| object.pose(sim)) else {
-        return;
-    };
-    let [yaw, pitch, roll] = editor::euler_degrees(pose.rotation);
-    let new_yaw = number(ui, "Yaw, deg", yaw, -360.0..=360.0, 0.5);
-    let new_pitch = number(ui, "Pitch, deg", pitch, -90.0..=90.0, 0.5);
-    let new_roll = number(ui, "Roll, deg", roll, -360.0..=360.0, 0.5);
-    if new_yaw.is_some() || new_pitch.is_some() || new_roll.is_some() {
-        let angles = [
-            new_yaw.unwrap_or(yaw),
-            new_pitch.unwrap_or(pitch),
-            new_roll.unwrap_or(roll),
+/// The short names of the launch directions, which fit a narrow panel.
+fn short_name(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Forward => "Fwd",
+        Direction::Right => "Right",
+        Direction::Back => "Back",
+        Direction::Left => "Left",
+    }
+}
+
+/// Speed, direction and spin the car is thrown with.
+fn launch(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
+    let theme = theme::current();
+    field(ui, "Speed, km/h", "Launch speed", |ui| {
+        let mut speed = editor.launch(sim).speed_kmh;
+        let range = 0..=editor::MAX_SPEED_KMH;
+        number_style(ui);
+        let size = vec2(ui.available_width(), ROW_HEIGHT);
+        let widget = DragValue::new(&mut speed).range(range).speed(1.0);
+        if ui.add_sized(size, widget).changed() {
+            editor.set_speed_kmh(sim, speed);
+        }
+    });
+    field(ui, "Direction", "Launch direction", |ui| {
+        let mut direction = editor.launch(sim).direction;
+        segmented(
+            ui,
+            &mut direction,
+            &Direction::ALL,
+            short_name,
+            Direction::name,
+        );
+        editor.set_direction(sim, direction);
+    });
+    field(ui, "Spin, °/s", "Launch spin, degrees per second", |ui| {
+        // Pitch, roll and yaw, as in `editor::Spin`.
+        let mut spin = editor.launch(sim).spin_dps;
+        let hints = [
+            "Spin pitch, °/s: launch spin about the car's side axis; + raises the nose",
+            "Spin roll, °/s: launch spin about the car's length; + rolls to the right",
+            "Spin yaw, °/s: launch spin about the car's vertical; + turns to the left",
         ];
-        editor.set_car_angles(sim, angles);
-    }
-    let mut speed = editor.launch(sim).speed_kmh;
-    ui.label("Launch, km/h");
-    let range = 0..=editor::MAX_SPEED_KMH;
-    if ui
-        .add(DragValue::new(&mut speed).range(range).speed(1.0))
-        .changed()
-    {
-        editor.set_speed_kmh(sim, speed);
-    }
-    ui.end_row();
-    // Pitch, roll and yaw, as in `editor::Spin`.
-    let mut spin = editor.launch(sim).spin_dps;
-    let range = -editor::MAX_SPIN_DPS..=editor::MAX_SPIN_DPS;
-    let mut changed = false;
-    for (value, (label, hint)) in spin.iter_mut().zip([
-        (
-            "Spin pitch, °/s",
-            "Launch spin about the car's side axis; + raises the nose",
-        ),
-        (
-            "Spin roll, °/s",
-            "Launch spin about the car's length; + rolls to the right",
-        ),
-        (
-            "Spin yaw, °/s",
-            "Launch spin about the car's vertical; + turns to the left",
-        ),
-    ]) {
-        ui.label(label).on_hover_text(hint);
-        changed |= ui
-            .add(DragValue::new(value).range(range.clone()).speed(5.0))
-            .on_hover_text(hint)
-            .changed();
-        ui.end_row();
-    }
-    if changed {
-        editor.set_spin_dps(sim, spin);
-    }
+        let tags = [("P", hints[0]), ("R", hints[1]), ("Y", hints[2])].map(|(letter, hint)| Tag {
+            letter,
+            color: theme.dim,
+            hint,
+        });
+        let mut changed = false;
+        triple(ui, tags, |ui, i, size| {
+            let range = -editor::MAX_SPIN_DPS..=editor::MAX_SPIN_DPS;
+            let widget = DragValue::new(&mut spin[i]).range(range).speed(5.0);
+            changed |= ui.add_sized(size, widget).on_hover_text(hints[i]).changed();
+        });
+        if changed {
+            editor.set_spin_dps(sim, spin);
+        }
+    });
 }
 
 /// Azimuth and elevation of the sun.
-pub(super) fn sun_controls(ui: &mut Ui, sun: &mut Sun) {
-    ui.heading("Sun");
+fn sun_controls(ui: &mut Ui, sun: &mut Sun) {
     let (azimuth, elevation) = sun.angles();
     // As in `number`: rounded first, applied only when changed.
     let round = |angle: f32| (f64::from(angle) * 10.0).round() / 10.0;
     let (mut new_azimuth, mut new_elevation) = (round(azimuth), round(elevation));
-    ui.label("Azimuth, deg");
-    let turned = ui
-        .add(Slider::new(&mut new_azimuth, 0.0..=360.0).fixed_decimals(1))
-        .changed();
-    ui.label("Elevation, deg");
-    let limits = f64::from(sun::MIN_ELEVATION)..=f64::from(sun::MAX_ELEVATION);
-    let raised = ui
-        .add(Slider::new(&mut new_elevation, limits).fixed_decimals(1))
-        .changed();
+    let mut turned = false;
+    field(ui, "Azimuth", "Azimuth, degrees", |ui| {
+        turned = slider(ui, &mut new_azimuth, 0.0..=360.0);
+    });
+    let mut raised = false;
+    field(ui, "Elevation", "Elevation, degrees", |ui| {
+        let limits = f64::from(sun::MIN_ELEVATION)..=f64::from(sun::MAX_ELEVATION);
+        raised = slider(ui, &mut new_elevation, limits);
+    });
     if turned || raised {
         sun.set_angles(
             if turned { new_azimuth as f32 } else { azimuth },
@@ -192,7 +319,28 @@ pub(super) fn sun_controls(ui: &mut Ui, sun: &mut Sun) {
             },
         );
     }
-    if ui.button("Reset sun").clicked() {
+    let reset = IconButton::new(Icon::Reset, "Reset sun")
+        .boxed()
+        .min_width(ui.available_width());
+    if ui.add(reset).clicked() {
         sun.reset();
+    }
+}
+
+/// A slider with its value, filling the width. Returns whether the user changed it.
+fn slider(ui: &mut Ui, value: &mut f64, range: RangeInclusive<f64>) -> bool {
+    // Room for the number beside the rail.
+    ui.spacing_mut().slider_width = (ui.available_width() - 56.0).max(40.0);
+    ui.add(Slider::new(value, range).fixed_decimals(1))
+        .changed()
+}
+
+/// What the last reading of each car type's data file gave.
+fn car_data_lines(ui: &mut Ui, files: &CarFiles) {
+    let theme = theme::current();
+    for car_type in CarType::ALL {
+        let status = files.status(car_type);
+        let color = if status.error { theme.error } else { theme.dim };
+        ui.colored_label(color, status.text.as_str());
     }
 }
