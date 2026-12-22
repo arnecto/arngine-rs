@@ -48,6 +48,22 @@ pub(super) fn excess(contact: &Contact, stays: f32) -> Vec3 {
     friction - friction.clamp_length_max(most)
 }
 
+/// How much (N s) of the push along `normal`, the direction of all pushes of an obstacle
+/// together, the friction at `contact` cancelled by driving the car on into the obstacle.
+///
+/// That happens where a car is wedged round a narrow obstacle: the solver pushes it out, and
+/// the friction on both sides of the wedge holds it in. That part of the push never slowed
+/// the car. Handed back with the rest it would make the car faster than it came.
+pub(super) fn against_push(contact: &Contact, normal: Vec3) -> f32 {
+    let along = contact.friction.dot(normal);
+    // Friction is across its own push; with all pushes the same way the rest is rounding.
+    if along > 0.01 * contact.friction.length() {
+        along
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, OnceLock};
@@ -191,6 +207,39 @@ mod tests {
             }
             // Neither has the friction gone: where the car slides it is all used.
             assert!(slid > 0, "{name}: never slid at the full friction");
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    /// A nose wedged round a narrow obstacle is pushed out by the solver and held by the
+    /// friction of its sides, so the push is far more than what slows the car. Handed back
+    /// by its share it threw the car on: the first of these came at 8.3 m/s and reached 14.8.
+    #[test]
+    fn no_hit_makes_a_car_faster_than_it_came() {
+        use ObstacleKind::{NarrowBarrier, Pillar, ThinPillar};
+        let mut faults = Vec::new();
+        for (car_type, kind, yaw, kmh) in [
+            (Crossover, NarrowBarrier, 0.0, 30.0),
+            (Crossover, NarrowBarrier, 180.0, 45.0),
+            (Crossover, NarrowBarrier, 180.0, 50.0),
+            (Sedan, NarrowBarrier, 180.0, 45.0),
+            (Sedan, Pillar, 0.0, 80.0),
+            (Crossover, ThinPillar, 0.0, 130.0),
+        ] {
+            let mut sim = towards(car_type, kind, [0.0, yaw], 0.0, kmh);
+            let came = sim.car_velocity().0.length();
+            let mut fastest = 0.0_f32;
+            for _ in 0..240 {
+                sim.step(NONE);
+                fastest = fastest.max(sim.car_velocity().0.length());
+            }
+            assert!(sim.damage_version() > 0, "it did not hit");
+            println!("{car_type:?} {kind:?} {yaw} {kmh}: {came:.2}, at most {fastest:.2} m/s");
+            if fastest > came + 0.05 {
+                faults.push(format!(
+                    "{car_type:?} on {kind:?}, turned {yaw}, {kmh} km/h: {came:.2} to {fastest:.2} m/s"
+                ));
+            }
         }
         assert!(faults.is_empty(), "{}", faults.join("\n"));
     }

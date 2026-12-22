@@ -2481,9 +2481,10 @@ impl Car {
         let share = excess / total;
         let linear_before = body.linvel();
         for c in contacts_of(&self.contacts, obstacle) {
-            // What stays of the push bears less friction. Only what acts across the push is
-            // taken back, so how deep the car goes in does not depend on it.
-            let friction = friction::excess(c, 1.0 - share).reject_from_normalized(normal);
+            // What stays of the push bears less friction. What brakes the car along the push
+            // is left to it, so how deep it goes in does not depend on that.
+            let friction = friction::excess(c, 1.0 - share).reject_from_normalized(normal)
+                + normal * (friction::against_push(c, normal) * share);
             body.apply_impulse_at_point(
                 to_rapier(c.normal * (c.impulse * share) - friction),
                 to_rapier(c.world_point),
