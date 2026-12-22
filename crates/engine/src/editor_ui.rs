@@ -8,7 +8,7 @@ use egui::{Align, DragValue, Layout, Panel, ScrollArea, Slider, TextEdit, Ui};
 use glam::Vec3;
 
 use crate::car::{CarId, CarSim, MAX_CARS, MAX_OBSTACLES, ObstacleKind};
-use crate::car_params;
+use crate::car_params::CarFiles;
 use crate::car_type::CarType;
 use crate::editor::{self, Direction, Editor, Object};
 use crate::scene_file::{self, SceneFiles};
@@ -33,7 +33,7 @@ pub fn show(
     sim: &mut CarSim,
     sun: &mut Sun,
     files: &mut SceneFiles,
-    car_data: &car_params::Status,
+    car_data: &CarFiles,
     spawn: Spawn,
 ) {
     if !editor.active() {
@@ -176,15 +176,18 @@ fn file_controls(
     }
 }
 
-/// What the last reading of the car data file gave.
-fn car_data_status(ui: &mut Ui, status: &car_params::Status) {
+/// What the last reading of each car type's data file gave.
+fn car_data_status(ui: &mut Ui, files: &CarFiles) {
     ui.heading("Car data");
-    let color = if status.error {
-        ui.visuals().error_fg_color
-    } else {
-        ui.visuals().text_color()
-    };
-    ui.colored_label(color, status.text.as_str());
+    for car_type in CarType::ALL {
+        let status = files.status(car_type);
+        let color = if status.error {
+            ui.visuals().error_fg_color
+        } else {
+            ui.visuals().text_color()
+        };
+        ui.colored_label(color, status.text.as_str());
+    }
 }
 
 /// A labelled number in a two-column grid. Returns the new value only when the user
@@ -388,6 +391,7 @@ mod tests {
         editor.toggle();
         let mut sun = Sun::default();
         let mut files = SceneFiles::new(None, None, &sim, sun);
+        let data = CarFiles::start(None, &mut sim);
         let added = sim.add_car(CarType::Crossover, sim.layout().cars[0].pose);
         assert_eq!(added, Ok(1));
         let objects: Vec<Object> = Object::all(&sim).collect();
@@ -409,10 +413,6 @@ mod tests {
                 };
                 context
                     .run_ui(input, |ui| {
-                        let data = car_params::Status {
-                            text: String::new(),
-                            error: false,
-                        };
                         let spawn = Spawn {
                             at: Vec3::ZERO,
                             facing: Vec3::X,

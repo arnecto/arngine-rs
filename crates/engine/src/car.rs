@@ -3449,8 +3449,9 @@ mod tests {
             let (mut sim, error) =
                 crate::car_model::sim_with_model_or_fallback(car_type, Some(&model));
             assert_eq!(error, None);
-            let file = crate::car_params::CarFile::start(Some(assets.clone()), &mut sim);
-            assert!(!file.status().error, "{}", file.status().text);
+            let files = crate::car_params::CarFiles::start(Some(assets.clone()), &mut sim);
+            let status = files.status(car_type);
+            assert!(!status.error, "{}", status.text);
             for tick in 0..1000 {
                 sim.step(scripted_input(tick));
             }
@@ -5697,10 +5698,14 @@ mod tests {
             let (mut sim, error) =
                 crate::car_model::sim_with_model_or_fallback(CarType::Sedan, Some(&model));
             assert_eq!(error, None);
-            let file = crate::car_params::CarFile::start(Some(assets.clone()), &mut sim);
-            assert!(!file.status().error, "{}", file.status().text);
+            let files = crate::car_params::CarFiles::start(Some(assets.clone()), &mut sim);
+            for car_type in CarType::ALL {
+                let status = files.status(car_type);
+                assert!(!status.error, "{}", status.text);
+            }
             let types = scene.cars.iter().map(|car| car.car_type);
-            crate::car_model::CarLibrary::new(Some(assets.clone()), &sim).provide(&mut sim, types);
+            crate::car_model::CarLibrary::new(Some(assets.clone()), &sim)
+                .provide(&mut sim, types, &files);
             scene.start(&mut sim);
             for tick in 0..1000 {
                 sim.step(scripted_input(tick));

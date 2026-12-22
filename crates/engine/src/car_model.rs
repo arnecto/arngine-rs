@@ -19,7 +19,7 @@ use crate::car::CarSim;
 use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Follower, LOOK_COUNT, PAINT, PART_COUNT, PartKind, Surface,
 };
-use crate::car_params::{CarFile, CarParams};
+use crate::car_params::CarFiles;
 use crate::car_type::CarType;
 use crate::engine_bay::{BAY_COLOUR_COUNT, BayMesh, EngineBay};
 use crate::underside::Underside;
@@ -194,58 +194,30 @@ impl CarLibrary {
     }
 
     /// Gives `sim` the model and car data of each of `types` that it has none for, so that
-    /// cars of them can be added, loaded or brought back (the generated body or the
-    /// built-in defaults, with one error line logged, where they cannot be read).
-    pub fn provide(&mut self, sim: &mut CarSim, types: impl IntoIterator<Item = CarType>) {
+    /// cars of them can be added, loaded or brought back (the generated body, with one
+    /// error line logged, where the model cannot be read).
+    pub fn provide(
+        &mut self,
+        sim: &mut CarSim,
+        types: impl IntoIterator<Item = CarType>,
+        files: &CarFiles,
+    ) {
         for car_type in types {
             if sim.has_kit(car_type) {
                 continue;
             }
             let model = self.model(car_type);
-            let path = self
-                .assets
-                .as_ref()
-                .map(|dir| dir.join(car_type.data_file()));
-            let params = match path.as_deref().map(CarParams::load) {
-                Some(Ok(params)) => params,
-                Some(Err(error)) => {
-                    let line = format!("{error}")
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    eprintln!(
-                        "error: cannot load car parameters: {line}; using the built-in defaults"
-                    );
-                    CarParams::default()
-                }
-                None => CarParams::default(),
-            };
-            sim.set_kit(car_type, model, params);
+            sim.set_kit(car_type, model, files.params(car_type));
         }
     }
 
     /// Follows `sim`: builds it anew if a car's layout asks for another type than the car
-    /// is built for (with that type's model and car data), and keeps `car_file` at the
-    /// driven car's type, whose data it then applies. Returns the type `car_file` is now
-    /// at if anything was done, or `None`.
-    pub fn sync(&mut self, sim: &mut CarSim, car_file: &mut CarFile) -> Option<CarType> {
-        let mut done = false;
-        if let Some(car_type) = sim.wanted_type() {
-            let model = self.model(car_type);
-            let params = car_file.switch(car_type);
-            sim.switch_type(model, params);
-            done = true;
-        }
-        let driven = sim.car_type();
-        if car_file.car_type() != driven {
-            let params = car_file.switch(driven);
-            // A file that cannot be read leaves the running cars with their values.
-            if !car_file.status().error {
-                sim.set_type_params(driven, params);
-            }
-            done = true;
-        }
-        done.then(|| car_file.car_type())
+    /// is built for, with that type's model and car data. Returns that type if so.
+    pub fn sync(&mut self, sim: &mut CarSim, files: &CarFiles) -> Option<CarType> {
+        let car_type = sim.wanted_type()?;
+        let model = self.model(car_type);
+        sim.switch_type(model, files.params(car_type));
+        Some(car_type)
     }
 }
 
@@ -1397,21 +1369,22 @@ mod tests {
     }
 
     /// A sim of `car_type` made the way `main` makes it.
-    fn started(car_type: CarType) -> (CarSim, CarFile) {
+    fn started(car_type: CarType) -> (CarSim, CarFiles) {
         let path = assets().join(car_type.model_file());
         let (mut sim, error) = sim_with_model_or_fallback(car_type, Some(&path));
         assert_eq!(error, None);
-        let file = CarFile::start(Some(assets()), &mut sim);
-        assert!(!file.status().error, "{}", file.status().text);
-        (sim, file)
+        let files = CarFiles::start(Some(assets()), &mut sim);
+        let status = files.status(car_type);
+        assert!(!status.error, "{}", status.text);
+        (sim, files)
     }
 
     #[test]
     fn the_library_builds_the_car_anew_for_the_type_the_layout_asks_for() {
-        let (mut sim, mut file) = started(CarType::Sedan);
+        let (mut sim, files) = started(CarType::Sedan);
         let mut library = CarLibrary::new(Some(assets()), &sim);
         assert_eq!(sim.wanted_type(), None);
-        assert_eq!(library.sync(&mut sim, &mut file), None);
+        assert_eq!(library.sync(&mut sim, &files), None);
         let sedan_points = sim.body().points.len();
         for tick in 0..50 {
             sim.step(crate::car::scripted_input(tick));
@@ -1419,14 +1392,12 @@ mod tests {
         sim.set_car_type(crate::car::DEFAULT_CAR, CarType::Crossover);
         assert_eq!(sim.wanted_type(), Some(CarType::Crossover));
         assert_eq!(sim.car_type(), CarType::Sedan);
-        assert_eq!(library.sync(&mut sim, &mut file), Some(CarType::Crossover));
+        assert_eq!(library.sync(&mut sim, &files), Some(CarType::Crossover));
         assert_eq!(sim.car_type(), CarType::Crossover);
         assert_eq!(sim.wanted_type(), None);
-        assert_eq!(library.sync(&mut sim, &mut file), None);
+        assert_eq!(library.sync(&mut sim, &files), None);
         assert_ne!(sim.body().points.len(), sedan_points);
         assert_eq!(sim.params().mass.mass_kg, 1600.0);
-        assert_eq!(file.car_type(), CarType::Crossover);
-        assert_eq!(file.status().text, "Loaded cars/crossover.json.");
         // It is the same car as one started as a crossover, and the other way round.
         let (mut direct, _) = started(CarType::Crossover);
         assert_eq!(sim.state_hash(), direct.state_hash());
@@ -1436,25 +1407,60 @@ mod tests {
         }
         assert_eq!(sim.state_hash(), direct.state_hash());
         sim.set_car_type(crate::car::DEFAULT_CAR, CarType::Sedan);
-        assert_eq!(library.sync(&mut sim, &mut file), Some(CarType::Sedan));
+        assert_eq!(library.sync(&mut sim, &files), Some(CarType::Sedan));
         let (fresh, _) = started(CarType::Sedan);
         assert_eq!(sim.state_hash(), fresh.state_hash());
         assert_eq!(sim.body().points.len(), sedan_points);
-        assert_eq!(file.status().text, "Loaded cars/sedan.json.");
     }
 
     #[test]
     fn a_type_without_a_model_falls_back_to_the_generated_body() {
         let (mut sim, _) = started(CarType::Sedan);
         let lost = Some(PathBuf::from("no/such/assets"));
-        let mut file = CarFile::start(lost.clone(), &mut sim);
+        let files = CarFiles::start(lost.clone(), &mut sim);
         let mut library = CarLibrary::new(lost, &sim);
         sim.set_car_type(crate::car::DEFAULT_CAR, CarType::Crossover);
-        assert_eq!(library.sync(&mut sim, &mut file), Some(CarType::Crossover));
+        assert_eq!(library.sync(&mut sim, &files), Some(CarType::Crossover));
         assert!(sim.model_handle().is_none());
         assert_eq!(sim.car_type(), CarType::Crossover);
-        assert!(file.status().error);
+        assert!(files.status(CarType::Crossover).error);
         assert_eq!(*sim.params(), crate::car_params::CarParams::default());
+    }
+
+    #[test]
+    fn values_survive_a_switch_of_the_driven_car_and_of_the_type() {
+        let dir = std::env::temp_dir().join(format!("arngine-car-survive-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("cars")).expect("temp dir");
+        for car_type in CarType::ALL {
+            let name = car_type.data_file();
+            std::fs::copy(assets().join(&name), dir.join(&name)).expect("copy");
+        }
+        let (mut sim, _) = started(CarType::Sedan);
+        let mut files = CarFiles::start(Some(dir.clone()), &mut sim);
+        let mut library = CarLibrary::new(Some(assets()), &sim);
+        library.provide(&mut sim, CarType::ALL, &files);
+        let mut pose = sim.layout().cars[0].pose;
+        pose.position.z += 4.0;
+        assert_eq!(sim.add_car(CarType::Crossover, pose), Ok(1));
+        let path = dir.join(CarType::Crossover.data_file());
+        let text = std::fs::read_to_string(&path).expect("read");
+        let edited = text.replacen("\"mass_kg\": 1600.0", "\"mass_kg\": 1750.0", 1);
+        std::fs::write(&path, edited).expect("write");
+        files.reload(CarType::Crossover, &mut sim);
+        // Without the files, nothing can be read again.
+        let _ = std::fs::remove_dir_all(&dir);
+        for driven in [1, 0] {
+            assert!(sim.set_driven(driven));
+            assert_eq!(library.sync(&mut sim, &files), None);
+        }
+        assert!(sim.set_driven(1));
+        assert_eq!(sim.params().mass.mass_kg, 1750.0);
+        let id = sim.layout().cars[1].id;
+        for (car_type, mass) in [(CarType::Sedan, 1500.0), (CarType::Crossover, 1750.0)] {
+            sim.set_car_type(id, car_type);
+            assert_eq!(library.sync(&mut sim, &files), Some(car_type));
+            assert_eq!(sim.params().mass.mass_kg, mass);
+        }
     }
 
     #[test]

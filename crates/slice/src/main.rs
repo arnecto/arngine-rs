@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use engine::assets;
 use engine::car::{self, CarSim};
 use engine::car_model::{self, CarLibrary};
-use engine::car_params::CarFile;
+use engine::car_params::CarFiles;
 use engine::car_type::CarType;
 use engine::renderer::RenderOptions;
 use engine::scene_file::{self, SceneData};
@@ -165,32 +165,34 @@ fn simulation(args: &Args) -> Simulation {
 }
 
 /// The car scene with a car of `car_type` and its model from the assets; without one, with
-/// the generated body and one error line. The car data comes from the type's file there,
-/// or else from the built-in defaults with one error line.
-fn car_simulation(car_type: CarType) -> (CarSim, CarFile) {
+/// the generated body and one error line. The car data of every type comes from its file
+/// there, or else from the built-in defaults with one error line each.
+fn car_simulation(car_type: CarType) -> (CarSim, CarFiles) {
     let dir = assets::find_assets_dir();
     let model = dir.as_ref().map(|dir| dir.join(car_type.model_file()));
     let (mut sim, error) = car_model::sim_with_model_or_fallback(car_type, model.as_deref());
     if let Some(error) = error {
         eprintln!("error: {error}; using the generated car body");
     }
-    let car_file = CarFile::start(dir, &mut sim);
-    if car_file.status().error {
-        eprintln!("error: {}", car_file.status().text);
+    let car_files = CarFiles::start(dir, &mut sim);
+    for status in CarType::ALL.map(|car_type| car_files.status(car_type)) {
+        if status.error {
+            eprintln!("error: {}", status.text);
+        }
     }
-    (sim, car_file)
+    (sim, car_files)
 }
 
 /// `car_simulation` started with `scene`, if there is one: the cars of every type the file
 /// names are built from that type's assets.
-fn car_scene(car_type: CarType, scene: Option<&SceneData>) -> (CarSim, CarFile) {
-    let (mut sim, car_file) = car_simulation(car_type);
+fn car_scene(car_type: CarType, scene: Option<&SceneData>) -> (CarSim, CarFiles) {
+    let (mut sim, car_files) = car_simulation(car_type);
     if let Some(scene) = scene {
         let types = scene.cars.iter().map(|car| car.car_type);
-        CarLibrary::new(assets::find_assets_dir(), &sim).provide(&mut sim, types);
+        CarLibrary::new(assets::find_assets_dir(), &sim).provide(&mut sim, types, &car_files);
         scene.start(&mut sim);
     }
-    (sim, car_file)
+    (sim, car_files)
 }
 
 fn main() -> ExitCode {
@@ -255,11 +257,11 @@ fn main() -> ExitCode {
         frame_limit: args.frames,
     };
     let result = if args.car {
-        let (sim, car_file) = car_scene(car_type, scene.as_ref());
+        let (sim, car_files) = car_scene(car_type, scene.as_ref());
         let started = args.scene.as_deref().zip(scene.as_ref());
         // Temporary: the game layer will decide which sounds play.
         let sounds = Box::new(sound_binding::SoundBinding::new());
-        window::run_car(config, sim, started, car_file, sounds)
+        window::run_car(config, sim, started, car_files, sounds)
     } else {
         window::run(config, simulation(&args))
     };
