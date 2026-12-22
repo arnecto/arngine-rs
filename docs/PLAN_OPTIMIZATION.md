@@ -6,6 +6,11 @@ repository). Numbers are **measured** unless marked **(estimate)**.
 
 This plan does not repeat level of detail: see `docs/PLAN_LOD.md` on `feature/lod-plan`.
 
+**Owner's decision (2026-12-22, passed on by the session that started this work):** O1, O2a,
+O2b and O3a are approved. No `rayon` and no other new crate for now; after O3a, bring O3b back
+with measured numbers (rendering first, not the simulation). Implementation starts only after
+`feature/car-crossover` is in `main`. Measuring overlaps LOD step L3 and is done once.
+
 ## Summary
 
 1. The engine's own code is single-threaded. The machine has 8 cores (i3-N305).
