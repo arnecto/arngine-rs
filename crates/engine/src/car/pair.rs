@@ -8,13 +8,11 @@
 //! the bounding box of what the other presses into it, standing where the two bodies meet.
 
 use glam::Vec3;
-use rapier3d::prelude::{
-    ActiveHooks, ColliderHandle, ContactModificationContext, PhysicsHooks, PhysicsWorld,
-};
+use rapier3d::prelude::PhysicsWorld;
 
 use super::{
-    Against, Block, Car, Contact, Crush, GROUND, IMPACT_GAP_STEPS, IMPACT_MIN_SPEED, MIN_DENT,
-    Other, Pose, Resistance, SimEvent, StepCarry, contacts_with, face_of, from_rapier, to_rapier,
+    Against, Block, Car, Contact, Crush, IMPACT_GAP_STEPS, IMPACT_MIN_SPEED, MIN_DENT, Other, Pose,
+    Resistance, SimEvent, StepCarry, contacts_with, face_of, from_rapier, to_rapier,
 };
 use crate::debris::Debris;
 use crate::paint_damage::{PaintDamage, Rub};
@@ -57,70 +55,6 @@ pub(super) fn look_ahead(cars: &[Car], world: &mut PhysicsWorld) {
             && body.soft_ccd_prediction() != ahead
         {
             body.set_soft_ccd_prediction(ahead);
-        }
-    }
-}
-
-/// Contacts with the ground's top face farther than this (m) from its edges cannot push
-/// sideways.
-const GROUND_EDGE_M: f32 = 1.0;
-/// The least upward part of a direction that is taken for "up".
-const UP: f32 = 0.99;
-
-/// Steps for which cars that touched may still slide along on what they were tipped onto.
-const SLIDE_STEPS: u8 = 120;
-
-/// The physics step of `world` with `cars` on the box `ground`.
-///
-/// The library sometimes gives a sideways direction to the contact of a corner that only
-/// just touches the ground (seen: 0.75, 0.04, 0.66 at a distance of 0.000), which stops a
-/// car as a wall would. A car that another one shoves sideways leans on its sill and slides
-/// along like that for a second, so while cars touch and shortly after, such directions are
-/// put right. Otherwise the step is the plain one: contacts that go through a hook come out
-/// different in the last bits, and the recorded runs depend on them.
-pub(super) fn step_world(world: &mut PhysicsWorld, ground: ColliderHandle, cars: &[Car]) {
-    let touched = |car: &Car| car.quiet_cars.iter().any(|&steps| steps < SLIDE_STEPS);
-    let shoved = cars.iter().any(touched);
-    let hooks = if shoved {
-        ActiveHooks::MODIFY_SOLVER_CONTACTS
-    } else {
-        ActiveHooks::empty()
-    };
-    if world.colliders.get(ground).map(|c| c.active_hooks()) != Some(hooks)
-        && let Some(collider) = world.colliders.get_mut(ground)
-    {
-        collider.set_active_hooks(hooks);
-    }
-    if shoved {
-        world.step_with_events(&FlatGround(ground), &());
-    } else {
-        world.step();
-    }
-}
-
-/// Turns the contacts on the top face of the ground upright.
-struct FlatGround(ColliderHandle);
-
-impl PhysicsHooks for FlatGround {
-    fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
-        // The direction of a contact is from the first collider to the second.
-        let up = if context.collider1 == self.0 {
-            1.0
-        } else if context.collider2 == self.0 {
-            -1.0
-        } else {
-            return;
-        };
-        let Some(contact) = context.rigid_mut() else {
-            return;
-        };
-        let inside = GROUND.half_extents - GROUND_EDGE_M;
-        let on_top = contact.solver_contacts.iter().all(|c| {
-            let (x, z) = (c.anchor1.x, c.anchor1.z);
-            x.abs() < inside.x && z.abs() < inside.z
-        });
-        if on_top && contact.normal.y * up < UP {
-            *contact.normal = to_rapier(Vec3::Y * up);
         }
     }
 }
@@ -852,7 +786,7 @@ mod tests {
 
     #[test]
     fn a_struck_car_slides_on_when_its_sill_touches_the_ground() {
-        // The library gave this contact a sideways direction (`FlatGround`): the pair
+        // The library gave this contact a sideways direction (see `car::ground`): the pair
         // stopped at once, the crossover rose by 0.48 m and both were crushed again.
         let mut sim = side_hit(Crossover, Sedan, 80.0);
         let out = run(&mut sim, 200, NONE, "sill");

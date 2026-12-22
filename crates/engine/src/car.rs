@@ -49,6 +49,7 @@ use crate::side_crease::Ridge;
 use crate::sim::{DT, Fnv1a64};
 use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 
+mod ground;
 mod pair;
 
 /// Gravitational acceleration, downwards, in m/s^2.
@@ -741,12 +742,14 @@ impl CarSim {
             },
             ..PhysicsWorld::default()
         };
-        let ground = Pose {
+        let ground_pose = Pose {
             position: GROUND.centre,
             rotation: Quat::IDENTITY,
         };
         let mut boxes = Vec::with_capacity(1 + MAX_OBSTACLES);
-        boxes.push(insert_box(&mut world, GROUND, ground));
+        let ground = insert_box(&mut world, GROUND, ground_pose);
+        ground::watch(&mut world, ground.1);
+        boxes.push(ground);
         for obstacle in &layout.obstacles {
             boxes.push(insert_box(&mut world, obstacle.kind.shape(), obstacle.pose));
         }
@@ -1420,7 +1423,8 @@ impl CarSim {
         }
         pair::look_ahead(&self.cars, &mut self.world);
         let (_, ground) = self.boxes[0];
-        pair::step_world(&mut self.world, ground, &self.cars);
+        self.world
+            .step_with_events(&ground::UprightGround(ground), &());
         self.ticks += 1;
         for car in &mut self.cars {
             car.crush_on_boxes(
@@ -2323,6 +2327,7 @@ impl Car {
             rotation: Quat::IDENTITY,
         };
         let pose = self.pose(world);
+        let centre = from_rapier(world.bodies[self.car].local_center_of_mass());
         for (part, collision) in self.parts.iter().enumerate() {
             for pair in world.contact_pairs_with(collision.collider) {
                 let car_first = pair.collider1 == collision.collider;
@@ -2360,24 +2365,30 @@ impl Car {
                             .data
                             .solver_contacts
                             .iter()
-                            .any(|c| c.contact_indices()[0] as usize == index);
-                        let impulse = if solved { point.data.impulse } else { 0.0 };
+                            .find(|c| c.contact_indices()[0] as usize == index);
+                        let impulse = solved.map_or(0.0, |_| point.data.impulse);
                         let (mine, theirs) = if car_first {
                             (point.local_p1, point.local_p2)
                         } else {
                             (point.local_p2, point.local_p1)
                         };
+                        let (mut mine, mut theirs) = (from_rapier(mine), from_rapier(theirs));
+                        if let (Other::Box(0), Some(c)) = (target, solved) {
+                            // The ground's contacts are put right before they are solved.
+                            let (on_car, on_ground) = ground::solved_at(c, car_first, centre);
+                            (mine, theirs) = (on_car, on_ground - GROUND.centre);
+                        }
                         let world_point = match box_pose {
-                            Some(at) => at.position + at.rotation * from_rapier(theirs),
+                            Some(at) => at.position + at.rotation * theirs,
                             // On the other car the same place as on this one.
-                            None => pose.position + pose.rotation * from_rapier(mine),
+                            None => pose.position + pose.rotation * mine,
                         };
                         self.contacts.push(Contact {
                             other: target,
                             part,
-                            car_point: from_rapier(mine),
+                            car_point: mine,
                             world_point,
-                            other_point: from_rapier(theirs),
+                            other_point: theirs,
                             normal: if car_first { normal } else { -normal },
                             impulse: impulse.max(0.0),
                         });
@@ -3603,17 +3614,18 @@ mod tests {
     }
 
     /// The scripted 1,000 ticks of `--car --headless-hash` (sedan and `--car-type
-    /// crossover`), built the way the binary builds them, keep the values recorded before
-    /// the car was split off the scene (`Car`, step 3 of the multi-car plan). The values
-    /// are the Windows x86-64 ones; other platforms have given other car hashes before,
+    /// crossover`), built the way the binary builds them, keep the values recorded when the
+    /// contacts with the ground were put right in every step (`ground`, 2026-12-22; until
+    /// then those of before the split of `Car` from the scene). The values are the Windows
+    /// x86-64 ones; other platforms have given other car hashes before,
     /// so they are checked there only.
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn the_scripted_runs_keep_their_recorded_hashes() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let recorded = [
-            (CarType::Sedan, 0x6bad_f3cf_6249_af1c_u64),
-            (CarType::Crossover, 0x16c6_3d4a_d30e_11fb),
+            (CarType::Sedan, 0xb156_9cf3_10f6_30a1_u64),
+            (CarType::Crossover, 0x238e_ad27_db30_1806),
         ];
         for (car_type, hash) in recorded {
             let model = assets.join(car_type.model_file());
@@ -5855,15 +5867,16 @@ mod tests {
 
     /// The scripted 1,000 ticks of `--car --scene scenes/test-two-*.json
     /// --headless-hash`, built the way the binary builds them, keep the values recorded
-    /// when several cars were added (the Windows x86-64 ones, as for the one-car hashes).
+    /// when several cars were added (the first two again with `ground`, as the one-car
+    /// hashes; the Windows x86-64 ones).
     #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn the_scripted_runs_with_a_second_car_keep_their_recorded_hashes() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let assets = root.join("assets");
         let recorded = [
-            ("test-two-idle", 0x5a41_f9be_7647_4030_u64),
-            ("test-two-sedans", 0x31ff_a16a_7188_4978),
+            ("test-two-idle", 0x84d7_d910_d230_1751_u64),
+            ("test-two-sedans", 0x2d33_df4a_0575_79a5),
             // These two crash into each other.
             ("test-two-tbone", 0xdafa_f0ea_6c7a_dbcc),
             ("test-two-head-on", 0x12fb_82f6_1dcf_6e00),
@@ -6059,15 +6072,16 @@ mod tests {
     }
 
     /// Steps that only change the drawing (D1, D3, D4 of `docs/PLAN_PANEL_CAGE.md`) must
-    /// keep these. Recorded on Linux before step D1, where the car hash equals the Windows
-    /// one; if a platform gives other values for an unchanged build, record them here.
+    /// keep these. Recorded on Windows when the contacts with the ground were put right
+    /// (`ground`, 2026-12-22); before that they were the same on Linux and Windows. If a
+    /// platform gives other values for an unchanged build, record them here.
     #[test]
     fn the_physics_digest_stays_as_recorded() {
         let expected: [(&str, u64, u64); 4] = [
-            ("test-thin-front", 400, 0x8f94_5a75_01c1_c414),
-            ("test-offset-front", 400, 0xad74_9fb7_fe5d_8d03),
-            ("test-thin-side", 400, 0x9411_686f_c281_858a),
-            ("default", 1000, 0x295d_7fef_091d_a77c),
+            ("test-thin-front", 400, 0xf50b_859b_db91_9bd1),
+            ("test-offset-front", 400, 0xa07e_7679_a961_a28e),
+            ("test-thin-side", 400, 0x903f_68f7_454a_1c50),
+            ("default", 1000, 0xe64a_2827_a617_b0fd),
         ];
         for (name, ticks, digest) in expected {
             let mut sim = scene_sim(name);
