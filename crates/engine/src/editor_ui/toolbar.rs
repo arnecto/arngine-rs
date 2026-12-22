@@ -1,0 +1,142 @@
+//! The bar on top: scene file, undo and redo, adding objects, and playing.
+
+use egui::{Popup, Sense, TextEdit, Ui, vec2};
+
+use super::Spawn;
+use super::icons::Icon;
+use super::theme::{self, ROW_HEIGHT};
+use super::widgets::IconButton;
+use crate::car::{CarSim, MAX_CARS, MAX_OBSTACLES, ObstacleKind};
+use crate::car_type::CarType;
+use crate::editor::Editor;
+use crate::scene_file::{self, SceneFiles};
+use crate::sun::Sun;
+
+/// Width of the scene name field, in points.
+const NAME_WIDTH: f32 = 150.0;
+/// Width of the entries of the menus, in points.
+const MENU_WIDTH: f32 = 190.0;
+
+pub(super) fn show(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    sim: &mut CarSim,
+    sun: &mut Sun,
+    files: &mut SceneFiles,
+    spawn: Spawn,
+) {
+    ui.horizontal_wrapped(|ui| {
+        file_controls(ui, editor, sim, sun, files);
+        ui.separator();
+        let undo = ui.add_enabled(editor.can_undo(), IconButton::new(Icon::Undo, ""));
+        if undo.on_hover_text("Undo (Ctrl+Z)").clicked() {
+            editor.undo(sim, sun);
+        }
+        let redo = ui.add_enabled(editor.can_redo(), IconButton::new(Icon::Redo, ""));
+        let redo = redo.on_hover_text("Redo (Ctrl+Y or Ctrl+Shift+Z)");
+        if redo.clicked() {
+            editor.redo(sim, sun);
+        }
+        ui.separator();
+        add_menu(ui, editor, sim, spawn);
+        ui.separator();
+        let theme = theme::current();
+        let play = IconButton::new(Icon::Play, "Play (Enter)").fill(theme.play);
+        if ui
+            .add(play)
+            .on_hover_text("While playing, press E to return to the editor.")
+            .clicked()
+        {
+            editor.start(sim);
+            eprintln!("info: {}", editor.status(sim));
+        }
+        let restore = ui.add(IconButton::new(Icon::Reset, ""));
+        if restore.on_hover_text("Restore layout (R)").clicked() {
+            editor.reset(sim);
+        }
+    });
+}
+
+/// Name field, unsaved mark, Save, Load and the menu with the default scene.
+fn file_controls(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    sim: &mut CarSim,
+    sun: &mut Sun,
+    files: &mut SceneFiles,
+) {
+    let name = TextEdit::singleline(&mut files.name)
+        .char_limit(scene_file::MAX_NAME_LEN)
+        .hint_text("Scene name")
+        .desired_width(NAME_WIDTH);
+    ui.add(name).on_hover_ui(|ui| {
+        ui.label(format!(
+            "Scene name, stored as {}/<name>.json",
+            scene_file::DIR_NAME
+        ));
+    });
+    // The room is kept without the dot too, so that nothing moves.
+    let (rect, response) = ui.allocate_exact_size(vec2(8.0, ROW_HEIGHT), Sense::hover());
+    if files.unsaved(sim, *sun) {
+        ui.painter()
+            .circle_filled(rect.center(), 4.0, theme::current().accent);
+        response.on_hover_text("Unsaved changes.");
+    }
+    let save = ui.add(IconButton::new(Icon::Save, "Save"));
+    if save.on_hover_text("Ctrl+S").clicked() {
+        files.save(sim, *sun);
+    }
+    let load = ui.add(IconButton::new(Icon::Open, "Load"));
+    if load.on_hover_text("Ctrl+Z takes it back").clicked() {
+        files.load(sim, editor, sun);
+    }
+    let more = ui.add(IconButton::new(Icon::More, ""));
+    let more = more.on_hover_text("More scene actions");
+    Popup::menu(&more).show(|ui| {
+        let entry = IconButton::new(Icon::Reset, "Default scene (Backspace)")
+            .align_left()
+            .min_width(MENU_WIDTH);
+        if ui.add(entry).clicked() {
+            editor.restore_default(sim);
+        }
+    });
+}
+
+/// The car types and the obstacles; an entry is disabled when the scene is full.
+fn add_menu(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, spawn: Spawn) {
+    let add = ui.add(IconButton::new(Icon::Plus, "Add").boxed());
+    Popup::menu(&add).show(|ui| {
+        let room = sim.car_count() < MAX_CARS;
+        for (label, car_type) in [("Sedan", CarType::Sedan), ("Crossover", CarType::Crossover)] {
+            let entry = IconButton::new(Icon::Car, label)
+                .align_left()
+                .min_width(MENU_WIDTH);
+            let response = ui.add_enabled(room, entry).on_disabled_hover_ui(|ui| {
+                ui.label(format!("Limit of {MAX_CARS} cars reached."));
+            });
+            if response.clicked() {
+                editor.add_car(sim, car_type, spawn.at, spawn.facing);
+            }
+        }
+        ui.separator();
+        let room = sim.layout().obstacles.len() < MAX_OBSTACLES;
+        for (label, kind) in [
+            ("Wall", ObstacleKind::Wall),
+            ("Pillar", ObstacleKind::Pillar),
+            ("Ramp", ObstacleKind::Ramp),
+            ("Thin pillar", ObstacleKind::ThinPillar),
+            ("Narrow barrier", ObstacleKind::NarrowBarrier),
+            ("Low block", ObstacleKind::LowBlock),
+        ] {
+            let entry = IconButton::new(Icon::Cube, label)
+                .align_left()
+                .min_width(MENU_WIDTH);
+            let response = ui.add_enabled(room, entry).on_disabled_hover_ui(|ui| {
+                ui.label(format!("Limit of {MAX_OBSTACLES} obstacles reached."));
+            });
+            if response.clicked() {
+                editor.add(sim, kind, spawn.at);
+            }
+        }
+    });
+}

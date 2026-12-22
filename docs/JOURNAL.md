@@ -887,3 +887,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: used the deprecated `egui::Id::new` (egui 0.38 wants `Id::unique`); clippy caught it.
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 313 engine and 14 binary pass; the three hashes unchanged; `slice --car` started and closed, exit code 0.
 - Not verified: Linux, the look on screen and clicking through the inspector.
+
+### 2026-12-22 - editor new look, step E2: docked layout - Sonnet coder agent (delegated)
+- Done: toolbar with Add menu, Outliner with search and groups, inspector and status bar, side panels resizable from 200 to 360 points (`editor_ui/toolbar.rs`, `outliner.rs`, `status.rs`). `window.rs` passes the frame time. No new crate. Spec 3.12 updated.
+- Differences from the plan and mockup: the file button is Load with the name field (the Open list is step E8); Default scene is in a "..." menu beside it; no Select/Move/Rotate or Settings yet; car data shows as "Car data" with a tick (texts on hover), errors in full; one cube icon for all obstacle kinds, as in the mockup.
+- Time spent: not timed; most of it waiting for builds of other sessions. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the first default inspector width (290 points, in E1 too) put the X, Y, Z fields one below another; found by working out the widths, shown by a new test and fixed with 310 points.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 315 engine and 14 binary pass (2 new; the no-input test now runs at 853x480, 1280x720 and 1920x1080 points and checks the room left for the 3D view); the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the look on screen, clicking through menus, search and panel resizing, resize and minimize of the window.

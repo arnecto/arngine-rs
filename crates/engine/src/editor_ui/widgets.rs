@@ -12,7 +12,7 @@ use super::theme::{self, RADIUS, ROW_HEIGHT};
 /// Gap between an icon and its label, and between tagged numbers.
 const GAP: f32 = 6.0;
 /// Width of the label column of a field.
-const LABEL_WIDTH: f32 = 76.0;
+const LABEL_WIDTH: f32 = 70.0;
 /// Narrower fields put the label above the control.
 const WIDE: f32 = 250.0;
 /// Width of the coloured tag before a number.
@@ -27,6 +27,10 @@ pub(super) struct IconButton {
     /// Has a background when the pointer is elsewhere too.
     boxed: bool,
     min_width: f32,
+    /// A background of its own, with white content.
+    fill: Option<Color32>,
+    /// Content at the left edge rather than in the middle, for menu entries.
+    left: bool,
 }
 
 impl IconButton {
@@ -36,11 +40,23 @@ impl IconButton {
             label,
             boxed: false,
             min_width: 0.0,
+            fill: None,
+            left: false,
         }
     }
 
     pub(super) fn boxed(mut self) -> Self {
         self.boxed = true;
+        self
+    }
+
+    pub(super) fn fill(mut self, fill: Color32) -> Self {
+        self.fill = Some(fill);
+        self
+    }
+
+    pub(super) fn align_left(mut self) -> Self {
+        self.left = true;
         self
     }
 
@@ -65,12 +81,26 @@ impl Widget for IconButton {
         response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, enabled, self.label));
         if ui.is_rect_visible(rect) {
             let visuals = ui.style().interact(&response);
-            if self.boxed || (enabled && response.hovered()) {
+            let hovered = enabled && response.hovered();
+            let background = match self.fill {
+                Some(fill) if hovered => Some(fill.lerp_to_gamma(Color32::WHITE, 0.12)),
+                Some(fill) => Some(fill),
+                None => (self.boxed || hovered).then_some(visuals.weak_bg_fill),
+            };
+            if let Some(background) = background {
                 ui.painter()
-                    .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+                    .rect_filled(rect, visuals.corner_radius, background);
             }
-            let color = theme::current().text;
-            let left = rect.center().x - content / 2.0;
+            let color = if self.fill.is_some() {
+                Color32::WHITE
+            } else {
+                theme::current().text
+            };
+            let left = if self.left {
+                rect.left() + GAP
+            } else {
+                rect.center().x - content / 2.0
+            };
             let icon_rect = egui::Rect::from_min_size(
                 pos2(left, rect.center().y - icons::SIZE / 2.0),
                 vec2(icons::SIZE, icons::SIZE),

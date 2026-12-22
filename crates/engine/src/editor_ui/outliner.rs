@@ -1,140 +1,181 @@
-//! The left panel: buttons, object list, scene file and car data.
+//! The object list: a search field, then cars, obstacles and the sun.
 
-use egui::{Align, Layout, TextEdit, Ui};
+use egui::{
+    Align2, CornerRadius, Margin, Response, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+    TextStyle, Ui, WidgetInfo, pos2, vec2,
+};
 
-use super::Spawn;
-use crate::car::{CarSim, MAX_CARS, MAX_OBSTACLES, ObstacleKind};
-use crate::car_params::CarFiles;
-use crate::car_type::CarType;
+use super::icons::{self, Icon};
+use super::theme::{self, ROW_HEIGHT};
+use super::widgets::IconButton;
+use crate::car::{CarSim, MAX_CARS, MAX_OBSTACLES};
 use crate::editor::{Editor, Object};
-use crate::scene_file::{self, SceneFiles};
-use crate::sun::Sun;
 
-/// The buttons and the object list.
-pub(super) fn scene(
-    ui: &mut Ui,
-    editor: &mut Editor,
-    sim: &mut CarSim,
-    sun: &mut Sun,
-    spawn: Spawn,
-) {
-    if ui.button("Play (Enter)").clicked() {
-        editor.start(sim);
-        eprintln!("info: {}", editor.status(sim));
-    }
-    if ui.button("Restore layout (R)").clicked() {
-        editor.reset(sim);
-    }
-    if ui.button("Default scene (Backspace)").clicked() {
-        editor.restore_default(sim);
-    }
-    ui.label("While playing, press E to return to the editor.");
-    ui.separator();
-    ui.horizontal(|ui| {
-        let undo = ui.add_enabled(editor.can_undo(), egui::Button::new("Undo"));
-        if undo.on_hover_text("Ctrl+Z").clicked() {
-            editor.undo(sim, sun);
-        }
-        let redo = ui.add_enabled(editor.can_redo(), egui::Button::new("Redo"));
-        if redo.on_hover_text("Ctrl+Y or Ctrl+Shift+Z").clicked() {
-            editor.redo(sim, sun);
-        }
-    });
-    let car_room = sim.car_count() < MAX_CARS;
-    for (label, car_type) in [
-        ("Add sedan", CarType::Sedan),
-        ("Add crossover", CarType::Crossover),
+/// The groups of objects in the list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Cars,
+    Obstacles,
+}
+
+pub(super) fn show(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
+    let search_id = egui::Id::unique("outliner search");
+    // Taken out of the memory while it is edited, and put back, to copy nothing.
+    let mut search =
+        ui.data_mut(|data| std::mem::take(data.get_temp_mut_or_default::<String>(search_id)));
+    egui::Frame::NONE
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            let field = TextEdit::singleline(&mut search)
+                .hint_text("Search objects")
+                .desired_width(f32::INFINITY);
+            ui.add(field);
+        });
+    ScrollArea::vertical()
+        .auto_shrink(false)
+        .show(ui, |ui| list(ui, editor, sim, search.trim()));
+    ui.data_mut(|data| data.insert_temp(search_id, search));
+}
+
+fn list(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, query: &str) {
+    ui.spacing_mut().item_spacing.y = 1.0;
+    let cars = sim.car_count();
+    let obstacles = sim.layout().obstacles.len();
+    let mut delete = false;
+    for (group, title) in [
+        (Group::Cars, format!("CARS  {cars} / {MAX_CARS}")),
+        (
+            Group::Obstacles,
+            format!("OBSTACLES  {obstacles} / {MAX_OBSTACLES}"),
+        ),
     ] {
-        if ui.add_enabled(car_room, egui::Button::new(label)).clicked() {
-            editor.add_car(sim, car_type, spawn.at, spawn.facing);
-        }
-    }
-    if !car_room {
-        ui.label(format!("Limit of {MAX_CARS} cars reached."));
-    }
-    let room = sim.layout().obstacles.len() < MAX_OBSTACLES;
-    for (label, kind) in [
-        ("Add wall", ObstacleKind::Wall),
-        ("Add pillar", ObstacleKind::Pillar),
-        ("Add ramp", ObstacleKind::Ramp),
-        ("Add thin pillar", ObstacleKind::ThinPillar),
-        ("Add narrow barrier", ObstacleKind::NarrowBarrier),
-        ("Add low block", ObstacleKind::LowBlock),
-    ] {
-        if ui.add_enabled(room, egui::Button::new(label)).clicked() {
-            editor.add(sim, kind, spawn.at);
-        }
-    }
-    if !room {
-        ui.label(format!("Limit of {MAX_OBSTACLES} obstacles reached."));
-    }
-    let deletable = editor.can_delete(sim);
-    let delete = egui::Button::new("Delete (Del)");
-    if ui.add_enabled(deletable, delete).clicked() {
-        editor.delete(sim);
-    }
-    ui.separator();
-    ui.heading("Objects");
-    ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
+        heading(ui, &title);
         for object in Object::all(sim) {
+            let (icon, of, driven) = match object {
+                Object::Car(id) => (Icon::Car, Group::Cars, sim.layout().driven == id),
+                Object::Obstacle(_) => (Icon::Cube, Group::Obstacles, false),
+            };
+            if of != group {
+                continue;
+            }
+            let name = object.name(sim);
+            if !matches(&name, query) {
+                continue;
+            }
             let selected = editor.highlight() == Some(object);
-            if ui.selectable_label(selected, object.name(sim)).clicked() {
+            let response = row(ui, icon, &name, selected, driven);
+            if response.clicked() || response.secondary_clicked() {
                 editor.select(Some(object));
             }
+            response.context_menu(|ui| {
+                let entry = IconButton::new(Icon::Trash, "Delete (Del)")
+                    .align_left()
+                    .min_width(150.0);
+                let button = ui.add_enabled(editor.can_delete(sim), entry);
+                let button = button.on_disabled_hover_text("The last car cannot be deleted.");
+                if button.clicked() {
+                    delete = true;
+                }
+            });
         }
-    });
+    }
+    if delete {
+        editor.delete(sim);
+    }
+    heading(ui, "ENVIRONMENT");
+    sun_row(ui, editor, query);
 }
 
-/// Name field, Save and Load, unsaved changes and the result of the last action.
-pub(super) fn file_controls(
-    ui: &mut Ui,
-    editor: &mut Editor,
-    sim: &mut CarSim,
-    sun: &mut Sun,
-    files: &mut SceneFiles,
-) {
-    ui.heading("Scene file");
-    ui.horizontal(|ui| {
-        ui.label("Name");
-        ui.add(
-            TextEdit::singleline(&mut files.name)
-                .char_limit(scene_file::MAX_NAME_LEN)
-                .desired_width(f32::INFINITY),
+/// The sun is not an object of the editor: choosing it selects nothing, which shows the
+/// sun in the inspector. The row is marked only if it was chosen itself.
+fn sun_row(ui: &mut Ui, editor: &mut Editor, query: &str) {
+    let id = egui::Id::unique("outliner sun chosen");
+    let nothing = editor.highlight().is_none();
+    let chosen = nothing && ui.data(|data| data.get_temp(id).unwrap_or(false));
+    let mut now = chosen;
+    if matches("sun", query) && row(ui, Icon::Sun, "Sun", chosen, false).clicked() {
+        editor.select(None);
+        now = true;
+    } else if !nothing {
+        now = false;
+    }
+    ui.data_mut(|data| data.insert_temp(id, now));
+}
+
+/// Whether `name` contains `query`, ignoring the case of ASCII letters.
+fn matches(name: &str, query: &str) -> bool {
+    query.is_empty()
+        || name
+            .as_bytes()
+            .windows(query.len())
+            .any(|window| window.eq_ignore_ascii_case(query.as_bytes()))
+}
+
+fn heading(ui: &mut Ui, title: &str) {
+    let size = vec2(ui.available_width(), ROW_HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().text(
+        pos2(rect.left() + 10.0, rect.bottom() - 4.0),
+        Align2::LEFT_BOTTOM,
+        title,
+        TextStyle::Small.resolve(ui.style()),
+        theme::current().dim,
+    );
+}
+
+/// One line of the list.
+fn row(ui: &mut Ui, icon: Icon, name: &str, selected: bool, driven: bool) -> Response {
+    let theme = theme::current();
+    let size = vec2(ui.available_width(), ROW_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(egui::Role::Button, enabled, selected, name));
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, CornerRadius::ZERO, theme.accent);
+    } else if response.hovered() {
+        painter.rect_filled(rect, CornerRadius::ZERO, theme.head);
+    }
+    let color = if selected {
+        theme.on_accent
+    } else {
+        theme.text
+    };
+    let icon_rect = egui::Rect::from_min_size(
+        pos2(rect.left() + 18.0, rect.center().y - icons::SIZE / 2.0),
+        vec2(icons::SIZE, icons::SIZE),
+    );
+    icons::paint(painter, icon_rect, icon, color);
+    let mut right = rect.right() - 8.0;
+    if driven {
+        let font = TextStyle::Small.resolve(ui.style());
+        let tag = painter.layout_no_wrap("driven".to_owned(), font, color);
+        let size = tag.size() + vec2(12.0, 2.0);
+        let frame =
+            egui::Rect::from_min_size(pos2(right - size.x, rect.center().y - size.y / 2.0), size);
+        painter.rect_stroke(
+            frame,
+            CornerRadius::same(8),
+            Stroke::new(1.0, color.gamma_multiply(0.7)),
+            StrokeKind::Inside,
         );
-    });
-    ui.label(format!("Stored as {}/<name>.json", scene_file::DIR_NAME));
-    ui.horizontal(|ui| {
-        if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
-            files.save(sim, *sun);
-        }
-        let load = ui.button("Load");
-        if load.on_hover_text("Ctrl+Z takes it back").clicked() {
-            files.load(sim, editor, sun);
-        }
-    });
-    if files.unsaved(sim, *sun) {
-        ui.label("Unsaved changes.");
+        painter.galley(frame.min + vec2(6.0, 1.0), tag, color);
+        right = frame.left() - 4.0;
     }
-    if let Some(message) = files.message() {
-        let color = if message.error {
-            ui.visuals().error_fg_color
-        } else {
-            ui.visuals().text_color()
-        };
-        ui.colored_label(color, message.text.as_str());
-    }
-}
-
-/// What the last reading of each car type's data file gave.
-pub(super) fn car_data_status(ui: &mut Ui, files: &CarFiles) {
-    ui.heading("Car data");
-    for car_type in CarType::ALL {
-        let status = files.status(car_type);
-        let color = if status.error {
-            ui.visuals().error_fg_color
-        } else {
-            ui.visuals().text_color()
-        };
-        ui.colored_label(color, status.text.as_str());
-    }
+    // A long name is cut off rather than running under the tag.
+    let mut clip = rect;
+    clip.max.x = right;
+    painter
+        .with_clip_rect(clip.intersect(painter.clip_rect()))
+        .text(
+            pos2(icon_rect.right() + 8.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            name,
+            TextStyle::Body.resolve(ui.style()),
+            color,
+        );
+    response
 }

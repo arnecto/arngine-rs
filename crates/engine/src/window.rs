@@ -304,7 +304,7 @@ impl Scene {
     }
 
     /// Builds the panels of this frame. Returns whether the status line changed.
-    fn build_ui(&mut self, layer: &mut UiLayer, window: &Window) -> bool {
+    fn build_ui(&mut self, layer: &mut UiLayer, window: &Window, seconds: f32) -> bool {
         let Scene::Car {
             sim,
             renderer: Some(renderer),
@@ -325,9 +325,10 @@ impl Scene {
                 .last_view()
                 .map_or(glam::Vec3::X, |(eye, target)| target - eye),
         };
+        let frame = editor_ui::FrameContext { spawn, seconds };
         let mut focus = false;
         layer.run(window, renderer.gpu(), |ui| {
-            focus |= editor_ui::show(ui, editor, sim, &mut sun, files, car_files, spawn).focus;
+            focus |= editor_ui::show(ui, editor, sim, &mut sun, files, car_files, frame).focus;
         });
         *renderer.sun_mut() = sun;
         if focus {
@@ -698,7 +699,7 @@ impl App {
             self.scene.provide_assets();
         }
         if let (Some(layer), Some(window)) = (&mut self.ui, &self.window)
-            && self.scene.build_ui(layer, window)
+            && self.scene.build_ui(layer, window, seconds)
             && let Some(status) = self.scene.status()
         {
             self.show_status(&status);

@@ -23,6 +23,8 @@ pub(super) struct Theme {
     pub accent: Color32,
     /// Text on the accent colour.
     pub on_accent: Color32,
+    /// The Play button.
+    pub play: Color32,
     pub axis_x: Color32,
     pub axis_y: Color32,
     pub axis_z: Color32,
@@ -40,6 +42,7 @@ pub(super) const GRAPHITE: Theme = Theme {
     dim: Color32::from_rgb(0x86, 0x8b, 0x93),
     accent: Color32::from_rgb(0x3d, 0x8b, 0xfd),
     on_accent: Color32::WHITE,
+    play: Color32::from_rgb(0x2e, 0x9e, 0x5b),
     axis_x: Color32::from_rgb(0xc9, 0x4b, 0x4b),
     axis_y: Color32::from_rgb(0x5a, 0x9e, 0x3f),
     axis_z: Color32::from_rgb(0x3f, 0x74, 0xc9),
