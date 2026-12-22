@@ -696,3 +696,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Not verified: `cargo test` and frame times with the feature, two Windows PCs with different CPUs, scenes other than the 11 runs.
 - AI-agent mistakes: after the Windows-only test I called the `glam` hypothesis unconfirmed; the test could not show it, as `libm` and the Windows CRT agree on these inputs.
 - Time spent: not timed. Blockers: none. Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+
+### 2026-12-22 - `libm` for the engine's glam: car hashes equal on Windows and Linux - side session
+- Done: `glam` in `crates/engine/Cargo.toml` has the `libm` feature (approved by the owner). `Cargo.lock` gains one dependency line, no new package. Decision log row added. Main session only.
+- Hashes at 1,000 ticks on this branch (from `main`), before and after. Windows unchanged: car `6badf3cf6249af1c`, offset-front `82ff404f0986de1b`, thin-front `cc663bd44eb00042`, thin-side `c9a3138e295c7404`, low-side `821aa439d869b424`, sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`. Linux: only offset-front changes, `f9f6e2a305f6a5d6` to the Windows value. On `feature/car-crossover` at `1c550a2` (checked earlier the same day) the crossover changes on Linux from `a0a2c227056ea27b` to `16c63d4ad30e11fb`, and the two-car scenes are equal.
+- Verification: `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean on Windows; `cargo test --release` 240 engine and 11 binary pass on Windows and on Linux (WSL).
+- Timing (Windows, reference machine, before and after alternated, medians of 6 runs, one short foreign process seen at the start of the first of three rounds): mean crushing step 4.44 / 4.43 ms (wall), 4.62 / 4.66 (offset-front), 5.23 / 4.98 (thin-side); `--car --no-vsync --frames 300` average 5.70 / 5.75 ms (p99 11.9 / 12.0), offset-front 6.37 / 6.38 (p99 30.9 / 31.5). No measurable difference.
+- Left: a test with recorded car hashes for CI, after `feature/car-crossover` is merged. Not verified: two Windows PCs with different CPUs, the window by hand.
+- Time spent: not timed. Blockers: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none. AI-agent mistakes: the first timing run was started while another session's cargo was still running and had to be repeated.

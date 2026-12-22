@@ -9,7 +9,7 @@ Scope: two players on one local network, one car each, the car scene. Not in sco
 - **Input is tiny.** `CarInput` is five booleans: one byte per car per tick.
 - **State is large and grows with damage.** The sedan has 36,186 surface points; their positions alone are about 430 KB per car, plus the lattice, parts, rapier bodies and contacts. Sent at 60 Hz that is tens of MB/s.
 - **Fixed step** of 1/60 s, no wall clock inside a step, seeded generators.
-- **Determinism exists, with one gap.** The same build on the same machine repeats its hashes. Windows and Linux differ for some car scenes; the cause is known and the fix is one line, not yet applied (section 7).
+- **Determinism exists, with one gap.** The same build on the same machine repeats its hashes. Windows and Linux differ for some car scenes; the cause was the engine's math, fixed on 2026-12-22 (section 7).
 - **Much looks-only state** (paint wear, broken glass, debris, sparks, sound) is driven by the simulation and is not hashed.
 
 ## 2. Three models
@@ -88,7 +88,7 @@ This shows the protocol and the input structure. It does not show determinism ac
 ## 7. Determinism requirements
 
 - **Portable math.** Every `sin`, `cos`, `asin`, `acos`, `atan2`, `exp`, `powf` on a path into the simulation must come from one implementation. glibc and the Microsoft CRT differ in the last bit for a few percent of inputs (measured 2026-12-22).
-  - **Cause of today's difference:** the engine's `glam` 0.34 uses the platform math. The wheel poses differ from the first ticks; from there the cylinders that follow the wheels differ, and then the loose parts that touch them. With the `libm` feature of `glam` all 11 headless hashes on Linux equal the Windows ones, and no Windows hash changes.
+  - **Cause of the difference found on 2026-12-22, now fixed (`libm` feature of `glam`):** the engine's `glam` 0.34 uses the platform math. The wheel poses differ from the first ticks; from there the cylinders that follow the wheels differ, and then the loose parts that touch them. With the feature all headless hashes on Linux equal the Windows ones, and no Windows hash changed.
   - **Not covered by that feature:** rapier 0.36.1 and parry 0.31.1 still call the standard methods of `f32` in some places (hinge limits and motors among them). Their inputs there are constants of this game, which give the same bits on both systems today. A new hinge angle could break that; the CI guard below would show it.
   - The same may apply between two Windows PCs: the CRT can take different code paths on CPUs with and without FMA3 (known behaviour, not verified here).
 - **Stable order.** No iteration over `HashMap` or `HashSet` may affect the state.
@@ -102,7 +102,7 @@ Who: each step goes to a Sonnet coder agent with a written brief; the main sessi
 
 | # | Step | Files | Waits for |
 |---|------|-------|-----------|
-| 0 | `libm` feature of `glam`; tests with recorded car hashes that run on both systems | `crates/engine/Cargo.toml`, `Cargo.lock` (now); tests in `car.rs` (after the merge) | owner's OK; the tests also wait for the merge of `feature/car-crossover` |
+| 0 | `libm` feature of `glam`; tests with recorded car hashes that run on both systems | feature done on 2026-12-22; tests in `car.rs` still to do | the tests wait for the merge of `feature/car-crossover` |
 | 1 | `CarSim::step_inputs`, `PlayerInput` byte encoding, second scripted input | `car.rs`, `car/pair.rs` if the split needs it, `vehicle.rs` | the same merge |
 | 2 | Component hashes and the input log with `--replay` | `car.rs`, `slice/src/main.rs` | 1 |
 | 3 | Protocol and lockstep buffer, no window, with loss tests | new `engine/src/net.rs`, `lib.rs` | 1 (the packet code needs none of `car.rs` and can start earlier) |
