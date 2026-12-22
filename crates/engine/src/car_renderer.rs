@@ -8,8 +8,10 @@
 //! `CarRenderer` holds the scene: the device, the pipelines, the uniforms, the shadow
 //! maps, the ground and obstacle meshes (`SceneMeshes`), the debris, the cameras, the sun
 //! and the highlight. Each car of `CarSim::cars` has a `CarGpu` with its own meshes and
-//! buffers, built from its model and updated from its `CarView` (for now one car).
+//! buffers, built from its model and updated from its `CarView`. When several bodies have
+//! changed, one is rebuilt a frame (`next_rebuild`).
 
+use std::cmp::Reverse;
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -580,6 +582,7 @@ fn static_mesh(gpu: &Gpu, triangles: &[[Vec3; 3]]) -> Mesh {
 
 /// GPU buffers of one mesh. The vertex buffer is in metres in the mesh's own frame and is
 /// writable, so the car's can be rewritten when it is dented.
+#[derive(Clone)]
 struct Mesh {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -680,6 +683,12 @@ struct CarGpu {
     /// `CarView::damage_version`, `Breakage::version` and `CarView::parts_version` of the
     /// uploaded body; `None` before the first upload.
     body_version: Option<(u64, u64, u64)>,
+    /// `CarSim::restarts` when the body was last brought up to date or found so.
+    body_restarts: u64,
+    /// Frames the body's rebuild has been put off (`next_rebuild`).
+    body_waited: u32,
+    /// Whether the meshes were made from a model, not from the generated body.
+    modelled: bool,
     /// By look of the body surface.
     colours: [[f32; 3]; LOOK_COUNT],
     tyre_colour: [f32; 3],
@@ -747,11 +756,14 @@ pub struct CarRenderer {
 
 impl CarGpu {
     /// The GPU data for `car`: its body, wheels, interior and underside from its model.
-    /// The body is filled by the first `update_body`; `scratch` gets room for it.
+    /// The body is filled by the first `update_body`; `scratch` gets room for it. The
+    /// meshes that are never rewritten (tyres, hubs, discs, calipers) are taken from
+    /// `donor`, a car of the same type and source, if there is one.
     fn new(
         gpu: &Gpu,
         layouts: &Layouts,
         car: CarView,
+        donor: Option<&CarGpu>,
         scratch: &mut Vec<f32>,
     ) -> Result<Self, String> {
         let device = &gpu.device;
@@ -792,6 +804,11 @@ impl CarGpu {
             .map(|faces| empty_mesh(gpu, faces.triangles.len()))
             .collect();
         match model {
+            // The buffers are shared, not copied.
+            _ if donor.is_some() => {
+                let shared = donor.map_or(&[][..], |d| &d.meshes[TYRE_MESH..BAR_MESH]);
+                meshes.extend_from_slice(shared);
+            }
             Some(model) => {
                 meshes.extend(model.wheels.iter().map(|w| static_mesh(gpu, &w.tyre)));
                 meshes.extend(model.wheels.iter().map(|w| static_mesh(gpu, &w.hub)));
@@ -848,9 +865,14 @@ impl CarGpu {
             .map(|u| &u.gear)
             .filter(|gear| !gear.points.is_empty());
         meshes.extend(static_bay_meshes(gpu, gear));
-        for wheel in 0..WHEEL_COUNT {
-            let caliper = underside.map(|u| &u.calipers[wheel]);
-            meshes.extend(static_bay_meshes(gpu, caliper));
+        match donor {
+            Some(donor) => meshes.extend_from_slice(&donor.meshes[CALIPER_MESH..CRACK_MESH]),
+            None => {
+                for wheel in 0..WHEEL_COUNT {
+                    let caliper = underside.map(|u| &u.calipers[wheel]);
+                    meshes.extend(static_bay_meshes(gpu, caliper));
+                }
+            }
         }
         let breakable = [GLASS, HEADLIGHT, TAILLIGHT];
         let most_cracked = breakable.map(|look| surface.looks[look].triangles.len());
@@ -944,6 +966,9 @@ impl CarGpu {
             paint_words: Vec::with_capacity(points * PAINT_WORDS),
             paint_version: None,
             body_version: None,
+            body_restarts: 0,
+            body_waited: 0,
+            modelled: model.is_some(),
             colours,
             tyre_colour,
             hub_colour,
@@ -961,14 +986,32 @@ impl CarGpu {
         })
     }
 
-    /// Uploads the body and the parts if the shape differs from the uploaded one.
-    fn update_body(&mut self, gpu: &Gpu, car: CarView, out: &mut Vec<f32>) {
-        let breakage = car.breakage();
-        let version = (
+    /// The version of the body as the car now has it, as `body_version` keeps it.
+    fn version_of(car: CarView) -> (u64, u64, u64) {
+        (
             car.damage_version(),
-            breakage.version(),
+            car.breakage().version(),
             car.parts_version(),
-        );
+        )
+    }
+
+    /// Whether the body must be rebuilt and may be drawn as it is for a while: it has
+    /// been built, the scene has not been rebuilt since and the car has changed. The old
+    /// meshes are complete and the paint damage keeps its points, so nothing is out of
+    /// range.
+    fn rebuild_can_wait(&self, car: CarView, restarts: u64) -> bool {
+        self.body_restarts == restarts
+            && self
+                .body_version
+                .is_some_and(|built| built != Self::version_of(car))
+    }
+
+    /// Uploads the body and the parts if the shape differs from the uploaded one.
+    fn update_body(&mut self, gpu: &Gpu, car: CarView, restarts: u64, out: &mut Vec<f32>) {
+        let breakage = car.breakage();
+        let version = Self::version_of(car);
+        self.body_restarts = restarts;
+        self.body_waited = 0;
         if self.body_version == Some(version) {
             return;
         }
@@ -1557,10 +1600,12 @@ impl CarRenderer {
             ],
         });
         let mut scratch = Vec::new();
-        let cars = sim
-            .cars()
-            .map(|car| CarGpu::new(&gpu, &layouts, car, &mut scratch))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut cars: Vec<CarGpu> = Vec::with_capacity(MAX_CARS);
+        for car in sim.cars() {
+            let donor = donor_for(&cars, car);
+            let built = CarGpu::new(&gpu, &layouts, car, donor, &mut scratch)?;
+            cars.push(built);
+        }
         let scene = SceneMeshes::new(&gpu);
         let shard = shard_mesh();
         let shard_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1810,9 +1855,11 @@ impl CarRenderer {
     /// can be drawn.
     fn sync_cars(&mut self, sim: &CarSim) -> bool {
         // Cars were added or taken out: what is kept per index may belong to another car.
+        // The old ones still lend their shared meshes to the new.
+        let mut old = Vec::new();
         if sim.roster() != self.roster {
             self.roster = sim.roster();
-            self.cars.clear();
+            old = std::mem::take(&mut self.cars);
         }
         // The scene never holds more than `MAX_CARS`; the uniform block has room for no more.
         self.cars.truncate(sim.cars().len().min(MAX_CARS));
@@ -1824,7 +1871,8 @@ impl CarRenderer {
             {
                 continue;
             }
-            match CarGpu::new(&self.gpu, &self.layouts, car, &mut self.scratch) {
+            let donor = donor_for(self.cars.iter().chain(&old), car);
+            match CarGpu::new(&self.gpu, &self.layouts, car, donor, &mut self.scratch) {
                 Ok(built) if index < self.cars.len() => self.cars[index] = built,
                 Ok(built) => self.cars.push(built),
                 Err(err) => {
@@ -1862,10 +1910,23 @@ impl CarRenderer {
         self.scene
             .update_instances(&self.gpu, sim.layout(), self.highlight);
         let restarts = sim.restarts();
-        for ((built, car), spawn) in self.cars.iter_mut().zip(sim.cars()).zip(&sim.layout().cars) {
+        // Of the bodies whose rebuild can wait, one a frame: rebuilding one takes most of
+        // a frame's time.
+        let waiting = self.cars.iter().zip(sim.cars()).map(|(built, car)| {
+            built
+                .rebuild_can_wait(car, restarts)
+                .then_some(built.body_waited)
+        });
+        let chosen = next_rebuild(waiting, driven);
+        let cars = self.cars.iter_mut().zip(sim.cars()).zip(&sim.layout().cars);
+        for (index, ((built, car), spawn)) in cars.enumerate() {
             let highlighted = self.highlight == Some(Object::Car(spawn.id));
             built.update_instances(&self.gpu, car, highlighted);
-            built.update_body(&self.gpu, car, &mut self.scratch);
+            if chosen != Some(index) && built.rebuild_can_wait(car, restarts) {
+                built.body_waited = built.body_waited.saturating_add(1);
+            } else {
+                built.update_body(&self.gpu, car, restarts, &mut self.scratch);
+            }
             built.update_paint(&self.gpu, car, restarts);
         }
         let debris = self.update_debris(sim, &colours);
@@ -1985,6 +2046,26 @@ impl CarRenderer {
             .submit(buffers.into_iter().chain([encoder.finish()]));
         self.gpu.present(frame);
     }
+}
+
+/// One of `built` whose never rewritten meshes `car` can share.
+fn donor_for<'a>(built: impl IntoIterator<Item = &'a CarGpu>, car: CarView) -> Option<&'a CarGpu> {
+    built
+        .into_iter()
+        .find(|donor| donor.car_type == car.car_type() && donor.modelled == car.model().is_some())
+}
+
+/// Which car's body to rebuild this frame among those whose rebuild can wait. `waiting`
+/// has one entry per car in index order: the frames it has waited, or `None` if it needs
+/// no rebuild. The longest waiting goes first, of equals the driven one, then the lowest
+/// index; so under lasting damage every car gets its turn.
+fn next_rebuild(waiting: impl IntoIterator<Item = Option<u32>>, driven: usize) -> Option<usize> {
+    waiting
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, waited)| Some((index, waited?)))
+        .max_by_key(|&(index, waited)| (waited, index == driven, Reverse(index)))
+        .map(|(index, _)| index)
 }
 
 /// Whether a car at `position` can reach into the near shadow map, which is centred on the
@@ -2505,6 +2586,38 @@ mod tests {
         assert!(!in_near_shadow_map(driven + Vec3::X * 30.0, driven));
         // Everything the near map can see lies inside the far map's reach.
         assert!(in_far_shadow_map(driven + Vec3::Z * 8.9, driven));
+    }
+
+    #[test]
+    fn one_body_is_rebuilt_a_frame_the_driven_cars_first() {
+        assert_eq!(next_rebuild([None, None], 0), None);
+        // One car: rebuilt whenever it needs it.
+        assert_eq!(next_rebuild([Some(0)], 0), Some(0));
+        assert_eq!(next_rebuild([Some(0), Some(0)], 0), Some(0));
+        assert_eq!(next_rebuild([Some(0), Some(0)], 1), Some(1));
+        // Without the driven car, in index order.
+        assert_eq!(next_rebuild([None, Some(0), Some(0)], 0), Some(1));
+        // A car that has waited goes before the driven one.
+        assert_eq!(next_rebuild([Some(0), Some(1)], 0), Some(1));
+    }
+
+    #[test]
+    fn under_lasting_damage_no_body_waits_longer_than_the_other_cars() {
+        for driven in 0..MAX_CARS {
+            // Every car needs a rebuild in every frame, as `render` counts the waits.
+            let mut waited = [0_u32; MAX_CARS];
+            let mut builds = [0_u32; MAX_CARS];
+            for frame in 0..40 {
+                let chosen = next_rebuild(waited.map(Some), driven).expect("all need one");
+                assert!(frame > 0 || chosen == driven);
+                for (index, waited) in waited.iter_mut().enumerate() {
+                    *waited = if index == chosen { 0 } else { *waited + 1 };
+                    assert!(*waited < MAX_CARS as u32);
+                }
+                builds[chosen] += 1;
+            }
+            assert_eq!(builds, [40 / MAX_CARS as u32; MAX_CARS]);
+        }
     }
 
     #[test]

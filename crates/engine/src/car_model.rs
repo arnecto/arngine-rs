@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use glam::{Mat4, Vec3};
 
@@ -21,7 +21,9 @@ use crate::car_body::{
 };
 use crate::car_params::CarFiles;
 use crate::car_type::CarType;
+use crate::crease;
 use crate::engine_bay::{BAY_COLOUR_COUNT, BayMesh, EngineBay};
+use crate::paint_damage::PaintTopology;
 use crate::underside::Underside;
 use crate::vehicle::WHEEL_COUNT;
 
@@ -135,6 +137,30 @@ pub struct CarModel {
     /// Empty if the model has none.
     pub underside: Underside,
     pub colours: Colours,
+    /// What the cars of each type build from `surface`, made by the first of them.
+    creased: [OnceLock<CreasedBody>; CarType::ALL.len()],
+}
+
+/// The surface of a car of one type on a model, undamaged, and its paint's topology.
+pub(crate) struct CreasedBody {
+    /// The model's surface cut along the type's folds, the hood unwelded; a car dents
+    /// its own copy.
+    pub(crate) surface: Surface,
+    pub(crate) paint: Arc<PaintTopology>,
+}
+
+impl CarModel {
+    /// The body of a car of `car_type` on this model, made at the first call and kept:
+    /// cutting it takes about 0.1 s.
+    pub(crate) fn creased(&self, car_type: CarType) -> &CreasedBody {
+        self.creased[car_type.index()].get_or_init(|| {
+            let mut surface = self.surface.clone();
+            crease::cut(&mut surface, car_type.folds());
+            surface.unweld(PartKind::Hood);
+            let paint = Arc::new(PaintTopology::new(&surface));
+            CreasedBody { surface, paint }
+        })
+    }
 }
 
 /// A car scene with a car of `car_type` and the model at `path` (that type's
@@ -522,6 +548,7 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
             cabin: std::array::from_fn(|i| colours[CABIN + i]),
             bay: std::array::from_fn(|i| colours[if i == 0 { PAINT } else { BAY + i - 1 }]),
         },
+        creased: Default::default(),
     })
 }
 

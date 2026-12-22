@@ -37,7 +37,7 @@ use crate::car_body::{self, PART_COUNT, PartKind, Section, Surface};
 use crate::car_model::CarModel;
 use crate::car_params::{BreakageParams, CarParams, MassParams};
 use crate::car_type::CarType;
-use crate::crease::{self, Creases};
+use crate::crease::Creases;
 use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
 use crate::editor::{Launch, launch_velocity, spin_rad};
@@ -1781,14 +1781,12 @@ impl Car {
                 .insert(RigidBodyBuilder::kinematic_position_based(), collider)
                 .0
         });
-        let surface = match &model {
+        let (surface, paint) = match &model {
             Some(model) => {
-                let mut surface = model.surface.clone();
-                crease::cut(&mut surface, model_type.folds());
-                surface.unweld(PartKind::Hood);
-                surface
+                let body = model.creased(model_type);
+                (body.surface.clone(), Some(Arc::clone(&body.paint)))
             }
-            None => car_body::surface(),
+            None => (car_body::surface(), paint),
         };
         let hood_points: Vec<usize> = (0..)
             .zip(surface.interior_points())
@@ -3287,6 +3285,38 @@ mod tests {
     fn model() -> Arc<CarModel> {
         let model = crate::car_model::load(&crate::car_model::shipped()).expect("loads");
         Arc::new(model)
+    }
+
+    #[test]
+    fn cars_of_one_type_share_the_cut_body_and_the_paint_topology() {
+        let shared = model();
+        let mut sim = CarSim::with_model(Arc::clone(&shared));
+        let pose = sim.layout().cars[0].pose;
+        let beside = Pose {
+            position: pose.position + Vec3::Z * 5.0,
+            ..pose
+        };
+        sim.add_car_built(
+            CarType::Sedan,
+            beside,
+            Some(Arc::clone(&shared)),
+            CarParams::default(),
+        )
+        .expect("room");
+        let body = shared.creased(CarType::Sedan);
+        for car in &sim.cars {
+            assert!(Arc::ptr_eq(&car.paint.topology(), &body.paint));
+            assert_eq!(car.surface.points, body.surface.points);
+        }
+        // The kept body is what cutting the model's surface gives, and a reset uses it.
+        let mut fresh = shared.surface.clone();
+        crate::crease::cut(&mut fresh, CarType::Sedan.folds());
+        fresh.unweld(PartKind::Hood);
+        assert_eq!(body.surface.points, fresh.points);
+        sim.reset();
+        assert!(Arc::ptr_eq(&sim.cars[1].paint.topology(), &body.paint));
+        assert!(sim.remove_car(1));
+        assert!(Arc::ptr_eq(&sim.cars[0].paint.topology(), &body.paint));
     }
 
     /// The loaded model, driving into the wall nose first at `speed` km/h.
