@@ -1,6 +1,6 @@
 # Local (LAN) multiplayer: plan
 
-Status: proposal, written 2026-12-22. Nothing here is implemented. It reads the car scene as it is on `feature/car-crossover` at `1c550a2` (several cars, one driven), which is not yet in `main`.
+Status: proposal, written 2026-12-22. Nothing here is implemented. It reads the car scene with several cars, one driven, which is in `main` since `2e6bfe7` (the plan was written against `1c550a2` of that branch).
 
 Scope: two players on one local network, one car each, the car scene. Not in scope: the internet (NAT, matchmaking), dedicated servers, more than `MAX_CARS` (4) cars, spectators, joining a running game.
 
@@ -102,15 +102,15 @@ Who: each step goes to a Sonnet coder agent with a written brief; the main sessi
 
 | # | Step | Files | Waits for |
 |---|------|-------|-----------|
-| 0 | `libm` feature of `glam`; tests with recorded car hashes that run on both systems | feature done on 2026-12-22; tests in `car.rs` still to do | the tests wait for the merge of `feature/car-crossover` |
-| 1 | `CarSim::step_inputs`, `PlayerInput` byte encoding, second scripted input | `car.rs`, `car/pair.rs` if the split needs it, `vehicle.rs` | the same merge |
+| 0 | `libm` feature of `glam`; tests with recorded car hashes that run on both systems | done on 2026-12-22 | - |
+| 1 | `CarSim::step_inputs`, `PlayerInput` byte encoding, second scripted input | `car.rs`, `car/pair.rs` if the split needs it, `vehicle.rs` | - |
 | 2 | Component hashes and the input log with `--replay` | `car.rs`, `slice/src/main.rs` | 1 |
 | 3 | Protocol and lockstep buffer, no window, with loss tests | new `engine/src/net.rs`, `lib.rs` | 1 (the packet code needs none of `car.rs` and can start earlier) |
 | 4 | Headless two-process experiment (section 6) | `slice/src/main.rs`, `net.rs` | 2, 3 |
 | 5 | Window: `--net-host`, `--net-join`, lockstep loop, editor and hot reload off, state in the title | `window.rs`, `editor.rs`, `car_renderer.rs` (second chase view only), `slice/src/main.rs` | 4 |
 | 6 | Two PCs on the real LAN: delay setting, stall behaviour, firewall notes in the README | `net.rs`, `README.md` | 5 |
 
-Must wait: everything that touches `car.rs`, `window.rs`, `editor.rs` or `car_renderer.rs` waits for the two-car work to be in `main`. The optimisation, LOD and editor plans touch the same files; steps 1 and 5 should not run at the same time as them. Damage between cars (step 8 of the multi-car plan) does not block any step: lockstep sends inputs, so simulation changes need no protocol change.
+Must wait: the optimisation, LOD and editor plans touch some of the same files; steps 1 and 5 should not run at the same time as them. Simulation changes (damage between cars, the physics plan) do not block any step: lockstep sends inputs, so they need no protocol change.
 
 ## 9. Decisions for the owner
 
@@ -118,5 +118,5 @@ Must wait: everything that touches `car.rs`, `window.rs`, `editor.rs` or `car_re
 2. **Transport:** UDP with repeated inputs (recommended), or TCP.
 3. **Cross-platform play** (Windows with Linux): required, or only the same build on the same OS. The fix of step 0 is wanted either way; this decides whether a Linux check is part of "done".
 4. **Restart:** may either player restart the scene, or only the host (recommended: host).
-5. **Contact of the two cars** is what multiplayer is for, and damage between cars is still to come (step 8 of the multi-car plan). Network first, or that damage first (recommended: that damage first, as it changes the same files).
+5. **Order of the work:** network now, or after the editor, optimisation and physics work that changes some of the same files (recommended: steps 1 to 4 can start now, step 5 after the editor work).
 6. **Finding the host:** typed address (recommended for now), or a broadcast search later.
