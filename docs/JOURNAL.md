@@ -872,3 +872,10 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
 - AI-agent mistakes: the first mockups assigned `W`/`E` to the gizmo tools and `Esc` to Stop, which clash with the current controls; caught while writing the plan.
 - Not delegated (design only; one sub-agent looked up editor documentation). Not verified: nothing was built from this branch.
+
+### 2026-12-22 - editor new look, step E0: split the panels - Sonnet coder agent (delegated)
+- Done: `editor_ui.rs` is now `editor_ui/` (`mod`, `outliner`, `inspector`); functions moved as they were, no visible change, same public API.
+- Time spent: not timed; most of it waiting for builds of other sessions. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the split script left two spots that `cargo fmt` had to reformat.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 313 engine and 14 binary pass; hashes at 1,000 ticks unchanged (`--car` `b1569cf310f630a1`, default `d3a9a58b38f4fb59`, `--physics` `616b5caecf5dbdfd`); `slice --car` started and closed, exit code 0.
+- Not verified: Linux, hand use of the panels.
