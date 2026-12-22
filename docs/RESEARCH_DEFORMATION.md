@@ -62,3 +62,11 @@ Closer to a real car:
 Most expensive:
 - A full node-beam soft body as in BeamNG. The owner is considering it (2026-12-20). The slice spec forbids a node-beam model, so it needs a spec change and a plan first; a throwaway prototype (stability, step time, tuning on a frame hitting a pillar) would come before any decision.
 - Compute on the GPU for a denser mesh; little headroom on the current hardware.
+
+### Detail by tricks, and LOD (owner, 2026-12-21; not scheduled)
+Do not raise the triangle count of the cars (about 124,000 each) for now: a crash frame costs CPU in proportion to the body's points, and two cars double it. Instead:
+- Level of detail (LOD) support in the engine, so that a car far from the camera uses a simpler mesh (and fewer deformation updates). Needs a plan: how LODs are authored or generated, how they follow the dented shape, and the switch distances.
+- Denser mesh only around a hit (adaptive), the rest stays coarse.
+- Detail through materials: normal maps, fine scratches, dirt, clear coat highlights.
+- Small parts (lamps, grille, handles, mirrors) built denser, as they do not deform with the body grid.
+- Measure two cars first, then decide where detail goes.

@@ -2,12 +2,10 @@
 //! face of the car body belongs to one sheet-metal panel. The detachable parts and the
 //! front fenders are panels by their node in the model; the rest of the body (the `Body`
 //! node) is split into panels by bands of x and height taken from the key columns and level
-//! lines of `assets/models/make_sedan.py`. The models are not changed: points stay welded,
-//! and a point used by faces of two panels belongs to the panel of the higher rank.
-//!
-//! There is no registry of car types yet (`car_type.rs` of the multi-car plan), so the
-//! bands of the one loaded model, the sedan, live here. Car frame: +x forward, +y up,
-//! +z right.
+//! lines of the type's generator script (`assets/models/make_<type>.py`); the bands of each
+//! type are in the car type registry (`CarType::panels`). The models are not changed:
+//! points stay welded, and a point used by faces of two panels belongs to the panel of the
+//! higher rank. Car frame: +x forward, +y up, +z right.
 
 use glam::Vec3;
 
@@ -114,80 +112,11 @@ impl Panel {
     }
 }
 
-/// How high the model's ground is below the car frame's origin (m): `make_sedan.py` gives
-/// heights above the ground, the car frame has its origin `GROUND` above it.
+/// How high the model's ground is below the car frame's origin (m): the generator scripts
+/// give heights above the ground, the car frame has its origin `GROUND` above it (both
+/// models stand on their wheels the same way).
 const GROUND: f32 = 0.845;
-/// The level lines of `make_sedan.py` (x, height above the ground), straight between the
-/// points (the script's curves are smooth through the same points; a band needs no more):
-/// 1 floor edge, 5 window base (the hood's edge at the front), 6 roof rail.
-const H1: [(f32, f32); 7] = [
-    (-2.22, 0.31),
-    (-2.1, 0.27),
-    (-1.9, 0.23),
-    (0.0, 0.20),
-    (1.9, 0.21),
-    (2.12, 0.215),
-    (2.22, 0.23),
-];
-const H5: [(f32, f32); 15] = [
-    (-2.22, 0.855),
-    (-2.1, 0.875),
-    (-1.9, 0.97),
-    (-1.7, 1.045),
-    (-1.3, 1.07),
-    (-1.0, 1.06),
-    (-0.2, 1.025),
-    (0.5, 1.0),
-    (1.0, 0.985),
-    (1.41, 0.93),
-    (1.6, 0.885),
-    (1.85, 0.775),
-    (2.0, 0.69),
-    (2.12, 0.635),
-    (2.22, 0.62),
-];
-const H6: [(f32, f32); 16] = [
-    (-2.22, 1.025),
-    (-2.15, 1.055),
-    (-1.83, 1.10),
-    (-1.55, 1.155),
-    (-1.24, 1.265),
-    (-1.0, 1.355),
-    (-0.65, 1.415),
-    (-0.2, 1.425),
-    (0.25, 1.37),
-    (0.62, 1.215),
-    (1.0, 1.035),
-    (1.41, 0.965),
-    (1.79, 0.875),
-    (2.0, 0.815),
-    (2.12, 0.775),
-    (2.22, 0.755),
-];
-/// Half width of the roof rail (`W6`).
-const W6: [(f32, f32); 12] = [
-    (-2.22, 0.545),
-    (-2.0, 0.635),
-    (-1.55, 0.665),
-    (-1.25, 0.60),
-    (-1.0, 0.575),
-    (0.25, 0.59),
-    (0.62, 0.66),
-    (1.0, 0.755),
-    (1.6, 0.70),
-    (1.9, 0.625),
-    (2.1, 0.53),
-    (2.22, 0.455),
-];
-/// Key columns (x): the cowl (the windscreen's foot) below the window base and at the
-/// roof's centre line; the top of the windscreen and the foot of the rear window at the roof
-/// rail; the rear posts of the rear wheel arches (`post_r`, from the window base up).
-const COWL_X: f32 = 0.975;
-const COWL_TOP_X: f32 = 1.225;
-const WIND_TOP_X: f32 = 0.43;
-const QUARTER_X: f32 = -1.13;
-const POST_R_X: f32 = -1.85;
-/// The roof is the top between the rails, a little inside them (`RAIL` of the script is
+/// The roof is the top between the rails, a little inside them (`RAIL` of both scripts is
 /// 0.875 of the half width; the rails themselves stay with the body sides).
 const ROOF_INSIDE_RAIL: f32 = 0.875;
 /// Faces this little above a level line still count as below it (m).
@@ -197,31 +126,67 @@ const LEVEL_SLACK: f32 = 0.02;
 const FLOOR_ABOVE_EDGE: f32 = 0.04;
 const FLOOR_HALF_WIDTH: f32 = 0.6;
 
-/// The panel of a face of the sedan's `Body` node whose corners are `corners` (car frame).
-pub fn sedan_body(corners: [Vec3; 3]) -> Panel {
-    let c = (corners[0] + corners[1] + corners[2]) / 3.0;
-    let height = c.y + GROUND;
-    let side = if c.z < 0.0 {
-        Panel::BodySideL
-    } else {
-        Panel::BodySideR
-    };
-    if height < along(&H1, c.x) + FLOOR_ABOVE_EDGE && c.z.abs() < FLOOR_HALF_WIDTH {
-        Panel::Floor
-    } else if c.x > COWL_X {
-        // Above the window base between the cowl's foot at the rails and at the centre
-        // line: the windscreen's frame and the feet of the A pillars.
-        let frame = c.x < COWL_TOP_X && height > along(&H5, c.x) + LEVEL_SLACK;
-        if frame { side } else { Panel::FrontEnd }
-    } else if c.x < POST_R_X {
-        Panel::RearEnd
-    } else if (QUARTER_X..WIND_TOP_X).contains(&c.x)
-        && height > along(&H6, c.x) - LEVEL_SLACK
-        && c.z.abs() < ROOF_INSIDE_RAIL * along(&W6, c.x)
-    {
-        Panel::Roof
-    } else {
-        side
+/// Where the panels of a car type's `Body` node lie: level lines and key columns of its
+/// generator script (`assets/models/make_<type>.py`), heights above the model's ground.
+/// Each type has one in the registry (`CarType::panels`). The level lines are straight
+/// between their points (the scripts' curves are smooth through the same points; a band
+/// needs no more).
+#[derive(Debug)]
+pub struct Bands {
+    /// Level line 1, the floor edge: (x, height).
+    pub floor_edge: &'static [(f32, f32)],
+    /// Level line 5, the window base (the hood's edge at the front).
+    pub window_base: &'static [(f32, f32)],
+    /// Level line 6, the roof rail.
+    pub roof_rail: &'static [(f32, f32)],
+    /// Half width of the roof rail (`W6`): (x, half width).
+    pub rail_half_width: &'static [(f32, f32)],
+    /// The cowl (the windscreen's foot) at the window base and at the roof's centre line.
+    pub cowl_x: f32,
+    pub cowl_top_x: f32,
+    /// The top of the windscreen at the roof's centre line: the roof's front.
+    pub wind_top_x: f32,
+    /// The roof's rear: the foot of the rear window (sedan) or behind the whole car.
+    pub roof_rear_x: f32,
+    /// The rear posts of the rear wheel arches (`post_r`, at the window base): the rear end
+    /// starts behind them.
+    pub post_r_x: f32,
+    /// Whether the rear end stops at the window base, the body above it belonging to the
+    /// sides (a tailgate with pillars beside it), instead of reaching up to the roof (a
+    /// boot with a rear deck).
+    pub rear_end_below_window: bool,
+}
+
+impl Bands {
+    /// The panel of a face of the `Body` node whose corners are `corners` (car frame).
+    pub fn body(&self, corners: [Vec3; 3]) -> Panel {
+        let c = (corners[0] + corners[1] + corners[2]) / 3.0;
+        let height = c.y + GROUND;
+        let side = if c.z < 0.0 {
+            Panel::BodySideL
+        } else {
+            Panel::BodySideR
+        };
+        if height < along(self.floor_edge, c.x) + FLOOR_ABOVE_EDGE && c.z.abs() < FLOOR_HALF_WIDTH {
+            Panel::Floor
+        } else if c.x > self.cowl_x {
+            // Above the window base between the cowl's foot at the rails and at the centre
+            // line: the windscreen's frame and the feet of the A pillars.
+            let frame =
+                c.x < self.cowl_top_x && height > along(self.window_base, c.x) + LEVEL_SLACK;
+            if frame { side } else { Panel::FrontEnd }
+        } else if (self.roof_rear_x..self.wind_top_x).contains(&c.x)
+            && height > along(self.roof_rail, c.x) - LEVEL_SLACK
+            && c.z.abs() < ROOF_INSIDE_RAIL * along(self.rail_half_width, c.x)
+        {
+            Panel::Roof
+        } else if c.x < self.post_r_x
+            && (!self.rear_end_below_window || height < along(self.window_base, c.x) + LEVEL_SLACK)
+        {
+            Panel::RearEnd
+        } else {
+            side
+        }
     }
 }
 
@@ -259,6 +224,7 @@ pub fn owners<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::car_type::CarType;
 
     #[test]
     fn all_lists_every_panel_by_its_index() {
@@ -283,7 +249,7 @@ mod tests {
     fn sedan_bands_split_the_body() {
         let at = |x: f32, height: f32, z: f32| {
             let p = Vec3::new(x, height - GROUND, z);
-            sedan_body([p; 3])
+            CarType::Sedan.panels().body([p; 3])
         };
         // The front face above the bumper and the strip ahead of the hood.
         assert_eq!(at(2.2, 0.7, 0.2), Panel::FrontEnd);
@@ -295,6 +261,26 @@ mod tests {
         assert_eq!(at(-0.5, 0.3, -0.89), Panel::BodySideL);
         assert_eq!(at(-2.2, 0.7, 0.0), Panel::RearEnd);
         assert_eq!(at(0.0, 0.2, 0.0), Panel::Floor);
+    }
+
+    #[test]
+    fn crossover_bands_split_the_body() {
+        let at = |x: f32, height: f32, z: f32| {
+            let p = Vec3::new(x, height - GROUND, z);
+            CarType::Crossover.panels().body([p; 3])
+        };
+        assert_eq!(at(2.25, 0.8, 0.2), Panel::FrontEnd);
+        assert_eq!(at(2.15, 0.95, 0.0), Panel::FrontEnd);
+        assert_eq!(at(1.05, 1.2, -0.8), Panel::BodySideL);
+        // The roof is long: it reaches over the rear seats to the tailgate's lip.
+        assert_eq!(at(-0.3, 1.66, 0.1), Panel::Roof);
+        assert_eq!(at(-1.95, 1.64, 0.2), Panel::Roof);
+        assert_eq!(at(-0.3, 1.57, 0.68), Panel::BodySideR);
+        assert_eq!(at(-0.5, 0.45, -0.9), Panel::BodySideL);
+        // Beside the tailgate: the rear end below the window base, the D pillar above it.
+        assert_eq!(at(-2.2, 0.8, 0.8), Panel::RearEnd);
+        assert_eq!(at(-2.15, 1.35, -0.8), Panel::BodySideL);
+        assert_eq!(at(0.0, 0.26, 0.0), Panel::Floor);
     }
 
     #[test]

@@ -24,7 +24,8 @@ pub struct FrameInfo {
 /// Called by the car scene's window. Every method has an empty default.
 pub trait CarHooks {
     /// After each simulation step (there are none in edit mode). `sim.step_events()` holds
-    /// what happened in it and `sim.drive_status()` the car's state after it.
+    /// what happened to every car in it and `sim.drive_status()` the driven car's state
+    /// after it.
     fn after_step(&mut self, _sim: &CarSim) {}
 
     /// Once per drawn frame, after drawing.

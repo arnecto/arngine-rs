@@ -1,0 +1,114 @@
+{
+  "version": 6,
+  "mass": {
+    "mass_kg": 1600.0,
+    "centre_of_mass_height_m": 0.66,
+    "inertia_roll_kgm2": 693.3,
+    "inertia_yaw_kgm2": 3131.7,
+    "inertia_pitch_kgm2": 2961.1
+  },
+  "engine": {
+    "drive_force_n": 6000.0,
+    "top_speed_mps": 45.0,
+    "reverse_force_n": 4000.0,
+    "top_reverse_speed_mps": 8.0
+  },
+  "brakes": {
+    "front_impulse_ns_per_step": 60.0,
+    "rear_impulse_ns_per_step": 40.0,
+    "handbrake_impulse_ns_per_step": 80.0,
+    "coast_impulse_ns_per_step": 4.0,
+    "direction_change_speed_mps": 0.5
+  },
+  "steering": {
+    "max_angle_rad": 0.6,
+    "halving_speed_mps": 6.5,
+    "rate_radps": 1.2,
+    "return_rate_radps": 2.5
+  },
+  "suspension": {
+    "rest_length_m": 0.55,
+    "travel_m": 0.35,
+    "stiffness_per_s2": 12.0,
+    "damping_compression_per_s": 1.4,
+    "damping_relaxation_per_s": 2.0,
+    "max_force_n": 25000.0
+  },
+  "tyres": {
+    "front_grip": 1.0,
+    "rear_grip": 1.1,
+    "handbrake_rear_grip": 0.7,
+    "roll_influence": 0.65
+  },
+  "damage_zones": {
+    "crumple": {
+      "threshold_ns_per_step": 4200.0,
+      "softness": 1.0,
+      "radius_m": 0.45,
+      "max_depth_m": 0.72
+    },
+    "panel": {
+      "threshold_ns_per_step": 3000.0,
+      "softness": 0.9,
+      "radius_m": 0.55,
+      "max_depth_m": 0.26
+    },
+    "core": {
+      "threshold_ns_per_step": 14000.0,
+      "softness": 0.5,
+      "radius_m": 0.35,
+      "max_depth_m": 0.1
+    },
+    "narrow_contact_strength": 0.6,
+    "full_strength_width_m": 1.2
+  },
+  "parts": {
+    "bumpers": { "mass_kg": 12.0, "loosen_m": 0.08, "break_off_m": 0.4 },
+    "hood": { "mass_kg": 18.0, "loosen_m": 0.2, "break_off_m": 0.52 },
+    "doors": { "mass_kg": 28.0, "loosen_m": 0.08, "break_off_m": 0.2 },
+    "rear_doors": { "mass_kg": 24.0, "loosen_m": 0.14, "break_off_m": 0.3 },
+    "trunk": { "mass_kg": 20.0, "loosen_m": 0.16, "break_off_m": 0.5 },
+    "hinge_break_stretch_m": 0.3
+  },
+  "driving_damage": {
+    "wheel_bend_start_m": 0.04,
+    "wheel_bend_full_m": 0.12,
+    "max_toe_rad": 0.06,
+    "max_camber_rad": 0.16,
+    "engine_damage_start_m": 0.08,
+    "engine_damage_full_m": 0.65,
+    "lowest_engine_power": 0.4,
+    "frame_bend_start_rad": 0.015,
+    "frame_bend_full_rad": 0.3,
+    "max_frame_angle_rad": 0.3,
+    "frame_toe_per_rad": 0.45,
+    "max_frame_toe_rad": 0.035,
+    "frame_camber_radpm": 0.6,
+    "frame_drive_loss": 0.25,
+    "frame_scrub_impulse_ns_per_step": 8.0
+  },
+  "breakage": {
+    "glass_crack_speed_mps": 8.0,
+    "glass_shatter_speed_mps": 15.0,
+    "glass_reach_m": 4.5,
+    "glass_crack_strain_m": 0.015,
+    "glass_shatter_strain_m": 0.08,
+    "lamp_break_speed_mps": 5.0,
+    "lamp_reach_m": 1.2,
+    "lamp_break_strain_m": 0.04,
+    "max_pieces": 4000,
+    "shards_per_m2": 350.0,
+    "lamp_shards": 60,
+    "body_pieces_per_m": 300.0,
+    "spark_scrape_speed_mps": 4.0,
+    "sparks_per_step": 4
+  },
+  "air": {
+    "density_kgpm3": 1.2,
+    "drag_area_front_m2": 0.78,
+    "drag_area_top_m2": 7.0,
+    "drag_area_side_m2": 5.4,
+    "flight_turn_nms2pm2": 60.0,
+    "flight_damping_nmspm": 300.0
+  }
+}
