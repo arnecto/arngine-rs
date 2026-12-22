@@ -163,8 +163,7 @@ mod tests {
     /// The library gave corners that just touched the ground a sideways direction in half
     /// of these runs: a car sliding on its roof at 105 km/h lost 21 m/s of 29 in one step.
     /// Flat ground can only push up and rub, by no more than the load on it times the
-    /// friction. Steps in which the body gives way are left out: there the friction of the
-    /// whole impulse stays while a part of the load is handed back (`Car::crush_against`).
+    /// friction, also in the steps in which the body gives way.
     #[test]
     fn flat_ground_does_not_stop_a_sliding_or_rolling_car_like_a_wall() {
         let mut faults = Vec::new();
@@ -178,13 +177,15 @@ mod tests {
                         let mut worst = (0.0, 0, Vec3::ZERO);
                         let mut upright = 1.0_f32;
                         for step in 0..180 {
-                            let (before, _) = sim.car_velocity();
                             sim.step(NONE);
+                            // After the tyres and the air, which act before the physics step.
+                            let before = sim.cars[0].carry.linear;
                             let change = (sim.car_velocity().0 - before) * mass;
                             let load = change.y + mass * GRAVITY * DT;
-                            // The tyres hold 1.1 times the load, the air some of the rest.
-                            let over = change.with_y(0.0).length() - 1.2 * load.max(0.0) - 150.0;
-                            if over > worst.0 && !sim.cars[0].carry.crushed {
+                            let most = FRICTION * load.max(0.0);
+                            // Loose parts pull a little by their hinges.
+                            let over = change.with_y(0.0).length() - 1.1 * most - 50.0;
+                            if over > worst.0 {
                                 worst = (over, step, change / mass);
                             }
                             upright = upright.min(least_upright(&sim, ground));

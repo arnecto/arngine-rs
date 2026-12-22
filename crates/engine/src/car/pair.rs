@@ -11,8 +11,8 @@ use glam::Vec3;
 use rapier3d::prelude::PhysicsWorld;
 
 use super::{
-    Against, Block, Car, Contact, Crush, FRICTION, IMPACT_GAP_STEPS, IMPACT_MIN_SPEED, MIN_DENT,
-    Other, Pose, Resistance, SimEvent, StepCarry, contacts_with, face_of, from_rapier, to_rapier,
+    Against, Block, Car, Contact, Crush, IMPACT_GAP_STEPS, IMPACT_MIN_SPEED, MIN_DENT, Other, Pose,
+    Resistance, SimEvent, StepCarry, contacts_with, face_of, from_rapier, to_rapier,
 };
 use crate::debris::Debris;
 use crate::paint_damage::{PaintDamage, Rub};
@@ -372,12 +372,11 @@ fn hand_back(
     }
     let mut share = (speed - slow) / gain;
     // What friction the impulse that stays can bear, and the rest of it back to both.
-    let friction = friction_between(a, b, world, push.normal);
+    let friction = friction_between(a, b, push.normal);
     let rubbed = friction.length();
-    let most: f32 = FRICTION
-        * contacts_with(&a.contacts, Against::Car(b.index))
-            .map(|c| c.impulse)
-            .sum::<f32>();
+    let most: f32 = contacts_with(&a.contacts, Against::Car(b.index))
+        .map(|c| c.grip * c.impulse)
+        .sum();
     if rubbed > most * (1.0 - share) {
         let mut free = |impulse: Vec3| {
             for (car, impulse) in [(a, impulse), (b, -impulse)] {
@@ -408,21 +407,19 @@ fn hand_back(
 }
 
 /// The impulse (N s) by which `a` dragged `b` along with it across `normal` in the physics
-/// step, by friction; `b` held `a` back by the same. To be called when the impulses along
-/// the normals have been taken out of the motion of both.
+/// step, by friction; `b` held `a` back by the same.
 ///
-/// The solver does not report its friction, so it is read from the momentum that each car
-/// has gained besides. The ground, an obstacle or a third car can have a part in that of
-/// one of the two, but hardly the same in that of the other: the smaller one counts, and
-/// none if they do not oppose each other.
-fn friction_between(a: &Car, b: &Car, world: &PhysicsWorld, normal: Vec3) -> Vec3 {
-    let gained = |car: &Car| {
-        let body = &world.bodies[car.car];
-        let fallen = from_rapier(world.gravity) * DT;
-        let change = from_rapier(body.linvel()) - car.carry.linear - fallen;
-        (change * body.mass()).reject_from_normalized(normal)
+/// It is known from the motion of each of the two (`friction::share_out`), less well where
+/// one of them touches other things too: the smaller one counts, and none if they do not
+/// oppose each other.
+fn friction_between(a: &Car, b: &Car, normal: Vec3) -> Vec3 {
+    let felt = |car: &Car, other: &Car| {
+        contacts_with(&car.contacts, Against::Car(other.index))
+            .map(|c| c.friction)
+            .sum::<Vec3>()
+            .reject_from_normalized(normal)
     };
-    let (by_a, by_b) = (-gained(a), gained(b));
+    let (by_a, by_b) = (-felt(a, b), felt(b, a));
     if by_a.dot(by_b) <= 0.0 {
         Vec3::ZERO
     } else if by_a.length_squared() < by_b.length_squared() {
@@ -527,7 +524,9 @@ mod tests {
     use glam::Quat;
 
     use super::*;
-    use crate::car::{CAR_REST_HEIGHT, CarSim, CarSpawn, GRAVITY, Layout, ObstacleKind, WALL};
+    use crate::car::{
+        CAR_REST_HEIGHT, CarSim, CarSpawn, FRICTION, GRAVITY, Layout, ObstacleKind, WALL,
+    };
     use crate::car_model::{self, CarModel};
     use crate::car_params::CarParams;
     use crate::car_type::CarType::{self, Crossover, Sedan};
