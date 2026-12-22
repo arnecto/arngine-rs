@@ -2984,6 +2984,8 @@ pub(crate) fn from_rapier(v: RapierVec3) -> Vec3 {
 mod tests {
     use super::*;
     use crate::car_params::AirParams;
+    use crate::panels::Panel;
+    use crate::sheet::SheetTopology;
 
     /// The default scene with its car of `car_type` at `pose`.
     fn layout_with(car_type: CarType, pose: Pose) -> Layout {
@@ -3283,7 +3285,8 @@ mod tests {
     }
 
     fn model() -> Arc<CarModel> {
-        let model = crate::car_model::load(&crate::car_model::shipped()).expect("loads");
+        let model =
+            crate::car_model::load(&crate::car_model::shipped(), CarType::Sedan).expect("loads");
         Arc::new(model)
     }
 
@@ -4248,7 +4251,7 @@ mod tests {
 
     fn crossover_model() -> Arc<CarModel> {
         let path = crate::car_model::shipped_for(CarType::Crossover);
-        Arc::new(crate::car_model::load(&path).expect("loads"))
+        Arc::new(crate::car_model::load(&path, CarType::Crossover).expect("loads"))
     }
 
     /// A crossover with its own hulls, dropped from `height` above where it just touches
@@ -5929,5 +5932,157 @@ mod tests {
         assert_eq!(sim.damage_version(), damage);
         assert_eq!(sim.cars().map(|c| c.index()).collect::<Vec<_>>(), [0, 1]);
         assert_eq!(sim.hulls.len(), 28);
+    }
+
+    // ---- Panels, edge lists and the physics digest (step D1 of the panel cage plan) ----
+
+    /// The scene `scenes/<name>.json` with the loaded model, started.
+    fn scene_sim(name: &str) -> CarSim {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../scenes/{name}.json"));
+        let scene = crate::scene_file::load_file(&path).expect("the scene loads");
+        let mut sim = CarSim::with_model(model());
+        scene.start(&mut sim);
+        sim
+    }
+
+    /// The largest stretch, the 99th percentile of the stretch and the strongest
+    /// shortening among `strains` (length over undamaged length, less 1).
+    fn strain_summary(strains: impl Iterator<Item = f32>) -> (f32, f32, f32) {
+        let mut sorted: Vec<f32> = strains.collect();
+        sorted.sort_unstable_by(f32::total_cmp);
+        let last = sorted.len() - 1;
+        let p99 = sorted[(last as f32 * 0.99).round() as usize];
+        (sorted[last], p99, sorted[0])
+    }
+
+    /// Edges inside the front panels (both ends kept by the panel, no glass or lamps) after
+    /// a 50 km/h hit with the loaded model, as drawn. The dents and the imprint stretch the
+    /// sheet at the edge of the wrap far beyond what sheet metal does; this guards against
+    /// it getting worse. Measured before step D1 (Linux, equal to Windows for the car hash):
+    /// thin pillar max 483.18 %, 99th percentile 281.93 %; offset barrier 262.36 % and
+    /// 177.64 %. The target is at most 5 % and a 99th percentile of at most 2 %, for D2
+    /// (panel cages); a relaxation of the drawn sheet alone could not reach it (journal,
+    /// 2026-12-21). Shortening is reported, not limited, until D3.
+    #[test]
+    fn front_sheet_keeps_its_edge_lengths() {
+        for (name, most_before, p99_before) in [
+            ("test-thin-front", 4.8319, 2.8194),
+            ("test-offset-front", 2.6237, 1.7765),
+        ] {
+            let mut sim = scene_sim(name);
+            run(&mut sim, NONE, 300);
+            let mut undamaged = sim.body().clone();
+            undamaged.points.clone_from(&sim.cars[0].rest);
+            let sheet = SheetTopology::new(&undamaged);
+            let (most, p99, shortest) = strain_summary(sheet.strains(&sim.body().points));
+            println!(
+                "{name}: stretch max {:.4} %, p99 {:.4} %, shortening max {:.2} %",
+                100.0 * most,
+                100.0 * p99,
+                -100.0 * shortest
+            );
+            assert!(
+                most <= most_before && p99 <= p99_before,
+                "{name}: {most} {p99}"
+            );
+        }
+    }
+
+    /// The edge lists are made per car, whatever its type: every front panel of either
+    /// model has edges, at their undamaged length on an undamaged car, and a hit on one car
+    /// strains only its own.
+    #[test]
+    fn every_car_has_its_own_front_sheet() {
+        let mut sim = two_cars();
+        let sheets: Vec<SheetTopology> = sim.cars().map(|c| SheetTopology::new(c.body())).collect();
+        let most = |sim: &CarSim, i: usize| {
+            let strains = sheets[i].strains(&sim.cars[i].surface.points);
+            strain_summary(strains).0
+        };
+        for (i, sheet) in sheets.iter().enumerate() {
+            let paint = &sim.cars[i].surface.looks[crate::car_body::PAINT];
+            for panel in Panel::ALL.into_iter().filter(|p| p.is_front()) {
+                let mut inside = vec![false; sim.cars[i].surface.points.len()];
+                for (triangle, _) in
+                    (paint.triangles.iter().zip(&paint.panels)).filter(|t| *t.1 == panel)
+                {
+                    triangle.iter().for_each(|&p| inside[p as usize] = true);
+                }
+                let edges = sheet
+                    .inner_edges()
+                    .filter(|&(a, b, _)| inside[a] && inside[b]);
+                assert!(edges.count() > 100, "car {i}: {panel:?}");
+            }
+            assert_eq!(most(&sim, i), 0.0, "car {i}");
+        }
+        launch_car(&mut sim, 0, Vec3::NEG_X * 20.0);
+        for _ in 0..240 {
+            sim.step(NONE);
+        }
+        assert!(sim.cars[0].damage_version > 0, "the wall was not reached");
+        assert!(most(&sim, 0) > 0.05 && most(&sim, 1) == 0.0);
+    }
+
+    /// FNV-1a 64-bit hash of what the physics sees, without the drawn shape: per car the
+    /// pose, velocities, wheels, collision hull points and the depth they have given, wheel
+    /// mountings and engine power, parts, and the bend (the drawn one and the hulls').
+    fn physics_digest(sim: &CarSim) -> u64 {
+        let mut hasher = Fnv1a64::new();
+        for car in &sim.cars {
+            let pose = car.pose(&sim.world);
+            let (linear, angular) = car.velocity(&sim.world);
+            for value in pose
+                .position
+                .to_array()
+                .into_iter()
+                .chain(pose.rotation.to_array())
+                .chain(linear.to_array())
+                .chain(angular.to_array())
+                .chain(car.vehicle.wheel_state())
+                .chain(
+                    car.parts
+                        .iter()
+                        .flat_map(|part| part.points.iter().chain(&part.shape_points))
+                        .flat_map(|p| p.to_array()),
+                )
+                .chain(car.parts.iter().flat_map(|part| part.used))
+                .chain(car.drive.state())
+                .chain(car.detachable.state(&sim.world))
+                .chain(car.lattice.state())
+                .chain(car.hull_bend.state())
+            {
+                hasher.write(&value.to_bits().to_le_bytes());
+            }
+        }
+        hasher.finish()
+    }
+
+    /// Steps that only change the drawing (D1, D3, D4 of `docs/PLAN_PANEL_CAGE.md`) must
+    /// keep these. Recorded on Linux before step D1, where the car hash equals the Windows
+    /// one; if a platform gives other values for an unchanged build, record them here.
+    #[test]
+    fn the_physics_digest_stays_as_recorded() {
+        let expected: [(&str, u64, u64); 4] = [
+            ("test-thin-front", 400, 0x8f94_5a75_01c1_c414),
+            ("test-offset-front", 400, 0xad74_9fb7_fe5d_8d03),
+            ("test-thin-side", 400, 0x9411_686f_c281_858a),
+            ("default", 1000, 0x295d_7fef_091d_a77c),
+        ];
+        for (name, ticks, digest) in expected {
+            let mut sim = scene_sim(name);
+            for tick in 0..ticks {
+                // The default scene stands still; it runs the scripted drive into the wall.
+                let input = if name == "default" {
+                    scripted_input(tick)
+                } else {
+                    NONE
+                };
+                sim.step(input);
+            }
+            let now = physics_digest(&sim);
+            println!("{name}: {now:#018x}");
+            assert_eq!(now, digest, "{name}: {now:#018x}");
+        }
     }
 }

@@ -179,10 +179,11 @@ fn cut_along(surface: &mut Surface, line: &Line, beside: f32, other: &[bool]) {
             .find(|&i| split[i].is_some() && (cut_sides == 1 || split[(i + 2) % 3].is_none()))
             .unwrap_or(0);
         let [a, b, c] = std::array::from_fn(|i| triangle[(i + turn) % 3]);
-        let part = faces.parts[face];
+        let (part, panel) = (faces.parts[face], faces.panels[face]);
         let mut add = |triangle| {
             faces.triangles.push(triangle);
             faces.parts.push(part);
+            faces.panels.push(panel);
         };
         match (split[turn], split[(turn + 1) % 3]) {
             (Some(ab), Some(bc)) => {
@@ -407,6 +408,7 @@ mod tests {
         assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
         for faces in &surface.looks {
             assert_eq!(faces.triangles.len(), faces.parts.len());
+            assert_eq!(faces.triangles.len(), faces.panels.len());
         }
     }
 
@@ -459,10 +461,9 @@ mod tests {
     /// Which points each line of the crossover moves on the loaded model.
     #[test]
     fn the_crossover_lines_land_on_its_hood_and_roof_only() {
-        let model = crate::car_model::load(&crate::car_model::shipped_for(
-            crate::car_type::CarType::Crossover,
-        ))
-        .expect("the crossover model loads");
+        let crossover = crate::car_type::CarType::Crossover;
+        let model = crate::car_model::load(&crate::car_model::shipped_for(crossover), crossover)
+            .expect("the crossover model loads");
         let surface = &model.surface;
         let creases = Creases::new(surface, &CROSSOVER_FOLDS, SideBands::CROSSOVER);
         assert_eq!(creases.folds_count(), CROSSOVER_FOLDS.lines.len());

@@ -1681,7 +1681,8 @@ mod tests {
         // `--car --scene scenes/default.json --ticks 1000 --headless-hash` must print the
         // same hash as `--car` alone: the same run with the shipped model.
         let model = || {
-            let model = crate::car_model::load(&crate::car_model::shipped()).expect("loads");
+            let model = crate::car_model::load(&crate::car_model::shipped(), CarType::Sedan)
+                .expect("loads");
             std::sync::Arc::new(model)
         };
         let mut plain = CarSim::with_model(model());

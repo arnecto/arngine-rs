@@ -24,27 +24,72 @@ use crate::car_type::CarType;
 use crate::crease;
 use crate::engine_bay::{BAY_COLOUR_COUNT, BayMesh, EngineBay};
 use crate::paint_damage::PaintTopology;
+use crate::panels::{Bands, Panel};
 use crate::underside::Underside;
 use crate::vehicle::WHEEL_COUNT;
 
 /// The nodes of the body and the part that each belongs to. The front fenders are not
 /// detachable: they are dented with the body.
-const BODY_NODES: [(&str, Option<PartKind>); 13] = [
-    ("Body", None),
-    ("Fender_FL", None),
-    ("Fender_FR", None),
-    ("Bumper_F", Some(PartKind::FrontBumper)),
-    ("Bumper_R", Some(PartKind::RearBumper)),
-    ("Hood", Some(PartKind::Hood)),
-    ("Door_L", Some(PartKind::LeftDoor)),
-    ("Door_R", Some(PartKind::RightDoor)),
-    ("Door_RL", Some(PartKind::LeftRearDoor)),
-    ("Door_RR", Some(PartKind::RightRearDoor)),
-    ("Trunk", Some(PartKind::Trunk)),
+const BODY_NODES: [(&str, Option<PartKind>, NodePanel); 13] = [
+    ("Body", None, NodePanel::Bands),
+    // The front fenders are part of the deforming body, but panels of their own.
+    ("Fender_FL", None, NodePanel::Fixed(Panel::FenderFL)),
+    ("Fender_FR", None, NodePanel::Fixed(Panel::FenderFR)),
+    (
+        "Bumper_F",
+        Some(PartKind::FrontBumper),
+        NodePanel::Fixed(Panel::BumperF),
+    ),
+    (
+        "Bumper_R",
+        Some(PartKind::RearBumper),
+        NodePanel::Fixed(Panel::BumperR),
+    ),
+    ("Hood", Some(PartKind::Hood), NodePanel::Fixed(Panel::Hood)),
+    (
+        "Door_L",
+        Some(PartKind::LeftDoor),
+        NodePanel::Fixed(Panel::DoorL),
+    ),
+    (
+        "Door_R",
+        Some(PartKind::RightDoor),
+        NodePanel::Fixed(Panel::DoorR),
+    ),
+    (
+        "Door_RL",
+        Some(PartKind::LeftRearDoor),
+        NodePanel::Fixed(Panel::DoorRL),
+    ),
+    (
+        "Door_RR",
+        Some(PartKind::RightRearDoor),
+        NodePanel::Fixed(Panel::DoorRR),
+    ),
+    (
+        "Trunk",
+        Some(PartKind::Trunk),
+        NodePanel::Fixed(Panel::Trunk),
+    ),
     // Children of the front doors in the file.
-    ("Mirror_L", Some(PartKind::LeftDoor)),
-    ("Mirror_R", Some(PartKind::RightDoor)),
+    (
+        "Mirror_L",
+        Some(PartKind::LeftDoor),
+        NodePanel::Fixed(Panel::DoorL),
+    ),
+    (
+        "Mirror_R",
+        Some(PartKind::RightDoor),
+        NodePanel::Fixed(Panel::DoorR),
+    ),
 ];
+/// How the faces of a node get their panel: all the same, or by the car type's bands
+/// (`CarType::panels`).
+#[derive(Clone, Copy)]
+enum NodePanel {
+    Fixed(Panel),
+    Bands,
+}
 /// The node origins that are the hinges of their parts.
 const HINGE_NODES: [(&str, PartKind); 6] = [
     ("Hood", PartKind::Hood),
@@ -169,16 +214,16 @@ pub fn sim_with_model_or_fallback(
     car_type: CarType,
     path: Option<&Path>,
 ) -> (CarSim, Option<String>) {
-    match load_one_line(path) {
+    match load_one_line(path, car_type) {
         Ok(model) => (CarSim::for_type(car_type, Some(model)), None),
         Err(line) => (CarSim::for_type(car_type, None), Some(line)),
     }
 }
 
 /// The model at `path`, or why it cannot be used, in one line.
-fn load_one_line(path: Option<&Path>) -> Result<Arc<CarModel>, String> {
+fn load_one_line(path: Option<&Path>, car_type: CarType) -> Result<Arc<CarModel>, String> {
     path.ok_or_else(|| "cannot find the `assets` directory".to_string())
-        .and_then(load)
+        .and_then(|path| load(path, car_type))
         .map(Arc::new)
         .map_err(|err| err.split_whitespace().collect::<Vec<_>>().join(" "))
 }
@@ -211,7 +256,7 @@ impl CarLibrary {
                 .assets
                 .as_ref()
                 .map(|dir| dir.join(car_type.model_file()));
-            match load_one_line(path.as_deref()) {
+            match load_one_line(path.as_deref(), car_type) {
                 Ok(model) => *slot = Some(model),
                 Err(error) => eprintln!("error: {error}; using the generated car body"),
             }
@@ -247,11 +292,12 @@ impl CarLibrary {
     }
 }
 
-/// Loads the car model. Never panics: every problem is returned as a message.
-pub fn load(path: &Path) -> Result<CarModel, String> {
+/// Loads the model of a car of `car_type` (whose panel bands split its body). Never
+/// panics: every problem is returned as a message.
+pub fn load(path: &Path, car_type: CarType) -> Result<CarModel, String> {
     let fail = |what: String| format!("cannot load car model {}: {what}", path.display());
     read(path)
-        .and_then(|(document, buffers)| build(&document, &buffers))
+        .and_then(|(document, buffers)| build(&document, &buffers, car_type.panels()))
         .map_err(fail)
 }
 
@@ -425,7 +471,11 @@ impl Weld {
     }
 }
 
-fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<CarModel, String> {
+fn build(
+    document: &gltf::Document,
+    buffers: &[gltf::buffer::Data],
+    bands: &Bands,
+) -> Result<CarModel, String> {
     let mut colours = [[0.0; 3]; MATERIALS.len()];
     let mut weld = Weld::default();
     let mut surface = Surface {
@@ -438,7 +488,7 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
         splits: Vec::new(),
     };
     let mut origins = [None; PART_COUNT];
-    for (name, part) in BODY_NODES {
+    for (name, part, node_panel) in BODY_NODES {
         let (triangles, origin) = node_triangles(document, buffers, name, &mut colours)?;
         if let Some(&(_, kind)) = HINGE_NODES.iter().find(|&&(node, _)| node == name) {
             origins[kind as usize] = Some(origin);
@@ -450,6 +500,10 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
             if a == b || b == c || c == a {
                 continue;
             }
+            let panel = match node_panel {
+                NodePanel::Fixed(panel) => panel,
+                NodePanel::Bands => bands.body(corners),
+            };
             // The body carries the dark faces that show where a part is missing.
             if material == DARK && name == "Body" {
                 surface.inner.push(triangle);
@@ -462,6 +516,7 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
                     .ok_or_else(|| format!("node `{name}` has an unexpected material"))?;
                 faces.triangles.push(triangle);
                 faces.parts.push(part);
+                faces.panels.push(panel);
                 continue;
             }
             let Some(faces) = surface.looks.get_mut(material) else {
@@ -469,6 +524,7 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
             };
             faces.triangles.push(triangle);
             faces.parts.push(part);
+            faces.panels.push(panel);
             outer += 1;
         }
         if outer == 0 {
@@ -826,7 +882,7 @@ mod tests {
 
     #[test]
     fn loads_with_all_nodes() {
-        let model = load(&shipped()).expect("shipped model loads");
+        let model = load(&shipped(), CarType::Sedan).expect("shipped model loads");
         let surface = &model.surface;
         for kind in PartKind::ALL {
             assert!(
@@ -965,7 +1021,7 @@ mod tests {
 
     #[test]
     fn welded_body_surface_is_closed() {
-        let surface = load(&shipped()).expect("loads").surface;
+        let surface = load(&shipped(), CarType::Sedan).expect("loads").surface;
         for (i, p) in surface.points.iter().enumerate() {
             let twin = surface.points[i + 1..]
                 .iter()
@@ -987,7 +1043,7 @@ mod tests {
 
     #[test]
     fn everything_but_the_skin_follows_it() {
-        let surface = load(&shipped()).expect("loads").surface;
+        let surface = load(&shipped(), CarType::Sedan).expect("loads").surface;
         let skin = Skin::new(&surface);
         // The skin is closed by itself and is most of the outer surface.
         let edges: HashSet<(u32, u32)> = skin
@@ -1042,7 +1098,7 @@ mod tests {
             PartKind::LeftRearDoor,
             PartKind::RightRearDoor,
         ];
-        let surface = load(&shipped()).expect("loads").surface;
+        let surface = load(&shipped(), CarType::Sedan).expect("loads").surface;
         let skin = Skin::new(&surface);
         // No dark copy of a door stays in the body: none lies under a door's skin.
         let owner: HashMap<[u32; 3], Option<PartKind>> = surface.triangles().collect();
@@ -1076,7 +1132,7 @@ mod tests {
 
     #[test]
     fn the_engine_bay_lies_inside_the_body_and_under_the_hood() {
-        let model = load(&shipped()).expect("loads");
+        let model = load(&shipped(), CarType::Sedan).expect("loads");
         let (surface, bay) = (&model.surface, &model.bay);
         assert!(!bay.soft.points.is_empty() && !bay.block.points.is_empty());
         assert_eq!(bay.followers.len(), bay.soft.points.len());
@@ -1131,7 +1187,7 @@ mod tests {
         }
         let path = std::env::temp_dir().join(format!("arngine-nobay-{}.glb", std::process::id()));
         std::fs::write(&path, bytes).expect("write");
-        let model = load(&path);
+        let model = load(&path, CarType::Sedan);
         let _ = std::fs::remove_file(&path);
         let model = model.expect("loads without a bay");
         assert!(model.bay.is_empty() && model.bay.under_hood.is_empty());
@@ -1139,7 +1195,7 @@ mod tests {
 
     #[test]
     fn the_underside_is_under_the_floor_or_in_the_wheel_wells() {
-        let model = load(&shipped()).expect("loads");
+        let model = load(&shipped(), CarType::Sedan).expect("loads");
         let under = &model.underside;
         assert!(!under.soft.points.is_empty() && !under.gear.points.is_empty());
         assert_eq!(under.followers.len(), under.soft.points.len());
@@ -1167,7 +1223,7 @@ mod tests {
         }
         let path = std::env::temp_dir().join(format!("arngine-nounder-{}.glb", std::process::id()));
         std::fs::write(&path, bytes).expect("write");
-        let model = load(&path);
+        let model = load(&path, CarType::Sedan);
         let _ = std::fs::remove_file(&path);
         let under = model.expect("loads without an underside").underside;
         assert!(under.soft.points.is_empty() && under.gear.points.is_empty());
@@ -1184,7 +1240,7 @@ mod tests {
         }
         let path = std::env::temp_dir().join(format!("arngine-bare-{}.glb", std::process::id()));
         std::fs::write(&path, bytes).expect("write");
-        let model = load(&path);
+        let model = load(&path, CarType::Sedan);
         let _ = std::fs::remove_file(&path);
         let model = model.expect("loads without a cabin");
         assert!(model.interior.iter().all(Vec::is_empty));
@@ -1195,7 +1251,7 @@ mod tests {
     #[test]
     fn the_crossover_loads_with_a_closed_body_and_the_sedan_wheels() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/crossover.glb");
-        let model = load(&path).expect("crossover loads");
+        let model = load(&path, CarType::Crossover).expect("crossover loads");
         let (document, buffers) = read(&path).expect("reads");
         // Every node the loader knows, including the optional ones.
         let optional = [
@@ -1205,7 +1261,7 @@ mod tests {
             UNDERBODY_NODE,
             GEAR_NODE,
         ];
-        let names = BODY_NODES.iter().map(|&(name, _)| name);
+        let names = BODY_NODES.iter().map(|&(name, _, _)| name);
         for name in names
             .chain(WHEEL_NODES)
             .chain(CALIPER_NODES)
@@ -1358,7 +1414,9 @@ mod tests {
     #[test]
     fn the_hulls_do_not_stick_out_of_the_model() {
         for (car_type, limit) in [(CarType::Sedan, 0.11), (CarType::Crossover, 0.08)] {
-            let surface = load(&shipped_for(car_type)).expect("loads").surface;
+            let surface = load(&shipped_for(car_type), car_type)
+                .expect("loads")
+                .surface;
             let mut worst = (0.0_f32, Vec3::ZERO);
             for part in crate::car_body::collision_parts(car_type.profile()) {
                 for p in part.points {
@@ -1529,5 +1587,51 @@ mod tests {
             assert_eq!(sim.state_hash(), generated);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_face_has_a_panel_and_the_front_fenders_are_their_own() {
+        for car_type in CarType::ALL {
+            let model = load(&shipped_for(car_type), car_type).expect("shipped model loads");
+            let surface = &model.surface;
+            let name = car_type.name();
+            let mut faces_of = [0_usize; crate::panels::PANEL_COUNT];
+            for faces in surface.looks.iter().chain(&surface.lining) {
+                assert_eq!(faces.panels.len(), faces.triangles.len());
+                for (&part, &panel) in faces.parts.iter().zip(&faces.panels) {
+                    faces_of[panel as usize] += 1;
+                    match part {
+                        Some(kind) => assert_eq!(panel, Panel::of_part(kind)),
+                        None => assert!(panel.rank() > 1, "{name}: {panel:?} without a part"),
+                    }
+                }
+            }
+            for panel in Panel::ALL {
+                println!("{name} {panel:?}: {} faces", faces_of[panel as usize]);
+                assert!(faces_of[panel as usize] > 0, "{name}: {panel:?}");
+            }
+            // The fenders are on the sides ahead of the doors, the front end ahead of the
+            // cowl, the rear end behind the rear arches and the roof above the windows.
+            let paint = &surface.looks[PAINT];
+            for (triangle, &panel) in paint.triangles.iter().zip(&paint.panels) {
+                let centre = triangle
+                    .iter()
+                    .map(|&i| surface.points[i as usize])
+                    .sum::<Vec3>()
+                    / 3.0;
+                match panel {
+                    Panel::FenderFL => {
+                        assert!(centre.z < 0.0 && centre.x > 0.8, "{name}: {centre}")
+                    }
+                    Panel::FenderFR => {
+                        assert!(centre.z > 0.0 && centre.x > 0.8, "{name}: {centre}")
+                    }
+                    Panel::FrontEnd => assert!(centre.x > 0.9, "{name}: {centre}"),
+                    Panel::RearEnd => assert!(centre.x < -1.8, "{name}: {centre}"),
+                    Panel::Roof => assert!(centre.y > 0.3, "{name}: {centre}"),
+                    _ => {}
+                }
+            }
+        }
     }
 }

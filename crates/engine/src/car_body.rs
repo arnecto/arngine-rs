@@ -5,6 +5,8 @@
 
 use glam::Vec3;
 
+use crate::panels::{self, Panel};
+
 /// Half of the body length.
 pub const HALF_LENGTH: f32 = 2.25;
 /// Half of the body width at the sills.
@@ -159,11 +161,12 @@ fn part_of(axis: usize, max_side: bool, cell: [usize; 3]) -> Option<PartKind> {
     }
 }
 
-/// The triangles of one look and the detachable part of each.
+/// The triangles of one look, and the detachable part and the panel of each.
 #[derive(Clone, Default)]
 pub struct Faces {
     pub triangles: Vec<[u32; 3]>,
     pub parts: Vec<Option<PartKind>>,
+    pub panels: Vec<Panel>,
 }
 
 /// A point that is not dented by itself but moves with the body surface next to it: it is
@@ -340,9 +343,18 @@ pub fn surface() -> Surface {
                     } else {
                         PAINT
                     };
+                    let part = part_of(axis, max_side, cell);
+                    let centre = [p, q, r, s]
+                        .iter()
+                        .map(|&i| surface.points[i as usize])
+                        .sum::<Vec3>()
+                        / 4.0;
                     let faces = &mut surface.looks[look];
                     let list = &mut faces.triangles;
-                    faces.parts.extend([part_of(axis, max_side, cell); 2]);
+                    faces.parts.extend([part; 2]);
+                    faces
+                        .panels
+                        .extend([panels::generated_body(part, centre); 2]);
                     // Alternating diagonals crumple less regularly.
                     if (a + b) % 2 == 0 {
                         list.extend([[p, q, r], [p, r, s]]);
@@ -424,7 +436,7 @@ pub const CROSSOVER: Profile = Profile {
 };
 
 /// Linear interpolation through (x, value) points in rising x, clamped at the ends.
-fn along(points: &[(f32, f32)], x: f32) -> f32 {
+pub(crate) fn along(points: &[(f32, f32)], x: f32) -> f32 {
     let mut previous = points[0];
     if x <= previous.0 {
         return previous.1;

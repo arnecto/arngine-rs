@@ -562,7 +562,7 @@ mod tests {
             CarType::ALL
                 .iter()
                 .map(|car_type| {
-                    let model = car_model::load(&assets().join(car_type.model_file()));
+                    let model = car_model::load(&assets().join(car_type.model_file()), *car_type);
                     let params = CarParams::load(&assets().join(car_type.data_file()));
                     (
                         Arc::new(model.expect("the model loads")),
