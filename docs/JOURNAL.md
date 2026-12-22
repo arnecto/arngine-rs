@@ -679,3 +679,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Crates used: none new. Borrow-checker redesigns: none (one local fix in the relaxation: a second `Arc` handle so the sweeps could borrow `self`). `unsafe` added: none. Panics: none.
 - AI-agent mistakes: the first runs of both tests disabled the relaxation before `SceneData::start`, which rebuilds the car, so "before" and "after" were the same run (caught because nothing changed).
 - Verification (Linux, lavapipe for screenshots): fmt, clippy `--all-targets -D warnings`, 251 release tests pass (240 engine, 11 binary); car `6badf3cf6249af1c` (twice, and with `scenes/default.json`), sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`, unchanged and equal to Windows; the recorded physics digests also pass on plain `main`. Screenshots of both test scenes with the old and new executable match (2 pixels differ in one, debris timing). Window smoke test on Linux (Xvfb): resize to 500 x 400 and 1200 x 700, minimize and restore, R, Esc closes, no panic. Not verified: Windows run of the new tests (the recorded digests assume Windows matches Linux, as the car hash does), frame time (no change expected: nothing new runs per frame or per step), hot reload and the editor by hand (untouched code).
+
+### 2026-12-22 - editor design and plan - main session
+- Done: studied the current editor (also the multi-car version on `feature/car-crossover`), showed the owner HTML mockups; chosen: docked and floating panel layouts plus three themes, switched in Settings. Plan in `docs/PLAN_EDITOR.md`. No engine code changed.
+- Time spent: not timed.
+- Crates used: none. Checked for the plan: `transform-gizmo-egui` 0.11.0 needs egui 0.36, so it does not fit the project's 0.38.1.
+- Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the first mockups assigned `W`/`E` to the gizmo tools and `Esc` to Stop, which clash with the current controls; caught while writing the plan.
+- Not delegated (design only; one sub-agent looked up editor documentation). Not verified: nothing was built from this branch.
