@@ -147,6 +147,13 @@ smoke test, journal) and is compared with the step before by alternated runs.
 | O4 | **Parallel crushing loops** (crumple, lattice bend, normal turns) on the same pool | about 2 to 3 ms of a crushing step **(estimate)** | 80 lines | determinism; follow the rule above | Sonnet | after O3b |
 | O5 | **Only if crash p99 is still over 33 ms:** spread one rebuild over two frames (skin first, the rest next), or apply the lattice bend in the vertex shader | unknown until O3b is measured | 150 / 400 lines | one frame of visible mismatch; shader and shadow passes | Sonnet / Opus | last |
 
+**Later option, noted 2026-12-23 at the owner's earlier suggestion (not approved, not to be
+built now):** on strong PCs, compute the visible deformation (bent positions and normals) on
+the GPU. It is picture only: the simulation state, its hashes and the collision hulls stay on
+the CPU. Compare it with CPU threads (O3b) once O3a has numbers; the reference machine's GPU
+already limits the frame, so it needs a stronger machine to judge. No new crate is needed
+(wgpu compute or vertex shaders).
+
 Not proposed: LTO (revisit for a release build), render thread, parallel command encoding,
 culling, parallel rapier, changes to the sphere slice.
 
