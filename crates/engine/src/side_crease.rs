@@ -22,12 +22,8 @@ const SITES: usize = 4;
 const HALF_RAYS: usize = 3;
 /// A dent this close to a place drives its folds (m).
 const NEAR: f32 = 0.5;
-/// The heights (m) between which the doors and fenders are.
-const HIT_HEIGHTS: [f32; 2] = [-0.26, -0.02];
-/// The sill and the belt line hold: the folds fade out towards these heights (m).
-const SILL: f32 = -0.4;
+/// The folds fade out over this much of the height above the sill and below the belt (m).
 const SILL_FADE: f32 = 0.1;
-const BELT: f32 = 0.15;
 const BELT_FADE: f32 = 0.08;
 /// A dent below this leaves the metal flat, and one of `FULL` or more folds it completely
 /// (m).
@@ -36,6 +32,40 @@ const FULL: f32 = 0.22;
 
 /// Radius over which the top of a ridge is rounded (m): about a cell of the body.
 const TOP: f32 = 0.016;
+
+/// The heights of a car's side that bound its folds (m, car frame). The sill and the belt
+/// line hold: the folds fade out towards them. A hit's place is taken between the two
+/// `hit_heights`, where the doors and fenders are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SideBands {
+    pub sill: f32,
+    pub belt: f32,
+    pub hit_heights: [f32; 2],
+}
+
+impl SideBands {
+    /// The sedan's.
+    pub const SEDAN: Self = Self {
+        sill: -0.4,
+        belt: 0.15,
+        hit_heights: [-0.26, -0.02],
+    };
+
+    /// The crossover's (`make_crossover.py`): the top of its sill cladding is at -0.445 and
+    /// the base of its windows at 0.255 to 0.33. The hit heights lie at the same shares of
+    /// the way from sill to belt as the sedan's (25 % and 69 %), rounded to 1 cm.
+    pub const CROSSOVER: Self = Self {
+        sill: -0.44,
+        belt: 0.30,
+        hit_heights: [-0.25, 0.07],
+    };
+}
+
+impl Default for SideBands {
+    fn default() -> Self {
+        Self::SEDAN
+    }
+}
 
 /// One ridge: a bent line leading away from the place of the hit.
 #[derive(Clone, Copy, Default)]
@@ -173,12 +203,13 @@ struct Side {
 #[derive(Default)]
 pub struct SideCreases {
     sides: Option<[Side; 2]>,
+    bands: SideBands,
 }
 
 impl SideCreases {
-    /// For the undamaged positions `rest`, leaving out the `stiff` points. All memory that
-    /// later hits need is taken here.
-    pub fn new(rest: &[Vec3], stiff: &[bool]) -> Self {
+    /// For the undamaged positions `rest`, leaving out the `stiff` points, with the folds
+    /// held between the `bands`. All memory that later hits need is taken here.
+    pub fn new(rest: &[Vec3], stiff: &[bool], bands: SideBands) -> Self {
         let sides = [-1.0, 1.0].map(|sign: f32| {
             let points: Vec<u32> = (0..)
                 .zip(rest.iter().zip(stiff))
@@ -197,7 +228,10 @@ impl SideCreases {
                 used: 0,
             }
         });
-        Self { sides: Some(sides) }
+        Self {
+            sides: Some(sides),
+            bands,
+        }
     }
 
     /// Notes a hit that pushes along `direction` (from the car into the obstacle) at the
@@ -207,6 +241,11 @@ impl SideCreases {
         if direction.y.abs() > 0.7 {
             return;
         }
+        let SideBands {
+            sill,
+            belt,
+            hit_heights,
+        } = self.bands;
         // From a hit on an end the folds run towards the other end.
         let toward = if direction.x.abs() > 0.7 {
             -direction.x.signum()
@@ -226,7 +265,7 @@ impl SideCreases {
                 continue;
             }
             let mut at = sum / count as f32;
-            at.y = at.y.clamp(HIT_HEIGHTS[0], HIT_HEIGHTS[1]);
+            at.y = at.y.clamp(hit_heights[0], hit_heights[1]);
             let taken = &side.sites[..side.used];
             if side.used == SITES || taken.iter().any(|s| s.at.distance(at) < MERGE) {
                 continue;
@@ -250,7 +289,7 @@ impl SideCreases {
                 if on.distance(at) < NEAR + spread {
                     site.near.push(i);
                 }
-                let held = smooth((p.y - SILL) / SILL_FADE) * smooth((BELT - p.y) / BELT_FADE);
+                let held = smooth((p.y - sill) / SILL_FADE) * smooth((belt - p.y) / BELT_FADE);
                 // Where ridges meet, the higher one counts.
                 let height = rays
                     .iter()
@@ -350,7 +389,7 @@ mod tests {
     }
 
     fn creases(rest: &[Vec3]) -> SideCreases {
-        SideCreases::new(rest, &vec![false; rest.len()])
+        SideCreases::new(rest, &vec![false; rest.len()], SideBands::SEDAN)
     }
 
     /// How far each point stands out of the dented body after one hit at `x`.
@@ -477,5 +516,28 @@ mod tests {
         let mut points = dented.clone();
         creases.fold(&dented, &rest, &mut points);
         assert_eq!(points, dented);
+    }
+
+    #[test]
+    fn the_bands_of_the_sedan_are_unchanged_and_those_of_the_crossover_lie_alike() {
+        assert_eq!(
+            SideBands::SEDAN,
+            SideBands {
+                sill: -0.4,
+                belt: 0.15,
+                hit_heights: [-0.26, -0.02],
+            }
+        );
+        assert_eq!(SideBands::default(), SideBands::SEDAN);
+        let share = |b: SideBands, h: f32| (h - b.sill) / (b.belt - b.sill);
+        for b in [SideBands::SEDAN, SideBands::CROSSOVER] {
+            assert!(b.sill < b.hit_heights[0] && b.hit_heights[0] < b.hit_heights[1]);
+            assert!(b.hit_heights[1] < b.belt);
+        }
+        for k in 0..2 {
+            let (a, b) = (SideBands::SEDAN, SideBands::CROSSOVER);
+            let (a, b) = (share(a, a.hit_heights[k]), share(b, b.hit_heights[k]));
+            assert!((a - b).abs() < 0.02, "{a} {b}");
+        }
     }
 }

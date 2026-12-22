@@ -1,0 +1,41 @@
+{
+  "version": 2,
+  "cars": [
+    {
+      "type": "sedan",
+      "number": 1,
+      "position": [50.0, 0.845, 0.0],
+      "rotation": [0.0, 1.0, 0.0, 0.0],
+      "launch": {
+        "speed_kmh": 0,
+        "direction": "forward"
+      }
+    },
+    {
+      "type": "crossover",
+      "number": 1,
+      "position": [50.0, 0.845, 10.0],
+      "rotation": [0.0, 1.0, 0.0, 0.0],
+      "launch": {
+        "speed_kmh": 0,
+        "direction": "forward"
+      }
+    }
+  ],
+  "driven": "sedan 1",
+  "sun": null,
+  "obstacles": [
+    {
+      "kind": "wall",
+      "number": 1,
+      "position": [-0.5, 1.5, 0.0],
+      "rotation": [0.0, 0.0, 0.0, 1.0]
+    },
+    {
+      "kind": "pillar",
+      "number": 1,
+      "position": [3.0, 2.0, -4.5],
+      "rotation": [0.0, 0.0, 0.0, 1.0]
+    }
+  ]
+}

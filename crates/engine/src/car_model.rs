@@ -1,4 +1,4 @@
-//! The car model loaded from `assets/models/sedan.glb` (spec section 3.12), in the car
+//! The car model loaded from `assets/models/<type>.glb` (spec section 3.12), in the car
 //! frame (+x forward, +y up, +z right, origin at the body centre). The body and the
 //! detachable parts become one welded `Surface`, so that dents leave no cracks; parts are
 //! identified by node name. The largest connected piece of it is the body itself; the
@@ -10,8 +10,8 @@
 //! handed the result.
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use glam::{Mat4, Vec3};
 
@@ -19,13 +19,14 @@ use crate::car::CarSim;
 use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Follower, LOOK_COUNT, PAINT, PART_COUNT, PartKind, Surface,
 };
+use crate::car_params::CarFiles;
+use crate::car_type::CarType;
+use crate::crease;
 use crate::engine_bay::{BAY_COLOUR_COUNT, BayMesh, EngineBay};
-use crate::panels::{self, Panel};
+use crate::paint_damage::PaintTopology;
+use crate::panels::{Bands, Panel};
 use crate::underside::Underside;
 use crate::vehicle::WHEEL_COUNT;
-
-/// Path of the model below the assets directory.
-pub const FILE: &str = "models/sedan.glb";
 
 /// The nodes of the body and the part that each belongs to. The front fenders are not
 /// detachable: they are dented with the body.
@@ -82,8 +83,8 @@ const BODY_NODES: [(&str, Option<PartKind>, NodePanel); 13] = [
         NodePanel::Fixed(Panel::DoorR),
     ),
 ];
-/// How the faces of a node get their panel: all the same, or by the bands of
-/// `panels::sedan_body`.
+/// How the faces of a node get their panel: all the same, or by the car type's bands
+/// (`CarType::panels`).
 #[derive(Clone, Copy)]
 enum NodePanel {
     Fixed(Panel),
@@ -181,28 +182,122 @@ pub struct CarModel {
     /// Empty if the model has none.
     pub underside: Underside,
     pub colours: Colours,
+    /// What the cars of each type build from `surface`, made by the first of them.
+    creased: [OnceLock<CreasedBody>; CarType::ALL.len()],
 }
 
-/// A car scene with the model at `path`, or with the generated body and the reason when
-/// the model cannot be used.
-pub fn sim_with_model_or_fallback(path: Option<&Path>) -> (CarSim, Option<String>) {
-    let loaded = path
-        .ok_or_else(|| "cannot find the `assets` directory".to_string())
-        .and_then(load);
-    match loaded {
-        Ok(model) => (CarSim::with_model(Arc::new(model)), None),
-        Err(err) => {
-            let line = err.split_whitespace().collect::<Vec<_>>().join(" ");
-            (CarSim::new(), Some(line))
-        }
+/// The surface of a car of one type on a model, undamaged, and its paint's topology.
+pub(crate) struct CreasedBody {
+    /// The model's surface cut along the type's folds, the hood unwelded; a car dents
+    /// its own copy.
+    pub(crate) surface: Surface,
+    pub(crate) paint: Arc<PaintTopology>,
+}
+
+impl CarModel {
+    /// The body of a car of `car_type` on this model, made at the first call and kept:
+    /// cutting it takes about 0.1 s.
+    pub(crate) fn creased(&self, car_type: CarType) -> &CreasedBody {
+        self.creased[car_type.index()].get_or_init(|| {
+            let mut surface = self.surface.clone();
+            crease::cut(&mut surface, car_type.folds());
+            surface.unweld(PartKind::Hood);
+            let paint = Arc::new(PaintTopology::new(&surface));
+            CreasedBody { surface, paint }
+        })
     }
 }
 
-/// Loads the car model. Never panics: every problem is returned as a message.
-pub fn load(path: &Path) -> Result<CarModel, String> {
+/// A car scene with a car of `car_type` and the model at `path` (that type's
+/// `model_file`), or with the generated body and the reason when the model cannot be used.
+pub fn sim_with_model_or_fallback(
+    car_type: CarType,
+    path: Option<&Path>,
+) -> (CarSim, Option<String>) {
+    match load_one_line(path, car_type) {
+        Ok(model) => (CarSim::for_type(car_type, Some(model)), None),
+        Err(line) => (CarSim::for_type(car_type, None), Some(line)),
+    }
+}
+
+/// The model at `path`, or why it cannot be used, in one line.
+fn load_one_line(path: Option<&Path>, car_type: CarType) -> Result<Arc<CarModel>, String> {
+    path.ok_or_else(|| "cannot find the `assets` directory".to_string())
+        .and_then(|path| load(path, car_type))
+        .map(Arc::new)
+        .map_err(|err| err.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The models of the car types, each read when its type is first needed, for a scene that
+/// can change the type of its car (the editor). A model that cannot be read is not kept:
+/// the next change to its type tries again, so that a fixed file works.
+pub struct CarLibrary {
+    assets: Option<PathBuf>,
+    models: [Option<Arc<CarModel>>; CarType::ALL.len()],
+}
+
+impl CarLibrary {
+    /// The library of a scene that began with `sim`, whose own models count as read.
+    /// `assets` is the assets directory.
+    pub fn new(assets: Option<PathBuf>, sim: &CarSim) -> Self {
+        let mut models: [Option<Arc<CarModel>>; CarType::ALL.len()] = Default::default();
+        for (car_type, model) in sim.models() {
+            models[car_type.index()] = Some(model);
+        }
+        Self { assets, models }
+    }
+
+    /// The model of `car_type`; `None` (the generated body, one error line logged) if it
+    /// cannot be read.
+    fn model(&mut self, car_type: CarType) -> Option<Arc<CarModel>> {
+        let slot = &mut self.models[car_type.index()];
+        if slot.is_none() {
+            let path = self
+                .assets
+                .as_ref()
+                .map(|dir| dir.join(car_type.model_file()));
+            match load_one_line(path.as_deref(), car_type) {
+                Ok(model) => *slot = Some(model),
+                Err(error) => eprintln!("error: {error}; using the generated car body"),
+            }
+        }
+        slot.clone()
+    }
+
+    /// Gives `sim` the model and car data of each of `types` that it has none for, so that
+    /// cars of them can be added, loaded or brought back (the generated body, with one
+    /// error line logged, where the model cannot be read).
+    pub fn provide(
+        &mut self,
+        sim: &mut CarSim,
+        types: impl IntoIterator<Item = CarType>,
+        files: &CarFiles,
+    ) {
+        for car_type in types {
+            if sim.has_kit(car_type) {
+                continue;
+            }
+            let model = self.model(car_type);
+            sim.set_kit(car_type, model, files.params(car_type));
+        }
+    }
+
+    /// Follows `sim`: builds it anew if a car's layout asks for another type than the car
+    /// is built for, with that type's model and car data. Returns that type if so.
+    pub fn sync(&mut self, sim: &mut CarSim, files: &CarFiles) -> Option<CarType> {
+        let car_type = sim.wanted_type()?;
+        let model = self.model(car_type);
+        sim.switch_type(model, files.params(car_type));
+        Some(car_type)
+    }
+}
+
+/// Loads the model of a car of `car_type` (whose panel bands split its body). Never
+/// panics: every problem is returned as a message.
+pub fn load(path: &Path, car_type: CarType) -> Result<CarModel, String> {
     let fail = |what: String| format!("cannot load car model {}: {what}", path.display());
     read(path)
-        .and_then(|(document, buffers)| build(&document, &buffers))
+        .and_then(|(document, buffers)| build(&document, &buffers, car_type.panels()))
         .map_err(fail)
 }
 
@@ -376,7 +471,11 @@ impl Weld {
     }
 }
 
-fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<CarModel, String> {
+fn build(
+    document: &gltf::Document,
+    buffers: &[gltf::buffer::Data],
+    bands: &Bands,
+) -> Result<CarModel, String> {
     let mut colours = [[0.0; 3]; MATERIALS.len()];
     let mut weld = Weld::default();
     let mut surface = Surface {
@@ -403,7 +502,7 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
             }
             let panel = match node_panel {
                 NodePanel::Fixed(panel) => panel,
-                NodePanel::Bands => panels::sedan_body(corners),
+                NodePanel::Bands => bands.body(corners),
             };
             // The body carries the dark faces that show where a part is missing.
             if material == DARK && name == "Body" {
@@ -505,6 +604,7 @@ fn build(document: &gltf::Document, buffers: &[gltf::buffer::Data]) -> Result<Ca
             cabin: std::array::from_fn(|i| colours[CABIN + i]),
             bay: std::array::from_fn(|i| colours[if i == 0 { PAINT } else { BAY + i - 1 }]),
         },
+        creased: Default::default(),
     })
 }
 
@@ -757,12 +857,18 @@ fn closest_weights(p: Vec3, [a, b, c]: [Vec3; 3]) -> [f32; 3] {
     [1.0 - v - w, v, w]
 }
 
-/// The shipped model, for tests.
+/// The shipped model of the sedan, for tests.
 #[cfg(test)]
 pub(crate) fn shipped() -> std::path::PathBuf {
+    shipped_for(CarType::Sedan)
+}
+
+/// The shipped model of `car_type`, for tests.
+#[cfg(test)]
+pub(crate) fn shipped_for(car_type: CarType) -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../assets")
-        .join(FILE)
+        .join(car_type.model_file())
 }
 
 #[cfg(test)]
@@ -776,7 +882,7 @@ mod tests {
 
     #[test]
     fn loads_with_all_nodes() {
-        let model = load(&shipped()).expect("shipped model loads");
+        let model = load(&shipped(), CarType::Sedan).expect("shipped model loads");
         let surface = &model.surface;
         for kind in PartKind::ALL {
             assert!(
@@ -915,7 +1021,7 @@ mod tests {
 
     #[test]
     fn welded_body_surface_is_closed() {
-        let surface = load(&shipped()).expect("loads").surface;
+        let surface = load(&shipped(), CarType::Sedan).expect("loads").surface;
         for (i, p) in surface.points.iter().enumerate() {
             let twin = surface.points[i + 1..]
                 .iter()
@@ -937,7 +1043,7 @@ mod tests {
 
     #[test]
     fn everything_but_the_skin_follows_it() {
-        let surface = load(&shipped()).expect("loads").surface;
+        let surface = load(&shipped(), CarType::Sedan).expect("loads").surface;
         let skin = Skin::new(&surface);
         // The skin is closed by itself and is most of the outer surface.
         let edges: HashSet<(u32, u32)> = skin
@@ -992,7 +1098,7 @@ mod tests {
             PartKind::LeftRearDoor,
             PartKind::RightRearDoor,
         ];
-        let surface = load(&shipped()).expect("loads").surface;
+        let surface = load(&shipped(), CarType::Sedan).expect("loads").surface;
         let skin = Skin::new(&surface);
         // No dark copy of a door stays in the body: none lies under a door's skin.
         let owner: HashMap<[u32; 3], Option<PartKind>> = surface.triangles().collect();
@@ -1026,7 +1132,7 @@ mod tests {
 
     #[test]
     fn the_engine_bay_lies_inside_the_body_and_under_the_hood() {
-        let model = load(&shipped()).expect("loads");
+        let model = load(&shipped(), CarType::Sedan).expect("loads");
         let (surface, bay) = (&model.surface, &model.bay);
         assert!(!bay.soft.points.is_empty() && !bay.block.points.is_empty());
         assert_eq!(bay.followers.len(), bay.soft.points.len());
@@ -1081,7 +1187,7 @@ mod tests {
         }
         let path = std::env::temp_dir().join(format!("arngine-nobay-{}.glb", std::process::id()));
         std::fs::write(&path, bytes).expect("write");
-        let model = load(&path);
+        let model = load(&path, CarType::Sedan);
         let _ = std::fs::remove_file(&path);
         let model = model.expect("loads without a bay");
         assert!(model.bay.is_empty() && model.bay.under_hood.is_empty());
@@ -1089,7 +1195,7 @@ mod tests {
 
     #[test]
     fn the_underside_is_under_the_floor_or_in_the_wheel_wells() {
-        let model = load(&shipped()).expect("loads");
+        let model = load(&shipped(), CarType::Sedan).expect("loads");
         let under = &model.underside;
         assert!(!under.soft.points.is_empty() && !under.gear.points.is_empty());
         assert_eq!(under.followers.len(), under.soft.points.len());
@@ -1117,7 +1223,7 @@ mod tests {
         }
         let path = std::env::temp_dir().join(format!("arngine-nounder-{}.glb", std::process::id()));
         std::fs::write(&path, bytes).expect("write");
-        let model = load(&path);
+        let model = load(&path, CarType::Sedan);
         let _ = std::fs::remove_file(&path);
         let under = model.expect("loads without an underside").underside;
         assert!(under.soft.points.is_empty() && under.gear.points.is_empty());
@@ -1134,10 +1240,312 @@ mod tests {
         }
         let path = std::env::temp_dir().join(format!("arngine-bare-{}.glb", std::process::id()));
         std::fs::write(&path, bytes).expect("write");
-        let model = load(&path);
+        let model = load(&path, CarType::Sedan);
         let _ = std::fs::remove_file(&path);
         let model = model.expect("loads without a cabin");
         assert!(model.interior.iter().all(Vec::is_empty));
+    }
+
+    /// The crossover model (`assets/models/make_crossover.py`): not used by the game yet,
+    /// but it must load through the same code and keep the sedan's wheels.
+    #[test]
+    fn the_crossover_loads_with_a_closed_body_and_the_sedan_wheels() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/crossover.glb");
+        let model = load(&path, CarType::Crossover).expect("crossover loads");
+        let (document, buffers) = read(&path).expect("reads");
+        // Every node the loader knows, including the optional ones.
+        let optional = [
+            INTERIOR_NODE,
+            BAY_NODE,
+            ENGINE_NODE,
+            UNDERBODY_NODE,
+            GEAR_NODE,
+        ];
+        let names = BODY_NODES.iter().map(|&(name, _, _)| name);
+        for name in names
+            .chain(WHEEL_NODES)
+            .chain(CALIPER_NODES)
+            .chain(optional)
+        {
+            assert!(document.nodes().any(|n| n.name() == Some(name)), "{name}");
+        }
+        let surface = &model.surface;
+        for kind in PartKind::ALL {
+            assert!(
+                surface.triangles().any(|(_, part)| part == Some(kind)),
+                "{kind:?}"
+            );
+        }
+        for (_, kind) in HINGE_NODES {
+            assert!(surface.hinges[kind as usize].is_some(), "{kind:?}");
+        }
+        assert!(
+            surface
+                .looks
+                .iter()
+                .all(|faces| !faces.triangles.is_empty())
+        );
+        assert!(model.interior.iter().skip(1).all(|faces| !faces.is_empty()));
+        assert!(!model.bay.is_empty() && !model.underside.gear.points.is_empty());
+        // The welded surface is closed and the largest piece of it, the body, is too.
+        let mut edges = HashSet::new();
+        let mut volume = 0.0;
+        for (triangle, _) in surface.triangles() {
+            let [a, b, c] = triangle.map(|i| surface.points[i as usize]);
+            volume += a.dot(b.cross(c)) / 6.0;
+            for i in 0..3 {
+                assert!(edges.insert((triangle[i], triangle[(i + 1) % 3])));
+            }
+        }
+        assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
+        assert!((5.0..11.0).contains(&volume), "volume {volume}");
+        let skin = Skin::new(surface);
+        let skin_edges: HashSet<(u32, u32)> = skin
+            .triangles
+            .iter()
+            .flat_map(|t| (0..3).map(move |i| (t[i], t[(i + 1) % 3])))
+            .collect();
+        assert!(
+            skin_edges
+                .iter()
+                .all(|&(a, b)| skin_edges.contains(&(b, a)))
+        );
+        assert!(skin.triangles.len() > 30_000, "{}", skin.triangles.len());
+        // Size: 4.4 to 4.6 m long, 1.65 to 1.75 m tall standing on its wheels.
+        let low = surface
+            .points
+            .iter()
+            .copied()
+            .reduce(Vec3::min)
+            .expect("points");
+        let high = surface
+            .points
+            .iter()
+            .copied()
+            .reduce(Vec3::max)
+            .expect("points");
+        let length = high.x - low.x;
+        assert!((4.4..=4.6).contains(&length), "length {length}");
+        let height = high.y + CAR_REST_HEIGHT;
+        assert!((1.65..=1.75).contains(&height), "height {height}");
+        // The tailgate hangs from its top edge.
+        let hinge = surface.hinges[PartKind::Trunk as usize].expect("a tailgate hinge");
+        let at = surface.points[hinge as usize];
+        assert!(
+            at.x < -1.9 && at.y + CAR_REST_HEIGHT > 1.55,
+            "tailgate hinge {at}"
+        );
+        // Triangles in the whole file.
+        let triangles: usize = document
+            .meshes()
+            .flat_map(|mesh| mesh.primitives())
+            .map(|p| p.indices().expect("indices").count() / 3)
+            .sum();
+        assert!(
+            (100_000..=125_000).contains(&triangles),
+            "{triangles} triangles"
+        );
+        // The wheels of the vehicle constants, standing on the ground at rest.
+        let expected = [
+            (FRONT_AXLE_X, -WHEEL_Z),
+            (FRONT_AXLE_X, WHEEL_Z),
+            (REAR_AXLE_X, -WHEEL_Z),
+            (REAR_AXLE_X, WHEEL_Z),
+        ];
+        let mut colours = [[0.0; 3]; MATERIALS.len()];
+        for (name, (x, z)) in WHEEL_NODES.into_iter().zip(expected) {
+            let (triangles, origin) =
+                node_triangles(&document, &buffers, name, &mut colours).expect(name);
+            let at = Vec3::new(x, WHEEL_RADIUS - CAR_REST_HEIGHT, z);
+            assert!(origin.distance(at) < 1e-4, "{name}: {origin}");
+            for &p in triangles.iter().flat_map(|(_, corners)| corners) {
+                let local = p - origin;
+                assert!(
+                    local.truncate().length() <= WHEEL_RADIUS + 1e-3,
+                    "{name}: {p}"
+                );
+                assert!(local.z.abs() <= WHEEL_WIDTH * 0.5 + 1e-3, "{name}: {p}");
+            }
+        }
+    }
+
+    /// The distance from `p` to the triangle `a`, `b`, `c`.
+    fn distance_to_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f32 {
+        let (ab, ac, ap) = (b - a, c - a, p - a);
+        let normal = ab.cross(ac);
+        let length_squared = normal.length_squared();
+        if length_squared > 0.0 {
+            // Inside the prism over the triangle: the distance to its plane.
+            let (u, v) = (
+                ap.cross(ac).dot(normal) / length_squared,
+                ab.cross(ap).dot(normal) / length_squared,
+            );
+            if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
+                return (ap.dot(normal) / length_squared.sqrt()).abs();
+            }
+        }
+        let segment = |s: Vec3, e: Vec3| {
+            let along = e - s;
+            let t = ((p - s).dot(along) / along.length_squared().max(1e-12)).clamp(0.0, 1.0);
+            p.distance(s + along * t)
+        };
+        segment(a, b).min(segment(b, c)).min(segment(c, a))
+    }
+
+    /// How far a hull point lies outside the model's closed surface (0 if inside).
+    fn outside_by(surface: &Surface, p: Vec3) -> f32 {
+        let mut above = 0;
+        let mut nearest = f32::MAX;
+        // The ray is moved off the grid lines of the model, where it would miss both
+        // triangles that share an edge.
+        let ray = p + Vec3::new(0.000_71, 0.0, 0.001_13);
+        for (triangle, _) in surface.triangles() {
+            let [a, b, c] = triangle.map(|i| surface.points[i as usize]);
+            above += usize::from(crosses_above(ray, a, b, c));
+            nearest = nearest.min(distance_to_triangle(p, a, b, c));
+        }
+        if above % 2 == 1 { 0.0 } else { nearest }
+    }
+
+    /// The collision hulls of each type are cut from its profile by hand; they may lie
+    /// inside the drawn body (up to 10 cm) but must not stick out of it by much, or the
+    /// car would stand or slide on air. Where they do, at the rounded corners of the two
+    /// ends, the sedan's reach 11 cm and the crossover's 7.5 cm.
+    #[test]
+    fn the_hulls_do_not_stick_out_of_the_model() {
+        for (car_type, limit) in [(CarType::Sedan, 0.11), (CarType::Crossover, 0.08)] {
+            let surface = load(&shipped_for(car_type), car_type)
+                .expect("loads")
+                .surface;
+            let mut worst = (0.0_f32, Vec3::ZERO);
+            for part in crate::car_body::collision_parts(car_type.profile()) {
+                for p in part.points {
+                    // The hulls cover the wheel arches on purpose.
+                    let at_a_wheel = [FRONT_AXLE_X, REAR_AXLE_X]
+                        .iter()
+                        .any(|axle| (p.x - axle).abs() < 0.45);
+                    if at_a_wheel && p.y < 0.0 && p.z.abs() > 0.6 {
+                        continue;
+                    }
+                    let out = outside_by(&surface, p);
+                    if out > worst.0 {
+                        worst = (out, p);
+                    }
+                }
+            }
+            assert!(worst.0 <= limit, "{}: {worst:?}", car_type.name());
+            // Nor may they fall far short of the roof, or a roll onto it would sink in.
+            let hull_top = crate::car_body::collision_parts(car_type.profile())
+                .iter()
+                .flat_map(|part| &part.points)
+                .map(|p| p.y)
+                .fold(f32::MIN, f32::max);
+            let roof = surface.points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+            assert!(
+                hull_top > roof - 0.05,
+                "{}: {hull_top} {roof}",
+                car_type.name()
+            );
+        }
+    }
+
+    fn assets() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+    }
+
+    /// A sim of `car_type` made the way `main` makes it.
+    fn started(car_type: CarType) -> (CarSim, CarFiles) {
+        let path = assets().join(car_type.model_file());
+        let (mut sim, error) = sim_with_model_or_fallback(car_type, Some(&path));
+        assert_eq!(error, None);
+        let files = CarFiles::start(Some(assets()), &mut sim);
+        let status = files.status(car_type);
+        assert!(!status.error, "{}", status.text);
+        (sim, files)
+    }
+
+    #[test]
+    fn the_library_builds_the_car_anew_for_the_type_the_layout_asks_for() {
+        let (mut sim, files) = started(CarType::Sedan);
+        let mut library = CarLibrary::new(Some(assets()), &sim);
+        assert_eq!(sim.wanted_type(), None);
+        assert_eq!(library.sync(&mut sim, &files), None);
+        let sedan_points = sim.body().points.len();
+        for tick in 0..50 {
+            sim.step(crate::car::scripted_input(tick));
+        }
+        sim.set_car_type(crate::car::DEFAULT_CAR, CarType::Crossover);
+        assert_eq!(sim.wanted_type(), Some(CarType::Crossover));
+        assert_eq!(sim.car_type(), CarType::Sedan);
+        assert_eq!(library.sync(&mut sim, &files), Some(CarType::Crossover));
+        assert_eq!(sim.car_type(), CarType::Crossover);
+        assert_eq!(sim.wanted_type(), None);
+        assert_eq!(library.sync(&mut sim, &files), None);
+        assert_ne!(sim.body().points.len(), sedan_points);
+        assert_eq!(sim.params().mass.mass_kg, 1600.0);
+        // It is the same car as one started as a crossover, and the other way round.
+        let (mut direct, _) = started(CarType::Crossover);
+        assert_eq!(sim.state_hash(), direct.state_hash());
+        for tick in 0..200 {
+            sim.step(crate::car::scripted_input(tick));
+            direct.step(crate::car::scripted_input(tick));
+        }
+        assert_eq!(sim.state_hash(), direct.state_hash());
+        sim.set_car_type(crate::car::DEFAULT_CAR, CarType::Sedan);
+        assert_eq!(library.sync(&mut sim, &files), Some(CarType::Sedan));
+        let (fresh, _) = started(CarType::Sedan);
+        assert_eq!(sim.state_hash(), fresh.state_hash());
+        assert_eq!(sim.body().points.len(), sedan_points);
+    }
+
+    #[test]
+    fn a_type_without_a_model_falls_back_to_the_generated_body() {
+        let (mut sim, _) = started(CarType::Sedan);
+        let lost = Some(PathBuf::from("no/such/assets"));
+        let files = CarFiles::start(lost.clone(), &mut sim);
+        let mut library = CarLibrary::new(lost, &sim);
+        sim.set_car_type(crate::car::DEFAULT_CAR, CarType::Crossover);
+        assert_eq!(library.sync(&mut sim, &files), Some(CarType::Crossover));
+        assert!(sim.model_handle().is_none());
+        assert_eq!(sim.car_type(), CarType::Crossover);
+        assert!(files.status(CarType::Crossover).error);
+        assert_eq!(*sim.params(), crate::car_params::CarParams::default());
+    }
+
+    #[test]
+    fn values_survive_a_switch_of_the_driven_car_and_of_the_type() {
+        let dir = std::env::temp_dir().join(format!("arngine-car-survive-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("cars")).expect("temp dir");
+        for car_type in CarType::ALL {
+            let name = car_type.data_file();
+            std::fs::copy(assets().join(&name), dir.join(&name)).expect("copy");
+        }
+        let (mut sim, _) = started(CarType::Sedan);
+        let mut files = CarFiles::start(Some(dir.clone()), &mut sim);
+        let mut library = CarLibrary::new(Some(assets()), &sim);
+        library.provide(&mut sim, CarType::ALL, &files);
+        let mut pose = sim.layout().cars[0].pose;
+        pose.position.z += 4.0;
+        assert_eq!(sim.add_car(CarType::Crossover, pose), Ok(1));
+        let path = dir.join(CarType::Crossover.data_file());
+        let text = std::fs::read_to_string(&path).expect("read");
+        let edited = text.replacen("\"mass_kg\": 1600.0", "\"mass_kg\": 1750.0", 1);
+        std::fs::write(&path, edited).expect("write");
+        files.reload(CarType::Crossover, &mut sim);
+        // Without the files, nothing can be read again.
+        let _ = std::fs::remove_dir_all(&dir);
+        for driven in [1, 0] {
+            assert!(sim.set_driven(driven));
+            assert_eq!(library.sync(&mut sim, &files), None);
+        }
+        assert!(sim.set_driven(1));
+        assert_eq!(sim.params().mass.mass_kg, 1750.0);
+        let id = sim.layout().cars[1].id;
+        for (car_type, mass) in [(CarType::Sedan, 1500.0), (CarType::Crossover, 1750.0)] {
+            sim.set_car_type(id, car_type);
+            assert_eq!(library.sync(&mut sim, &files), Some(car_type));
+            assert_eq!(sim.params().mass.mass_kg, mass);
+        }
     }
 
     #[test]
@@ -1168,13 +1576,13 @@ mod tests {
         for (name, bytes) in cases {
             let path = dir.join(format!("{name}.glb"));
             std::fs::write(&path, bytes).expect("write");
-            let (sim, error) = sim_with_model_or_fallback(Some(&path));
+            let (sim, error) = sim_with_model_or_fallback(CarType::Sedan, Some(&path));
             let error = error.expect(name);
             assert!(!error.contains('\n'), "{name}: {error}");
             assert_eq!(sim.state_hash(), generated, "{name}");
         }
         for path in [Some(dir.join("absent.glb")), None] {
-            let (sim, error) = sim_with_model_or_fallback(path.as_deref());
+            let (sim, error) = sim_with_model_or_fallback(CarType::Sedan, path.as_deref());
             assert!(error.is_some());
             assert_eq!(sim.state_hash(), generated);
         }
@@ -1183,37 +1591,46 @@ mod tests {
 
     #[test]
     fn every_face_has_a_panel_and_the_front_fenders_are_their_own() {
-        let model = load(&shipped()).expect("shipped model loads");
-        let surface = &model.surface;
-        let mut faces_of = [0_usize; crate::panels::PANEL_COUNT];
-        for faces in surface.looks.iter().chain(&surface.lining) {
-            assert_eq!(faces.panels.len(), faces.triangles.len());
-            for (&part, &panel) in faces.parts.iter().zip(&faces.panels) {
-                faces_of[panel as usize] += 1;
-                match part {
-                    Some(kind) => assert_eq!(panel, Panel::of_part(kind)),
-                    None => assert!(panel.rank() > 1, "{panel:?} without a part"),
+        for car_type in CarType::ALL {
+            let model = load(&shipped_for(car_type), car_type).expect("shipped model loads");
+            let surface = &model.surface;
+            let name = car_type.name();
+            let mut faces_of = [0_usize; crate::panels::PANEL_COUNT];
+            for faces in surface.looks.iter().chain(&surface.lining) {
+                assert_eq!(faces.panels.len(), faces.triangles.len());
+                for (&part, &panel) in faces.parts.iter().zip(&faces.panels) {
+                    faces_of[panel as usize] += 1;
+                    match part {
+                        Some(kind) => assert_eq!(panel, Panel::of_part(kind)),
+                        None => assert!(panel.rank() > 1, "{name}: {panel:?} without a part"),
+                    }
                 }
             }
-        }
-        for panel in Panel::ALL {
-            println!("{panel:?}: {} faces", faces_of[panel as usize]);
-            assert!(faces_of[panel as usize] > 0, "{panel:?}");
-        }
-        // The fenders are on the sides ahead of the doors, the front end ahead of the cowl.
-        let paint = &surface.looks[PAINT];
-        for (triangle, &panel) in paint.triangles.iter().zip(&paint.panels) {
-            let centre = triangle
-                .iter()
-                .map(|&i| surface.points[i as usize])
-                .sum::<Vec3>()
-                / 3.0;
-            match panel {
-                Panel::FenderFL => assert!(centre.z < 0.0 && centre.x > 0.8, "{centre}"),
-                Panel::FenderFR => assert!(centre.z > 0.0 && centre.x > 0.8, "{centre}"),
-                Panel::FrontEnd => assert!(centre.x > 0.9, "{centre}"),
-                Panel::RearEnd => assert!(centre.x < -1.8, "{centre}"),
-                _ => {}
+            for panel in Panel::ALL {
+                println!("{name} {panel:?}: {} faces", faces_of[panel as usize]);
+                assert!(faces_of[panel as usize] > 0, "{name}: {panel:?}");
+            }
+            // The fenders are on the sides ahead of the doors, the front end ahead of the
+            // cowl, the rear end behind the rear arches and the roof above the windows.
+            let paint = &surface.looks[PAINT];
+            for (triangle, &panel) in paint.triangles.iter().zip(&paint.panels) {
+                let centre = triangle
+                    .iter()
+                    .map(|&i| surface.points[i as usize])
+                    .sum::<Vec3>()
+                    / 3.0;
+                match panel {
+                    Panel::FenderFL => {
+                        assert!(centre.z < 0.0 && centre.x > 0.8, "{name}: {centre}")
+                    }
+                    Panel::FenderFR => {
+                        assert!(centre.z > 0.0 && centre.x > 0.8, "{name}: {centre}")
+                    }
+                    Panel::FrontEnd => assert!(centre.x > 0.9, "{name}: {centre}"),
+                    Panel::RearEnd => assert!(centre.x < -1.8, "{name}: {centre}"),
+                    Panel::Roof => assert!(centre.y > 0.3, "{name}: {centre}"),
+                    _ => {}
+                }
             }
         }
     }

@@ -10,7 +10,7 @@ use glam::{Vec2, Vec3};
 
 use crate::car_body::{Follower, GLASS, HEADLIGHT, PAINT, Split, Surface, TAILLIGHT};
 use crate::damage::{CREASE_HALF_WIDTH, CREASE_MIDDLE_X, CREASE_SIDE_X};
-use crate::side_crease::{Ridge, SideCreases};
+use crate::side_crease::{Ridge, SideBands, SideCreases};
 
 /// A dent below this leaves the metal along a crease flat, and one of `FULL` or more folds
 /// it completely (m).
@@ -47,22 +47,55 @@ const HOOD: f32 = -0.08;
 const BOOT: f32 = 0.1;
 const ROOF: f32 = 0.5;
 
+/// The authored folds of one body: straight lines on its hood, boot lid and roof.
+pub struct CreaseSet {
+    lines: &'static [Line],
+}
+
 /// The folds on top of the sedan (`assets/models/make_sedan.py`). On the roof they are all
 /// ridges: a valley would let the lining just inside the skin show through.
-const LINES: [Line; 9] = [
-    // Hood: two long ridges from the front towards the windscreen.
-    line(HOOD, [1.02, -0.5], [1.98, -0.3], 0.05),
-    line(HOOD, [1.02, 0.5], [1.98, 0.3], 0.05),
-    // Boot lid.
-    line(BOOT, [-1.62, -0.42], [-2.12, -0.3], 0.04),
-    line(BOOT, [-1.62, 0.42], [-2.12, 0.3], 0.04),
-    line(BOOT, [-2.1, -0.55], [-1.7, -0.05], -0.035),
-    line(BOOT, [-2.1, 0.55], [-1.72, 0.08], -0.035),
-    // Roof: folds across it and along its edges.
-    line(ROOF, [-0.35, -0.55], [-0.2, 0.55], 0.04),
-    line(ROOF, [0.3, -0.5], [-0.9, -0.4], 0.035),
-    line(ROOF, [0.3, 0.5], [-0.9, 0.4], 0.035),
-];
+pub const SEDAN_FOLDS: CreaseSet = CreaseSet {
+    lines: &[
+        // Hood: two long ridges from the front towards the windscreen.
+        line(HOOD, [1.02, -0.5], [1.98, -0.3], 0.05),
+        line(HOOD, [1.02, 0.5], [1.98, 0.3], 0.05),
+        // Boot lid.
+        line(BOOT, [-1.62, -0.42], [-2.12, -0.3], 0.04),
+        line(BOOT, [-1.62, 0.42], [-2.12, 0.3], 0.04),
+        line(BOOT, [-2.1, -0.55], [-1.7, -0.05], -0.035),
+        line(BOOT, [-2.1, 0.55], [-1.72, 0.08], -0.035),
+        // Roof: folds across it and along its edges.
+        line(ROOF, [-0.35, -0.55], [-0.2, 0.55], 0.04),
+        line(ROOF, [0.3, -0.5], [-0.9, -0.4], 0.035),
+        line(ROOF, [0.3, 0.5], [-0.9, 0.4], 0.035),
+    ],
+};
+
+/// The crossover's hood stands at 0.19 to 0.36 m, its roof at about 0.8 m (rails 0.85), and
+/// no other sheet facing up is at either height within the lines' reach (the windscreen
+/// and rear window are glass, which does not fold; the nose face lies beyond the hood).
+const CROSSOVER_HOOD: f32 = 0.15;
+const CROSSOVER_ROOF: f32 = 0.6;
+
+/// The folds on top of the crossover (`assets/models/make_crossover.py`): the sedan's
+/// pattern laid on its longer hood (x 1.15 to 2.12) and longer, flat roof (x about -2.05 to
+/// 0.2, its rails at z beyond 0.6). It has no folds on its tailgate: that is a near-vertical
+/// sheet (x -2.24 to -2.0 over a height of 0.9 m), and a fold here only rises along y, which
+/// on a vertical sheet would slide points up their own wall instead of making a ridge. The
+/// lines of the sedan's boot lid must not be used either: laid on the crossover they would
+/// sit on its roof.
+pub const CROSSOVER_FOLDS: CreaseSet = CreaseSet {
+    lines: &[
+        // Hood: two long ridges from the front towards the windscreen.
+        line(CROSSOVER_HOOD, [1.0, -0.5], [2.04, -0.3], 0.05),
+        line(CROSSOVER_HOOD, [1.0, 0.5], [2.04, 0.3], 0.05),
+        // Roof: two folds across it and two along its edges, inside the rails.
+        line(CROSSOVER_ROOF, [-0.5, -0.55], [-0.35, 0.55], 0.04),
+        line(CROSSOVER_ROOF, [-1.45, -0.55], [-1.3, 0.55], 0.04),
+        line(CROSSOVER_ROOF, [0.15, -0.48], [-1.7, -0.4], 0.035),
+        line(CROSSOVER_ROOF, [0.15, 0.48], [-1.7, 0.4], 0.035),
+    ],
+};
 
 /// Where `p` lies on a sheet whose points are at least `lowest` high, if it belongs to it.
 fn on_sheet(lowest: f32, p: Vec3) -> Option<Vec2> {
@@ -72,8 +105,9 @@ fn on_sheet(lowest: f32, p: Vec3) -> Option<Vec2> {
 /// Splits the painted triangles of `surface` along the middle and both feet of every
 /// crease, so that a fold is a straight chain of edges with flat slopes, whatever way the
 /// body's grid runs. The new points lie on old edges, so the shape stays, the surface stays
-/// closed, and the points that were there keep their places in the list.
-pub fn cut(surface: &mut Surface) {
+/// closed, and the points that were there keep their places in the list. Besides the
+/// lines of `folds` the crease of the buckled hood is cut.
+pub fn cut(surface: &mut Surface, folds: &CreaseSet) {
     // Edges that a triangle of another look shares are left whole.
     let mut other = vec![false; surface.points.len()];
     for faces in surface.looks.iter().skip(PAINT + 1) {
@@ -81,7 +115,7 @@ pub fn cut(surface: &mut Surface) {
             other[i as usize] = true;
         }
     }
-    for line in &LINES {
+    for line in folds.lines {
         for beside in [0.0, HALF_WIDTH, -HALF_WIDTH] {
             cut_along(surface, line, beside, &other);
         }
@@ -201,9 +235,10 @@ fn offset(line: &Line, p: Vec3) -> Vec3 {
 }
 
 impl Creases {
-    /// For the undamaged `surface`. Glass, lamps and the points that follow others are
-    /// not folded by themselves.
-    pub fn new(surface: &Surface) -> Self {
+    /// For the undamaged `surface`, with the authored `folds` (see `cut`) and the `bands`
+    /// of its sides. Glass, lamps and the points that follow others are not folded by
+    /// themselves.
+    pub fn new(surface: &Surface, folds: &CreaseSet, bands: SideBands) -> Self {
         let rest = &surface.points;
         let mut stiff = vec![false; rest.len()];
         for look in [GLASS, HEADLIGHT, TAILLIGHT] {
@@ -225,7 +260,8 @@ impl Creases {
             .filter(|follower| !hidden[follower.point as usize])
             .copied()
             .collect();
-        let folds = LINES
+        let folds = folds
+            .lines
             .iter()
             .map(|line| Fold {
                 points: rest
@@ -242,8 +278,14 @@ impl Creases {
         // Only the skin rises on the sides: a dark face under it, raised by a ridge of its
         // own, would show through where a deep dent has pressed the two together.
         let still: Vec<bool> = stiff.iter().zip(&hidden).map(|(&a, &b)| a || b).collect();
-        let sides = SideCreases::new(rest, &still);
+        let sides = SideCreases::new(rest, &still, bands);
         Self { folds, sides, laid }
+    }
+
+    /// How many authored folds there are.
+    #[cfg(test)]
+    pub fn folds_count(&self) -> usize {
+        self.folds.len()
     }
 
     /// Notes where a hit struck, for the folds of the sides (`SideCreases::hit`).
@@ -304,15 +346,19 @@ mod tests {
     }
 
     fn folded(rest: &[Vec3], dented: &[Vec3]) -> Vec<Vec3> {
-        let mut creases = Creases::new(&Surface {
-            points: rest.to_vec(),
-            looks: Default::default(),
-            inner: Vec::new(),
-            lining: Default::default(),
-            followers: Vec::new(),
-            hinges: Default::default(),
-            splits: Vec::new(),
-        });
+        let mut creases = Creases::new(
+            &Surface {
+                points: rest.to_vec(),
+                looks: Default::default(),
+                inner: Vec::new(),
+                lining: Default::default(),
+                followers: Vec::new(),
+                hinges: Default::default(),
+                splits: Vec::new(),
+            },
+            &SEDAN_FOLDS,
+            SideBands::SEDAN,
+        );
         let mut points = dented.to_vec();
         creases.fold(dented, rest, &mut points);
         points
@@ -348,7 +394,7 @@ mod tests {
                 .sum::<f32>()
         };
         let (before, points) = (area(&surface), surface.points.len());
-        cut(&mut surface);
+        cut(&mut surface, &SEDAN_FOLDS);
         assert!(surface.points.len() > points + 100);
         assert!((area(&surface) - before).abs() < 1e-3 * before);
         let mut edges = std::collections::HashSet::new();
@@ -388,5 +434,70 @@ mod tests {
         assert!(small > 0.01 && large > small + 0.01, "{small} {large}");
         // Beyond a full fold they grow no more.
         assert!((moved(FULL) - moved(1.0)).abs() < 1e-5);
+    }
+
+    /// The sedan's lines as authored: (lowest, from, to, height).
+    #[test]
+    fn the_sedan_folds_are_the_authored_ones() {
+        let all: Vec<_> = SEDAN_FOLDS
+            .lines
+            .iter()
+            .map(|l| (l.lowest, l.from.to_array(), l.to.to_array(), l.height))
+            .collect();
+        let expected = [
+            (-0.08, [1.02, -0.5], [1.98, -0.3], 0.05),
+            (-0.08, [1.02, 0.5], [1.98, 0.3], 0.05),
+            (0.1, [-1.62, -0.42], [-2.12, -0.3], 0.04),
+            (0.1, [-1.62, 0.42], [-2.12, 0.3], 0.04),
+            (0.1, [-2.1, -0.55], [-1.7, -0.05], -0.035),
+            (0.1, [-2.1, 0.55], [-1.72, 0.08], -0.035),
+            (0.5, [-0.35, -0.55], [-0.2, 0.55], 0.04),
+            (0.5, [0.3, -0.5], [-0.9, -0.4], 0.035),
+            (0.5, [0.3, 0.5], [-0.9, 0.4], 0.035),
+        ];
+        assert_eq!(all, expected);
+    }
+
+    /// Which points each line of the crossover moves on the loaded model.
+    #[test]
+    fn the_crossover_lines_land_on_its_hood_and_roof_only() {
+        let crossover = crate::car_type::CarType::Crossover;
+        let model = crate::car_model::load(&crate::car_model::shipped_for(crossover), crossover)
+            .expect("the crossover model loads");
+        let surface = &model.surface;
+        let creases = Creases::new(surface, &CROSSOVER_FOLDS, SideBands::CROSSOVER);
+        assert_eq!(creases.folds_count(), CROSSOVER_FOLDS.lines.len());
+        let mut moved = vec![false; surface.points.len()];
+        for (line, fold) in CROSSOVER_FOLDS.lines.iter().zip(&creases.folds) {
+            let hood = line.lowest < 0.3;
+            assert!(fold.points.len() > 40, "{} points", fold.points.len());
+            for &(i, by) in &fold.points {
+                moved[i] = true;
+                let p = surface.points[i];
+                assert!(by.y.abs() <= line.height.abs() && by.x == 0.0 && by.z == 0.0);
+                if hood {
+                    assert!((1.0..2.1).contains(&p.x) && p.y < 0.4, "hood line: {p}");
+                } else {
+                    assert!((-1.9..0.35).contains(&p.x) && p.y > 0.7, "roof line: {p}");
+                }
+            }
+        }
+        // Nothing of the tailgate, the rear roof edge or the lower body.
+        for (p, _) in surface.points.iter().zip(&moved).filter(|(_, m)| **m) {
+            assert!(p.x > -1.9 && p.y > 0.15 && p.z.abs() < 0.7, "{p}");
+        }
+        // The sedan's boot lines would have landed on the crossover roof.
+        let strays = SEDAN_FOLDS
+            .lines
+            .iter()
+            .filter(|l| l.lowest == BOOT)
+            .flat_map(|l| {
+                surface
+                    .points
+                    .iter()
+                    .filter(move |&&p| offset(l, p) != Vec3::ZERO)
+            })
+            .count();
+        assert!(strays > 0, "the check is meaningless");
     }
 }

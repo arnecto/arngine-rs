@@ -35,6 +35,9 @@ const KICK_UP: f32 = 0.8;
 /// A hit from the front shortens the hood and buckles it, but leaves it on its hinge:
 /// only movement along the car beyond this (m) counts towards losing it.
 const HOOD_SHORTENS_BY: f32 = 0.9;
+/// A door that another car has pressed in jams in its opening: it does not swing open, and
+/// comes off only when dented this many times deeper than otherwise.
+const JAMMED_HOLDS: f32 = 1.5;
 /// A part with more points than this gets its collision shape from the outermost ones.
 const MAX_HULL_MEMBERS: usize = 128;
 
@@ -117,6 +120,8 @@ pub struct Parts {
     parts: [Part; PART_COUNT],
     /// Surface point indices of each part.
     members: [Vec<usize>; PART_COUNT],
+    /// Doors that jam in their openings (`jam`), a bit for each part.
+    jammed: u8,
     /// Counts the changes of any part's drawn points.
     version: u64,
 }
@@ -145,6 +150,7 @@ impl Parts {
                 drawn_for: (0, PartState::Attached),
             }),
             members,
+            jammed: 0,
             version: 0,
         }
     }
@@ -222,6 +228,19 @@ impl Parts {
         }
     }
 
+    /// Another car is pressed into one side of the car (`right` or left): the doors there
+    /// that are still attached jam (`JAMMED_HOLDS`), and stay so.
+    pub fn jam(&mut self, right: bool) {
+        let doors = if right {
+            [PartKind::RightDoor, PartKind::RightRearDoor]
+        } else {
+            [PartKind::LeftDoor, PartKind::LeftRearDoor]
+        };
+        for kind in doors {
+            self.jammed |= 1 << kind as u8;
+        }
+    }
+
     /// Loosens and breaks off parts after the body was dented. `dented` and `rest` are the
     /// dented (without the hood's buckling) and undamaged positions of `surface.points`.
     /// Every change of state is passed to `changed`.
@@ -243,6 +262,11 @@ impl Parts {
                 .map(|&i| strain_of(part.kind, dented[i] - rest[i]))
                 .fold(0.0, f32::max);
             let spec = spec_of(params, part.kind);
+            let jammed =
+                part.state == PartState::Attached && self.jammed & (1 << part.kind as u8) != 0;
+            if jammed && strain <= spec.break_off_m * JAMMED_HOLDS {
+                continue;
+            }
             if strain > spec.break_off_m {
                 if part.state == PartState::Attached {
                     create_body(part, members, world, car, surface, spec.mass_kg);

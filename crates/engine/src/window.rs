@@ -15,8 +15,10 @@ use winit::window::{Window, WindowId};
 
 use crate::assets;
 use crate::car::{CarEvent, CarSim};
-use crate::car_params::CarFile;
+use crate::car_model::CarLibrary;
+use crate::car_params::CarFiles;
 use crate::car_renderer::{self, CarRenderer};
+use crate::car_type::CarType;
 use crate::editor::{self, Command, Editor};
 use crate::editor_ui;
 use crate::fly_camera::FlyInput;
@@ -170,8 +172,10 @@ enum Scene {
         editor: Editor,
         /// The file panel; also holds the sun the scene starts with.
         files: Box<SceneFiles>,
-        /// The car data file, hot reloaded.
-        car_file: Box<CarFile>,
+        /// The car data files of all types, hot reloaded.
+        car_files: Box<CarFiles>,
+        /// The models of the car types, for when the editor changes the type.
+        library: Box<CarLibrary>,
         /// Code outside the engine that follows the scene (`hooks`).
         hooks: Box<dyn CarHooks>,
     },
@@ -221,9 +225,19 @@ impl Scene {
             Scene::Car { sim, hooks, .. } => {
                 sim.step(input);
                 hooks.after_step(sim);
-                if let Some(hit) = sim.take_hit_report() {
+                while let Some(hit) = sim.take_hit_report() {
+                    let who = match hit.other_car {
+                        Some(other) => {
+                            format!(
+                                "{} against {}, ",
+                                sim.car_name(hit.car),
+                                sim.car_name(other)
+                            )
+                        }
+                        None => String::new(),
+                    };
                     eprintln!(
-                        "info: hit at {:.1} m/s, {} zone, crushed {:.2} m over {} steps",
+                        "info: {who}hit at {:.1} m/s, {} zone, crushed {:.2} m over {} steps",
                         hit.speed, hit.zone, hit.depth, hit.steps
                     );
                 }
@@ -231,6 +245,37 @@ impl Scene {
                     log_car_event(event);
                 }
             }
+        }
+    }
+
+    /// Rebuilds the car for the type the layout asks for, if it is another one than the
+    /// car's.
+    fn sync_car_type(&mut self) {
+        let Scene::Car {
+            sim,
+            car_files,
+            library,
+            ..
+        } = self
+        else {
+            return;
+        };
+        if let Some(car_type) = library.sync(sim, car_files) {
+            eprintln!("info: car rebuilt as {}", car_type.name());
+        }
+    }
+
+    /// Gives the car scene the assets of every car type, so that the editor can add, load
+    /// and bring back cars. Each model is read once.
+    fn provide_assets(&mut self) {
+        if let Scene::Car {
+            sim,
+            car_files,
+            library,
+            ..
+        } = self
+        {
+            library.provide(sim, CarType::ALL, car_files);
         }
     }
 
@@ -265,21 +310,26 @@ impl Scene {
             renderer: Some(renderer),
             editor,
             files,
-            car_file,
+            car_files,
             ..
         } = self
         else {
             return false;
         };
-        let before = editor.summary();
+        let before = editor.summary(sim);
         // The sun is edited on a copy, because the renderer also lends its device.
         let mut sun = *renderer.sun_mut();
-        let spawn = renderer.look_point();
+        let spawn = editor_ui::Spawn {
+            at: renderer.look_point(),
+            facing: renderer
+                .last_view()
+                .map_or(glam::Vec3::X, |(eye, target)| target - eye),
+        };
         layer.run(window, renderer.gpu(), |ui| {
-            editor_ui::show(ui, editor, sim, &mut sun, files, car_file.status(), spawn);
+            editor_ui::show(ui, editor, sim, &mut sun, files, car_files, spawn);
         });
         *renderer.sun_mut() = sun;
-        editor.summary() != before
+        editor.summary(sim) != before
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -350,6 +400,10 @@ impl Scene {
         repeat: bool,
         shortcut: Option<Shortcut>,
     ) -> Option<String> {
+        // Backspace works outside edit mode too and may need the sedan.
+        if self.editing() || key == KeyCode::Backspace {
+            self.provide_assets();
+        }
         let Scene::Car {
             sim,
             renderer,
@@ -368,7 +422,7 @@ impl Scene {
                 Shortcut::Redo => editor.redo(sim, renderer.sun_mut()),
                 // Like the panel's Save button, which only edit mode shows.
                 Shortcut::Save if editor.active() && !repeat => {
-                    files.save(sim, editor, *renderer.sun_mut());
+                    files.save(sim, *renderer.sun_mut());
                 }
                 Shortcut::Save => return None,
             }
@@ -387,6 +441,13 @@ impl Scene {
                 eprintln!("info: {}", editor.status(sim));
             }
             KeyCode::Backspace if !repeat => editor.restore_default(sim),
+            // Edit mode leaves Tab to the panels (focus); the driver switches cars in run mode.
+            KeyCode::Tab if !repeat && !editor.active() => {
+                sim.cycle_driven();
+                if sim.car_count() > 1 {
+                    eprintln!("info: driving {}", sim.car_name(sim.driven_index()));
+                }
+            }
             KeyCode::KeyC => {
                 if let Some(renderer) = renderer {
                     renderer.centre_view(editor.centre(sim));
@@ -501,13 +562,14 @@ fn log_car_event(event: CarEvent) {
     }
 }
 
-fn log_car_reload(car_file: &CarFile, first_change: Instant) {
-    let status = car_file.status();
+fn log_car_reload(car_files: &CarFiles, car_type: CarType, first_change: Instant) {
+    let status = car_files.status(car_type);
     if status.error {
         eprintln!("error: {}", status.text);
     } else {
         eprintln!(
-            "info: car parameters reloaded ({} ms after change detected)",
+            "info: car parameters {} reloaded ({} ms after change detected)",
+            car_type.data_file(),
             first_change.elapsed().as_millis()
         );
     }
@@ -538,11 +600,13 @@ impl App {
     /// on the main thread. Each reload logs one line: `info:` with the latency from the
     /// first detected change to the resource being ready, or `error:`.
     fn hot_reload(&mut self, ready: ReadyChanges) {
-        if ready.changes.car
-            && let Scene::Car { sim, car_file, .. } = &mut self.scene
-        {
-            car_file.reload(sim);
-            log_car_reload(car_file, ready.first_change);
+        if let Scene::Car { sim, car_files, .. } = &mut self.scene {
+            for car_type in CarType::ALL {
+                if ready.changes.cars[car_type.index()] {
+                    car_files.reload(car_type, sim);
+                    log_car_reload(car_files, car_type, ready.first_change);
+                }
+            }
         }
         let renderer = match &mut self.scene {
             Scene::Slice {
@@ -626,12 +690,16 @@ impl App {
         if let Some(renderer) = self.scene.car_renderer_mut() {
             renderer.fly(self.keys.fly_input(), seconds);
         }
+        if self.scene.editing() {
+            self.scene.provide_assets();
+        }
         if let (Some(layer), Some(window)) = (&mut self.ui, &self.window)
             && self.scene.build_ui(layer, window)
             && let Some(status) = self.scene.status()
         {
             self.show_status(&status);
         }
+        self.scene.sync_car_type();
         self.scene.render(self.ui.as_mut());
         self.scene.frame_hooks(seconds);
         // A grabbed object stays under a still cursor while the camera moves.
@@ -839,31 +907,25 @@ pub fn run(config: WindowConfig, sim: Simulation) -> Result<Vec<f64>, String> {
 
 /// Like `run`, for the car scene; R resets it. `scene` is the scene file given at start
 /// (`--scene`) and where it came from; `sim` must already be started with it
-/// (`SceneData::start`). Its launch setting and sun are taken over here. `car_file` is
+/// (`SceneData::start`). Its launch setting and sun are taken over here. `car_files` is
 /// where `sim` took its car data from. `hooks` follow the scene from outside the engine
 /// (`hooks::NoHooks` for none); they are dropped when the window has closed.
 pub fn run_car(
     config: WindowConfig,
     sim: CarSim,
     scene: Option<(&Path, &SceneData)>,
-    car_file: CarFile,
+    car_files: CarFiles,
     hooks: Box<dyn CarHooks>,
 ) -> Result<Vec<f64>, String> {
-    let (editor, sun) = match scene {
-        Some((_, data)) => (
-            Editor::with_launch(data.launch_speed_kmh, data.launch_direction)
-                .with_spin(data.launch_spin_dps),
-            data.sun,
-        ),
-        None => (Editor::default(), Sun::default()),
-    };
+    let editor = Editor::default();
+    let sun = scene.map_or_else(Sun::default, |(_, data)| data.sun);
     let files = SceneFiles::new(
         scene_file::scenes_dir(),
         scene.map(|(path, _)| path),
         &sim,
-        &editor,
         sun,
     );
+    let library = CarLibrary::new(assets::find_assets_dir(), &sim);
     run_scene(
         config,
         Scene::Car {
@@ -871,7 +933,8 @@ pub fn run_car(
             renderer: None,
             editor,
             files: Box::new(files),
-            car_file: Box::new(car_file),
+            car_files: Box::new(car_files),
+            library: Box::new(library),
             hooks,
         },
     )
