@@ -865,6 +865,38 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 313 engine and 14 binary pass (2 new: six jams on the thin pillar, which regain 16 to 30 m/s without the module and at most 2.2 with it; hits on the wall never reach the hook). Window: a jam on the pole in the old and the new program and `test-low-side`, screenshots looked at; resize, maximize, minimize, restore, close with exit code 0.
 - Not verified: Linux, hand driving by the agent, frame time.
 
+### 2026-12-22 - cross-platform hash difference (not solved) and network plan - side session
+- Done: `docs/PLAN_NETWORK.md` (LAN multiplayer, deterministic lockstep proposed). Looked for the cause of the Windows/Linux hash differences; not found yet. No engine code changed. Main session only, no coder agents.
+- Reference values (from the journal of `feature/body-split`, run by Duet on Linux): `--scene scenes/test-offset-front.json` `f9f6e2a305f6a5d6` on Linux, `82ff404f0986de1b` on Windows; crossover at `2cdbd7f` `a9d93ff3589b1ec6` on Linux, `f6fd29d03a5f4fdc` on Windows. `test-thin-front` `cc663bd44eb00042` on both. `feature/body-split` changes the point order and with it the car hashes.
+- Evidence (Windows, `feature/car-crossover` at `1c550a2`): switching the engine's `glam` 0.34 to `libm` changed none of 11 hashes, so it is not shown to be the cause (the test is weak if the values it computes rarely reach the state). The `sinf`/`cosf` of the hinge limit and motor angles in `parts.rs` are bit-equal between the Windows CRT and glibc. On 200,000 random inputs in -1..1 the two differ for `sinf` 3,905, `cosf` 1,057, `asinf` 12,875, `acosf` 3,828. rapier 0.36.1 and parry 0.31.1 call std `sin`/`cos`/`asin`/`acos` directly in places even with `enhanced-determinism`.
+- Next: trace sub-state hashes per tick on both systems. Needs a Linux Rust toolchain (WSL Ubuntu has none) or a pushed branch for CI; both wait for the owner.
+- Time spent: not timed. Blockers: the Linux run. Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the first hypothesis (the engine's `glam` using platform math) was stated before the test that did not confirm it.
+
+### 2026-12-22 - cross-platform hash difference: cause found - side session
+- Done: found why some car hashes differ between Windows and Linux. No engine code changed; the fix is proposed to the owner. Rust 1.98.1, `libasound2-dev` and `pkg-config` installed in WSL Ubuntu (owner's OK).
+- Reproduced at `1c550a2`, 1,000 ticks: of 11 runs only `--car --car-type crossover` (Windows `16c63d4ad30e11fb`, Linux `a0a2c227056ea27b`) and `scenes/test-offset-front.json` (`82ff404f0986de1b`, `f9f6e2a305f6a5d6`) differ.
+- Cause, from a per-tick trace of sub-state hashes (throwaway code): the car's pose, velocities and body points are equal for all 1,000 ticks. The drawn wheel poses differ first (tick 10 offset-front, 75 crossover), then the hub poses (646, 667), then the parts that are off or loose (772, 759). The engine's `glam` 0.34 takes `sin`/`cos` from the platform; the hub poses move the wheel cylinders that free parts collide with.
+- Proof of the fix: `glam` with the `libm` feature gives on Linux all 11 Windows hashes; on Windows none of them changes.
+- Not verified: `cargo test` and frame times with the feature, two Windows PCs with different CPUs, scenes other than the 11 runs.
+- AI-agent mistakes: after the Windows-only test I called the `glam` hypothesis unconfirmed; the test could not show it, as `libm` and the Windows CRT agree on these inputs.
+- Time spent: not timed. Blockers: none. Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+
+### 2026-12-22 - `libm` for the engine's glam: car hashes equal on Windows and Linux - side session
+- Done: `glam` in `crates/engine/Cargo.toml` has the `libm` feature (approved by the owner). `Cargo.lock` gains one dependency line, no new package. Decision log row added. Main session only.
+- Hashes at 1,000 ticks on this branch (from `main`), before and after. Windows unchanged: car `6badf3cf6249af1c`, offset-front `82ff404f0986de1b`, thin-front `cc663bd44eb00042`, thin-side `c9a3138e295c7404`, low-side `821aa439d869b424`, sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`. Linux: only offset-front changes, `f9f6e2a305f6a5d6` to the Windows value. On `feature/car-crossover` at `1c550a2` (checked earlier the same day) the crossover changes on Linux from `a0a2c227056ea27b` to `16c63d4ad30e11fb`, and the two-car scenes are equal.
+- Verification: `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean on Windows; `cargo test --release` 240 engine and 11 binary pass on Windows and on Linux (WSL).
+- Timing (Windows, reference machine, before and after alternated, medians of 6 runs, one short foreign process seen at the start of the first of three rounds): mean crushing step 4.44 / 4.43 ms (wall), 4.62 / 4.66 (offset-front), 5.23 / 4.98 (thin-side); `--car --no-vsync --frames 300` average 5.70 / 5.75 ms (p99 11.9 / 12.0), offset-front 6.37 / 6.38 (p99 30.9 / 31.5). No measurable difference.
+- Left: a test with recorded car hashes for CI, after `feature/car-crossover` is merged. Not verified: two Windows PCs with different CPUs, the window by hand.
+- Time spent: not timed. Blockers: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none. AI-agent mistakes: the first timing run was started while another session's cargo was still running and had to be repeated.
+
+### 2026-12-22 - `main` merged, recorded car hashes checked on Linux - side session
+- Done: merged `main` (`2e6bfe7`, several cars) into the determinism branch; the only conflict was this journal. The two tests with recorded car hashes ran on Windows only; they now run on Linux x86-64 too, and the scene test also covers `test-thin-front`, `test-thin-side`, `test-offset-front` and `test-low-side`. No new test function, no change to the simulation. Main session only.
+- Hashes at 1,000 ticks, 13 runs, equal on Windows and Linux (WSL) with `libm`, and the Windows values are those recorded on `main`: `--car` and `default` `b1569cf310f630a1`, crossover `27d718cc3ac4cf4f`, `test-thin-front` `f1c0dc6b24606fd2`, `test-thin-side` `a226ce338ac12ce2`, `test-offset-front` `c9e1e88ec5a9af7f`, `test-low-side` `502fb84c5dbd0331`, `test-two-idle` `84d7d910d2301751`, `test-two-sedans` `2d33df4a057579a5`, `test-two-tbone` `dafaf0ea6c7adbcc`, `test-two-head-on` `12fb82f61dcf6e00`, sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`.
+- Verification: `cargo fmt --check` and clippy `--all-targets -- -D warnings` clean (Windows); `cargo test --release` 313 engine and 14 binary pass on Windows and on Linux.
+- Not verified: the window (not opened), timing since the merge (measured before it: no difference), CI (nothing pushed).
+- Time spent: not timed. Blockers: none. Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none. AI-agent mistakes: none noticed.
+
 ### 2026-12-22 - optimization audit and plan (no code changed) - main session
 - Done: audit of multi-core use, measurements of frame, step, load, memory and build, three experiments (LTO, naive threads, parallel follower search) in a throw-away copy, research of other engines, `docs/PLAN_OPTIMIZATION.md`. Waiting for the owner's choice of steps.
 - Time spent: about 1.5 h wall clock, most of it builds (11 to 17 min each). Web pages were read by fetch subagents; no code was delegated.

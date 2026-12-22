@@ -3724,10 +3724,9 @@ mod tests {
     /// crossover`), built the way the binary builds them, keep the values recorded when the
     /// contacts with the ground were put right in every step (`ground`, 2026-12-22; until
     /// then those of before the split of `Car` from the scene), the crossover's again when
-    /// friction was fitted to the push that stays (`friction`, the same day). The values are the Windows
-    /// x86-64 ones; other platforms have given other car hashes before,
-    /// so they are checked there only.
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    /// friction was fitted to the push that stays (`friction`, the same day). One value for Windows
+    /// and Linux (x86-64): they are equal since the engine's math comes from `libm`.
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_scripted_runs_keep_their_recorded_hashes() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -5975,17 +5974,21 @@ mod tests {
         assert_ne!(run(Some(CarType::Sedan)), run(Some(CarType::Crossover)));
     }
 
-    /// The scripted 1,000 ticks of `--car --scene scenes/test-two-*.json
-    /// --headless-hash`, built the way the binary builds them, keep the values recorded
-    /// when several cars were added (the first two again with `ground`, as the one-car
-    /// hashes; the Windows x86-64 ones).
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    /// The scripted 1,000 ticks of `--car --scene scenes/test-*.json --headless-hash`,
+    /// built the way the binary builds them, keep their recorded values, the same on
+    /// Windows and Linux (x86-64). With `test-offset-front` they guard that: before the
+    /// engine's math came from `libm`, its parts ended elsewhere on Linux.
+    #[cfg(target_arch = "x86_64")]
     #[test]
-    fn the_scripted_runs_with_a_second_car_keep_their_recorded_hashes() {
+    fn the_scripted_runs_of_the_test_scenes_keep_their_recorded_hashes() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let assets = root.join("assets");
         let recorded = [
-            ("test-two-idle", 0x84d7_d910_d230_1751_u64),
+            ("test-thin-front", 0xf1c0_dc6b_2460_6fd2_u64),
+            ("test-thin-side", 0xa226_ce33_8ac1_2ce2),
+            ("test-offset-front", 0xc9e1_e88e_c5a9_af7f),
+            ("test-low-side", 0x502f_b84c_5dbd_0331),
+            ("test-two-idle", 0x84d7_d910_d230_1751),
             ("test-two-sedans", 0x2d33_df4a_0575_79a5),
             // These two crash into each other.
             ("test-two-tbone", 0xdafa_f0ea_6c7a_dbcc),
