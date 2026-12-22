@@ -26,6 +26,7 @@ use crate::hooks::{CarHooks, FrameInfo};
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::orbit_camera::MouseDrag;
 use crate::parts::PartState;
+use crate::profile::RunReport;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene_file::{self, SceneData, SceneFiles};
 use crate::sim::{Accumulator, Simulation};
@@ -47,6 +48,8 @@ pub struct WindowConfig {
     pub render: RenderOptions,
     /// Render this many frames, then exit (`--frames <n>`).
     pub frame_limit: Option<u32>,
+    /// Measure the car renderer (`--frames`, `--profile`).
+    pub measure: bool,
 }
 
 struct App {
@@ -195,6 +198,7 @@ impl Scene {
         window: Arc<Window>,
         options: RenderOptions,
         assets_dir: Option<PathBuf>,
+        measure: bool,
     ) -> Result<(), String> {
         match self {
             Scene::Slice { sim, renderer } => {
@@ -208,7 +212,11 @@ impl Scene {
                 files,
                 ..
             } => {
+                let start = Instant::now();
                 let mut new = CarRenderer::new(window, options, assets_dir, sim)?;
+                if measure {
+                    new.enable_stats(start.elapsed());
+                }
                 *new.sun_mut() = files.baseline_sun();
                 *renderer = Some(Box::new(new));
             }
@@ -496,6 +504,15 @@ impl Scene {
         }
     }
 
+    /// Moves what the car scene measured into `report`.
+    fn report(&mut self, report: &mut RunReport) {
+        if let Scene::Car { sim, renderer, .. } = self {
+            report.render = renderer.as_mut().and_then(|r| r.take_stats());
+            report.sim = sim.take_profile();
+            report.car_names = (0..sim.car_count()).map(|i| sim.car_name(i)).collect();
+        }
+    }
+
     /// The editor's status line, in the car scene.
     fn status(&self) -> Option<String> {
         match self {
@@ -734,6 +751,7 @@ impl ApplicationHandler for App {
                     Arc::clone(&window),
                     self.config.render,
                     self.assets_dir.clone(),
+                    self.config.measure,
                 ) {
                     Ok(()) => {
                         if let Some(renderer) = self.scene.car_renderer_mut() {
@@ -893,9 +911,9 @@ fn one_line(text: &str) -> String {
 }
 
 /// Opens the window and runs the event loop with `sim` until it is closed (or the
-/// frame limit is reached). Returns the recorded frame times in milliseconds; the
-/// first frame has no predecessor, so `--frames n` yields n - 1 values.
-pub fn run(config: WindowConfig, sim: Simulation) -> Result<Vec<f64>, String> {
+/// frame limit is reached). Returns what was recorded; the first frame has no
+/// predecessor, so `--frames n` yields n - 1 frame times.
+pub fn run(config: WindowConfig, sim: Simulation) -> Result<RunReport, String> {
     run_scene(
         config,
         Scene::Slice {
@@ -916,7 +934,7 @@ pub fn run_car(
     scene: Option<(&Path, &SceneData)>,
     car_files: CarFiles,
     hooks: Box<dyn CarHooks>,
-) -> Result<Vec<f64>, String> {
+) -> Result<RunReport, String> {
     let editor = Editor::default();
     let sun = scene.map_or_else(Sun::default, |(_, data)| data.sun);
     let files = SceneFiles::new(
@@ -940,7 +958,7 @@ pub fn run_car(
     )
 }
 
-fn run_scene(config: WindowConfig, scene: Scene) -> Result<Vec<f64>, String> {
+fn run_scene(config: WindowConfig, scene: Scene) -> Result<RunReport, String> {
     let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let assets_dir = assets::find_assets_dir();
@@ -979,7 +997,14 @@ fn run_scene(config: WindowConfig, scene: Scene) -> Result<Vec<f64>, String> {
         .map_err(|e| format!("event loop error: {e}"))?;
     match app.error {
         Some(err) => Err(err),
-        None => Ok(app.frame_ms),
+        None => {
+            let mut report = RunReport {
+                frame_ms: app.frame_ms,
+                ..RunReport::default()
+            };
+            app.scene.report(&mut report);
+            Ok(report)
+        }
     }
 }
 

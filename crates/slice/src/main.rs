@@ -5,17 +5,19 @@ mod sound_binding;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Instant;
 
 use engine::assets;
 use engine::car::{self, CarSim};
 use engine::car_model::{self, CarLibrary};
 use engine::car_params::CarFiles;
 use engine::car_type::CarType;
+use engine::profile::{Phase, Profile, RunReport};
 use engine::renderer::RenderOptions;
 use engine::scene_file::{self, SceneData};
 use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::sim::{DEFAULT_ENTITIES, Simulation};
-use engine::stats::frame_stats;
+use engine::stats::{WARM_UP_FRAMES, after_warm_up, frame_stats};
 use engine::window::{self, WindowConfig};
 
 const USAGE: &str = "\
@@ -48,7 +50,11 @@ usage: slice [options]
   --scene <path>              start the car scene from a scene file (needs --car; also
                               with --ticks/--headless-hash); a launch speed in the file
                               is applied at the start, as Enter would
-  --frames <n>                render n frames, print frame-time stats, exit
+  --frames <n>                render n frames, print frame-time stats, exit; also without
+                              the first 30 frames, and in the car scene triangles, draw
+                              calls and mesh rebuilds
+  --profile                   print CPU times per phase at exit (needs --car; with
+                              --frames or with --ticks/--headless-hash)
   --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
   --help                      print this message";
 
@@ -64,6 +70,7 @@ struct Args {
     car_type: Option<CarType>,
     scene: Option<PathBuf>,
     frames: Option<u32>,
+    profile: bool,
     ticks: Option<u64>,
     headless_hash: bool,
     help: bool,
@@ -89,6 +96,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             "--no-textures" => parsed.no_textures = true,
             "--physics" => parsed.physics = true,
             "--car" => parsed.car = true,
+            "--profile" => parsed.profile = true,
             "--car-type" => parsed.car_type = Some(parse_car_type(iter.next())?),
             "--scene" => parsed.scene = Some(parse_value(&arg, iter.next())?),
             "--shadow-size" => {
@@ -123,6 +131,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     }
     if parsed.car && (parsed.entities.is_some() || parsed.physics || parsed.no_textures) {
         return Err("--car cannot be combined with --entities, --physics or --no-textures".into());
+    }
+    if parsed.profile && !parsed.car {
+        return Err("--profile needs --car".to_string());
     }
     if parsed.scene.is_some() && !parsed.car {
         return Err("--scene needs --car".to_string());
@@ -167,10 +178,13 @@ fn simulation(args: &Args) -> Simulation {
 /// The car scene with a car of `car_type` and its model from the assets; without one, with
 /// the generated body and one error line. The car data of every type comes from its file
 /// there, or else from the built-in defaults with one error line each.
-fn car_simulation(car_type: CarType) -> (CarSim, CarFiles) {
+fn car_simulation(car_type: CarType, load: &mut Profile) -> (CarSim, CarFiles) {
     let dir = assets::find_assets_dir();
     let model = dir.as_ref().map(|dir| dir.join(car_type.model_file()));
-    let (mut sim, error) = car_model::sim_with_model_or_fallback(car_type, model.as_deref());
+    let (mut sim, error, [model_time, build_time]) =
+        car_model::sim_with_model_or_fallback_timed(car_type, model.as_deref());
+    load.record(Phase::ModelLoad, model_time);
+    load.record(Phase::SimBuild, build_time);
     if let Some(error) = error {
         eprintln!("error: {error}; using the generated car body");
     }
@@ -185,12 +199,20 @@ fn car_simulation(car_type: CarType) -> (CarSim, CarFiles) {
 
 /// `car_simulation` started with `scene`, if there is one: the cars of every type the file
 /// names are built from that type's assets.
-fn car_scene(car_type: CarType, scene: Option<&SceneData>) -> (CarSim, CarFiles) {
-    let (mut sim, car_files) = car_simulation(car_type);
+fn car_scene(
+    car_type: CarType,
+    scene: Option<&SceneData>,
+    load: &mut Profile,
+) -> (CarSim, CarFiles) {
+    let (mut sim, car_files) = car_simulation(car_type, load);
     if let Some(scene) = scene {
         let types = scene.cars.iter().map(|car| car.car_type);
+        let start = Instant::now();
         CarLibrary::new(assets::find_assets_dir(), &sim).provide(&mut sim, types, &car_files);
+        load.record(Phase::ModelLoad, start.elapsed());
+        let start = Instant::now();
         scene.start(&mut sim);
+        load.record(Phase::SimBuild, start.elapsed());
     }
     (sim, car_files)
 }
@@ -227,10 +249,17 @@ fn main() -> ExitCode {
     if args.headless_hash {
         // No window and no GPU: only the simulation runs.
         let ticks = args.ticks.unwrap_or(0);
+        let mut profile = Profile::default();
         let hash = if args.car {
-            let (mut sim, _) = car_scene(car_type, scene.as_ref());
+            let (mut sim, _) = car_scene(car_type, scene.as_ref(), &mut profile);
+            if args.profile {
+                sim.enable_profile();
+            }
             for tick in 0..ticks {
                 sim.step(car::scripted_input(tick));
+            }
+            if let Some(steps) = sim.take_profile() {
+                profile.add(&steps);
             }
             sim.state_hash()
         } else {
@@ -241,6 +270,9 @@ fn main() -> ExitCode {
             sim.state_hash()
         };
         println!("hash: {hash:016x}");
+        if args.profile {
+            println!("{}", profile.report());
+        }
         return ExitCode::SUCCESS;
     }
 
@@ -255,9 +287,14 @@ fn main() -> ExitCode {
             no_textures: args.no_textures,
         },
         frame_limit: args.frames,
+        measure: args.frames.is_some() || args.profile,
     };
+    let mut load = Profile::default();
     let result = if args.car {
-        let (sim, car_files) = car_scene(car_type, scene.as_ref());
+        let (mut sim, car_files) = car_scene(car_type, scene.as_ref(), &mut load);
+        if args.profile {
+            sim.enable_profile();
+        }
         let started = args.scene.as_deref().zip(scene.as_ref());
         // Temporary: the game layer will decide which sounds play.
         let sounds = Box::new(sound_binding::SoundBinding::new());
@@ -266,19 +303,18 @@ fn main() -> ExitCode {
         window::run(config, simulation(&args))
     };
     match result {
-        Ok(frame_ms) => {
+        Ok(report) => {
             if args.frames.is_some() {
-                match frame_stats(&frame_ms) {
-                    Some(stats) => println!(
-                        "frames: {} intervals, frame time ms: average {:.3}, median {:.3}, p95 {:.3}, p99 {:.3}",
-                        frame_ms.len(),
-                        stats.average,
-                        stats.median,
-                        stats.p95,
-                        stats.p99
-                    ),
-                    None => println!("frames: no frame intervals recorded"),
+                print_frames(&report);
+            }
+            if args.profile {
+                if let Some(sim) = &report.sim {
+                    load.add(sim);
                 }
+                if let Some(render) = &report.render {
+                    load.add(&render.profile);
+                }
+                println!("{}", load.report());
             }
             ExitCode::SUCCESS
         }
@@ -286,6 +322,29 @@ fn main() -> ExitCode {
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The lines of `--frames`: all frame times, then those after the warm-up, then what the
+/// car renderer drew and rebuilt.
+fn print_frames(report: &RunReport) {
+    let line = |label: &str, frame_ms: &[f64]| match frame_stats(frame_ms) {
+        Some(stats) => println!(
+            "{label}: {} intervals, frame time ms: average {:.3}, median {:.3}, p95 {:.3}, p99 {:.3}",
+            frame_ms.len(),
+            stats.average,
+            stats.median,
+            stats.p95,
+            stats.p99
+        ),
+        None => println!("{label}: no frame intervals recorded"),
+    };
+    line("frames", &report.frame_ms);
+    if let Some(rest) = after_warm_up(&report.frame_ms) {
+        line(&format!("frames without the first {WARM_UP_FRAMES}"), rest);
+    }
+    if let Some(render) = &report.render {
+        println!("{}", render.report(&report.car_names));
     }
 }
 
@@ -391,6 +450,20 @@ mod tests {
     fn the_add_car_option_is_gone() {
         // The editor adds cars; scene files hold them.
         assert!(parse(&["--car", "--add-car", "sedan"]).is_err());
+    }
+
+    #[test]
+    fn profile_option() {
+        assert!(!parse(&["--car"]).expect("valid").profile);
+        assert!(
+            parse(&["--car", "--frames", "10", "--profile"])
+                .expect("valid")
+                .profile
+        );
+        let headless = parse(&["--car", "--ticks", "5", "--headless-hash", "--profile"]);
+        assert!(headless.expect("valid").profile);
+        assert!(parse(&["--profile"]).is_err());
+        assert!(parse(&["--profile", "--ticks", "5", "--headless-hash"]).is_err());
     }
 
     #[test]

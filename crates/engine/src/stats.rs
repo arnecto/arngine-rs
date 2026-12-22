@@ -32,6 +32,16 @@ pub fn frame_stats(frame_ms: &[f64]) -> Option<FrameStats> {
     })
 }
 
+/// Frames at the start of a `--frames` run that the second line of statistics leaves out.
+pub const WARM_UP_FRAMES: usize = 30;
+
+/// The frame times after the warm-up; `None` if there are none.
+pub fn after_warm_up(frame_ms: &[f64]) -> Option<&[f64]> {
+    frame_ms
+        .get(WARM_UP_FRAMES..)
+        .filter(|rest| !rest.is_empty())
+}
+
 /// Nearest-rank percentile of an ascending, non-empty slice.
 fn nearest_rank(sorted: &[f64], percent: f64) -> f64 {
     let rank = ((percent / 100.0) * sorted.len() as f64).ceil() as usize;
@@ -55,6 +65,14 @@ mod tests {
         assert_eq!(stats.median, 50.5);
         assert_eq!(stats.p95, 95.0);
         assert_eq!(stats.p99, 99.0);
+    }
+
+    #[test]
+    fn warm_up_is_left_out() {
+        let values: Vec<f64> = (0..32).map(f64::from).collect();
+        assert_eq!(after_warm_up(&values), Some(&[30.0, 31.0][..]));
+        assert_eq!(after_warm_up(&values[..30]), None);
+        assert_eq!(after_warm_up(&values[..3]), None);
     }
 
     #[test]

@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec3};
 
@@ -214,10 +215,24 @@ pub fn sim_with_model_or_fallback(
     car_type: CarType,
     path: Option<&Path>,
 ) -> (CarSim, Option<String>) {
-    match load_one_line(path, car_type) {
-        Ok(model) => (CarSim::for_type(car_type, Some(model)), None),
-        Err(line) => (CarSim::for_type(car_type, None), Some(line)),
-    }
+    let (sim, error, _) = sim_with_model_or_fallback_timed(car_type, path);
+    (sim, error)
+}
+
+/// Like `sim_with_model_or_fallback`, with the time taken to load the model and then to
+/// build the simulation (`--profile`).
+pub fn sim_with_model_or_fallback_timed(
+    car_type: CarType,
+    path: Option<&Path>,
+) -> (CarSim, Option<String>, [Duration; 2]) {
+    let start = Instant::now();
+    let (model, error) = match load_one_line(path, car_type) {
+        Ok(model) => (Some(model), None),
+        Err(line) => (None, Some(line)),
+    };
+    let loaded = start.elapsed();
+    let sim = CarSim::for_type(car_type, model);
+    (sim, error, [loaded, start.elapsed() - loaded])
 }
 
 /// The model at `path`, or why it cannot be used, in one line.

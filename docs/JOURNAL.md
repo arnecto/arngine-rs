@@ -872,3 +872,10 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: none noted.
 - Surprises: a crash rebuild is 20 to 34 ms (the 11 to 21 ms noted earlier was not the whole of it on today's model); every reset rebuilds the creased surface (about 0.4 s); starting threads per loop made the crumple loop slower.
 - Verification: the car, sphere and physics hashes of the unchanged build are `6badf3cf6249af1c`, `d3a9a58b38f4fb59`, `616b5caecf5dbdfd`; the LTO and threaded copies gave the same car hashes. No tests, clippy or window smoke test were run, as no code changed.
+
+### 2026-12-22 - performance measurement in the engine (optimization O1 + LOD L3) - Sonnet coder agent (delegated)
+- Done: `engine::profile` (fixed-size histograms in plain fields of `CarSim` and `CarRenderer`), `--profile`, the extra `--frames` lines (without warm-up, triangles, draw calls, rebuilds per car), scenes `test-far-car` and `test-four-idle`. Spec 3.12. No optimization and no behaviour change.
+- Time spent: not timed; part of it waiting for other sessions' builds.
+- Blockers: none. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: a new field of `Car` was left out of its initializer (caught by the first clippy run).
+- Metrics recorded: none; no frame times taken for the record.

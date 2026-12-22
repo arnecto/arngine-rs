@@ -24,6 +24,7 @@ pub mod paint_damage;
 pub mod panels;
 pub mod parts;
 pub mod physics;
+pub mod profile;
 pub mod renderer;
 pub mod scene_file;
 pub mod shading;
