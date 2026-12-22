@@ -51,6 +51,7 @@ use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 
 mod friction;
 mod ground;
+mod jam;
 mod pair;
 
 /// Gravitational acceleration, downwards, in m/s^2.
@@ -629,6 +630,9 @@ pub struct CarSim {
     /// The collision parts of all cars (collider, car, part), to tell whose a contact's
     /// other collider is. Rebuilt whenever the cars change.
     hulls: Vec<(ColliderHandle, usize, usize)>,
+    /// The cars that are jammed on an obstacle, found anew in every step; kept to reuse
+    /// the allocation.
+    jams: Vec<jam::Jam>,
     /// What happened to all cars in the last step, car by car.
     step_events: Vec<SimEvent>,
     /// Counts the cars added and removed (not resets), for whoever keeps data per car.
@@ -790,6 +794,7 @@ impl CarSim {
             layout,
             ticks: 0,
             hulls: Vec::new(),
+            jams: Vec::new(),
             step_events: Vec::with_capacity(32),
             roster: 0,
             kits,
@@ -1428,8 +1433,19 @@ impl CarSim {
         }
         pair::look_ahead(&self.cars, &mut self.world);
         let (_, ground) = self.boxes[0];
-        self.world
-            .step_with_events(&ground::UprightGround(ground), &());
+        let obstacles = self.boxes.iter().enumerate().skip(1);
+        jam::find(
+            &mut self.jams,
+            &mut self.world,
+            &self.cars,
+            obstacles.map(|(at, &(_, collider))| (at, collider)),
+        );
+        let hooks = jam::Hooks {
+            ground: ground::UprightGround(ground),
+            jams: &self.jams,
+            hulls: &self.hulls,
+        };
+        self.world.step_with_events(&hooks, &());
         self.ticks += 1;
         for car in &mut self.cars {
             car.crush_on_boxes(

@@ -65,7 +65,7 @@ pub(super) fn against_push(contact: &Contact, normal: Vec3) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::{Arc, OnceLock};
 
     use glam::{Quat, Vec3};
@@ -75,7 +75,7 @@ mod tests {
     use crate::car_type::CarType::{self, Crossover, Sedan};
     use crate::parts::PartState;
 
-    const NONE: CarInput = CarInput {
+    pub(in crate::car) const NONE: CarInput = CarInput {
         throttle: false,
         reverse: false,
         left: false,
@@ -119,7 +119,7 @@ mod tests {
 
     /// A car that drives (or slides, with its nose `yaw` degrees off its way) at `kmh` to
     /// the origin, on a way `angle` degrees off the x axis.
-    fn towards(
+    pub(in crate::car) fn towards(
         car_type: CarType,
         kind: ObstacleKind,
         [angle, yaw]: [f32; 2],
