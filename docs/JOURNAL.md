@@ -895,3 +895,9 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: the first default inspector width (290 points, in E1 too) put the X, Y, Z fields one below another; found by working out the widths, shown by a new test and fixed with 310 points.
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 315 engine and 14 binary pass (2 new; the no-input test now runs at 853x480, 1280x720 and 1920x1080 points and checks the room left for the 3D view); the three hashes unchanged; `slice --car` started and closed, exit code 0.
 - Not verified: Linux, the look on screen, clicking through menus, search and panel resizing, resize and minimize of the window.
+
+### 2026-12-22 - editor steps E0-E2 checked on screen - main session
+- Done: merged `main` into the editor branch (one conflict, in this journal); E0-E2 of `docs/PLAN_EDITOR.md` delegated to a Sonnet coder agent (about 55 minutes); looked at the window: docked layout, car inspector, Add menu, picking in the 3D view, a narrow window.
+- Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (main session): a test window larger than the screen at 125 % scale cut off the status bar and first looked like a layout bug.
+- Not verified: search, the right-click Delete, folding sections, Focus, dragging the panel widths, clicks with a real mouse.
