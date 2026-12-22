@@ -919,3 +919,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - With `--profile`: mesh rebuild per car 15 to 26 ms on average (max 40), both cars in one frame up to 63 ms; crushing step 3 to 8 ms (max 10); car model load 0.26 s per build, two builds per run with a scene file; renderer creation 0.34 to 0.47 s.
 - A crash has 3 to 5 rebuild frames in 600, so judge it by the maximum and the rebuild lines, not by p99.
 - AI-agent mistakes: the main session started a short windowed run while another session's game was running; its times were discarded.
+
+### 2026-12-22 - parallel nearest-triangle searches at model load (optimization O2a) - Sonnet coder agent (delegated)
+- Done: `car_model.rs` has `parallel_map` (ordered map over a slice on `std::thread::scope` threads; a worker's panic is passed on), used by `Skin::tie`, `Skin::followers` (now through `tie`) and `under_hood` in `tie_bay`. Spec 3.12 noted. No change to the model's content.
+- Where the sedan's load went before (temporary timers, removed): bay followers 175 ms, welding the body nodes 115 ms, body followers 103 ms, under-hood 60 ms, underside welds and followers about 40 ms, bay weld 20 ms. Welding depends on the order of insertion and stays on one core.
+- Metrics recorded: `--profile` "load: car model", `--car --ticks 1 --headless-hash`, no cargo, rustc or game process running at the start of the series: sedan 533 to 540 ms (3 runs) to 271 to 297 ms (5 runs), crossover 662 to 678 ms to 294 to 309 ms.
+- Verification: fmt, clippy `--all-targets -- -D warnings`, `cargo test --release` 320 engine and 15 binary; the recorded hashes of `--car` and five scenes unchanged. The window was not opened.
+- Time spent: not timed. Blockers: none (waited once for another session's build). Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none. AI-agent mistakes: the temporary timers gave an `unused_assignments` warning (removed with them).
+- Main session afterwards: fmt, clippy, 320 + 15 tests and ten car hashes (all the recorded ones for `--car`, crossover and the scenes) as before; window smoke test on `test-two-tbone` (resize, maximize, minimize, restore, close: exit 0); R not tried by hand. O2b needed no work: `main` already makes the cut surface once per model and type (`CarModel::creased`).

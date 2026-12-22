@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -675,16 +676,51 @@ fn tie_bay(bay: &mut EngineBay, surface: &Surface, skin: &Skin) {
             .collect();
     }
     let owners: HashMap<[u32; 3], Option<PartKind>> = surface.triangles().collect();
-    bay.under_hood = surface
-        .inner
-        .iter()
-        .map(|triangle| {
-            let corners = triangle.map(|i| surface.points[i as usize]);
-            let centre = corners.into_iter().sum::<Vec3>() / 3.0;
-            skin.nearest(&surface.points, centre)
-                .is_some_and(|(under, _)| owners.get(&under) == Some(&Some(PartKind::Hood)))
-        })
-        .collect();
+    bay.under_hood = parallel_map(&surface.inner, |triangle| {
+        let corners = triangle.map(|i| surface.points[i as usize]);
+        let centre = corners.into_iter().sum::<Vec3>() / 3.0;
+        skin.nearest(&surface.points, centre)
+            .is_some_and(|(under, _)| owners.get(&under) == Some(&Some(PartKind::Hood)))
+    });
+}
+
+/// `f` of each of `items`, in the order of the items, on all cores. For work done at load
+/// time only: starting the threads costs more than a small loop.
+fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    map_on(threads, items, f)
+}
+
+/// `parallel_map` on at most `threads` (at least 1) threads. A panic in `f` is passed on.
+fn map_on<T: Sync, R: Send>(threads: usize, items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    // Several chunks a thread: a point far from the skin takes much longer than one on it.
+    let size = items.len().div_ceil(threads * 8).max(1);
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(chunk) = items.chunks(size).nth(at) else {
+                return done;
+            };
+            done.push((at, chunk.iter().map(&f).collect::<Vec<R>>()));
+        }
+    };
+    let mut done = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.min(items.len().div_ceil(size)))
+            .map(|_| scope.spawn(work))
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect::<Vec<_>>()
+    });
+    done.sort_unstable_by_key(|&(at, _)| at);
+    done.into_iter().flat_map(|(_, results)| results).collect()
 }
 
 /// The body itself: the triangles of the largest connected piece of the surface.
@@ -773,9 +809,9 @@ impl Skin {
     /// Ties each of `loose` to the skin next to it; `point` indexes `loose`.
     fn tie(&self, points: &[Vec3], loose: &[Vec3]) -> Vec<Follower> {
         (0..)
-            .zip(loose)
-            .filter_map(|(point, &p)| {
-                self.nearest(points, p).map(|(anchors, weights)| Follower {
+            .zip(parallel_map(loose, |&p| self.nearest(points, p)))
+            .filter_map(|(point, found)| {
+                found.map(|(anchors, weights)| Follower {
                     point,
                     anchors,
                     weights,
@@ -793,19 +829,15 @@ impl Skin {
         let others = surface.triangles().map(|(triangle, _)| triangle);
         let lining = surface.lining.iter().flat_map(|faces| &faces.triangles);
         let dark = surface.inner.iter().chain(lining).copied();
-        let mut followers = Vec::new();
-        for index in others.chain(dark).flatten() {
-            if std::mem::replace(&mut done[index as usize], true) {
-                continue;
-            }
-            let p = surface.points[index as usize];
-            if let Some((anchors, weights)) = self.nearest(&surface.points, p) {
-                followers.push(Follower {
-                    point: index,
-                    anchors,
-                    weights,
-                });
-            }
+        let loose: Vec<u32> = others
+            .chain(dark)
+            .flatten()
+            .filter(|&index| !std::mem::replace(&mut done[index as usize], true))
+            .collect();
+        let at: Vec<Vec3> = loose.iter().map(|&i| surface.points[i as usize]).collect();
+        let mut followers = self.tie(&surface.points, &at);
+        for follower in &mut followers {
+            follower.point = loose[follower.point as usize];
         }
         followers
     }
@@ -1086,6 +1118,11 @@ mod tests {
         }
         let inner: HashSet<u32> = surface.inner.iter().copied().flatten().collect();
         for follower in &surface.followers {
+            // Found on several threads, equal to the search on this one.
+            assert_eq!(
+                skin.nearest(&surface.points, surface.points[follower.point as usize]),
+                Some((follower.anchors, follower.weights))
+            );
             assert!(follower.anchors.iter().all(|a| in_skin.contains(a)));
             assert!((follower.weights.iter().sum::<f32>() - 1.0).abs() < 1e-5);
             let on: Vec3 = (0..3)
@@ -1103,6 +1140,23 @@ mod tests {
             };
             assert!(gap < limit, "gap {gap}");
         }
+    }
+
+    #[test]
+    fn the_parallel_map_keeps_the_order_of_its_items() {
+        let items: Vec<u32> = (0..1000).collect();
+        let doubled: Vec<u32> = items.iter().map(|i| i * 2).collect();
+        for threads in [1, 3, 8] {
+            assert_eq!(map_on(threads, &items, |i| i * 2), doubled);
+            assert_eq!(map_on(threads, &items[..2], |i| i * 2), doubled[..2]);
+            assert!(map_on(threads, &items[..0], |i| i * 2).is_empty());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "in a worker")]
+    fn the_parallel_map_passes_a_panic_on() {
+        map_on(4, &[0, 1, 2, 3], |&i| assert!(i != 2, "in a worker"));
     }
 
     #[test]
