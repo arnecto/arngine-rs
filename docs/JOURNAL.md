@@ -879,3 +879,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Blockers: none. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
 - AI-agent mistakes: a new field of `Car` was left out of its initializer (caught by the first clippy run).
 - Metrics recorded: none; no frame times taken for the record.
+
+### 2026-12-22 - baselines after the measurement step - main session
+- Done: checked the delegated step; `--frames` lines also give the maximum; the first frame's full mesh build is no longer counted as a rebuild.
+- Verification: fmt, clippy, 318 + 15 tests; the seven state hashes unchanged with `--profile`; window smoke test (resize, maximize, minimize, restore, close) on `test-two-tbone`. R and E keys and shader hot reload not tried.
+- Baselines (i3-N305, `--car --no-vsync --frames 600`, frame ms average / p99 without the first 30 frames; CPU load 16 to 59 %, so not a fully idle machine): one car 5.7 / 8.5, `test-thin-side` 6.4 / 9.9, `test-offset-front` 6.8 / 9.9, `test-two-idle` 8.4 / 13.1, `test-two-tbone` 9.0 / 14.2, `test-two-head-on` 9.6 / 13.3. The build without measurement was within the noise of these.
+- With `--profile`: mesh rebuild per car 15 to 26 ms on average (max 40), both cars in one frame up to 63 ms; crushing step 3 to 8 ms (max 10); car model load 0.26 s per build, two builds per run with a scene file; renderer creation 0.34 to 0.47 s.
+- A crash has 3 to 5 rebuild frames in 600, so judge it by the maximum and the rebuild lines, not by p99.
+- AI-agent mistakes: the main session started a short windowed run while another session's game was running; its times were discarded.

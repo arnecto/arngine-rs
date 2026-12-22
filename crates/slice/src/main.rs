@@ -330,12 +330,13 @@ fn main() -> ExitCode {
 fn print_frames(report: &RunReport) {
     let line = |label: &str, frame_ms: &[f64]| match frame_stats(frame_ms) {
         Some(stats) => println!(
-            "{label}: {} intervals, frame time ms: average {:.3}, median {:.3}, p95 {:.3}, p99 {:.3}",
+            "{label}: {} intervals, frame time ms: average {:.3}, median {:.3}, p95 {:.3}, p99 {:.3}, max {:.3}",
             frame_ms.len(),
             stats.average,
             stats.median,
             stats.p95,
-            stats.p99
+            stats.p99,
+            stats.max
         ),
         None => println!("{label}: no frame intervals recorded"),
     };

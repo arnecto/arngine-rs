@@ -250,9 +250,12 @@ impl RenderStats {
         self.drawn.triangles += drawn.triangles;
     }
 
-    /// Adds one mesh rebuild of the car at `index`.
+    /// Adds one mesh rebuild of the car at `index`. Those of the first frame, which makes
+    /// every mesh, are loading rather than damage and are left out.
     pub fn rebuild(&mut self, index: usize, time: Duration) {
-        if let Some(histogram) = self.rebuilds.get_mut(index) {
+        if self.frames > 0
+            && let Some(histogram) = self.rebuilds.get_mut(index)
+        {
             histogram.record(time);
         }
     }
@@ -353,6 +356,8 @@ mod tests {
     #[test]
     fn render_stats_average_per_frame_and_name_the_cars() {
         let mut stats = RenderStats::default();
+        // Before the first counted frame: the full build at load, left out.
+        stats.rebuild(1, ms(100));
         for triangles in [100, 300] {
             let mut drawn = DrawCount::default();
             drawn.draw(triangles, 2);

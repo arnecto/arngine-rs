@@ -7,6 +7,7 @@ pub struct FrameStats {
     pub median: f64,
     pub p95: f64,
     pub p99: f64,
+    pub max: f64,
 }
 
 /// Computes average, median, p95 and p99 (nearest-rank) of `frame_ms`.
@@ -29,6 +30,7 @@ pub fn frame_stats(frame_ms: &[f64]) -> Option<FrameStats> {
         median,
         p95: nearest_rank(&sorted, 95.0),
         p99: nearest_rank(&sorted, 99.0),
+        max: sorted[len - 1],
     })
 }
 
@@ -65,6 +67,7 @@ mod tests {
         assert_eq!(stats.median, 50.5);
         assert_eq!(stats.p95, 95.0);
         assert_eq!(stats.p99, 99.0);
+        assert_eq!(stats.max, 100.0);
     }
 
     #[test]
