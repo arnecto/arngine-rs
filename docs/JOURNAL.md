@@ -950,3 +950,9 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: a pointer test expected the game to get a point that lies under the errors card (the test harness has no assets, so car data errors show).
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 325 engine and 14 binary pass (4 new: cards and bar do not overlap at 853x480, 1280x720 and 1920x1080 points with a full scene and an error; the pointer is taken over cards and menus only; the bar's menus open inside a small window; folding a card and Hide UI; the no-input test runs both layouts, three themes and three sizes); the three hashes unchanged; `slice --car` started and closed, exit code 0.
 - Not verified: Linux, the look on screen, the camera with a real mouse over the cards, resize and minimize of the window.
+
+### 2026-12-23 - editor steps E3-E4 checked on screen - main session
+- Done: E3-E4 delegated to the same Sonnet coder agent (about 24 minutes); looked at the window: floating layout in Graphite and Light, docked in Slate, the Settings menu, the saved and restored settings file, H. Widened the scene name field of the floating file card, which cut off `test-two-idle`.
+- Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- Verification: `cargo fmt --check`, clippy `-D warnings`, 325 engine and 14 binary tests pass after the width change.
+- Not verified: clicks with a real mouse, camera drag and picking next to the cards, the width change on screen, window resize and minimize.

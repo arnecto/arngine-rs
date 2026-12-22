@@ -86,7 +86,7 @@ pub(super) fn file_controls(
     let name = TextEdit::singleline(&mut files.name)
         .char_limit(scene_file::MAX_NAME_LEN)
         .hint_text("Scene name")
-        .desired_width(if compact { 84.0 } else { NAME_WIDTH });
+        .desired_width(if compact { 104.0 } else { NAME_WIDTH });
     ui.add(name).on_hover_ui(|ui| {
         ui.label(format!(
             "Scene name, stored as {}/<name>.json",
