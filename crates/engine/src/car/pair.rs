@@ -11,8 +11,8 @@ use glam::Vec3;
 use rapier3d::prelude::PhysicsWorld;
 
 use super::{
-    Against, Block, Car, Contact, Crush, IMPACT_GAP_STEPS, IMPACT_MIN_SPEED, MIN_DENT, Other, Pose,
-    Resistance, SimEvent, StepCarry, contacts_with, face_of, from_rapier, to_rapier,
+    Against, Block, Car, Contact, Crush, FRICTION, IMPACT_GAP_STEPS, IMPACT_MIN_SPEED, MIN_DENT,
+    Other, Pose, Resistance, SimEvent, StepCarry, contacts_with, face_of, from_rapier, to_rapier,
 };
 use crate::debris::Debris;
 use crate::paint_damage::{PaintDamage, Rub};
@@ -327,6 +327,9 @@ fn lateness(a: &Car, b: &Car, world: &PhysicsWorld, push: &Push) -> f32 {
 /// per step, so that no car passes through what is left of the other. And it is not more
 /// than the speed before the step less what the structure takes: the impulse that the solver
 /// reports is higher where it also pushes the cars apart, which must not speed them up.
+///
+/// The solver has rubbed the cars against each other by the whole impulse. What stays of it
+/// bears less friction, so the part above that is taken back as well.
 fn hand_back(
     a: &Car,
     b: &Car,
@@ -367,13 +370,66 @@ fn hand_back(
         }
         return false;
     }
-    give(world, (speed - slow) / gain - 1.0);
+    let mut share = (speed - slow) / gain;
+    // What friction the impulse that stays can bear, and the rest of it back to both.
+    let friction = friction_between(a, b, world, push.normal);
+    let rubbed = friction.length();
+    let most: f32 = FRICTION
+        * contacts_with(&a.contacts, Against::Car(b.index))
+            .map(|c| c.impulse)
+            .sum::<f32>();
+    if rubbed > most * (1.0 - share) {
+        let mut free = |impulse: Vec3| {
+            for (car, impulse) in [(a, impulse), (b, -impulse)] {
+                let (impulse, point) = (to_rapier(impulse), to_rapier(push.point));
+                world.bodies[car.car].apply_impulse_at_point(impulse, point, true);
+            }
+            closing(a, b, world, push)
+        };
+        // Taking friction back also turns the cars, which changes how fast they approach at
+        // the contacts, and so how much of the impulse has to stay for the speed above. Both
+        // depend linearly on each other: with `turn` the approach by all of the friction,
+        // slow + share * gain + turn * (1 - most * (1 - share) / rubbed) = speed.
+        let turn = free(friction) - (slow + gain);
+        let bears = most / rubbed;
+        let coupled = (speed - slow - turn * (1.0 - bears)) / (gain + turn * bears);
+        if gain + turn * bears > 0.0 && (0.0..=1.0).contains(&coupled) {
+            share = coupled;
+        }
+        free(friction * -(bears * (1.0 - share)).min(1.0));
+    }
+    give(world, share - 1.0);
     for (car, (linear, _)) in [a, b].into_iter().zip(before) {
         let body = &mut world.bodies[car.car];
         let position = body.translation() + (body.linvel() - linear) * DT;
         body.set_translation(position, true);
     }
     true
+}
+
+/// The impulse (N s) by which `a` dragged `b` along with it across `normal` in the physics
+/// step, by friction; `b` held `a` back by the same. To be called when the impulses along
+/// the normals have been taken out of the motion of both.
+///
+/// The solver does not report its friction, so it is read from the momentum that each car
+/// has gained besides. The ground, an obstacle or a third car can have a part in that of
+/// one of the two, but hardly the same in that of the other: the smaller one counts, and
+/// none if they do not oppose each other.
+fn friction_between(a: &Car, b: &Car, world: &PhysicsWorld, normal: Vec3) -> Vec3 {
+    let gained = |car: &Car| {
+        let body = &world.bodies[car.car];
+        let fallen = from_rapier(world.gravity) * DT;
+        let change = from_rapier(body.linvel()) - car.carry.linear - fallen;
+        (change * body.mass()).reject_from_normalized(normal)
+    };
+    let (by_a, by_b) = (-gained(a), gained(b));
+    if by_a.dot(by_b) <= 0.0 {
+        Vec3::ZERO
+    } else if by_a.length_squared() < by_b.length_squared() {
+        by_a
+    } else {
+        by_b
+    }
 }
 
 /// The box that stands for `car` (at `pose`) against another car at `other_pose`, in that
@@ -853,4 +909,85 @@ mod tests {
         assert!(close(share_out(0.2, [1.0, 3.0], [1.0, 0.1]), [0.1, 0.1]));
         assert!(close(share_out(0.5, [1.0, 1.0], [0.1, 0.1]), [0.1, 0.1]));
     }
+
+    /// The tangential impulse between two cars in the last step over the normal one that
+    /// they felt in the end, and that normal one (N s). `None` where the cars did not press
+    /// on each other or did so in different directions, whose normal impulses cannot be told
+    /// from friction.
+    fn rubbing(sim: &CarSim) -> Option<(f32, f32)> {
+        let push = pushed(&sim.cars[0], &sim.cars[1])?;
+        let mut contacts = contacts_with(&sim.cars[0].contacts, Against::Car(1));
+        if contacts.any(|c| c.impulse > 0.0 && c.normal.dot(push.normal) < 0.98) {
+            return None;
+        }
+        // After the tyres and the air, which act before the physics step.
+        let [a, b] = [0, 1].map(|i| {
+            let car = &sim.cars[i];
+            let change = car.velocity(&sim.world).0 - car.carry.linear + Vec3::Y * GRAVITY * DT;
+            change * car.params.mass.mass_kg
+        });
+        let felt = (b - a) * 0.5;
+        let normal = felt.dot(push.normal);
+        Some(((felt - push.normal * normal).length() / normal, normal))
+    }
+
+    /// While the cars crush each other, they rub by the impulse that is left of the push and
+    /// not by the whole of it, which would be friction of up to twice the coefficient.
+    #[test]
+    fn crushing_cars_rub_no_more_than_their_friction() {
+        let mut slid = 0;
+        for (name, starts) in SLIDING {
+            let mut sim = scene(&starts);
+            for step in 0..60 {
+                sim.step(NONE);
+                let crushed = sim.cars.iter().any(|car| car.carry.crushed);
+                if let Some((ratio, normal)) = rubbing(&sim).filter(|r| crushed && r.1 > 500.0) {
+                    println!("{name}, step {step}: {ratio:.2} of {normal:.0} N s");
+                    assert!(ratio < FRICTION + 0.03, "{name}, step {step}: {ratio}");
+                    slid += usize::from(ratio > FRICTION - 0.03);
+                }
+            }
+        }
+        // Neither has the friction gone: where the cars slide it is all used.
+        assert!(slid >= SLIDING.len(), "{slid} steps");
+    }
+
+    /// Crashes in which the cars slide along each other.
+    const SLIDING: [(&str, [Start; 2]); 5] = [
+        (
+            "50 into the side of a car at 30",
+            [
+                (Sedan, [6.0, 0.0], 180.0, 50.0),
+                (Crossover, [0.0, -3.0], -90.0, 30.0),
+            ],
+        ),
+        (
+            "50 into the side of a car at 50",
+            [
+                (Sedan, [6.0, 0.0], 180.0, 50.0),
+                (Crossover, [0.0, -5.0], -90.0, 50.0),
+            ],
+        ),
+        (
+            "80 into the side of a car at 50",
+            [
+                (Crossover, [6.0, 0.0], 180.0, 80.0),
+                (Sedan, [0.0, -3.0], -90.0, 50.0),
+            ],
+        ),
+        (
+            "50 at 45 degrees",
+            [
+                (Sedan, [5.0, 5.0], 135.0, 50.0),
+                (Crossover, [0.0, 0.0], -90.0, 0.0),
+            ],
+        ),
+        (
+            "80 at 30 degrees",
+            [
+                (Sedan, [4.0, 6.0], 120.0, 80.0),
+                (Crossover, [0.0, 0.0], -90.0, 0.0),
+            ],
+        ),
+    ];
 }

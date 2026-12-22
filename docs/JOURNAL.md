@@ -810,3 +810,14 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: a first version corrected the solver's contacts but not the places the damage code reads, so impulses would have been handed back up to 1 m from where they acted (noticed on reading, fixed); an `awk` one-liner compared numbers as text and gave a wrong largest error.
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 308 engine and 14 binary pass (305 and 14 before, 3 new). Recorded again: four hashes and four digests in the tests; no other test changed. New hashes printed three times, equal.
 - Not verified: Linux (the new digests are Windows values; before, both platforms gave the same), hand driving, frame time.
+
+### 2026-12-22 - friction between cars that crush each other - Opus coder agent (delegated)
+- Done: the suspicion was right. While two cars crush each other, the friction was that of the whole impulse of the solver, although most of the push is handed back. `hand_back` in `car/pair.rs` now hands back the friction above 0.6 times what stays. Spec 3.12 "Friction while crushing".
+- Numbers (105 crashes of 4 s, old and new code): friction over normal impulse in crushing steps at most 1.94 before, 0.63 now. 61 crashes are the same to the printed digits; 44 changed, 37 of them angled or into a moving car, 7 straight at 120 or 150 km/h. A car rolled over in 5 before and in 2 of those now. No car gets faster than the fastest was at the start.
+- A new test measures the ratio in five sliding crashes (failed before with 1.06, passes now) and checks that friction is still fully used where cars slide. The tests of step 8 (depths, momentum, no speed gain, no rollover) pass unchanged.
+- Hashes: all 13 as after the ground fix. The two recorded crashes hardly slide, so their friction never reached the limit.
+- For the owner: hits on obstacles and the ground have the same flaw, much stronger (up to 6.5 instead of 0.6 on the wall at 45 degrees). Not changed, as agreed for this step.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the first version limited the friction only after it had fixed the normal part, but taking friction back turns the cars and changes their approach, so the ratio was still up to 0.99 and one struck car rolled over; both are now solved together. A temporary probe did not compile at first (an invented helper). The first comparison of the sweep used the names of the runs as keys, of which 21 were double, and so left out 21 runs (noticed when the counts did not fit, redone).
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 309 engine and 14 binary pass (1 new).
+- Not verified: Linux, hand driving, crashes of three cars at once with friction.
