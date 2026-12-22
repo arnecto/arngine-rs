@@ -1,6 +1,6 @@
 # Plan: better world physics
 
-Status: **proposal, 2026-12-22. Nothing is implemented; every step waits for the owner's approval.**
+Status: **approved by the owner on 2026-12-22 (section 8). Nothing is implemented yet: work starts with steps 0 to 2 once `feature/car-crossover` is in `main`.**
 
 The owner says the physics "feels so-so" but cannot say why. This plan is the result of reading the physics code, measuring it, and comparing it with open sources. Steps are ordered by how much a player should notice.
 
@@ -141,11 +141,12 @@ Turn the temporary program into tests or an example, so every later step shows b
 - Risk: too stiff throws the car up again at 60 steps per second, so the force per step must be limited. Hard landings may start to dent the floor.
 
 ### Step 3. Own tyre and wheel model (L) - biggest change in driving
-- Do, in our own `vehicle.rs` on rapier ray casts, replacing the library's vehicle controller:
+- Both models stay in the program until the owner has driven the new one and confirmed it. The car data file names the model (`library` or `own`); its hot reload switches a running car, so the two can be compared on the same drive. `library` stays the default, and its hashes stay unchanged, until the owner confirms. Only then does the default change; removing the old model is a separate commit.
+- Do, in our own code on rapier ray casts, beside the library's vehicle controller:
   - 3a: side and forward force from slip curves with a peak and a lower sliding value, sharing one grip limit; forces fade in over a short rolling distance; parking hold at low speed.
   - 3b: a spin speed per wheel, so wheels lock, spin and are drawn that way; pedals build up over about 0.1 to 0.2 s.
 - Expect: grip peaks at about 5 to 8 degrees and falls 10 to 25 % when sliding; the turn ends 0.2 to 0.4 s after release; locked wheels stand still; no creep on 15 degrees. Braking distance and 0-100 stay within 10 %.
-- Risk: the car can become too easy to spin with keyboard steering, so a light steering or stability aid may be needed. Tyre models are unstable near standstill. Curves should avoid trigonometry for determinism. The bent-wheel pull has to be tuned again. The car file format needs a new version.
+- Risk: the car can become too easy to spin with keyboard steering, so a light steering or stability aid may be needed. It gets its own strength value in the car file (0 = off) and is added only if driving shows the need. Tyre models are unstable near standstill. Curves and slip are computed without trigonometry (section 7, portable maths). The bent-wheel pull has to be tuned again. The car file format needs a new version.
 
 ### Step 4. Softer start, stronger end, small rebound (M)
 - Do: let the crush force grow with depth instead of one threshold; give back a small rebound speed, larger in slow hits.
@@ -162,23 +163,27 @@ Turn the temporary program into tests or an example, so every later step shows b
 - Expect: a hood slides off the roof and a car can push a bumper along.
 - Risk: a part born inside the body gets thrown out, hence the delay; more contacts cost time.
 
-### Step 7. Optional: a world that reacts (M to L)
+### Step 7. Later: a world that reacts (M to L)
 Movable props (cones, barrels, light barriers) as dynamic bodies. New content and scene format, so decide separately.
 
 ## 7. Rules for all steps
 
 - **When:** steps 1 to 6 touch `car.rs`, `car_params.rs`, `parts.rs`, the renderer or files next to them. They start only after `feature/car-crossover` is in `main`. This plan changes no file of that branch.
 - **State hashes will change** in steps 1, 2, 3, 4 and 6. The hash is a fingerprint of the exact positions and speeds after a fixed run; different physics gives a different one. It is not an error. What must hold is that the same build gives the same value every time. Each step records old and new values and the reason. Steps 0 and 5 must not change any. The sphere and `--physics` hashes must never change.
+- **Portable maths:** new simulation code must give the same bits on Windows and Linux, for the planned online play (`docs/PLAN_NETWORK.md` on `claude/network-determinism-f54cfe`). Use only `+ - * /` and square roots, as `lattice.rs` does. No system `sin`, `cos`, `atan2`, `exp`, `powf` or similar, directly or hidden in `glam` calls such as `Quat::from_rotation_y`; no `mul_add`. Slip is a ratio of speeds instead of an angle from `atan2`; angles in data files are converted once by a function of our own built from those operations. If a step cannot do without a library function, ask first: `libm` is already in `Cargo.lock` through rapier, but using it directly would be a new dependency.
+- **What this does not promise:** today some car scenes already give different hashes on the two systems, and the cause is not found (step 0 of the network plan). New code must not add to it; the whole game matching is that plan's work. CI compares nothing across systems yet, so a Linux check of each step needs a pushed branch, which needs the owner's OK.
 - **Cost:** 3,000 headless car steps took about 1.07 s in the journal (0.36 ms per step). Limit: at most 0.2 ms more per step for steps 1 to 4 together.
 - **Crates:** none are needed.
 - **Memory:** 8 GB machine, one cargo build at a time.
 
-## 8. Decisions for the owner
+## 8. Decisions of the owner (2026-12-22)
 
-1. Approve the order, starting with step 1 after the merge?
-2. Step 3: replace the library's vehicle controller with our own code? Recommended: its tyre formula cannot be changed from outside.
-3. Handling character: grippy with a clear, catchable slide (recommended), or looser and more drift-like?
-4. Step 7: wanted now, later, or not at all?
+1. The order is approved. Start with steps 0, 1 and 2 after `feature/car-crossover` is merged into `main`.
+2. Step 3, our own tyre and wheel model, is approved. The old model stays switchable until the owner has driven the new one and confirmed it.
+3. Handling: grippy, with a slide that can be caught; a light driver aid if needed.
+4. Step 7 (movable props): later.
+5. New code uses portable maths, the same on Windows and Linux, for the future online play.
+6. New crates only with the owner's permission.
 
 ## 9. Journal entry to add after the merge
 
