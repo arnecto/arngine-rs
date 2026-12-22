@@ -13,9 +13,9 @@
 //! `CarSim` is the scene: the physics world, the static boxes, the layout and the debris.
 //! Each car in it is a `Car` (one to `MAX_CARS`, in one shared world), whose methods take
 //! the world and whatever else of the scene they need; `CarSim::step` runs the cars in
-//! phases around the one physics step. One car is driven; the others coast. Cars touch each
-//! other (their contacts are recorded) but do not damage each other yet. Accessors of
-//! `CarSim` that name no car read the driven one.
+//! phases around the one physics step. One car is driven; the others coast. Cars that crash
+//! into each other are crushed together (`pair`). Accessors of `CarSim` that name no car
+//! read the driven one.
 //!
 //! Like `sim` and `physics`, this module has no window, GPU or wall-clock dependency, so
 //! it runs headless. Units are metres, kilograms and seconds. As in `physics`, values
@@ -48,6 +48,8 @@ use crate::physics::integration_parameters;
 use crate::side_crease::Ridge;
 use crate::sim::{DT, Fnv1a64};
 use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
+
+mod pair;
 
 /// Gravitational acceleration, downwards, in m/s^2.
 pub const GRAVITY: f32 = 9.81;
@@ -290,7 +292,12 @@ impl Default for Layout {
 /// Summary of one finished hit, for tuning.
 #[derive(Clone, Copy, Debug)]
 pub struct HitReport {
-    /// Speed towards the obstacle when crushing began, in m/s.
+    /// The car that was hit: an index into `CarSim::cars`.
+    pub car: usize,
+    /// The other car if the hit began against one, not against an obstacle.
+    pub other_car: Option<usize>,
+    /// Speed towards the obstacle (or of the two cars towards each other) when crushing
+    /// began, in m/s.
     pub speed: f32,
     pub zone: &'static str,
     /// Total crush depth in metres.
@@ -318,13 +325,15 @@ const IMPACT_GAP_STEPS: u8 = 12;
 /// What happened during one step, as plain data for whatever listens (the game layer's
 /// sounds or effects). The simulation does not know who listens; nothing here is part of
 /// the hash. Each event names the car it happened to (`car`, an index into `CarSim::cars`);
-/// a hit between two cars will give one event for each of them.
+/// a hit between two cars gives one event for each of them, in the same step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SimEvent {
-    /// The body began to touch the ground or an obstacle, after at least `IMPACT_GAP_STEPS`
-    /// steps without touching it.
+    /// The body began to touch the ground, an obstacle or another car, after at least
+    /// `IMPACT_GAP_STEPS` steps without touching it.
     Impact {
         car: usize,
+        /// The car it hit; `None` for the ground and obstacles.
+        other_car: Option<usize>,
         /// In the world: the mean of the contact points, weighted by impulse.
         position: Vec3,
         /// World direction from the car into what it hit.
@@ -333,7 +342,7 @@ pub enum SimEvent {
         speed: f32,
         /// Normal impulse of the step against it, in N s.
         impulse: f32,
-        /// It was the ground, not a wall or pillar.
+        /// It was the ground, not a wall, a pillar or a car.
         ground: bool,
     },
     /// A window cracked or broke, or a lamp broke; `position` is a point of it in the world.
@@ -392,9 +401,67 @@ const HULL_BEND_STEP_M: f32 = 0.001;
 enum Other {
     /// The static box with this index in `CarSim::boxes`.
     Box(usize),
-    /// A collision part of another car of the scene (no damage between cars yet: these
-    /// contacts only tell that the car is touching something).
+    /// A collision part of another car of the scene.
     Car { car: usize, part: usize },
+}
+
+/// One whole thing a car is pressed against: what the impulses of a step are summed over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Against {
+    /// The static box with this index in `CarSim::boxes`.
+    Box(usize),
+    /// The car with this index in `CarSim::cars`.
+    Car(usize),
+}
+
+/// A box pressed against a car, in the car's frame.
+#[derive(Clone, Copy)]
+struct Block {
+    centre: Vec3,
+    rotation: Quat,
+    half_extents: Vec3,
+}
+
+impl Block {
+    /// The box as it stands against the unbent body, whose bend has carried the place of
+    /// the contacts by `carried`.
+    fn shape(self, carried: Vec3) -> ObstacleShape {
+        ObstacleShape::new(self.centre - carried, self.rotation, self.half_extents)
+    }
+}
+
+/// How the structure of a car stands up to being pressed against one thing.
+#[derive(Clone, Copy)]
+struct Resistance {
+    /// From the car into the other thing, in the car frame, and its `face_of`.
+    direction: Vec3,
+    face: usize,
+    zone: &'static str,
+    radius: f32,
+    softness: f32,
+    /// The impulse of one step (N s) that it bears, for the width of this contact.
+    threshold: f32,
+    /// The depth it can still give (m).
+    capacity: f32,
+}
+
+/// One step's crushing of a car against one thing.
+#[derive(Clone, Copy)]
+struct Crush {
+    against: Against,
+    resistance: Resistance,
+    /// World direction from the car into the other thing.
+    normal: Vec3,
+    depth: f32,
+    /// How fast the two approached before the step (m/s).
+    closing: f32,
+    /// The share of `closing` that this car's own structure takes up: all of it against an
+    /// obstacle, a part of it when another car gives way too.
+    felt: f32,
+    /// The car's velocity before the step.
+    velocity: Vec3,
+    /// What leaves its shape in the body (the ground leaves none).
+    block: Option<Block>,
 }
 
 /// One point of a contact between a car part and a static box or another car.
@@ -407,6 +474,8 @@ struct Contact {
     car_point: Vec3,
     /// On the other body, in the world.
     world_point: Vec3,
+    /// On the other body, in its own frame.
+    other_point: Vec3,
     /// World direction from the car into what it touches.
     normal: Vec3,
     /// Normal impulse of the last step in N s.
@@ -452,7 +521,7 @@ struct StepCarry {
     centre: Vec3,
     /// `Car::damage_version` before the physics step.
     damage_version: u64,
-    /// Phase B crushed the car against a static box.
+    /// The car was crushed in this step: against a static box or another car.
     crushed: bool,
 }
 
@@ -501,6 +570,9 @@ struct Car {
     car_points: Vec<Vec3>,
     /// The hit in progress and the steps since it last crushed something.
     hit: Option<(HitReport, u32)>,
+    /// The speed that the car's own structure took up when the hit in progress began
+    /// (`Crush::felt`): how violent the hit is for its glass and paint.
+    felt: f32,
     report: Option<HitReport>,
     detachable: Parts,
     drive: DriveDamage,
@@ -511,6 +583,8 @@ struct Car {
     step_events: Vec<SimEvent>,
     /// Per static box (as `CarSim::boxes`), steps since the body last pushed against it.
     quiet: [u8; 1 + MAX_OBSTACLES],
+    /// The same per car (as `CarSim::cars`).
+    quiet_cars: [u8; MAX_CARS],
     /// What the driver held in the last step.
     input: CarInput,
     /// Windows and lamps. Looks only: not part of the hash.
@@ -951,6 +1025,7 @@ impl CarSim {
             car.index = index;
             // What they touched may be a car that is gone, or has moved.
             car.contacts.retain(|c| matches!(c.other, Other::Box(_)));
+            car.quiet_cars = [u8::MAX; MAX_CARS];
         }
         self.rebuild_hulls();
         self.roster += 1;
@@ -1328,11 +1403,11 @@ impl CarSim {
     /// The step runs in phases, each over the cars in their order: A, per car, the input,
     /// the wheels, the air and the velocities before the step; then the one physics step
     /// of the world; B, per car, the hinges of its parts and its contacts, with the static
-    /// boxes and the other cars, and its crushing against the boxes; C, per pair of cars,
-    /// damage between cars (nothing yet); D, per car, the end of a hit, the collision
-    /// shapes, the damage systems, the bend of the parts, the paint, the impacts and the
-    /// sparks; last the debris. With one car this is exactly the order of the single-car
-    /// step, which the hash depends on.
+    /// boxes and the other cars, and its crushing against the boxes; C, per pair of cars in
+    /// the order of their indices, what they do to each other (`pair::crash`); D, per car,
+    /// the end of a hit, the collision shapes, the damage systems, the bend of the parts,
+    /// the paint, the impacts and the sparks; last the debris. With one car this is exactly
+    /// the order of the single-car step, which the hash depends on.
     pub fn step(&mut self, input: CarInput) {
         let driven = self.driven_index();
         for (index, car) in self.cars.iter_mut().enumerate() {
@@ -1343,7 +1418,9 @@ impl CarSim {
             };
             car.begin_step(&mut self.world, input);
         }
-        self.world.step();
+        pair::look_ahead(&self.cars, &mut self.world);
+        let (_, ground) = self.boxes[0];
+        pair::step_world(&mut self.world, ground, &self.cars);
         self.ticks += 1;
         for car in &mut self.cars {
             car.crush_on_boxes(
@@ -1354,10 +1431,12 @@ impl CarSim {
                 &mut self.debris,
             );
         }
-        // Phase C, per pair of cars: nothing yet. Damage between cars (step 8 of
-        // `docs/PLAN_MULTI_CAR.md`) goes here, between the crushing against the boxes and
-        // the end of the step, with the pairs taken from `self.cars` by `split_at_mut`. The
-        // contacts between cars are already in each car's `contacts`.
+        for second in 1..self.cars.len() {
+            let (before, rest) = self.cars.split_at_mut(second);
+            for first in before {
+                pair::crash(first, &mut rest[0], &mut self.world, &mut self.debris);
+            }
+        }
         for car in &mut self.cars {
             car.finish_step(
                 &mut self.world,
@@ -1751,6 +1830,7 @@ impl Car {
             contacts: Vec::with_capacity(128),
             car_points: Vec::with_capacity(128),
             hit: None,
+            felt: 0.0,
             report: None,
             detachable,
             drive: DriveDamage::default(),
@@ -1758,6 +1838,7 @@ impl Car {
             events: VecDeque::new(),
             step_events: Vec::with_capacity(16),
             quiet: [u8::MAX; 1 + MAX_OBSTACLES],
+            quiet_cars: [u8::MAX; MAX_CARS],
             input: CarInput::default(),
             start_velocity,
             carry: StepCarry::default(),
@@ -2028,6 +2109,7 @@ impl Car {
             if *quiet >= IMPACT_GAP_STEPS && speed >= IMPACT_MIN_SPEED {
                 self.step_events.push(SimEvent::Impact {
                     car: self.index,
+                    other_car: None,
                     position: point / total,
                     normal: normal.normalize_or_zero(),
                     speed,
@@ -2297,6 +2379,7 @@ impl Car {
                             part,
                             car_point: from_rapier(mine),
                             world_point,
+                            other_point: from_rapier(theirs),
                             normal: if car_first { normal } else { -normal },
                             impulse: impulse.max(0.0),
                         });
@@ -2308,7 +2391,7 @@ impl Car {
 
     /// Lets the structure give way where the last step's impulses against the static boxes
     /// exceeded it. Returns whether anything was crushed. Contacts with other cars are
-    /// collected too but crush nothing (no damage between cars yet).
+    /// collected too, for `pair::crash`.
     fn crush(
         &mut self,
         world: &mut PhysicsWorld,
@@ -2350,9 +2433,6 @@ impl Car {
     ) -> bool {
         let contacts = || contacts_of(&self.contacts, obstacle);
         let total: f32 = contacts().map(|c| c.impulse).sum();
-        let Some(strongest) = contacts().max_by(|a, b| a.impulse.total_cmp(&b.impulse)) else {
-            return false;
-        };
         let normal = contacts()
             .map(|c| c.normal * c.impulse)
             .sum::<Vec3>()
@@ -2361,25 +2441,14 @@ impl Car {
             return false;
         }
         let rotation = self.pose(world).rotation;
-        let direction = (rotation.inverse() * normal).normalize();
-        let face = face_of(direction);
-        let used = contacts()
-            .map(|c| self.parts[c.part].used[face])
-            .fold(0.0, f32::max);
-        let zones = &self.params.damage_zones;
-        let section = self.parts[strongest.part].section;
-        let (zone_name, zone, capacity) = zone_for(zones, section, direction, used);
+        let Some(resistance) = self.resistance(rotation, Against::Box(obstacle), normal) else {
+            return false;
+        };
+        let capacity = resistance.capacity;
         if capacity < MIN_DENT {
             return false;
         }
-        let (low, high) = contacts().fold(
-            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
-            |(low, high), c| (low.min(c.car_point), high.max(c.car_point)),
-        );
-        let width = (high - low).max_element();
-        let narrow = zones.narrow_contact_strength;
-        let strength = narrow + (1.0 - narrow) * (width / zones.full_strength_width_m).min(1.0);
-        let excess = zone.softness * (total - zone.threshold_ns_per_step * strength);
+        let excess = resistance.softness * (total - resistance.threshold);
         if excess <= 0.0 {
             return false;
         }
@@ -2411,45 +2480,104 @@ impl Car {
         if depth < MIN_DENT {
             return false;
         }
+        // The first box is the ground, which leaves no imprint of its own.
+        let block = obstacle.checked_sub(1).map(|index| {
+            let block = &obstacles[index];
+            let into_car = rotation.inverse();
+            Block {
+                centre: into_car * (block.pose.position - position),
+                rotation: into_car * block.pose.rotation,
+                half_extents: block.kind.shape().half_extents,
+            }
+        });
+        let closing = velocity_before.dot(normal);
+        let crush = Crush {
+            against: Against::Box(obstacle),
+            resistance,
+            normal,
+            depth,
+            closing,
+            felt: closing,
+            velocity: velocity_before,
+            block,
+        };
+        self.give_way(world, debris, &crush);
+        true
+    }
+
+    /// How the car, turned by `rotation`, stands up to its contacts with `against`, which
+    /// it is pressed into along `normal` (in the world). `None` without contacts.
+    fn resistance(&self, rotation: Quat, against: Against, normal: Vec3) -> Option<Resistance> {
+        let contacts = || contacts_with(&self.contacts, against);
+        let strongest = contacts().max_by(|a, b| a.impulse.total_cmp(&b.impulse))?;
+        let direction = (rotation.inverse() * normal).normalize();
+        let face = face_of(direction);
+        let used = contacts()
+            .map(|c| self.parts[c.part].used[face])
+            .fold(0.0, f32::max);
+        let zones = &self.params.damage_zones;
+        let section = self.parts[strongest.part].section;
+        let (name, zone, capacity) = zone_for(zones, section, direction, used);
+        let (low, high) = contacts().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(low, high), c| (low.min(c.car_point), high.max(c.car_point)),
+        );
+        let width = (high - low).max_element();
+        let narrow = zones.narrow_contact_strength;
+        let strength = narrow + (1.0 - narrow) * (width / zones.full_strength_width_m).min(1.0);
+        Some(Resistance {
+            direction,
+            face,
+            zone: name,
+            radius: zone.radius_m,
+            softness: zone.softness,
+            threshold: zone.threshold_ns_per_step * strength,
+            capacity,
+        })
+    }
+
+    /// Dents the car by `crush`, with all that follows from it at once: the bend of the
+    /// body, the wheel mountings, the folds, the paint, the glass, the chips and the report
+    /// of the hit.
+    fn give_way(&mut self, world: &PhysicsWorld, debris: &mut Debris, crush: &Crush) {
+        let &Crush {
+            against,
+            resistance,
+            normal,
+            depth,
+            closing,
+            ..
+        } = crush;
+        let direction = resistance.direction;
         // The damage works on the unbent body: where the contacts are on it, and how far
         // the bend has carried that place (nothing while the car is straight).
         self.car_points.clear();
         let mut carried = Vec3::ZERO;
-        for c in contacts_of(&self.contacts, obstacle) {
+        for c in contacts_with(&self.contacts, against) {
             let unbent = self.hull_bend.unbend(c.car_point);
             carried += c.car_point - unbent;
             self.car_points.push(unbent);
         }
         carried /= self.car_points.len().max(1) as f32;
-        let mut dent = Dent::new(direction, &self.car_points, depth, zone.radius_m);
-        // The first box is the ground, which leaves no imprint of its own.
-        if let Some(index) = obstacle.checked_sub(1) {
-            let block = &obstacles[index];
-            let into_car = rotation.inverse();
-            let shape = ObstacleShape::new(
-                into_car * (block.pose.position - position) - carried,
-                into_car * block.pose.rotation,
-                block.kind.shape().half_extents,
-            );
-            let closing = velocity_before.dot(normal);
-            self.lattice.hit(direction, depth, closing, &shape);
+        let mut dent = Dent::new(direction, &self.car_points, depth, resistance.radius);
+        if let Some(block) = crush.block {
+            let shape = block.shape(carried);
+            self.lattice.hit(direction, depth, crush.felt, &shape);
             dent = dent.against(shape);
         }
         self.drive.hit(&dent);
         self.creases.hit(&self.car_points, direction, &self.rest);
-        self.apply(dent, face);
-        let speed = match &self.hit {
-            Some((report, _)) => report.speed,
-            None => {
-                self.hits += 1;
-                velocity_before.dot(normal)
-            }
-        };
+        self.apply(dent, resistance.face);
+        if self.hit.is_none() {
+            self.hits += 1;
+            self.felt = crush.felt;
+        }
+        let speed = self.felt;
         let detached = PaintDamage::detached(self.detachable.all());
         let shapes = (&self.surface.points[..], &self.dented[..], &self.rest[..]);
         self.paint.crushed(shapes, speed, detached);
         self.break_glass(world, debris, speed);
-        self.throw_chips(world, debris, depth, speed, normal, velocity_before);
+        self.throw_chips(world, debris, depth, speed, normal, crush.velocity);
 
         match &mut self.hit {
             Some((report, idle)) => {
@@ -2459,15 +2587,19 @@ impl Car {
             }
             None => {
                 let report = HitReport {
-                    speed: velocity_before.dot(normal),
-                    zone: zone_name,
+                    car: self.index,
+                    other_car: match against {
+                        Against::Box(_) => None,
+                        Against::Car(car) => Some(car),
+                    },
+                    speed: closing,
+                    zone: resistance.zone,
                     depth,
                     steps: 1,
                 };
                 self.hit = Some((report, 0));
             }
         }
-        true
     }
 
     /// Cracks and breaks the windows and lamps that the dent in progress reaches.
@@ -2817,9 +2949,15 @@ fn insert_box(
 }
 
 fn contacts_of(contacts: &[Contact], obstacle: usize) -> impl Iterator<Item = &Contact> {
-    contacts
-        .iter()
-        .filter(move |c| c.other == Other::Box(obstacle))
+    contacts_with(contacts, Against::Box(obstacle))
+}
+
+fn contacts_with(contacts: &[Contact], against: Against) -> impl Iterator<Item = &Contact> {
+    contacts.iter().filter(move |c| match (c.other, against) {
+        (Other::Box(a), Against::Box(b)) => a == b,
+        (Other::Car { car, .. }, Against::Car(other)) => car == other,
+        _ => false,
+    })
 }
 
 /// The convex hull of points in the car frame.
@@ -4391,8 +4529,10 @@ mod tests {
                     ground,
                     normal,
                     impulse,
+                    other_car,
                 } => {
                     assert!(normal.is_normalized() && impulse > 0.0 && car == 0, "{e:?}");
+                    assert_eq!(other_car, None);
                     Some((position, speed, ground))
                 }
                 _ => None,
@@ -5429,8 +5569,9 @@ mod tests {
     fn a_car_lying_on_another_counts_as_touching_for_the_air() {
         let mut sim = CarSim::with_model(model());
         // A second car dropped onto the roof of the first, over the hulls: the contact
-        // with the other car must keep the flight moment off it.
-        let roof = pose_of(&sim, 0).position + Vec3::Y * 1.9;
+        // with the other car must keep the flight moment off it. From low enough that it
+        // dents nothing (from 1.9 m it lands at 3.9 m/s and leaves a few millimetres).
+        let roof = pose_of(&sim, 0).position + Vec3::Y * 1.7;
         let pose = Pose {
             position: roof,
             rotation: CAR_START_ROTATION,
@@ -5690,6 +5831,9 @@ mod tests {
         let recorded = [
             ("test-two-idle", 0x5a41_f9be_7647_4030_u64),
             ("test-two-sedans", 0x31ff_a16a_7188_4978),
+            // These two crash into each other.
+            ("test-two-tbone", 0xdafa_f0ea_6c7a_dbcc),
+            ("test-two-head-on", 0x12fb_82f6_1dcf_6e00),
         ];
         for (name, hash) in recorded {
             let path = root.join(format!("scenes/{name}.json"));

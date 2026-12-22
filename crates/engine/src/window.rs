@@ -225,9 +225,19 @@ impl Scene {
             Scene::Car { sim, hooks, .. } => {
                 sim.step(input);
                 hooks.after_step(sim);
-                if let Some(hit) = sim.take_hit_report() {
+                while let Some(hit) = sim.take_hit_report() {
+                    let who = match hit.other_car {
+                        Some(other) => {
+                            format!(
+                                "{} against {}, ",
+                                sim.car_name(hit.car),
+                                sim.car_name(other)
+                            )
+                        }
+                        None => String::new(),
+                    };
                     eprintln!(
-                        "info: hit at {:.1} m/s, {} zone, crushed {:.2} m over {} steps",
+                        "info: {who}hit at {:.1} m/s, {} zone, crushed {:.2} m over {} steps",
                         hit.speed, hit.zone, hit.depth, hit.steps
                     );
                 }

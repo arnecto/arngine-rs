@@ -321,6 +321,7 @@ mod tests {
     fn impact(car: usize, scale: f32) -> SimEvent {
         SimEvent::Impact {
             car,
+            other_car: None,
             position: engine::car::CAR_START * scale,
             normal: engine::car::CAR_START.normalize(),
             speed: 8.0,
