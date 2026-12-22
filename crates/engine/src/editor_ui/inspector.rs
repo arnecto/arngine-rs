@@ -58,7 +58,7 @@ fn spaced(ui: &mut Ui, name: &'static str, add: impl FnOnce(&mut Ui)) {
 
 /// The icon and name of what is shown, and `buttons` at the right.
 fn title(ui: &mut Ui, icon: Icon, name: &str, buttons: impl FnOnce(&mut Ui)) {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     ui.horizontal(|ui| {
         ui.set_min_height(ROW_HEIGHT + 12.0);
         ui.add_space(10.0);
@@ -128,7 +128,7 @@ fn number(
 
 /// Position, and for a car the rotation.
 fn transform(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object) {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     let Some(pose) = object.pose(sim) else {
         return;
     };
@@ -170,7 +170,7 @@ fn transform(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object)
 }
 
 fn rotation(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object) {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     let Some(pose) = object.pose(sim) else {
         return;
     };
@@ -247,7 +247,7 @@ fn short_name(direction: Direction) -> &'static str {
 
 /// Speed, direction and spin the car is thrown with.
 fn launch(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     field(ui, "Speed, km/h", "Launch speed", |ui| {
         let mut speed = editor.launch(sim).speed_kmh;
         let range = 0..=editor::MAX_SPEED_KMH;
@@ -337,7 +337,7 @@ fn slider(ui: &mut Ui, value: &mut f64, range: RangeInclusive<f64>) -> bool {
 
 /// What the last reading of each car type's data file gave.
 fn car_data_lines(ui: &mut Ui, files: &CarFiles) {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     for car_type in CarType::ALL {
         let status = files.status(car_type);
         let color = if status.error { theme.error } else { theme.dim };

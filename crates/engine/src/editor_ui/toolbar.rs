@@ -4,11 +4,13 @@ use egui::{Popup, Sense, TextEdit, Ui, vec2};
 
 use super::Spawn;
 use super::icons::Icon;
+use super::settings;
 use super::theme::{self, ROW_HEIGHT};
 use super::widgets::IconButton;
 use crate::car::{CarSim, MAX_CARS, MAX_OBSTACLES, ObstacleKind};
 use crate::car_type::CarType;
 use crate::editor::Editor;
+use crate::editor_settings::Settings;
 use crate::scene_file::{self, SceneFiles};
 use crate::sun::Sun;
 
@@ -24,6 +26,7 @@ pub(super) fn show(
     sun: &mut Sun,
     files: &mut SceneFiles,
     spawn: Spawn,
+    settings: &mut Settings,
 ) {
     ui.horizontal_wrapped(|ui| {
         file_controls(ui, editor, sim, sun, files);
@@ -40,7 +43,7 @@ pub(super) fn show(
         ui.separator();
         add_menu(ui, editor, sim, spawn);
         ui.separator();
-        let theme = theme::current();
+        let theme = theme::of(ui.ctx());
         let play = IconButton::new(Icon::Play, "Play (Enter)").fill(theme.play);
         if ui
             .add(play)
@@ -54,6 +57,9 @@ pub(super) fn show(
         if restore.on_hover_text("Restore layout (R)").clicked() {
             editor.reset(sim);
         }
+        ui.separator();
+        let gear = ui.add(IconButton::new(Icon::Gear, "Settings"));
+        settings::menu(&gear, settings);
     });
 }
 
@@ -79,7 +85,7 @@ fn file_controls(
     let (rect, response) = ui.allocate_exact_size(vec2(8.0, ROW_HEIGHT), Sense::hover());
     if files.unsaved(sim, *sun) {
         ui.painter()
-            .circle_filled(rect.center(), 4.0, theme::current().accent);
+            .circle_filled(rect.center(), 4.0, theme::of(ui.ctx()).accent);
         response.on_hover_text("Unsaved changes.");
     }
     let save = ui.add(IconButton::new(Icon::Save, "Save"));

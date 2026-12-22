@@ -94,7 +94,7 @@ impl Widget for IconButton {
             let color = if self.fill.is_some() {
                 Color32::WHITE
             } else {
-                theme::current().text
+                theme::of(ui.ctx()).text
             };
             let left = if self.left {
                 rect.left() + GAP
@@ -121,7 +121,7 @@ impl Widget for IconButton {
 /// A section of the inspector under a header that folds it. Whether it is open does not
 /// depend on the selected object.
 pub(super) fn section(ui: &mut Ui, title: &'static str, add: impl FnOnce(&mut Ui)) {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     let id = egui::Id::unique(("editor section", title));
     let mut open = ui.data(|data| data.get_temp(id).unwrap_or(true));
     let size = vec2(ui.available_width(), ROW_HEIGHT + 2.0);
@@ -165,7 +165,7 @@ pub(super) fn section(ui: &mut Ui, title: &'static str, add: impl FnOnce(&mut Ui
 
 /// A control with its label to the left, or above it in a narrow panel.
 pub(super) fn field(ui: &mut Ui, label: &str, hint: &str, add: impl FnOnce(&mut Ui)) {
-    let dim = theme::current().dim;
+    let dim = theme::of(ui.ctx()).dim;
     if ui.available_width() >= WIDE {
         ui.horizontal(|ui| {
             let (rect, response) =
@@ -245,7 +245,7 @@ fn tag_box(ui: &mut Ui, tag: &Tag) {
 
 /// Makes number fields of this `Ui` look like fields rather than buttons.
 pub(super) fn number_style(ui: &mut Ui) {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     ui.spacing_mut().button_padding.x = 3.0;
     let inactive = &mut ui.visuals_mut().widgets.inactive;
     inactive.weak_bg_fill = theme.field;
@@ -261,7 +261,7 @@ pub(super) fn segmented<T: Copy + PartialEq>(
     label: impl Fn(T) -> &'static str,
     hint: impl Fn(T) -> &'static str,
 ) {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     let size = vec2(ui.available_width(), ROW_HEIGHT);
     let (rect, whole) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect(

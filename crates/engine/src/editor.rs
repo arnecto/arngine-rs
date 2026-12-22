@@ -994,7 +994,7 @@ pub struct Summary {
 /// The keys of the editor, for the stderr line.
 pub const KEYS: &str = "E edit/resume, Enter start with launch, R restore edited layout, \
 Backspace default scene, Tab next car (run mode, several cars), +/- launch speed, T launch direction (of the selected car, else the driven one); in edit mode: left click/drag \
-select and move, Delete removes the selected obstacle or car, Ctrl+Z undo, Ctrl+Y or \
+select and move, H hide or show the editor panels, Delete removes the selected obstacle or car, Ctrl+Z undo, Ctrl+Y or \
 Ctrl+Shift+Z redo, Ctrl+S save the scene file; camera: W/A/S/D fly, Space up, Ctrl down, Shift faster, right drag look, \
 wheel forward/back, C centre on selection; Up/Down height, Left/Right yaw, Z/X roll, \
 F/V pitch";

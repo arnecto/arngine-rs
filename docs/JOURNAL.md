@@ -933,3 +933,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
 - AI-agent mistakes (main session): a test window larger than the screen at 125 % scale cut off the status bar and first looked like a layout bug.
 - Not verified: search, the right-click Delete, folding sections, Focus, dragging the panel widths, clicks with a real mouse.
+
+### 2026-12-23 - editor new look, step E3: settings, themes, H - Sonnet coder agent (delegated)
+- Done: Settings menu with three themes, `editor_settings.json` (new `editor_settings.rs`), H and the "Show UI" chip, H in the key lists. The panels are now methods of `editor_ui::EditorUi`, which keeps the settings and the hidden state; `window.rs` holds one and passes it a `Model`. No new crate. Spec 3.12 updated.
+- Differences from the plan: no `snap` in the file yet (step E6); the layout menu offers only Docked until step E4.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: took for granted that serde rejects an array for a settings struct (a test showed it reads `[1]`; the file must now be an object); the script that moved the tests to `EditorUi` missed one call.
+- Note: the `--car` hash on the merged `main` is still `b1569cf310f630a1` on Windows, as the `libm` change alters results on Linux only.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 321 engine and 14 binary pass (6 new: settings file round trip, missing and broken; H; H in a text field; a theme chosen in the menu is saved), tests write only to the system temp folder; the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the look of the themes on screen.

@@ -119,13 +119,13 @@ fn heading(ui: &mut Ui, title: &str) {
         Align2::LEFT_BOTTOM,
         title,
         TextStyle::Small.resolve(ui.style()),
-        theme::current().dim,
+        theme::of(ui.ctx()).dim,
     );
 }
 
 /// One line of the list.
 fn row(ui: &mut Ui, icon: Icon, name: &str, selected: bool, driven: bool) -> Response {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     let size = vec2(ui.available_width(), ROW_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();

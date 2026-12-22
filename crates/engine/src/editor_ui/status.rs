@@ -12,7 +12,7 @@ use crate::editor::Editor;
 use crate::scene_file::SceneFiles;
 
 /// The keys that have no button in the editor.
-const HINTS: &str = "RMB look · WASD fly · wheel forward/back · C focus · Del delete";
+const HINTS: &str = "RMB look · WASD fly · wheel forward/back · C focus · Del delete · H hide UI";
 /// How long frames are counted before the frame rate shown changes, in seconds.
 const PERIOD: f32 = 0.5;
 
@@ -46,7 +46,7 @@ pub(super) fn show(
     car_data: &CarFiles,
     seconds: f32,
 ) {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     let id = egui::Id::unique("status frame rate");
     let mut rate: FrameRate = ui.data(|data| data.get_temp(id).unwrap_or_default());
     // A frame laid out twice is still one frame.
@@ -75,7 +75,7 @@ pub(super) fn show(
 
 /// A tick if every car data file was read; else what was wrong.
 fn car_data_result(ui: &mut Ui, files: &CarFiles) {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     let statuses = CarType::ALL.map(|car_type| files.status(car_type));
     if statuses.iter().any(|status| status.error) {
         for status in statuses.iter().filter(|status| status.error) {

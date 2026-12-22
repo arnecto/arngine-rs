@@ -5,19 +5,25 @@
 mod icons;
 mod inspector;
 mod outliner;
+mod settings;
 mod status;
 mod theme;
 mod toolbar;
 mod widgets;
 
-use egui::{Frame, Margin, Panel, ScrollArea, Ui};
+use std::path::PathBuf;
+
+use egui::{Align2, Area, Event, Frame, Key, Margin, Panel, ScrollArea, Ui, vec2};
 use glam::Vec3;
 
 use crate::car::CarSim;
 use crate::car_params::CarFiles;
 use crate::editor::Editor;
+use crate::editor_settings::{self, Settings, ThemeName};
 use crate::scene_file::SceneFiles;
 use crate::sun::Sun;
+use icons::Icon;
+use widgets::IconButton;
 
 /// Narrowest and widest the side panels can be made, in points.
 const SIDE_WIDTHS: std::ops::RangeInclusive<f32> = 200.0..=360.0;
@@ -49,64 +55,165 @@ pub struct Actions {
     pub focus: bool,
 }
 
-/// Gives egui's widgets the look of the editor. Once, when the context is made.
+/// Gives egui's widgets the default look of the editor. Once, when the context is made.
 pub fn install_theme(context: &egui::Context) {
-    theme::current().install(context);
+    theme::install(context, ThemeName::default());
 }
 
-/// Draws the panels of one frame; nothing outside edit mode.
-pub fn show(
-    root: &mut Ui,
-    editor: &mut Editor,
-    sim: &mut CarSim,
-    sun: &mut Sun,
-    files: &mut SceneFiles,
-    car_data: &CarFiles,
-    frame: FrameContext,
-) -> Actions {
-    let mut actions = Actions::default();
-    if !editor.active() {
-        return actions;
+/// What the panels show and change.
+pub struct Model<'a> {
+    pub editor: &'a mut Editor,
+    pub sim: &'a mut CarSim,
+    pub sun: &'a mut Sun,
+    pub files: &'a mut SceneFiles,
+    pub car_data: &'a CarFiles,
+}
+
+/// What the editor's UI keeps between frames.
+#[derive(Debug)]
+pub struct EditorUi {
+    settings: Settings,
+    /// The settings as they are in the file (or would be, without one).
+    stored: Settings,
+    file: Option<PathBuf>,
+    /// H: no panels, only the way back.
+    hidden: bool,
+}
+
+impl EditorUi {
+    /// With the settings of `file`; `None` remembers nothing. A broken file logs one
+    /// error line and the defaults are used.
+    pub fn open(file: Option<PathBuf>) -> Self {
+        let loaded = file.as_deref().map(editor_settings::load);
+        let settings = match loaded {
+            Some(Ok(settings)) => settings,
+            Some(Err(error)) => {
+                eprintln!("error: cannot read the editor settings, using the defaults: {error}");
+                Settings::default()
+            }
+            None => Settings::default(),
+        };
+        Self {
+            settings,
+            stored: settings,
+            file,
+            hidden: false,
+        }
     }
-    let fill = theme::current().panel;
-    let bar = Frame::NONE.fill(fill).inner_margin(Margin::symmetric(8, 5));
-    let side = Frame::NONE.fill(fill);
-    Panel::top("editor toolbar").frame(bar).show(root, |ui| {
-        toolbar::show(ui, editor, sim, sun, files, frame.spawn);
-    });
-    Panel::bottom("editor status").frame(bar).show(root, |ui| {
-        status::show(ui, editor, sim, files, car_data, frame.seconds);
-    });
-    Panel::left("editor outliner")
-        .resizable(true)
-        .default_size(OUTLINER_WIDTH)
-        .size_range(SIDE_WIDTHS)
-        .frame(side)
-        .show(root, |ui| {
-            panel_title(ui, "Outliner");
-            outliner::show(ui, editor, sim);
-        });
-    Panel::right("editor inspector")
-        .resizable(true)
-        .default_size(INSPECTOR_WIDTH)
-        .size_range(SIDE_WIDTHS)
-        .frame(side)
-        .show(root, |ui| {
-            panel_title(ui, "Inspector");
-            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                inspector::show(ui, editor, sim, sun, car_data, &mut actions);
+
+    /// Draws the panels of one frame; nothing outside edit mode.
+    pub fn show(&mut self, root: &mut Ui, model: Model<'_>, frame: FrameContext) -> Actions {
+        let mut actions = Actions::default();
+        if !model.editor.active() {
+            return actions;
+        }
+        if theme::installed(root.ctx()) != self.settings.theme {
+            theme::install(root.ctx(), self.settings.theme);
+            root.set_style(root.ctx().global_style());
+        }
+        if hide_key(root) {
+            self.hidden = !self.hidden;
+        }
+        let Model {
+            editor,
+            sim,
+            sun,
+            files,
+            car_data,
+        } = model;
+        if self.hidden {
+            self.hidden = !show_chip(root);
+        } else {
+            let fill = theme::of(root.ctx()).panel;
+            let bar = Frame::NONE.fill(fill).inner_margin(Margin::symmetric(8, 5));
+            let side = Frame::NONE.fill(fill);
+            Panel::top("editor toolbar").frame(bar).show(root, |ui| {
+                toolbar::show(ui, editor, sim, sun, files, frame.spawn, &mut self.settings);
+            });
+            Panel::bottom("editor status").frame(bar).show(root, |ui| {
+                status::show(ui, editor, sim, files, car_data, frame.seconds);
+            });
+            Panel::left("editor outliner")
+                .resizable(true)
+                .default_size(OUTLINER_WIDTH)
+                .size_range(SIDE_WIDTHS)
+                .frame(side)
+                .show(root, |ui| {
+                    panel_title(ui, "Outliner");
+                    outliner::show(ui, editor, sim);
+                });
+            Panel::right("editor inspector")
+                .resizable(true)
+                .default_size(INSPECTOR_WIDTH)
+                .size_range(SIDE_WIDTHS)
+                .frame(side)
+                .show(root, |ui| {
+                    panel_title(ui, "Inspector");
+                    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                        inspector::show(ui, editor, sim, sun, car_data, &mut actions);
+                    });
+                });
+        }
+        // A field being dragged is one undo step; a new press starts the next one.
+        if root.input(|i| !i.pointer.any_down() || i.pointer.any_pressed()) {
+            editor.commit();
+        }
+        self.remember();
+        actions
+    }
+
+    /// Writes the settings file when a setting changed.
+    fn remember(&mut self) {
+        if self.settings == self.stored {
+            return;
+        }
+        self.stored = self.settings;
+        if let Some(file) = &self.file
+            && let Err(error) = editor_settings::save(file, self.settings)
+        {
+            eprintln!("error: cannot save the editor settings: {error}");
+        }
+    }
+}
+
+/// Whether H was pressed, to hide or show the UI. Not while a text field has the keys.
+fn hide_key(ui: &Ui) -> bool {
+    // A frame laid out twice sees its keys twice.
+    if ui.ctx().current_pass_index() != 0 || ui.ctx().text_edit_focused() {
+        return false;
+    }
+    ui.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Key {
+                    key,
+                    physical_key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                } if physical_key.unwrap_or(*key) == Key::H && modifiers.is_none()
+            )
+        })
+    })
+}
+
+/// The way back to a hidden UI. Returns whether it was taken.
+fn show_chip(ui: &Ui) -> bool {
+    let mut clicked = false;
+    Area::new(egui::Id::unique("editor show chip"))
+        .anchor(Align2::RIGHT_BOTTOM, vec2(-12.0, -12.0))
+        .show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                clicked = ui.add(IconButton::new(Icon::Hide, "Show UI (H)")).clicked();
             });
         });
-    // A field being dragged is one undo step; a new press starts the next one.
-    if root.input(|i| !i.pointer.any_down() || i.pointer.any_pressed()) {
-        editor.commit();
-    }
-    actions
+    clicked
 }
 
 /// The strip with the name of a side panel.
 fn panel_title(ui: &mut Ui, title: &str) {
-    let theme = theme::current();
+    let theme = theme::of(ui.ctx());
     let size = egui::vec2(ui.available_width(), theme::ROW_HEIGHT + 4.0);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     ui.painter().rect_filled(rect, 0.0, theme.head);
@@ -129,9 +236,20 @@ mod tests {
 
     #[test]
     fn showing_the_panels_without_input_changes_nothing() {
-        for size in [(853.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
+        let themes = [ThemeName::Graphite, ThemeName::Slate, ThemeName::Light];
+        let sizes = [(853.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)];
+        let cases = themes.into_iter().flat_map(|theme| {
+            let settings = Settings {
+                theme,
+                ..Settings::default()
+            };
+            sizes.map(move |size| (settings, size))
+        });
+        for (settings, size) in cases {
             let context = egui::Context::default();
             install_theme(&context);
+            let mut panels = EditorUi::open(None);
+            panels.settings = settings;
             let mut sim = CarSim::new();
             let mut editor = Editor::default();
             editor.toggle();
@@ -167,15 +285,14 @@ mod tests {
                                 },
                                 seconds: 1.0 / 60.0,
                             };
-                            let actions = show(
-                                ui,
-                                &mut editor,
-                                &mut sim,
-                                &mut sun,
-                                &mut files,
-                                &data,
-                                frame,
-                            );
+                            let model = Model {
+                                editor: &mut editor,
+                                sim: &mut sim,
+                                sun: &mut sun,
+                                files: &mut files,
+                                car_data: &data,
+                            };
+                            let actions = panels.show(ui, model, frame);
                             assert_eq!(actions, Actions::default());
                             let view = ui.available_rect_before_wrap();
                             let sides = OUTLINER_WIDTH + INSPECTOR_WIDTH;
@@ -184,7 +301,11 @@ mod tests {
                         })
                         .drop_without_applying_deltas();
                 }
-                assert_eq!(sim.state_hash(), hash, "{object:?} at {size:?}");
+                assert_eq!(
+                    sim.state_hash(),
+                    hash,
+                    "{object:?} at {size:?} with {settings:?}"
+                );
                 assert_eq!(sim.layout().obstacles.len(), 2);
                 assert_eq!(sun, Sun::default());
                 assert_eq!(files.message(), None);
@@ -196,6 +317,7 @@ mod tests {
     fn the_three_numbers_share_a_row_at_the_default_width() {
         let context = egui::Context::default();
         install_theme(&context);
+        let mut panels = EditorUi::open(None);
         let mut sim = CarSim::new();
         let mut editor = Editor::default();
         editor.toggle();
@@ -221,15 +343,14 @@ mod tests {
                     },
                     seconds: 1.0 / 60.0,
                 };
-                let _ = show(
-                    ui,
-                    &mut editor,
-                    &mut sim,
-                    &mut sun,
-                    &mut files,
-                    &data,
-                    frame,
-                );
+                let model = Model {
+                    editor: &mut editor,
+                    sim: &mut sim,
+                    sun: &mut sun,
+                    files: &mut files,
+                    car_data: &data,
+                };
+                let _ = panels.show(ui, model, frame);
             });
             rows = output
                 .shapes
@@ -247,5 +368,165 @@ mod tests {
         assert!(rows.len() >= 3, "{rows:?}");
         assert_eq!(rows[0].1, rows[1].1, "{rows:?}");
         assert_eq!(rows[0].1, rows[2].1, "{rows:?}");
+    }
+
+    /// The editor's UI alone, fed with input events.
+    struct Harness {
+        context: egui::Context,
+        panels: EditorUi,
+        sim: CarSim,
+        editor: Editor,
+        sun: Sun,
+        files: SceneFiles,
+        data: CarFiles,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let context = egui::Context::default();
+            install_theme(&context);
+            let mut sim = CarSim::new();
+            let mut editor = Editor::default();
+            editor.toggle();
+            let sun = Sun::default();
+            let files = SceneFiles::new(None, None, &sim, sun);
+            let data = CarFiles::start(None, &mut sim);
+            let mut harness = Self {
+                context,
+                panels: EditorUi::open(None),
+                sim,
+                editor,
+                sun,
+                files,
+                data,
+            };
+            // The first passes only measure the panels.
+            for _ in 0..3 {
+                harness.frame(Vec::new());
+            }
+            harness
+        }
+
+        /// One 1280 x 720 frame with `events`; returns the texts drawn and their places.
+        fn frame(&mut self, events: Vec<Event>) -> Vec<(String, egui::Pos2)> {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = self.context.run_ui(input, |ui| {
+                let frame = FrameContext {
+                    spawn: Spawn {
+                        at: Vec3::ZERO,
+                        facing: Vec3::X,
+                    },
+                    seconds: 1.0 / 60.0,
+                };
+                let model = Model {
+                    editor: &mut self.editor,
+                    sim: &mut self.sim,
+                    sun: &mut self.sun,
+                    files: &mut self.files,
+                    car_data: &self.data,
+                };
+                let _ = self.panels.show(ui, model, frame);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => {
+                        let centre = text.galley.rect.center().to_vec2();
+                        Some((text.galley.text().to_owned(), text.pos + centre))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn place_of(&mut self, label: &str) -> egui::Pos2 {
+            let texts = self.frame(Vec::new());
+            let found = texts.iter().find(|(text, _)| text == label);
+            found.unwrap_or_else(|| panic!("{label} in {texts:?}")).1
+        }
+
+        fn click(&mut self, at: egui::Pos2) {
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)]);
+            self.frame(Vec::new());
+        }
+
+        fn press_h(&mut self) {
+            let key = |pressed| Event::Key {
+                key: Key::H,
+                physical_key: Some(Key::H),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![key(true)]);
+            self.frame(vec![key(false)]);
+            self.frame(Vec::new());
+        }
+    }
+
+    #[test]
+    fn h_hides_the_panels_and_leaves_a_way_back() {
+        let mut harness = Harness::new();
+        harness.press_h();
+        assert!(harness.panels.hidden);
+        let texts = harness.frame(Vec::new());
+        assert_eq!(texts.len(), 1, "{texts:?}");
+        let chip = harness.place_of("Show UI (H)");
+        harness.press_h();
+        assert!(!harness.panels.hidden);
+        harness.press_h();
+        harness.click(chip);
+        assert!(!harness.panels.hidden);
+    }
+
+    #[test]
+    fn h_typed_into_a_text_field_hides_nothing() {
+        let mut harness = Harness::new();
+        let search = harness.place_of("Search objects");
+        harness.click(search);
+        assert!(harness.context.text_edit_focused());
+        harness.press_h();
+        assert!(!harness.panels.hidden);
+    }
+
+    #[test]
+    fn a_setting_chosen_in_the_menu_is_saved() {
+        let file = std::env::temp_dir().join(format!(
+            "arngine-editor-ui-settings-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&file);
+        let mut harness = Harness::new();
+        harness.panels = EditorUi::open(Some(file.clone()));
+        for _ in 0..3 {
+            harness.frame(Vec::new());
+        }
+        assert!(!file.exists(), "nothing changed yet");
+        let settings = harness.place_of("Settings");
+        harness.click(settings);
+        let slate = harness.place_of("Slate");
+        harness.click(slate);
+        assert_eq!(harness.panels.settings.theme, ThemeName::Slate);
+        assert_eq!(theme::installed(&harness.context), ThemeName::Slate);
+        let saved = editor_settings::load(&file).expect("loads");
+        assert_eq!(saved.theme, ThemeName::Slate);
+        std::fs::remove_file(file).expect("cleans up");
     }
 }

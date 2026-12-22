@@ -20,6 +20,7 @@ use crate::car_params::CarFiles;
 use crate::car_renderer::{self, CarRenderer};
 use crate::car_type::CarType;
 use crate::editor::{self, Command, Editor};
+use crate::editor_settings;
 use crate::editor_ui;
 use crate::fly_camera::FlyInput;
 use crate::hooks::{CarHooks, FrameInfo};
@@ -178,6 +179,7 @@ enum Scene {
         library: Box<CarLibrary>,
         /// Code outside the engine that follows the scene (`hooks`).
         hooks: Box<dyn CarHooks>,
+        panels: Box<editor_ui::EditorUi>,
     },
 }
 
@@ -311,6 +313,7 @@ impl Scene {
             editor,
             files,
             car_files,
+            panels,
             ..
         } = self
         else {
@@ -328,7 +331,14 @@ impl Scene {
         let frame = editor_ui::FrameContext { spawn, seconds };
         let mut focus = false;
         layer.run(window, renderer.gpu(), |ui| {
-            focus |= editor_ui::show(ui, editor, sim, &mut sun, files, car_files, frame).focus;
+            let model = editor_ui::Model {
+                editor,
+                sim,
+                sun: &mut sun,
+                files,
+                car_data: car_files,
+            };
+            focus |= panels.show(ui, model, frame).focus;
         });
         *renderer.sun_mut() = sun;
         if focus {
@@ -941,6 +951,7 @@ pub fn run_car(
             car_files: Box::new(car_files),
             library: Box::new(library),
             hooks,
+            panels: Box::new(editor_ui::EditorUi::open(editor_settings::default_path())),
         },
     )
 }
