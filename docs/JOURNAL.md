@@ -687,3 +687,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Next: trace sub-state hashes per tick on both systems. Needs a Linux Rust toolchain (WSL Ubuntu has none) or a pushed branch for CI; both wait for the owner.
 - Time spent: not timed. Blockers: the Linux run. Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
 - AI-agent mistakes: the first hypothesis (the engine's `glam` using platform math) was stated before the test that did not confirm it.
+
+### 2026-12-22 - cross-platform hash difference: cause found - side session
+- Done: found why some car hashes differ between Windows and Linux. No engine code changed; the fix is proposed to the owner. Rust 1.98.1, `libasound2-dev` and `pkg-config` installed in WSL Ubuntu (owner's OK).
+- Reproduced at `1c550a2`, 1,000 ticks: of 11 runs only `--car --car-type crossover` (Windows `16c63d4ad30e11fb`, Linux `a0a2c227056ea27b`) and `scenes/test-offset-front.json` (`82ff404f0986de1b`, `f9f6e2a305f6a5d6`) differ.
+- Cause, from a per-tick trace of sub-state hashes (throwaway code): the car's pose, velocities and body points are equal for all 1,000 ticks. The drawn wheel poses differ first (tick 10 offset-front, 75 crossover), then the hub poses (646, 667), then the parts that are off or loose (772, 759). The engine's `glam` 0.34 takes `sin`/`cos` from the platform; the hub poses move the wheel cylinders that free parts collide with.
+- Proof of the fix: `glam` with the `libm` feature gives on Linux all 11 Windows hashes; on Windows none of them changes.
+- Not verified: `cargo test` and frame times with the feature, two Windows PCs with different CPUs, scenes other than the 11 runs.
+- AI-agent mistakes: after the Windows-only test I called the `glam` hypothesis unconfirmed; the test could not show it, as `libm` and the Windows CRT agree on these inputs.
+- Time spent: not timed. Blockers: none. Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
