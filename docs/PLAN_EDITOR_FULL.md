@@ -1,6 +1,6 @@
 # Plan: from scene editor to an editor a game is built with
 
-Status: written 2026-12-23 from `main` at `b98c642`, with `docs/PLAN_ENGINE_SPLIT.md` read on branch `claude/mystifying-cerf-75f279` at `08c70c3` (split steps 1 to 3 done, step 4 in progress). No code was changed or built. The owner accepted decisions 1, 3, 4 and 7 of section 8 on 2026-12-23; the others are open. No editor code starts until the engine split, up to its step 7, is merged into `main`.
+Status: written 2026-12-23 from `main` at `b98c642`, with `docs/PLAN_ENGINE_SPLIT.md` read on branch `claude/mystifying-cerf-75f279` at `08c70c3` (split steps 1 to 3 done, step 4 in progress). No code was changed or built. The owner accepted decisions 1, 3, 4 and 7 of section 8 on 2026-12-23; the others are open. The engine split up to step 7 is in `main` (`714b048`) and part A has started; section 2 and the file names in it describe the code before the split, section 4.1 says what changed.
 
 Goal (owner): "also upgrade the editor itself, for now there are a few tabs, and I want a full engine one could work with". Read as: a person can import their own content, build a level, set up its rules' inputs (zones, properties), play it and hand the game to someone else, without touching engine code.
 
@@ -69,6 +69,13 @@ Two things step 6 could prepare cheaply; to pass to the split session, not to bu
 - An object's properties as data (name, kind of value, range, default) rather than hand-written inspector sections only. The game, the editor and later Lua would all read the same list.
 
 The format of zones and objects is step 6's; steps below add fields to it, with a new format version where needed.
+
+### 4.1 The layout after step 7
+
+- `crates/engine` holds the editor (`editor.rs`, `editor/`, `editor_ui/`, `level.rs`, `object.rs`, `zone.rs`, `render/`) and names no car (`boundary.rs` tests it). Other crates see only what `module.rs` lists. `crates/cars` holds the car scene (`car_app.rs`, `car_editor.rs`, `car_objects.rs`, `car_renderer.rs`).
+- Part A is written in `engine` and tested without cars (the toy scene of `editor/toy.rs`); `cars` only changes where it logs.
+- Both things section 4 asked of step 6 exist: the selection is a list (`Editor::selection`) and properties are data (`object::Property`). Zones are in levels and in the editor's object list. So S1 and C1 are smaller than written; re-check them when they start.
+- The car scene is still the only program with the editor, so visible steps are tried there.
 
 ## 5. Where the editor runs
 
@@ -139,7 +146,7 @@ Also worth a small step when levels become valuable: autosave to a recovery file
 
 ### Suggested order
 
-1. After split step 7 is merged into `main`: A2, A1, A3.
+1. A1 (visible first), then A2, A3.
 2. S1, S2.
 3. M1, M2, M3, then S3.
 4. C1, C5, C2, C3, C4.
