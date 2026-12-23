@@ -4,7 +4,7 @@
 use glam::Vec3;
 
 use crate::car::launch::Launch;
-use crate::car::{CarId, CarSim, CarSpawn, Layout, Obstacle};
+use crate::car::{CarId, CarSim, CarSpawn, Layout};
 use crate::car_objects::{self, Added, DIRECTION, DRIVEN, SPEED, TYPE};
 use crate::car_type::CarType;
 use crate::scene_file::SceneData;
@@ -12,6 +12,7 @@ use engine::module::base::Pose;
 use engine::module::editor::{self, EditScene, Name, ObjectView, Spawn};
 use engine::module::level::{Level, LevelObject};
 use engine::module::object::{Catalog, ObjectKind, Value};
+use engine::module::obstacle::Obstacle;
 use engine::module::placement::{clamped, facing, free_spot, heading};
 use engine::module::sun::Sun;
 use engine::module::world::{ObjectId, World};
@@ -145,7 +146,7 @@ impl EditScene for CarSim {
     fn place(&mut self, id: ObjectId, pose: Pose) {
         if let Some(car_id) = car(self, id).map(|spawn| spawn.id) {
             self.place_car(car_id, pose);
-        } else if let Some(obstacle) = self.layout().obstacle_of(id) {
+        } else if let Some(obstacle) = self.layout().obstacles.id_of(id) {
             self.place_obstacle(obstacle, pose);
         }
     }
@@ -182,7 +183,7 @@ impl EditScene for CarSim {
             let index = self.layout().index_of(car_id);
             return index.is_some_and(|index| self.remove_car(index));
         }
-        let obstacle = self.layout().obstacle_of(id);
+        let obstacle = self.layout().obstacles.id_of(id);
         obstacle.is_some_and(|id| self.remove_obstacle(id))
     }
 

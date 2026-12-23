@@ -603,7 +603,7 @@ mod tests {
         let layout = Layout {
             driven: spawns[0].id,
             cars: spawns,
-            obstacles: Vec::new(),
+            obstacles: Default::default(),
         };
         CarSim::build_reusing(layout, builds, Default::default())
     }

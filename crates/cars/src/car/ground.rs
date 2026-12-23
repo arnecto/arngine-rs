@@ -26,8 +26,10 @@ mod tests {
         speed: f32,
         spin: f32,
     ) -> CarSim {
-        let mut layout = Layout::default();
-        layout.obstacles.clear();
+        let mut layout = Layout {
+            obstacles: Default::default(),
+            ..Layout::default()
+        };
         layout.cars[0].car_type = car_type;
         let mut sim = CarSim::new();
         sim.set_layout(&layout);

@@ -111,7 +111,9 @@ pub mod object {
 }
 
 pub mod obstacle {
-    pub use crate::obstacle::{GROUP, MAX_OBSTACLES, ObstacleKind, RAMP_ANGLE_DEG};
+    pub use crate::obstacle::{
+        GROUP, MAX_OBSTACLES, Obstacle, ObstacleId, ObstacleKind, Obstacles, RAMP_ANGLE_DEG,
+    };
 }
 
 pub mod placement {

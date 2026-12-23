@@ -96,8 +96,10 @@ pub(super) mod tests {
     /// One car at `pose` that moves by `velocity`, and at most one obstacle, upright at the
     /// origin (the wall behind it, with its face at x = 0).
     fn start(car_type: CarType, kind: Option<ObstacleKind>, pose: Pose, velocity: Vec3) -> CarSim {
-        let mut layout = Layout::default();
-        layout.obstacles.clear();
+        let mut layout = Layout {
+            obstacles: Default::default(),
+            ..Layout::default()
+        };
         layout.cars[0].car_type = car_type;
         layout.cars[0].pose = pose;
         let params = CarParams::default();

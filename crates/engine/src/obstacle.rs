@@ -1,7 +1,8 @@
 //! Obstacles: immovable boxes of a few kinds that the levels of any program may hold. Each
 //! kind has a size, a surface and looks of its own; a level says only which stand where. A
 //! module lists them in its `object::Catalog` (`GROUP`, `ObstacleKind::object_kind`,
-//! `ObstacleKind::addition`) and puts them into the world as props (`ObstacleKind::prop`).
+//! `ObstacleKind::addition`). `Obstacles` keeps which stand where and puts them into the
+//! world as props.
 
 use glam::{Quat, Vec3};
 
@@ -9,6 +10,10 @@ use crate::base::Pose;
 use crate::object::{Addition, CUBE_ICON, Group, ObjectKind, Turns, Values};
 use crate::placement::{clamped, facing};
 use crate::world::{PropLook, PropSpec};
+
+mod layout;
+
+pub use layout::{Obstacle, ObstacleId, Obstacles};
 
 /// The most obstacles a level can hold.
 pub const MAX_OBSTACLES: usize = 32;

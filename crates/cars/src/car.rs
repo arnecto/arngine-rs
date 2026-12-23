@@ -50,7 +50,7 @@ use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 use engine::module::base::{Pose, from_rapier, to_rapier, to_rapier_rotation};
 use engine::module::hash::Fnv1a64;
 use engine::module::level::Passive;
-use engine::module::obstacle::{MAX_OBSTACLES, ObstacleKind};
+use engine::module::obstacle::{MAX_OBSTACLES, Obstacle, ObstacleId, ObstacleKind, Obstacles};
 use engine::module::time::DT;
 use engine::module::world::{Events, ObjectId, Prop, PropLook, PropSpec, World, solved_on_ground};
 
@@ -120,29 +120,9 @@ pub const PILLAR: StaticBox = StaticBox {
     half_extents: ObstacleKind::Pillar.half_extents(),
 };
 
-/// Identifies one obstacle for as long as it exists, including through undo and redo: the
-/// id of its prop in the world.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ObstacleId(ObjectId);
-
-impl ObstacleId {
-    pub const fn object(self) -> ObjectId {
-        self.0
-    }
-}
-
 /// The wall and the pillar of the default scene.
-pub const DEFAULT_WALL: ObstacleId = ObstacleId(ObjectId::from_raw(1));
-pub const DEFAULT_PILLAR: ObstacleId = ObstacleId(ObjectId::from_raw(2));
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Obstacle {
-    pub id: ObstacleId,
-    pub kind: ObstacleKind,
-    /// Tells obstacles of one kind apart in the object list, from 1.
-    pub number: u32,
-    pub pose: Pose,
-}
+pub const DEFAULT_WALL: ObstacleId = ObstacleId::from_object(ObjectId::from_raw(1));
+pub const DEFAULT_PILLAR: ObstacleId = ObstacleId::from_object(ObjectId::from_raw(2));
 
 /// Identifies one car for as long as it exists, including through undo and redo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -179,20 +159,10 @@ pub struct Layout {
     pub cars: Vec<CarSpawn>,
     /// The car the driver controls.
     pub driven: CarId,
-    pub obstacles: Vec<Obstacle>,
+    pub obstacles: Obstacles,
 }
 
 impl Layout {
-    pub fn obstacle(&self, id: ObstacleId) -> Option<&Obstacle> {
-        self.obstacles.iter().find(|o| o.id == id)
-    }
-
-    /// The obstacle that is the object `id`.
-    pub fn obstacle_of(&self, id: ObjectId) -> Option<ObstacleId> {
-        let mut ids = self.obstacles.iter().map(|o| o.id);
-        ids.find(|obstacle| obstacle.object() == id)
-    }
-
     pub fn car(&self, id: CarId) -> Option<&CarSpawn> {
         self.cars.iter().find(|c| c.id == id)
     }
@@ -240,10 +210,10 @@ impl Default for Layout {
                 launch: Launch::default(),
             }],
             driven: DEFAULT_CAR,
-            obstacles: vec![
+            obstacles: Obstacles::from(vec![
                 first(DEFAULT_WALL, ObstacleKind::Wall, WALL),
                 first(DEFAULT_PILLAR, ObstacleKind::Pillar, PILLAR),
-            ],
+            ]),
         }
     }
 }
@@ -702,12 +672,14 @@ impl CarSim {
         kits.resize_with(CarType::count(), || None);
         let mut world = World::new(GROUND_PROP, GROUND.centre);
         // The default scene can come back at any time (`restore_default`).
-        for id in [DEFAULT_WALL.0, DEFAULT_PILLAR.0, DEFAULT_CAR.0] {
+        for id in [
+            DEFAULT_WALL.object(),
+            DEFAULT_PILLAR.object(),
+            DEFAULT_CAR.0,
+        ] {
             world.ids.use_up(id);
         }
-        for obstacle in &layout.obstacles {
-            world.add_prop(obstacle.id.0, obstacle.kind.prop(), obstacle.pose);
-        }
+        layout.obstacles.build(&mut world);
         for car in &layout.cars {
             world.ids.use_up(car.id.0);
         }
@@ -1134,16 +1106,7 @@ impl CarSim {
         if cars.is_empty() {
             cars = Layout::default().cars;
         }
-        let obstacles = obstacles
-            .into_iter()
-            .take(MAX_OBSTACLES)
-            .map(|(kind, number, pose)| Obstacle {
-                id: ObstacleId(ids.issue()),
-                kind,
-                number,
-                pose,
-            })
-            .collect();
+        let obstacles = Obstacles::with_ids(obstacles, ids);
         self.layout = Layout {
             driven: cars.get(driven).unwrap_or(&cars[0]).id,
             cars,
@@ -1185,41 +1148,23 @@ impl CarSim {
 
     /// Moves an obstacle; does nothing if there is none with this id.
     pub fn place_obstacle(&mut self, id: ObstacleId, pose: Pose) {
-        if let Some(obstacle) = self.layout.obstacles.iter_mut().find(|o| o.id == id) {
-            obstacle.pose = pose;
-            self.world.place_prop(id.0, pose);
-        }
+        self.layout.obstacles.place(&mut self.world, id, pose);
     }
 
     /// Adds an obstacle at `pose`, keeping the car as it is; `None` if the layout already
     /// holds `MAX_OBSTACLES`.
     pub fn add_obstacle(&mut self, kind: ObstacleKind, pose: Pose) -> Option<ObstacleId> {
-        if self.layout.obstacles.len() >= MAX_OBSTACLES {
-            return None;
-        }
-        let id = ObstacleId(self.world.ids.issue());
-        let same_kind = self.layout.obstacles.iter().filter(|o| o.kind == kind);
-        let number = same_kind.map(|o| o.number).max().unwrap_or(0) + 1;
-        self.layout.obstacles.push(Obstacle {
-            id,
-            kind,
-            number,
-            pose,
-        });
-        self.world.add_prop(id.0, kind.prop(), pose);
-        Some(id)
+        self.layout.obstacles.add(&mut self.world, kind, pose)
     }
 
     /// Removes an obstacle, keeping the car as it is. Returns whether there was one.
     pub fn remove_obstacle(&mut self, id: ObstacleId) -> bool {
-        let Some(index) = self.layout.obstacles.iter().position(|o| o.id == id) else {
-            return false;
-        };
-        self.layout.obstacles.remove(index);
-        self.world.remove_prop(id.0);
-        // The boxes after it moved up one place.
-        self.system.forget_box_contacts();
-        true
+        let removed = self.layout.obstacles.remove(&mut self.world, id);
+        if removed {
+            // The boxes after it moved up one place.
+            self.system.forget_box_contacts();
+        }
+        removed
     }
 
     /// Changes the scene to `layout` (undo and redo) without touching the damage of the
@@ -1230,32 +1175,9 @@ impl CarSim {
         self.set_cars(layout);
         // The boxes may change places.
         self.system.forget_box_contacts();
-        let mut index = 0;
-        while index < self.layout.obstacles.len() {
-            let id = self.layout.obstacles[index].id;
-            if layout.obstacle(id).is_some() {
-                index += 1;
-            } else {
-                self.remove_obstacle(id);
-            }
-        }
-        // Bring the rest into the order of `layout`, which `reset` creates them in.
-        for (index, &target) in layout.obstacles.iter().enumerate() {
-            let found = self.layout.obstacles.iter().position(|o| o.id == target.id);
-            if let Some(found) = found {
-                let current = self.layout.obstacles.remove(found);
-                self.layout.obstacles.insert(index, current);
-                self.world.reorder_prop(target.id.0, index + 1);
-                if current.pose != target.pose {
-                    self.place_obstacle(target.id, target.pose);
-                }
-            } else {
-                self.layout.obstacles.insert(index, target);
-                let spec = target.kind.prop();
-                self.world
-                    .insert_prop(index + 1, target.id.0, spec, target.pose);
-            }
-        }
+        self.layout
+            .obstacles
+            .change_to(&mut self.world, &layout.obstacles);
     }
 
     /// The part of `set_layout` for the cars.
@@ -3629,9 +3551,12 @@ mod tests {
             assert_eq!(props[0].id(), ObjectId::GROUND);
             assert_eq!(props[0].half_extents(), GROUND.half_extents);
             assert_eq!(props.len(), 1 + sim.layout().obstacles.len(), "{what}");
-            for (prop, obstacle) in props[1..].iter().zip(&sim.layout().obstacles) {
+            for (prop, obstacle) in props[1..].iter().zip(sim.layout().obstacles.iter()) {
                 let half = obstacle.kind.half_extents();
-                assert_eq!((prop.id(), prop.pose()), (obstacle.id.0, obstacle.pose));
+                assert_eq!(
+                    (prop.id(), prop.pose()),
+                    (obstacle.id.object(), obstacle.pose)
+                );
                 assert_eq!(prop.half_extents(), half, "{what}");
                 let body = &sim.world.physics.bodies[prop.body()];
                 assert_eq!(
@@ -3664,7 +3589,7 @@ mod tests {
         check(&sim, "loaded");
         // New ids, and none that an undone state could still name.
         let loaded = sim.layout().obstacles[0].id;
-        assert!(start.obstacle(loaded).is_none() && loaded != ramp);
+        assert!(start.obstacles.get(loaded).is_none() && loaded != ramp);
         sim.restore_default();
         check(&sim, "default");
     }
