@@ -162,7 +162,7 @@ None is required. `gltf`, `egui`, `rapier3d` (colliders, height fields), `notify
 | Crate | Would give | Verdict |
 |---|---|---|
 | `rfd` | The system's "open file" dialog | Optional at M3; dropping files and typing a path work without it |
-| `log` (already in `Cargo.lock` through other crates) | Messages of `wgpu` and other libraries in the console | Recommended at A1; without it only the engine's own lines appear |
+| `log` (already in `Cargo.lock` through other crates) | Messages of `wgpu` and other libraries in the console | **Decided:** added after A1 (owner, 2026-12-23): warnings and errors of libraries appear in the console |
 | `egui_dock` | Panels dragged and tabbed freely | Not now; revisit if the bottom panel, outliner and inspector feel cramped on 1280 x 720 |
 | `mlua` | Lua | Belongs to the Lua plan |
 
@@ -175,7 +175,7 @@ None is required. `gltf`, `egui`, `rapier3d` (colliders, height fields), `notify
 | 3 | After A: copy and multi-select first, or own models first? | **Decided:** multi-select and copy (S1, S2) first (owner, 2026-12-23) |
 | 4 | Model formats | **Decided:** glTF and GLB only (owner, 2026-12-23) |
 | 5 | How files are brought in | Drop on the window; add `rfd` only if that proves awkward |
-| 6 | Capture library messages with `log`? | Yes |
+| 6 | Capture library messages with `log`? | **Decided:** yes, warnings and errors (owner, 2026-12-23) |
 | 7 | Roads or terrain first? | **Decided:** roads before terrain (owner, 2026-12-23); terrain only after the trial C8 (proposed) |
 | 8 | Export needs the Rust toolchain: acceptable? | Yes for Rust games; Lua games later get a ready-built player |
 | 9 | Are movable props (crates, barriers that fly) wanted early? | Yes in a destruction game, but as their own commit after still props (M2) |

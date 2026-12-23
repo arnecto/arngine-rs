@@ -1,6 +1,9 @@
 //! The engine's log. Every line goes to stderr as `level: text`, and into a bounded buffer
 //! that the editor's console shows. A line that says the same as the newest one (level,
 //! source and text) only raises that one's count. Any thread may log.
+//!
+//! Libraries log through the `log` crate; `capture_libraries` brings their warnings and
+//! errors here, under the source `LIBRARY`.
 
 use std::collections::VecDeque;
 use std::fmt::Display;
@@ -8,6 +11,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// How many lines are kept; the oldest is dropped for a newer one.
 const CAPACITY: usize = 1000;
+
+/// The source of the lines that come from libraries.
+const LIBRARY: &str = "library";
 
 /// What the program logs to.
 pub(crate) static LOG: Mutex<Log> = Mutex::new(Log::new(CAPACITY));
@@ -67,7 +73,8 @@ impl Log {
         }
     }
 
-    pub(crate) fn push(&mut self, level: Level, source: &'static str, text: String) {
+    /// Returns whether it made a new line; a repeat of the newest one does not.
+    pub(crate) fn push(&mut self, level: Level, source: &'static str, text: String) -> bool {
         self.number += 1;
         if let Some(last) = self.entries.back_mut()
             && last.level == level
@@ -76,7 +83,7 @@ impl Log {
         {
             last.count = last.count.saturating_add(1);
             last.number = self.number;
-            return;
+            return false;
         }
         while self.entries.len() >= self.capacity.max(1) {
             self.drop_oldest();
@@ -90,6 +97,7 @@ impl Log {
         });
         self.lines[level as usize] += 1;
         self.revision += 1;
+        true
     }
 
     fn drop_oldest(&mut self) {
@@ -155,6 +163,55 @@ pub fn error(source: &'static str, text: impl Display) {
     write(Level::Error, source, text);
 }
 
+/// The `log` crate's logger: keeps warnings and errors, drops the rest.
+struct Libraries {
+    log: &'static Mutex<Log>,
+}
+
+impl Libraries {
+    /// Keeps the record and returns the line for stderr. There is none for a record that is
+    /// dropped, or for one that repeats the newest line, so a library that says the same
+    /// thing every frame does not flood.
+    fn keep(&self, record: &::log::Record<'_>) -> Option<String> {
+        let level = match record.level() {
+            ::log::Level::Error => Level::Error,
+            ::log::Level::Warn => Level::Warning,
+            _ => return None,
+        };
+        let target = record.target();
+        let library = target.split_once("::").map_or(target, |(first, _)| first);
+        // Made before the lock: what is formatted is the library's code, which may log.
+        let text = format!("{library}: {}", record.args());
+        let line = format!("{}: {text}", level.word());
+        lock(self.log).push(level, LIBRARY, text).then_some(line)
+    }
+}
+
+impl ::log::Log for Libraries {
+    fn enabled(&self, metadata: &::log::Metadata<'_>) -> bool {
+        metadata.level() <= ::log::Level::Warn
+    }
+
+    fn log(&self, record: &::log::Record<'_>) {
+        if let Some(line) = self.keep(record) {
+            eprintln!("{line}");
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+static LIBRARIES: Libraries = Libraries { log: &LOG };
+
+/// Makes the warnings and errors of libraries lines of the engine's log. If the program has
+/// set a logger of its own, that one stays, and so does its level.
+pub(crate) fn capture_libraries() {
+    if ::log::set_logger(&LIBRARIES).is_ok() {
+        // The macros skip everything below without formatting it.
+        ::log::set_max_level(::log::LevelFilter::Warn);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +238,66 @@ mod tests {
         assert_eq!(texts(&log), [("a", 4), ("a", 1), ("a", 1), ("a", 1)]);
         assert_eq!(log.lines_of(Level::Error), 2);
         assert_eq!(log.lines_of(Level::Warning), 2);
+    }
+
+    /// Says one thing to `libraries`, as the `log` macros would.
+    fn say(libraries: &Libraries, level: ::log::Level, target: &str, text: &str) -> Option<String> {
+        libraries.keep(
+            &::log::Record::builder()
+                .level(level)
+                .target(target)
+                .args(format_args!("{text}"))
+                .build(),
+        )
+    }
+
+    #[test]
+    fn warnings_and_errors_of_libraries_are_kept_with_their_crate() {
+        static OWN: Mutex<Log> = Mutex::new(Log::new(10));
+        let libraries = Libraries { log: &OWN };
+        let line = say(&libraries, ::log::Level::Warn, "wgpu_core::device", "slow");
+        assert_eq!(line.as_deref(), Some("warning: wgpu_core: slow"));
+        let line = say(&libraries, ::log::Level::Error, "winit", "no window");
+        assert_eq!(line.as_deref(), Some("error: winit: no window"));
+        let log = lock(&OWN);
+        let kept = log.entries().iter();
+        assert_eq!(
+            kept.map(|e| (e.level, e.source, e.text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (Level::Warning, LIBRARY, "wgpu_core: slow"),
+                (Level::Error, LIBRARY, "winit: no window"),
+            ]
+        );
+    }
+
+    #[test]
+    fn info_and_below_of_libraries_are_dropped() {
+        static OWN: Mutex<Log> = Mutex::new(Log::new(10));
+        let libraries = Libraries { log: &OWN };
+        for level in ::log::Level::iter() {
+            let metadata = ::log::Metadata::builder().level(level).build();
+            let wanted = matches!(level, ::log::Level::Error | ::log::Level::Warn);
+            assert_eq!(::log::Log::enabled(&libraries, &metadata), wanted);
+            if !wanted {
+                assert_eq!(say(&libraries, level, "kira", "chatter"), None);
+            }
+        }
+        assert!(lock(&OWN).entries().is_empty());
+    }
+
+    #[test]
+    fn a_library_that_repeats_itself_is_printed_once() {
+        static OWN: Mutex<Log> = Mutex::new(Log::new(10));
+        let libraries = Libraries { log: &OWN };
+        let again = || say(&libraries, ::log::Level::Warn, "wgpu_hal", "again");
+        assert!(again().is_some());
+        assert_eq!(again(), None);
+        assert_eq!(again(), None);
+        assert_eq!(texts(&lock(&OWN)), [("wgpu_hal: again", 3)]);
+        // Another line between starts a new run.
+        lock(&OWN).push(Level::Info, "scene", "between".to_string());
+        assert!(again().is_some());
     }
 
     #[test]

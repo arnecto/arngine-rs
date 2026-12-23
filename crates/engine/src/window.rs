@@ -453,6 +453,8 @@ fn one_line(text: &str) -> String {
 /// limit is reached). Returns what was recorded; the first frame has no predecessor, so
 /// `--frames n` yields n - 1 frame times.
 pub fn run(config: WindowConfig, app: Box<dyn App>) -> Result<RunReport, String> {
+    // Before anything of winit, wgpu or kira runs.
+    log::capture_libraries();
     let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let capture = config.screenshot.is_some().then(|| Capture {

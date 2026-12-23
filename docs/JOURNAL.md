@@ -1336,3 +1336,13 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Problems: a double click on a level could not be produced with posted mouse messages, so it is checked only by the headless test. In one scripted run the game process ended before its window appeared (exit code 0xC000013A); in the next the script took a wrong, tiny window and had to stop its own process. Neither was reproduced or explained.
 - AI-agent mistakes (metric 9): the main session started a build check and a build in the same message, and built twice while another session was building.
 - Not verified: Linux; a real mouse; sound preview on a device; frame time with many files; resize and close after A3 (done after A1).
+
+### 2026-12-23 - library messages in the console - coder agent
+- Done: warnings and errors that libraries send through the `log` crate (wgpu, winit, kira, egui and others) are lines of the engine log under the source `library`, the text beginning with the crate's name; `window::run` installs the logger and leaves one that the program already set. A repeat of the newest line is counted and not printed again. The console no longer holds the log's lock while it calls egui, which may log. New dependency of `engine`: `log` 0.4.35, already in `Cargo.lock`, approved by the owner.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): none found.
+- Verification (Windows): fmt and clippy `-D warnings` clean; 284 cars, 204 engine and 29 slice release tests pass; `--car --frames 120` exit 0, with one library warning now shown: `egui_wgpu` says it prefers a framebuffer without sRGB (the renderer's surface format was not changed).
+- Not verified: the console on screen with a library line; Linux. A library that alternates between different messages every frame is not held back.

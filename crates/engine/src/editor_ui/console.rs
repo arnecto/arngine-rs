@@ -2,6 +2,7 @@
 //! button that opens it. While it is closed and nothing is logged it makes no text.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 use std::sync::Mutex;
 
 use egui::{Button, Label, RichText, ScrollArea, Stroke, TextEdit, TextStyle, Ui};
@@ -77,11 +78,15 @@ impl Console {
     /// The switches and the list. Fills the height it is given.
     pub(super) fn show(&mut self, ui: &mut Ui, log: &Mutex<Log>, clear_on_play: &mut bool) {
         let theme = theme::of(ui.ctx());
-        // Nothing below logs, so the lock cannot be asked for twice.
-        let mut log = log::lock(log);
+        // egui may log through the `log` crate, which comes back to this lock: it is never
+        // held while egui is called.
+        let counts = {
+            let log = log::lock(log);
+            LEVELS.map(|(level, _)| log.lines_of(level))
+        };
         ui.horizontal_wrapped(|ui| {
-            for (level, name) in LEVELS {
-                let text = format!("{name} {}", log.lines_of(level));
+            for ((level, name), count) in LEVELS.into_iter().zip(counts) {
+                let text = format!("{name} {count}");
                 ui.toggle_value(&mut self.levels[level as usize], text);
             }
             let search = TextEdit::singleline(&mut self.search)
@@ -89,37 +94,54 @@ impl Console {
                 .desired_width(120.0);
             ui.add(search);
             if ui.button("Copy").clicked() {
-                self.filter(&log);
-                ui.ctx().copy_text(self.copied(&log));
+                let text = {
+                    let log = log::lock(log);
+                    self.filter(&log);
+                    self.copied(&log)
+                };
+                ui.ctx().copy_text(text);
             }
             if ui.button("Clear").clicked() {
-                log.clear();
+                log::lock(log).clear();
             }
             ui.checkbox(clear_on_play, "Clear on play");
         });
-        self.filter(&log);
+        self.filter(&log::lock(log));
         let height = ui.text_style_height(&TextStyle::Body);
         ScrollArea::vertical()
             .id_salt("editor console lines")
             .auto_shrink(false)
             .stick_to_bottom(true)
             .show_rows(ui, height, self.shown.len(), |ui, rows| {
-                for &place in &self.shown[rows] {
-                    let entry = &log.entries()[place];
-                    let color = match entry.level {
+                let lines = self.lines(&log::lock(log), rows);
+                for (level, line) in lines {
+                    let color = match level {
                         Level::Error => theme.error,
                         Level::Warning => theme.warning,
                         Level::Info => theme.text,
                     };
-                    let mut line = String::new();
-                    if entry.count > 1 {
-                        let _ = write!(line, "×{}  ", entry.count);
-                    }
-                    let _ = write!(line, "[{}] {}", entry.source, entry.text);
                     // One row, whatever the text; the whole of it shows on hover.
                     ui.add(Label::new(RichText::new(line).color(color)).truncate());
                 }
             });
+    }
+
+    /// The listed lines in `rows`, as they are shown. Another thread may have logged since
+    /// the rows were counted, so the list is brought up to date and may be shorter.
+    fn lines(&mut self, log: &Log, rows: Range<usize>) -> Vec<(Level, String)> {
+        self.filter(log);
+        let end = rows.end.min(self.shown.len());
+        let places = &self.shown[rows.start.min(end)..end];
+        let lines = places.iter().map(|&place| {
+            let entry = &log.entries()[place];
+            let mut line = String::new();
+            if entry.count > 1 {
+                let _ = write!(line, "×{}  ", entry.count);
+            }
+            let _ = write!(line, "[{}] {}", entry.source, entry.text);
+            (entry.level, line)
+        });
+        lines.collect()
     }
 
     /// Brings `shown` up to date.
@@ -211,6 +233,16 @@ mod tests {
         console.search = "nothing like it".to_string();
         console.filter(&log);
         assert!(console.shown.is_empty());
+    }
+
+    #[test]
+    fn rows_past_the_end_of_the_list_are_left_out() {
+        let mut log = a_log();
+        let mut console = Console::default();
+        let lines = console.lines(&log, 2..5);
+        assert_eq!(lines, [(Level::Error, "×2  [audio] no output".to_string())]);
+        log.clear();
+        assert!(console.lines(&log, 2..5).is_empty());
     }
 
     #[test]
