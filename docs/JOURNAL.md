@@ -1293,3 +1293,9 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Surprises: the model's cache of creased bodies was keyed by car type, but depends on the shape set only, so two cars of one shape now share it.
 - Metrics recorded: none.
 
+
+### 2026-12-23 - car list in data reviewed - main session
+- Done: car list part of step 7a delegated to a Sonnet `standard-worker` agent (about 15 minutes, one commit); list loader read. The other items of step 7a are not approved.
+- Verification (Windows, one GPU): fmt and clippy `-D warnings` clean; 290 cars, 163 engine and 29 slice release tests pass; three hashes unchanged; 10 reference pictures byte-identical; key trace equals the one from before step 3; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close of the car scene exit 0 twice.
+- Panics, crashes, failures: the sphere demo again did not close within 8 s after resize and minimize (the known intermittent hang, also seen with the build before step 5).
+- Not verified: Linux, other GPUs, a third car in the window, the editor with a mouse.
