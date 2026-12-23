@@ -1329,3 +1329,10 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes (metric 9): a type mismatch of the watcher handle at the first build; a test made a junction from a path with `/`, which `mklink` reads as a switch; a double-click test forgot that egui counts an earlier click elsewhere towards a triple click; an edit script was refused by the permission check because of a `..` path and was rewritten.
 - Verification (Windows): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 284 cars, 200 engine and 29 slice pass, 513 (before 499); `--car`, sphere and `--physics` hashes unchanged; `--car --frames 120` exit 0.
 - Not verified: the panel on screen and with a real mouse; sound preview on a real device; a frame time with 1,000 files (a headless test only shows that rows outside the view are not drawn); resize, minimize and close; Linux.
+
+### 2026-12-23 - full editor plan steps A2 and A3 reviewed - main session
+- Done: model loading (A2) and the asset list (A3) each delegated to a Sonnet coder agent (about 14 and 40 minutes).
+- Verification (Windows): fmt and clippy `-D warnings` clean; 284 cars, 200 engine and 29 slice release tests pass; hashes unchanged (A2 run by the main session, A3 by the agent); `--frames 120` exit 0; in the window, by posted messages: the asset panel opens, folders open by a click, models show triangles and size, the scenes are listed.
+- Problems: a double click on a level could not be produced with posted mouse messages, so it is checked only by the headless test. In one scripted run the game process ended before its window appeared (exit code 0xC000013A); in the next the script took a wrong, tiny window and had to stop its own process. Neither was reproduced or explained.
+- AI-agent mistakes (metric 9): the main session started a build check and a build in the same message, and built twice while another session was building.
+- Not verified: Linux; a real mouse; sound preview on a device; frame time with many files; resize and close after A3 (done after A1).
