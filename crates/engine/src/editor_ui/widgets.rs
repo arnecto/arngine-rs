@@ -21,9 +21,9 @@ const TAG_WIDTH: f32 = 16.0;
 const MIN_NUMBER_WIDTH: f32 = 44.0;
 
 /// A button with an icon and, unless the label is empty, a text.
-pub(super) struct IconButton {
+pub(super) struct IconButton<'a> {
     icon: Icon,
-    label: &'static str,
+    label: &'a str,
     /// Has a background when the pointer is elsewhere too.
     boxed: bool,
     min_width: f32,
@@ -36,8 +36,8 @@ pub(super) struct IconButton {
     sense: Sense,
 }
 
-impl IconButton {
-    pub(super) fn new(icon: Icon, label: &'static str) -> Self {
+impl<'a> IconButton<'a> {
+    pub(super) fn new(icon: Icon, label: &'a str) -> Self {
         Self {
             icon,
             label,
@@ -82,7 +82,7 @@ impl IconButton {
     }
 }
 
-impl Widget for IconButton {
+impl Widget for IconButton<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let font = TextStyle::Button.resolve(ui.style());
         let text = (!self.label.is_empty()).then(|| {

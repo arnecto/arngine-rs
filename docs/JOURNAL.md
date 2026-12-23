@@ -986,3 +986,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: none found by the checks.
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 346 engine and 14 binary pass (3 new: chip and frame in both layouts and three sizes, keys leave it alone, pointer taken over the chip only; hidden UI; theme while playing); the three hashes unchanged; `slice --car --frames 120` exit code 0.
 - Not verified: Linux, the chip and frame on screen, a real mouse on the chip, the pointer rule in `window.rs` (winit events, no test).
+
+### 2026-12-23 - editor step E8: Open menu with the saved scenes - Sonnet coder agent (delegated)
+- Done: the Open button and menu (list of saved scenes, Default scene) in both layouts, instead of Load and the "..." menu; `scene_file::list_scenes`; `SceneFiles::load` takes the name. The unused "More" icon was removed. No new crate. Spec 3.12 updated.
+- Choices not in the plan: broken files are listed and fail when chosen; the last loaded or saved scene is marked; a failed load leaves the name field alone; Load by a typed name is gone.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none (the chosen name is copied out of the list before loading, a local fix). `unsafe` added: none. Panics: none.
+- AI-agent mistakes: guessed the width of the name field in the floating card 4 points too wide (a test caught it); left the replaced menu's icon unused (clippy).
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 349 engine and 14 binary pass (3 new: the list's filtering and errors; menu in both layouts and two window sizes, loading, broken file, read on opening only; a long list); the three hashes unchanged; `slice --car --frames 120` exit code 0.
+- Not verified: Linux, the menu on screen, a real mouse, scrolling a long list with the wheel or its bar.

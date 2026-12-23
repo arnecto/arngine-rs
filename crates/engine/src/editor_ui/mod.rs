@@ -822,6 +822,109 @@ mod tests {
         assert_eq!(theme::installed(&harness.context), ThemeName::Light);
     }
 
+    /// Where the Open button is: by its name, or in the floating card, which has icons
+    /// only, left of Save at the right end.
+    fn open_button(harness: &mut Harness) -> egui::Pos2 {
+        if harness.panels.settings.layout == PanelLayout::Docked {
+            return harness.place_of("Open");
+        }
+        let card = harness.card(floating::FILE);
+        egui::pos2(card.right() - 7.0 - 28.0 - 4.0 - 14.0, card.center().y)
+    }
+
+    #[test]
+    fn the_open_menu_lists_the_saved_scenes_and_loads_one() {
+        for (layout, size) in [
+            (PanelLayout::Docked, (853.0, 480.0)),
+            (PanelLayout::Docked, (1280.0, 720.0)),
+            (PanelLayout::Float, (853.0, 480.0)),
+            (PanelLayout::Float, (1280.0, 720.0)),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "arngine-editor-ui-open-{}-{layout:?}-{}",
+                std::process::id(),
+                size.0
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut harness = Harness::new();
+            harness.panels.settings.layout = layout;
+            harness.size = egui::vec2(size.0, size.1);
+            harness.files = SceneFiles::new(Some(dir.clone()), None, &harness.sim, harness.sun);
+            harness.files.name = "plain".to_string();
+            harness.files.save(&harness.sim, harness.sun);
+            let obstacles = harness.sim.layout().obstacles.len();
+            harness
+                .editor
+                .add(&mut harness.sim, ObstacleKind::Wall, Vec3::ZERO);
+            harness.files.name = "walled".to_string();
+            harness.files.save(&harness.sim, harness.sun);
+            std::fs::write(dir.join("broken.json"), "{").expect("writes");
+            harness.settle();
+            if layout == PanelLayout::Float {
+                let width = harness.card(floating::FILE).width();
+                assert!(width <= 220.5, "the card keeps its width: {width}");
+            }
+
+            let open = open_button(&mut harness);
+            harness.click(open);
+            harness.settle();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, harness.size);
+            for entry in ["broken", "plain", "walled", "Default scene (Backspace)"] {
+                let at = harness.place_of(entry);
+                assert!(screen.contains(at), "{entry} at {at:?}, {layout:?}");
+                assert!(harness.takes(at), "{entry}");
+            }
+            // Not read again while the menu is shown.
+            std::fs::write(dir.join("later.json"), "{").expect("writes");
+            let texts = harness.frame(Vec::new());
+            assert!(!texts.iter().any(|(text, _)| text == "later"), "{texts:?}");
+
+            let plain = harness.place_of("plain");
+            harness.click(plain);
+            assert_eq!(harness.sim.layout().obstacles.len(), obstacles);
+            assert_eq!(harness.files.name, "plain");
+            let texts = harness.frame(Vec::new());
+            assert!(!texts.iter().any(|(text, _)| text == "walled"), "closed");
+
+            // Opened again it is read again; a broken file changes nothing.
+            harness.settle();
+            let open = open_button(&mut harness);
+            harness.click(open);
+            harness.settle();
+            harness.place_of("later");
+            let broken = harness.place_of("broken");
+            let hash = harness.sim.state_hash();
+            harness.click(broken);
+            assert!(harness.files.message().is_some_and(|m| m.error));
+            assert_eq!(harness.files.name, "plain");
+            assert_eq!(harness.sim.state_hash(), hash);
+            std::fs::remove_dir_all(&dir).expect("cleans up");
+        }
+    }
+
+    #[test]
+    fn a_long_list_of_scenes_stays_in_the_window() {
+        let dir =
+            std::env::temp_dir().join(format!("arngine-editor-ui-many-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("creates");
+        for n in 0..60 {
+            std::fs::write(dir.join(format!("scene-{n:02}.json")), "{").expect("writes");
+        }
+        let mut harness = Harness::new();
+        harness.size = egui::vec2(853.0, 480.0);
+        harness.files = SceneFiles::new(Some(dir.clone()), None, &harness.sim, harness.sun);
+        harness.settle();
+        let open = open_button(&mut harness);
+        harness.click(open);
+        harness.settle();
+        // Below the list, and still in sight.
+        let default = harness.place_of("Default scene (Backspace)");
+        assert!(default.y < harness.size.y, "{default:?}");
+        let first = harness.place_of("scene-00");
+        assert!(first.y > 0.0 && first.y < default.y, "{first:?}");
+        std::fs::remove_dir_all(&dir).expect("cleans up");
+    }
+
     #[test]
     fn the_number_keys_choose_the_tool_outside_text_fields() {
         let mut harness = Harness::new();

@@ -1,6 +1,6 @@
 //! The bar on top: scene file, undo and redo, adding objects, and playing.
 
-use egui::{Popup, Sense, TextEdit, Ui, vec2};
+use egui::{Popup, ScrollArea, Sense, TextEdit, Ui, vec2};
 
 use super::Spawn;
 use super::icons::Icon;
@@ -19,6 +19,8 @@ use crate::sun::Sun;
 const NAME_WIDTH: f32 = 150.0;
 /// Width of the entries of the menus, in points.
 const MENU_WIDTH: f32 = 190.0;
+/// Height of the window that the list of scenes leaves to the rest, in points.
+const LIST_MARGIN: f32 = 150.0;
 
 pub(super) fn show(
     ui: &mut Ui,
@@ -97,7 +99,7 @@ pub(super) fn play(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
     }
 }
 
-/// Name field, unsaved mark, Save, Load and the menu with the default scene.
+/// Name field, unsaved mark, the Open menu and Save.
 pub(super) fn file_controls(
     ui: &mut Ui,
     editor: &mut Editor,
@@ -110,7 +112,7 @@ pub(super) fn file_controls(
     let name = TextEdit::singleline(&mut files.name)
         .char_limit(scene_file::MAX_NAME_LEN)
         .hint_text("Scene name")
-        .desired_width(if compact { 104.0 } else { NAME_WIDTH });
+        .desired_width(if compact { 130.0 } else { NAME_WIDTH });
     ui.add(name).on_hover_ui(|ui| {
         ui.label(format!(
             "Scene name, stored as {}/<name>.json",
@@ -124,6 +126,16 @@ pub(super) fn file_controls(
             .circle_filled(rect.center(), 4.0, theme::of(ui.ctx()).accent);
         response.on_hover_text("Unsaved changes.");
     }
+    let open = ui.add(IconButton::new(
+        Icon::Open,
+        if compact { "" } else { "Open" },
+    ));
+    let open = open.on_hover_text("Open a saved scene (Ctrl+Z takes it back)");
+    // The directory is read when the menu is asked for, not while it is shown.
+    if open.clicked() {
+        files.refresh_list();
+    }
+    Popup::menu(&open).show(|ui| open_menu(ui, editor, sim, sun, files));
     let save = ui.add(IconButton::new(
         Icon::Save,
         if compact { "" } else { "Save" },
@@ -131,23 +143,53 @@ pub(super) fn file_controls(
     if save.on_hover_text("Save (Ctrl+S)").clicked() {
         files.save(sim, *sun);
     }
-    let load = ui.add(IconButton::new(
-        Icon::Open,
-        if compact { "" } else { "Load" },
-    ));
-    if load.on_hover_text("Load (Ctrl+Z takes it back)").clicked() {
-        files.load(sim, editor, sun);
+}
+
+/// The saved scenes, a click loads one, and the default scene.
+fn open_menu(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    sim: &mut CarSim,
+    sun: &mut Sun,
+    files: &mut SceneFiles,
+) {
+    let mut chosen = None;
+    let height = (ui.ctx().content_rect().height() - LIST_MARGIN).max(ROW_HEIGHT);
+    ScrollArea::vertical()
+        .max_height(height)
+        .show(ui, |ui| match files.listed() {
+            Ok([]) => {
+                ui.weak("No saved scenes yet");
+            }
+            Ok(names) => {
+                for name in names {
+                    let mark = if files.current() == Some(name) {
+                        Icon::Check
+                    } else {
+                        Icon::Blank
+                    };
+                    let entry = IconButton::new(mark, name)
+                        .align_left()
+                        .min_width(MENU_WIDTH);
+                    if ui.add(entry).clicked() {
+                        chosen = Some(name.clone());
+                    }
+                }
+            }
+            Err(error) => {
+                ui.colored_label(theme::of(ui.ctx()).error, error);
+            }
+        });
+    ui.separator();
+    let entry = IconButton::new(Icon::Reset, "Default scene (Backspace)")
+        .align_left()
+        .min_width(MENU_WIDTH);
+    if ui.add(entry).clicked() {
+        editor.restore_default(sim);
     }
-    let more = ui.add(IconButton::new(Icon::More, ""));
-    let more = more.on_hover_text("More scene actions");
-    Popup::menu(&more).show(|ui| {
-        let entry = IconButton::new(Icon::Reset, "Default scene (Backspace)")
-            .align_left()
-            .min_width(MENU_WIDTH);
-        if ui.add(entry).clicked() {
-            editor.restore_default(sim);
-        }
-    });
+    if let Some(name) = chosen {
+        files.load(&name, sim, editor, sun);
+    }
 }
 
 /// The car types and the obstacles; an entry is disabled when the scene is full.
