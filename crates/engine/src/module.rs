@@ -108,6 +108,10 @@ pub mod editor_ui {
     pub use crate::editor_ui::{Actions, DataReport, EditorUi, FrameContext, Model, install_theme};
 }
 
+pub mod scene {
+    pub use crate::scene::{GROUND, GROUND_CENTRE, Layout, Scene, SceneObject};
+}
+
 pub mod level {
     pub use crate::level::{
         DIR_NAME, Draft, DraftObject, Level, LevelError, LevelObject, MAX_FILE_BYTES, Passive,

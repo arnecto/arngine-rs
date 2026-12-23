@@ -1,0 +1,137 @@
+//! The layout of a scene as plain data, and the rules that hold for its objects whatever
+//! their kind: the values of a new one, its number, the property that only one object has,
+//! and how the props of the world follow the list.
+
+use crate::level::LevelObject;
+use crate::object::{MAX_NUMBER, ObjectKind, PropertyKind, Value, Values};
+use crate::obstacle::ObstacleKind;
+use crate::world::{ObjectId, PropSpec, World};
+
+/// An object of the layout: `level::LevelObject` with the id it has while the program runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneObject {
+    pub id: ObjectId,
+    pub object: LevelObject,
+}
+
+/// Where everything stands when the scene is reset: what undo copies.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layout {
+    /// The engine's own objects, in the order in which their bodies are added.
+    pub(super) own: Vec<SceneObject>,
+}
+
+impl Layout {
+    /// The engine's own objects, in their order.
+    pub fn objects(&self) -> &[SceneObject] {
+        &self.own
+    }
+
+    pub(super) fn get(&self, id: ObjectId) -> Option<&SceneObject> {
+        self.own.iter().find(|object| object.id == id)
+    }
+
+    pub(super) fn get_mut(&mut self, id: ObjectId) -> Option<&mut SceneObject> {
+        self.own.iter_mut().find(|object| object.id == id)
+    }
+}
+
+/// The body that an object of this kind has in the world; `None` if the engine has none
+/// for the kind.
+pub(super) fn prop_spec(kind: &ObjectKind) -> Option<PropSpec> {
+    ObstacleKind::of(kind).map(ObstacleKind::prop)
+}
+
+/// The defaults of `kind`, then `set` brought within the limits of the properties.
+pub(super) fn values_of(kind: &ObjectKind, set: &[(&'static str, Value)]) -> Values {
+    let mut values = Values::new(kind.properties().map(|p| (p.name, p.default)).collect());
+    for &(name, value) in set {
+        if let Some(property) = kind.property(name) {
+            values.set(name, property.limited(value));
+        }
+    }
+    values
+}
+
+/// The number after those of the objects that are called like one of `kind` with `values`.
+pub(super) fn next_number(objects: &[SceneObject], kind: &ObjectKind, values: &Values) -> u32 {
+    let called = (kind.called)(values);
+    let same = objects
+        .iter()
+        .filter(|o| (o.object.kind.called)(&o.object.values) == called);
+    let highest = same.map(|o| o.object.number).max().unwrap_or(0);
+    (highest + 1).min(MAX_NUMBER)
+}
+
+/// Whether `name` is what the user calls `object`, for example "wall 2". No allocation.
+pub(super) fn is_called(object: &LevelObject, name: &str) -> bool {
+    let rest = name.strip_prefix((object.kind.called)(&object.values));
+    let number = rest.and_then(|rest| rest.strip_prefix(' '));
+    number.and_then(|number| number.parse().ok()) == Some(object.number)
+}
+
+/// Gives each property of `kind` that exactly one object has to the first of the kind, if
+/// none has it.
+pub(super) fn keep_only_ones(objects: &mut [SceneObject], kind: &ObjectKind) {
+    for property in kind.properties() {
+        if !matches!(property.kind, PropertyKind::OnlyOne { .. }) {
+            continue;
+        }
+        let has = objects
+            .iter()
+            .any(|o| o.object.kind == kind && o.object.values.flag(property.name));
+        if !has && let Some(first) = objects.iter_mut().find(|o| o.object.kind == kind) {
+            first.object.values.set(property.name, Value::Flag(true));
+        }
+    }
+}
+
+/// Gives the property `name`, that only one object of a kind has, to `id` and takes it
+/// from the others.
+pub(super) fn give_only_one(objects: &mut [SceneObject], id: ObjectId, name: &str) {
+    let Some(kind) = objects.iter().find(|o| o.id == id).map(|o| o.object.kind) else {
+        return;
+    };
+    for object in objects.iter_mut().filter(|o| o.object.kind == kind) {
+        let has = Value::Flag(object.id == id);
+        object.object.values.set(name, has);
+    }
+}
+
+/// Puts `object` into the world as a prop at `index` of `World::props`. An object without
+/// a body puts none.
+pub(super) fn insert_prop(world: &mut World, index: usize, object: &SceneObject) {
+    if let Some(spec) = prop_spec(object.object.kind) {
+        world.insert_prop(index, object.id, spec, object.object.pose);
+    }
+}
+
+/// Makes `current` and the props of the world those of `target` (undo and redo). What stays
+/// is only moved, and only if the layout has it somewhere else than before. The props are
+/// the ground and then these objects, in this order.
+pub(super) fn change_to(world: &mut World, current: &mut Layout, target: &Layout) {
+    current.own.retain(|object| {
+        let stays = target.get(object.id).is_some();
+        if !stays {
+            world.remove_prop(object.id);
+        }
+        stays
+    });
+    // Bring the rest into the order of `target`, in which a reset creates them.
+    for (index, wanted) in target.own.iter().enumerate() {
+        match current.own.iter().position(|o| o.id == wanted.id) {
+            Some(found) => {
+                let before = current.own.remove(found);
+                current.own.insert(index, wanted.clone());
+                world.reorder_prop(wanted.id, index + 1);
+                if before.object.pose != wanted.object.pose {
+                    world.place_prop(wanted.id, wanted.object.pose);
+                }
+            }
+            None => {
+                current.own.insert(index, wanted.clone());
+                insert_prop(world, index + 1, wanted);
+            }
+        }
+    }
+}

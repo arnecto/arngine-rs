@@ -44,6 +44,7 @@ mod placement;
 mod profile;
 mod random;
 mod render;
+mod scene;
 mod shader;
 mod shadow;
 mod stats;

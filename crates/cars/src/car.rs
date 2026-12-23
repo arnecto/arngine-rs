@@ -51,8 +51,9 @@ use engine::module::base::{Pose, from_rapier, to_rapier, to_rapier_rotation};
 use engine::module::hash::Fnv1a64;
 use engine::module::level::Passive;
 use engine::module::obstacle::{MAX_OBSTACLES, Obstacle, ObstacleId, ObstacleKind, Obstacles};
+use engine::module::scene;
 use engine::module::time::DT;
-use engine::module::world::{Events, ObjectId, Prop, PropLook, PropSpec, World, solved_on_ground};
+use engine::module::world::{Events, ObjectId, Prop, World, solved_on_ground};
 
 mod friction;
 #[cfg(test)]
@@ -78,10 +79,9 @@ pub const MAX_CARS: usize = 4;
 /// that a light push leaves it parked; faster it coasts.
 const PARKED_SPEED: f32 = 0.5;
 
-/// Of the ground and of the car's parts.
+/// Of the car's parts, and of the ground (`scene::GROUND`). The parts have no restitution,
+/// so crushed metal does not bounce.
 const FRICTION: f32 = 0.6;
-/// Of the ground; the car's parts have none, so crushed metal does not bounce.
-const RESTITUTION: f32 = 0.1;
 
 /// Shallower crushing than this (m) in one step is ignored.
 const MIN_DENT: f32 = 0.002;
@@ -97,17 +97,8 @@ pub struct StaticBox {
 
 /// Ground slab; its top face is the plane y = 0.
 pub const GROUND: StaticBox = StaticBox {
-    centre: Vec3::new(0.0, -0.5, 0.0),
-    half_extents: Vec3::new(100.0, 0.5, 100.0),
-};
-const GROUND_PROP: PropSpec = PropSpec {
-    half_extents: GROUND.half_extents,
-    friction: FRICTION,
-    restitution: RESTITUTION,
-    look: PropLook {
-        colour: [0.35, 0.36, 0.34],
-        checker: 2.0,
-    },
+    centre: scene::GROUND_CENTRE,
+    half_extents: scene::GROUND.half_extents,
 };
 /// The wall of the default scene, across the car's path; the face towards the car is the plane x = 0.
 pub const WALL: StaticBox = StaticBox {
@@ -670,7 +661,7 @@ impl CarSim {
     ) -> Self {
         layout.cars.truncate(builds.len().min(MAX_CARS));
         kits.resize_with(CarType::count(), || None);
-        let mut world = World::new(GROUND_PROP, GROUND.centre);
+        let mut world = World::new(scene::GROUND, scene::GROUND_CENTRE);
         // The default scene can come back at any time (`restore_default`).
         for id in [
             DEFAULT_WALL.object(),

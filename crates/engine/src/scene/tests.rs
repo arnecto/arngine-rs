@@ -1,0 +1,284 @@
+use glam::{Quat, Vec3};
+
+use super::*;
+use crate::object::{Choice, Group, ObjectKind, Property, Section, Turns};
+use crate::obstacle::{ObstacleKind, RAMP_ANGLE_DEG};
+
+/// Entries of the engine's Add menu, in the order of `ObstacleKind::ALL`.
+const WALL: usize = 0;
+const PILLAR: usize = 1;
+const RAMP: usize = 2;
+
+fn at(x: f32) -> Vec3 {
+    Vec3::new(x, 0.0, 0.0)
+}
+
+fn pose(x: f32) -> Pose {
+    Pose {
+        position: Vec3::new(x, 2.0, 1.0),
+        rotation: Quat::from_rotation_y(0.3),
+    }
+}
+
+/// The props are the ground and then the objects of the layout.
+fn check(scene: &Scene, what: &str) {
+    let props = scene.world().props();
+    let objects = scene.layout().objects();
+    assert_eq!(props.len(), 1 + objects.len(), "{what}");
+    assert_eq!(props[0].id(), ObjectId::GROUND, "{what}");
+    for (prop, object) in props[1..].iter().zip(objects) {
+        assert_eq!(prop.id(), object.id, "{what}");
+        let spec = prop_spec(object.object.kind).expect("an obstacle");
+        assert_eq!(prop.half_extents(), spec.half_extents, "{what}");
+    }
+}
+
+/// A level with a wall and a pillar.
+fn level() -> Level {
+    let mut scene = Scene::new();
+    scene.add(WALL, at(0.0), Vec3::X);
+    scene.add(PILLAR, at(5.0), Vec3::X);
+    Level {
+        objects: scene.capture(),
+        ..Level::default()
+    }
+}
+
+#[test]
+fn the_props_follow_add_remove_and_undo() {
+    let mut scene = Scene::new();
+    scene.load(&level());
+    check(&scene, "loaded");
+    let start = scene.layout().clone();
+    let [wall, pillar] = [0, 1].map(|i| start.objects()[i].id);
+
+    let second = scene.add(WALL, at(9.0), Vec3::X).expect("room");
+    assert_eq!(scene.object("wall 2"), Some(second));
+    assert!(scene.remove(wall));
+    assert!(!scene.remove(wall));
+    scene.place(pillar, pose(-5.0));
+    check(&scene, "edited");
+    assert_eq!(scene.pose(pillar), Some(pose(-5.0)));
+    assert_eq!(scene.object("wall 1"), None);
+
+    let edited = scene.layout().clone();
+    let edits = scene.edits();
+    scene.set_layout(&start);
+    assert_eq!(*scene.layout(), start);
+    assert!(scene.edits() > edits);
+    check(&scene, "undone");
+    assert_eq!(scene.pose(pillar), Some(start.objects()[1].object.pose));
+    scene.set_layout(&edited);
+    assert_eq!(*scene.layout(), edited);
+    check(&scene, "redone");
+}
+
+#[test]
+fn what_stays_keeps_its_put_pose_through_undo() {
+    let mut scene = Scene::new();
+    scene.load(&level());
+    let wall = scene.layout().objects()[0].id;
+    let start = scene.layout().clone();
+    assert!(scene.put(wall, pose(7.0)));
+    scene.add(PILLAR, at(9.0), Vec3::X);
+    scene.set_layout(&start);
+    assert_eq!(scene.pose(wall), Some(pose(7.0)));
+    assert_eq!(
+        scene.layout().objects()[0].object.pose,
+        start.objects()[0].object.pose
+    );
+    check(&scene, "undone");
+}
+
+#[test]
+fn reset_gives_the_hash_of_a_fresh_load() {
+    let level = level();
+    let mut fresh = Scene::new();
+    fresh.load(&level);
+    fresh.advance();
+    let mut scene = Scene::new();
+    scene.add(RAMP, at(3.0), Vec3::X);
+    scene.load(&level);
+    let wall = scene.layout().objects()[0].id;
+    assert_eq!(scene.state_hash(), fresh.state_hash());
+    assert!(scene.put(wall, pose(8.0)));
+    assert!(!scene.put(ObjectId::GROUND, pose(8.0)));
+    scene.advance();
+    assert_ne!(scene.state_hash(), fresh.state_hash());
+    scene.reset();
+    check(&scene, "reset");
+    assert_eq!(scene.state_hash(), fresh.state_hash());
+    assert_eq!(scene.pose(wall), fresh.pose(fresh.layout().objects()[0].id));
+    assert_eq!(scene.world().ticks(), 0);
+}
+
+#[test]
+fn put_objects_hash_in_layout_order_and_without_ids() {
+    let level = level();
+    let hash = |order: [usize; 2], poses: [Pose; 2], reloads: u32| {
+        let mut scene = Scene::new();
+        for _ in 0..=reloads {
+            scene.load(&level);
+        }
+        for i in order {
+            let id = scene.layout().objects()[i].id;
+            assert!(scene.put(id, poses[i]));
+        }
+        scene.state_hash()
+    };
+    let poses = [pose(1.0), pose(2.0)];
+    let first = hash([0, 1], poses, 0);
+    assert_eq!(hash([1, 0], poses, 0), first);
+    assert_eq!(hash([0, 1], poses, 2), first);
+    assert_ne!(hash([0, 1], [poses[1], poses[0]], 0), first);
+}
+
+#[test]
+fn a_ramp_rises_along_the_view_and_the_group_is_limited() {
+    let mut scene = Scene::new();
+    let ramp = scene.add(RAMP, at(1.0), Vec3::new(0.0, -5.0, -2.0));
+    let pose = scene.pose(ramp.expect("room")).expect("it is there");
+    let up = pose.rotation * Vec3::X;
+    assert!(up.z < -0.9 && (up.y - RAMP_ANGLE_DEG.to_radians().sin()).abs() < 1e-6);
+    let most = obstacle::MAX_OBSTACLES;
+    for _ in 1..most {
+        assert!(scene.add(WALL, at(0.0), Vec3::X).is_some());
+    }
+    assert_eq!(scene.add(WALL, at(0.0), Vec3::X), None);
+    assert_eq!(
+        scene.add(obstacle::CATALOG.additions.len(), at(0.0), Vec3::X),
+        None
+    );
+    check(&scene, "full");
+    // A level with more is cut.
+    let mut level = Level {
+        objects: scene.capture(),
+        ..Level::default()
+    };
+    level.objects.extend(level.objects.clone());
+    scene.load(&level);
+    assert_eq!(scene.layout().objects().len(), most);
+}
+
+#[test]
+fn restore_default_leaves_only_the_ground() {
+    let mut scene = Scene::new();
+    scene.load(&level());
+    scene.restore_default();
+    check(&scene, "default");
+    assert!(scene.layout().objects().is_empty());
+    assert!(scene.world().passive.zones.is_empty());
+}
+
+// The obstacles have no properties, so the rules for them are tried on a wall that has.
+
+static WALL_WITH_PROPERTIES: Catalog = Catalog {
+    groups: &[Group {
+        title: "THINGS",
+        many: "things",
+        icon: &[],
+        least: 0,
+        most: 4,
+        needed: "",
+    }],
+    kinds: &[ObjectKind {
+        stands: Stands::FreeSpot,
+        sections: SECTIONS,
+        turns: Turns::Yaw,
+        group: 0,
+        name: "wall",
+        called: |values| ["short", "tall"][values.choice("size")],
+        bounds: |values| {
+            let half = Vec3::new(0.5, [1.0, 3.0][values.choice("size")], 0.5);
+            [-half, half]
+        },
+    }],
+    additions: &[
+        obstacle_entry("Short", &[]),
+        obstacle_entry("Tall", &[("size", Value::Choice(1))]),
+    ],
+    older: None,
+    objects: "thing",
+    keys: "",
+};
+
+const fn obstacle_entry(
+    label: &'static str,
+    values: &'static [(&'static str, Value)],
+) -> crate::object::Addition {
+    crate::object::Addition {
+        label,
+        kind: "wall",
+        values,
+    }
+}
+
+const SECTIONS: &[Section] = &[Section {
+    title: "Body",
+    properties: &[
+        Property {
+            name: "size",
+            label: "",
+            hint: "",
+            kind: PropertyKind::Choice(&[
+                Choice {
+                    name: "short",
+                    label: "",
+                    hint: "",
+                },
+                Choice {
+                    name: "tall",
+                    label: "",
+                    hint: "",
+                },
+            ]),
+            default: Value::Choice(0),
+        },
+        Property {
+            name: "leads",
+            label: "",
+            hint: "",
+            kind: PropertyKind::OnlyOne {
+                take: "",
+                taken: "",
+                tag: "",
+            },
+            default: Value::Flag(false),
+        },
+    ],
+}];
+
+#[test]
+fn numbers_the_only_one_and_limits_hold_for_any_kind() {
+    assert_eq!(
+        ObstacleKind::of(&WALL_WITH_PROPERTIES.kinds[0]),
+        Some(ObstacleKind::Wall)
+    );
+    let mut scene = Scene::with_catalog(&WALL_WITH_PROPERTIES);
+    let [a, b, c] = [0, 0, 1].map(|entry| scene.add(entry, at(0.0), Vec3::X).expect("room"));
+    // A number for each name, and each new one beside the others.
+    for name in ["short 1", "short 2", "tall 1"] {
+        assert!(scene.object(name).is_some(), "{name}");
+    }
+    assert_ne!(
+        scene.pose(a).map(|p| p.position),
+        scene.pose(b).map(|p| p.position)
+    );
+    let leads = |scene: &Scene| [a, b, c].map(|id| scene.value(id, "leads"));
+    let (yes, no) = (Some(Value::Flag(true)), Some(Value::Flag(false)));
+    assert_eq!(leads(&scene), [yes, no, no]);
+    scene.set_value(b, "leads", Value::Flag(true));
+    assert_eq!(leads(&scene), [no, yes, no]);
+    // It cannot be taken away, and goes on when its holder is removed.
+    scene.set_value(b, "leads", Value::Flag(false));
+    assert_eq!(leads(&scene), [no, yes, no]);
+    assert!(scene.remove(b));
+    assert_eq!(scene.value(a, "leads"), yes);
+    // A value is limited, and a taller one is lifted out of the ground.
+    scene.set_value(a, "size", Value::Choice(9));
+    assert_eq!(scene.value(a, "size"), Some(Value::Choice(0)));
+    scene.set_value(a, "size", Value::Choice(1));
+    assert_eq!(scene.pose(a).map(|p| p.position.y), Some(3.0));
+    scene.set_value(a, "unknown", Value::Choice(1));
+    assert_eq!(scene.value(a, "unknown"), None);
+}
