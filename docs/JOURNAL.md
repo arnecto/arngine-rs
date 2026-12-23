@@ -1304,3 +1304,8 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes (metric 9): an edit script did not parse (a Rust `\u{..}` escape in a Python string); it also first put the new `use` lines outside their import groups, fixed before the commit.
 - Verification (Windows, one GPU): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 284 cars, 172 engine and 29 slice pass, 485 (before 476); sphere, `--physics` and `--car` hashes equal to those of a build of the previous commit; `--car --frames 120` exit 0.
 - Not verified: the panel was not seen on screen or used with a real mouse and keyboard (headless egui tests only); clipboard copy; the backtick key on a real keyboard; resize, minimize and close; frame time with the console open; Linux.
+
+### 2026-12-23 - full editor plan step A1 reviewed - main session
+- Done: the console (step A1) delegated to a Sonnet coder agent (about 27 minutes); log, panel and wiring reviewed. The console was moved ahead of model loading so that the owner sees a result first.
+- Verification (Windows): fmt and clippy `-D warnings` clean; 284 cars, 172 engine and 29 slice release tests pass; `--car`, sphere and `--physics` hashes unchanged; `--frames 120` exit 0; in the window, by posted key messages, edit mode and the console opened and showed two info lines; resize, minimize, restore and close exit 0.
+- Not verified: Linux; the console with a real mouse (filters, search, copy, clear); the floating layout on screen; an error line from a broken file shown live.
