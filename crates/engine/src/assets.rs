@@ -224,6 +224,13 @@ fn base_color_image(
     };
     let data = gltf::image::Data::from_source(image.source(), Some(base), buffers)
         .map_err(|e| format!("cannot decode base-colour texture {name}: {e}"))?;
+    rgba8_from_gltf(&data)
+        .map(Some)
+        .map_err(|e| format!("base-colour texture {name}: {e}"))
+}
+
+/// A picture that `gltf` decoded, as RGBA8.
+pub(crate) fn rgba8_from_gltf(data: &gltf::image::Data) -> Result<ImageRgba8, String> {
     let format = match data.format {
         gltf::image::Format::R8 => PixelFormat::R8,
         gltf::image::Format::R8G8 => PixelFormat::R8G8,
@@ -237,8 +244,6 @@ fn base_color_image(
         gltf::image::Format::R32G32B32A32FLOAT => PixelFormat::R32G32B32A32Float,
     };
     to_rgba8(format, data.width, data.height, &data.pixels)
-        .map(Some)
-        .map_err(|e| format!("base-colour texture {name}: {e}"))
 }
 
 #[cfg(test)]

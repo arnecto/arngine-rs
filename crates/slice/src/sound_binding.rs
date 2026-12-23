@@ -18,6 +18,7 @@ use cars::car::{CarSim, SimEvent};
 use cars::hooks::{CarHooks, FrameInfo, KeyCode};
 use cars::parts::PartState;
 use engine::module::audio::{self, Audio, LoopId, PlayParams, SoundId};
+use engine::module::log;
 
 /// Top speed (m/s) of each made-up gear; the engine loop's pitch climbs through each.
 const GEARS: [f32; 5] = [9.0, 17.0, 26.0, 36.0, 48.0];
@@ -221,7 +222,10 @@ impl CarHooks for SoundBinding {
         if key == KeyCode::KeyM {
             let muted = !self.audio.muted();
             self.audio.set_muted(muted);
-            eprintln!("info: sound {}", if muted { "muted" } else { "on" });
+            log::info(
+                "audio",
+                format_args!("sound {}", if muted { "muted" } else { "on" }),
+            );
         }
     }
 }

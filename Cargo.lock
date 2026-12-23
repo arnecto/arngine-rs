@@ -672,6 +672,7 @@ dependencies = [
  "glam 0.34.3",
  "gltf",
  "kira",
+ "log",
  "notify",
  "pollster",
  "rapier3d",

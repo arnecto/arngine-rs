@@ -37,6 +37,14 @@ pub mod input {
     pub use crate::input::{Binding, Input, KeyCode};
 }
 
+pub mod log {
+    pub use crate::log::{error, info, warning};
+}
+
+pub mod model {
+    pub use crate::model::{Bounds, Material, Mesh, Model, ModelError, Node, Primitive, load};
+}
+
 pub mod ui_layer {
     pub use crate::ui_layer::UiLayer;
 }

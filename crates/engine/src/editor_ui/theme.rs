@@ -42,6 +42,7 @@ pub(super) struct Theme {
     pub axis_y: Color32,
     pub axis_z: Color32,
     pub error: Color32,
+    pub warning: Color32,
 }
 
 /// Dark with a blue accent, the default.
@@ -62,6 +63,7 @@ const GRAPHITE: Theme = Theme {
     axis_y: AXIS_Y,
     axis_z: AXIS_Z,
     error: Color32::from_rgb(0xe0, 0x6c, 0x68),
+    warning: Color32::from_rgb(0xd9, 0xa4, 0x41),
 };
 
 /// Blue grey with an orange accent.
@@ -82,6 +84,7 @@ const SLATE: Theme = Theme {
     axis_y: AXIS_Y,
     axis_z: AXIS_Z,
     error: Color32::from_rgb(0xe8, 0x74, 0x70),
+    warning: Color32::from_rgb(0xe3, 0xc0, 0x5c),
 };
 
 const LIGHT: Theme = Theme {
@@ -101,6 +104,7 @@ const LIGHT: Theme = Theme {
     axis_y: AXIS_Y,
     axis_z: AXIS_Z,
     error: Color32::from_rgb(0xc0, 0x39, 0x2b),
+    warning: Color32::from_rgb(0x8a, 0x5a, 0x00),
 };
 
 /// Where the context remembers which theme it was given.
@@ -149,6 +153,7 @@ impl Theme {
         visuals.text_edit_bg_color = Some(self.field);
         visuals.weak_text_color = Some(self.dim);
         visuals.error_fg_color = self.error;
+        visuals.warn_fg_color = self.warning;
         visuals.selection.bg_fill = self.accent;
         visuals.selection.stroke = Stroke::new(1.0, self.on_accent);
         visuals.slider_trailing_fill = true;

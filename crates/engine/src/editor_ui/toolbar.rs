@@ -11,6 +11,7 @@ use crate::editor::{self, EditScene, Editor, Spawn};
 use crate::editor_settings::Settings;
 use crate::level;
 use crate::level::files::LevelFiles;
+use crate::log;
 use crate::sun::Sun;
 
 /// Width of the scene name field, in points.
@@ -94,7 +95,7 @@ pub(super) fn play<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mu
         .clicked()
     {
         editor.start(scene);
-        eprintln!("info: {}", editor.status(scene));
+        log::info("editor", format_args!("{}", editor.status(scene)));
     }
     let restore = ui.add(IconButton::new(Icon::Reset, ""));
     if restore.on_hover_text("Restore layout (R)").clicked() {

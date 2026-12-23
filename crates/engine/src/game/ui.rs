@@ -13,6 +13,7 @@ use super::save::SaveValue;
 use super::stage::{Context, Stage};
 use super::state::State;
 use crate::base::Pose;
+use crate::log;
 use crate::world::ObjectId;
 
 /// From the edge of the window, and between two panels of one place, in points.
@@ -230,7 +231,10 @@ impl Panel<'_> {
         if self.clickable(text) {
             let bit = self.actions.bit(action);
             if bit == 0 {
-                eprintln!("error: a button asks for the action \"{action}\", which there is not");
+                log::error(
+                    "game",
+                    format_args!("a button asks for the action \"{action}\", which there is not"),
+                );
             }
             *self.clicked |= bit;
         }

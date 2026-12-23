@@ -12,6 +12,8 @@
 #![warn(unreachable_pub)]
 
 mod app;
+#[cfg(feature = "editor")]
+mod asset_index;
 mod assets;
 mod audio;
 mod base;
@@ -32,6 +34,8 @@ mod hash;
 mod hot_reload;
 mod input;
 mod level;
+mod log;
+mod model;
 pub mod module;
 mod object;
 mod obstacle;

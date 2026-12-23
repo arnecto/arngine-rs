@@ -1,16 +1,18 @@
 //! The floating layout: the 3D view fills the window, with translucent cards over it (the
-//! scene file, the object list, the inspector and, if something failed, the errors) and a
-//! bar of tools at the bottom. The cards stay clear of each other and of the bar.
+//! scene file, the object list, the inspector, the console or the asset browser when one
+//! is open and, if something failed, the errors) and a bar of tools at the bottom. The cards
+//! stay clear of each other and of the bar.
 
 use egui::{
     Align2, Area, Context, CornerRadius, Frame, Id, Margin, Order, Pos2, Rect, ScrollArea, Sense,
     Stroke, TextStyle, Ui, WidgetInfo, pos2, vec2,
 };
 
+use super::browser::Browser;
 use super::icons::{self, Icon};
 use super::theme::{self, ROW_HEIGHT};
 use super::widgets::IconButton;
-use super::{Actions, EditorUi, Model, inspector, outliner, settings, status, toolbar};
+use super::{Actions, EditorUi, Model, Tab, inspector, outliner, settings, status, toolbar};
 use crate::editor::{EditScene, Spawn};
 
 /// Distance of the cards from the edges of the window, in points.
@@ -22,6 +24,8 @@ const LEFT_WIDTH: f32 = 220.0;
 const INSPECTOR_WIDTH: f32 = 310.0;
 /// The widest the errors card gets.
 const ERRORS_WIDTH: f32 = 420.0;
+/// Height of the card of the console and the asset browser, if the window has the room.
+const BOTTOM_HEIGHT: f32 = 200.0;
 /// Room kept free at the bottom for the bar.
 const BAR_ROOM: f32 = MARGIN + 40.0 + GAP;
 /// Corner radius of the cards.
@@ -33,6 +37,7 @@ pub(super) const OUTLINER: &str = "outliner";
 pub(super) const INSPECTOR: &str = "inspector";
 pub(super) const ERRORS: &str = "errors";
 pub(super) const BAR: &str = "bar";
+pub(super) const BOTTOM: &str = "bottom";
 
 /// The id of the card `name`.
 pub(super) fn card_id(name: &'static str) -> Id {
@@ -90,11 +95,24 @@ pub(super) fn show<S: EditScene>(
             });
         },
     );
+    // The console or the browser lies between the side cards, above the bar.
+    let from = left + LEFT_WIDTH + GAP;
+    let mut free = bottom;
+    if panels.bottom.is_some() {
+        let height = BOTTOM_HEIGHT.min((bottom - top) / 2.0);
+        let width = right - GAP - from;
+        card(context, BOTTOM, pos2(from, bottom - height), width, |ui| {
+            ui.set_height(height - 2.0);
+            Frame::NONE.inner_margin(Margin::same(8)).show(ui, |ui| {
+                panels.bottom_panel(ui, editor, scene, sun, files);
+            });
+        });
+        free = bottom - height - GAP;
+    }
     if status::has_errors(files, data) {
-        let from = left + LEFT_WIDTH + GAP;
         let width = (right - GAP - from).min(ERRORS_WIDTH);
         card(context, ERRORS, pos2(from, top), width, |ui| {
-            ui.set_max_height(bottom - top - 2.0);
+            ui.set_max_height(free - top - 2.0);
             Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
                 ScrollArea::vertical()
                     .auto_shrink([false, true])
@@ -116,6 +134,14 @@ pub(super) fn show<S: EditScene>(
                     toolbar::add_menu(ui, editor, scene, spawn);
                     ui.separator();
                     toolbar::play(ui, editor, scene);
+                    ui.separator();
+                    let open = panels.bottom == Some(Tab::Console);
+                    if panels.console.button(ui, panels.log, open) {
+                        Tab::toggle(&mut panels.bottom, Tab::Console);
+                    }
+                    if Browser::button(ui, panels.bottom == Some(Tab::Assets)) {
+                        Tab::toggle(&mut panels.bottom, Tab::Assets);
+                    }
                     ui.separator();
                     let gear = ui.add(IconButton::new(Icon::Gear, "Settings"));
                     settings::menu(&gear, &mut panels.settings);

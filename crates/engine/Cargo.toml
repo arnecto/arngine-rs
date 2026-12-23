@@ -19,6 +19,8 @@ gltf = { workspace = true }
 # Audio output and mixing; only the cpal backend and PCM WAV decoding (no realtime-priority
 # feature, which needs D-Bus on Linux).
 kira = { version = "0.12.6", default-features = false, features = ["cpal", "wav", "pcm"] }
+# The facade that wgpu, winit, kira and others log through; `engine::log` collects it.
+log = "0.4.35"
 notify = "9.0.0"
 rapier3d = { workspace = true }
 pollster = "1.0.3"

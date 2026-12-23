@@ -8,6 +8,7 @@ use super::event::Event;
 use super::stage::Stage;
 use super::state::{Request, State};
 use super::{Error, Game};
+use crate::log;
 use crate::world::ObjectId;
 
 pub(super) struct Run<G> {
@@ -94,7 +95,7 @@ impl<G: Game> Run<G> {
             Request::Restart => self.stage.restart(),
             Request::Level(path) => {
                 if let Err(error) = self.stage.load(&path) {
-                    eprintln!("error: level {}: {error}", path.display());
+                    log::error("level", format_args!("level {}: {error}", path.display()));
                     return false;
                 }
             }

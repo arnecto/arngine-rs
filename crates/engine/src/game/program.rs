@@ -14,6 +14,7 @@ use crate::app::App;
 use crate::assets::Folders;
 use crate::audio::{Audio, SOUNDS_DIR};
 use crate::gpu::RenderOptions;
+use crate::log;
 use crate::window::{self, WindowConfig};
 
 /// A game's program: its title, the module it is played on, its folders and its keys. `run`
@@ -112,7 +113,10 @@ impl Program {
             None => Default::default(),
         };
         if let Some(told) = told {
-            eprintln!("{told}");
+            match told.strip_prefix("info: ") {
+                Some(text) => log::info("save", text),
+                None => log::error("save", told.strip_prefix("error: ").unwrap_or(&told)),
+            }
         }
         let state = State {
             actions: self.actions,

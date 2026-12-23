@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::hash::Fnv1a64;
+use crate::log;
 
 const FILE: &str = "save.json";
 const TEMPORARY: &str = "save.json.tmp";
@@ -228,7 +229,7 @@ impl Save {
     /// `write` for when there is nobody to give the error to.
     pub(super) fn write_or_report(&mut self) {
         if let Err(error) = self.write() {
-            eprintln!("error: {error}");
+            log::error("save", &error);
         }
     }
 }
@@ -300,7 +301,10 @@ fn keep(folder: &Path, path: &Path) -> io::Result<()> {
         .find(|kept| fs::symlink_metadata(kept).is_err());
     let free = free.ok_or_else(|| io::Error::other("too many kept files"))?;
     fs::rename(path, &free)?;
-    eprintln!("info: the old save is kept as {}", free.display());
+    log::info(
+        "save",
+        format_args!("the old save is kept as {}", free.display()),
+    );
     Ok(())
 }
 

@@ -26,6 +26,8 @@ use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundS
 use kira::track::{SpatialTrackBuilder, SpatialTrackHandle};
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Tween};
 
+use crate::log;
+
 /// Directory of the sound files inside `assets`.
 pub const SOUNDS_DIR: &str = "sounds";
 /// The most one-shots that play at the same time.
@@ -168,7 +170,10 @@ impl Audio {
                 ..Self::silent()
             },
             Err(err) => {
-                eprintln!("error: no audio output ({err}); running without sound");
+                log::error(
+                    "audio",
+                    format_args!("no audio output ({err}); running without sound"),
+                );
                 Self::silent()
             }
         }
@@ -199,7 +204,7 @@ impl Audio {
             match decode(path) {
                 Ok(data) => Some(data),
                 Err(err) => {
-                    eprintln!("error: {err}; that sound stays silent");
+                    log::error("audio", format_args!("{err}; that sound stays silent"));
                     None
                 }
             }
@@ -215,6 +220,32 @@ impl Audio {
             last: None,
         });
         SoundId(index)
+    }
+
+    /// Reads `path` into `sound`, in place of what it held, so that trying out many files
+    /// does not pile them up. Returns whether it can be played.
+    #[cfg(feature = "editor")]
+    pub(crate) fn replace(&mut self, sound: SoundId, path: &Path) -> bool {
+        let Some(slot) = self.sounds.get_mut(usize::from(sound.0)) else {
+            return false;
+        };
+        slot.last = None;
+        slot.data = None;
+        if self.output.is_some() {
+            match decode(path) {
+                Ok(data) => slot.data = Some(data),
+                Err(err) => log::error("audio", format_args!("{err}")),
+            }
+        }
+        slot.data.is_some()
+    }
+
+    /// Whether a one-shot is still heard.
+    #[cfg(feature = "editor")]
+    pub(crate) fn one_shot_playing(&self) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(|output| output.voices.iter().any(|voice| voice.state().busy))
     }
 
     /// Sets how soon (s) the same one-shot may start again, unless at least twice as loud.

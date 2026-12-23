@@ -1334,3 +1334,72 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Done: step 9 delegated to a Sonnet `standard-worker` agent (about 17 minutes, two commits); save code read. Step 10 is postponed until the editor is ready (owner).
 - Verification (Windows, one GPU): fmt and clippy `-D warnings` clean with and without `editor`; 515 release tests pass, one ignored; three hashes unchanged; 10 reference pictures byte-identical; key trace equals the one from before step 3; `--frames 120` and a close request exit 0 for both scenes.
 - Not verified: Linux, other GPUs, the pause menu in a window by the main session, a real save under the user's profile, the editor with a mouse.
+
+### 2026-12-23 - plan for the full editor - planning session
+- Done: `docs/PLAN_EDITOR_FULL.md`: what the editor lacks for building a game, a short comparison with Godot, Unity and Unreal, ordered steps with sizes, risks and checks, what waits for engine split step 6, and nine decisions for the owner. No code changes, no new crates.
+- Delegated: reading the other engines' documentation (a web-fetch agent).
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): none found.
+- Verification: claims about the current code were read or searched in `main` at `b98c642`; nothing was built or run. See section 9 of the plan.
+
+### 2026-12-23 - owner decisions on the full editor plan - planning session
+- Done: recorded in `docs/PLAN_EDITOR_FULL.md` (relayed by the coordinating session): the editor stays inside the game program; after part A, multi-select comes before own models; models are glTF/GLB only; roads before terrain. Editor code is put off until engine split step 7 is merged into `main`. No code changes.
+
+### 2026-12-23 - editor step A1, console - coder agent
+- Done: `engine::log` (stderr as before, plus 1,000 kept lines with repeat counts) replaces the `eprintln!` of the engine, the car library and the windowed code of `slice` (the usage, run-failure and unloadable-scene lines of `main` stay); a console panel with level switches, search, Copy, Clear and "Clear on play", opened from a button with the error and warning counts or by the backtick key, in both layouts. Messages of other libraries (`log` crate) are not captured, although the plan recommends it: it needs the owner's approval.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: about 35 minutes, much of it release builds and waiting for another session's build.
+- Blockers: none. Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): an edit script did not parse (a Rust `\u{..}` escape in a Python string); it also first put the new `use` lines outside their import groups, fixed before the commit.
+- Verification (Windows, one GPU): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 284 cars, 172 engine and 29 slice pass, 485 (before 476); sphere, `--physics` and `--car` hashes equal to those of a build of the previous commit; `--car --frames 120` exit 0.
+- Not verified: the panel was not seen on screen or used with a real mouse and keyboard (headless egui tests only); clipboard copy; the backtick key on a real keyboard; resize, minimize and close; frame time with the console open; Linux.
+
+### 2026-12-23 - full editor plan step A1 reviewed - main session
+- Done: the console (step A1) delegated to a Sonnet coder agent (about 27 minutes); log, panel and wiring reviewed. The console was moved ahead of model loading so that the owner sees a result first.
+- Verification (Windows): fmt and clippy `-D warnings` clean; 284 cars, 172 engine and 29 slice release tests pass; `--car`, sphere and `--physics` hashes unchanged; `--frames 120` exit 0; in the window, by posted key messages, edit mode and the console opened and showed two info lines; resize, minimize, restore and close exit 0.
+- Not verified: Linux; the console with a real mouse (filters, search, copy, clear); the floating layout on screen; an error line from a broken file shown live.
+
+### 2026-12-23 - editor step A2, model loading - coder agent
+- Done: `engine::model` (`module::model`): a whole `.gltf` or `.glb` as nodes, meshes, triangle primitives, materials, base colour textures and bounds, with limits and typed errors; no UI, no drawing, no user yet. Normals that a file lacks are area-weighted. The `gltf` crate only splits the GLB, reads the JSON and decodes data URIs and images; indices, ranges and files are checked by the engine, because the library panics on some broken files (read in its source: the validation of a `POSITION` number out of range, an image without data, a URI that is not UTF-8 once percent-decoded). The loader opens files itself and only inside the model's folder. `load_gltf` behaves as before; its pixel format conversion is now a function of its own.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none. Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): a test expected the loader's own transform error for a number that the JSON reader already refuses; two clippy findings (`chunks_exact`, byte characters).
+- Verification (Windows): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 284 cars, 186 engine and 29 slice pass, 499 (before 485). Release load of the two shipped car models, not committed: about 124,000 triangles each, 14 to 17 ms (warm file cache, no textures in them).
+- Not verified: Linux, including that JPEG textures decode to the same bytes there; files from other exporters than the shipped ones; memory use near the limits. Known limit: a vertex accessor shared by several primitives is copied into each.
+
+### 2026-12-23 - editor step A3, asset list - coder agent
+- Done: `asset_index` (the files under `assets` and `scenes`, scanned and watched by a thread, models loaded one at a time by another, only their facts kept) and a read-only browser panel (`editor_ui/browser.rs`) that shares the panel under the view with the console: "Assets" button or the `B` key, folders, search, kind filter, rows by `show_rows`, play and stop for `.wav`, double click on a scene to open it. Links are neither listed nor followed; a level is a `.json` directly in `scenes` with a name that Open would list. Empty folders are not shown.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none. Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): a type mismatch of the watcher handle at the first build; a test made a junction from a path with `/`, which `mklink` reads as a switch; a double-click test forgot that egui counts an earlier click elsewhere towards a triple click; an edit script was refused by the permission check because of a `..` path and was rewritten.
+- Verification (Windows): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 284 cars, 200 engine and 29 slice pass, 513 (before 499); `--car`, sphere and `--physics` hashes unchanged; `--car --frames 120` exit 0.
+- Not verified: the panel on screen and with a real mouse; sound preview on a real device; a frame time with 1,000 files (a headless test only shows that rows outside the view are not drawn); resize, minimize and close; Linux.
+
+### 2026-12-23 - full editor plan steps A2 and A3 reviewed - main session
+- Done: model loading (A2) and the asset list (A3) each delegated to a Sonnet coder agent (about 14 and 40 minutes).
+- Verification (Windows): fmt and clippy `-D warnings` clean; 284 cars, 200 engine and 29 slice release tests pass; hashes unchanged (A2 run by the main session, A3 by the agent); `--frames 120` exit 0; in the window, by posted messages: the asset panel opens, folders open by a click, models show triangles and size, the scenes are listed.
+- Problems: a double click on a level could not be produced with posted mouse messages, so it is checked only by the headless test. In one scripted run the game process ended before its window appeared (exit code 0xC000013A); in the next the script took a wrong, tiny window and had to stop its own process. Neither was reproduced or explained.
+- AI-agent mistakes (metric 9): the main session started a build check and a build in the same message, and built twice while another session was building.
+- Not verified: Linux; a real mouse; sound preview on a device; frame time with many files; resize and close after A3 (done after A1).
+
+### 2026-12-23 - library messages in the console - coder agent
+- Done: warnings and errors that libraries send through the `log` crate (wgpu, winit, kira, egui and others) are lines of the engine log under the source `library`, the text beginning with the crate's name; `window::run` installs the logger and leaves one that the program already set. A repeat of the newest line is counted and not printed again. The console no longer holds the log's lock while it calls egui, which may log. New dependency of `engine`: `log` 0.4.35, already in `Cargo.lock`, approved by the owner.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): none found.
+- Verification (Windows): fmt and clippy `-D warnings` clean; 284 cars, 204 engine and 29 slice release tests pass; `--car --frames 120` exit 0, with one library warning now shown: `egui_wgpu` says it prefers a framebuffer without sRGB (the renderer's surface format was not changed).
+- Not verified: the console on screen with a library line; Linux. A library that alternates between different messages every frame is not held back.
+
+### 2026-12-23 - merge of the editor part A into the engine split - main session
+- Done: merged `claude/eager-bouman-a01e60` (console, model loading, asset list, `log` capture) into the split branch; four small conflicts. The new game messages now go through the engine log.
+- Mistake (metric 9): the editor branch left code dead without the `editor` feature (37 clippy errors on the CI command); fixed with `cfg` gates by a Sonnet `standard-worker`.
