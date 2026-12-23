@@ -1,13 +1,11 @@
-//! Performance measurement for `--frames` and `--profile`: per-phase CPU times, triangle
-//! and draw call counts and mesh rebuilds. Everything has a fixed size once created, so
+//! Performance measurement: times by phase. A module says which phases it measures
+//! (`Phases`) and records them in a `Profile`. Everything has a fixed size once created, so
 //! recording never allocates. Times are only measured around the work; they are never an
 //! input to the simulation.
 
 use std::fmt::Write as _;
+use std::marker::PhantomData;
 use std::time::Duration;
-
-use crate::car::MAX_CARS;
-use crate::stats::DrawCount;
 
 /// Buckets of a histogram: from `MIN_MS`, each `GROWTH` times wider than the one before,
 /// which reaches past 10 s.
@@ -89,96 +87,41 @@ impl Histogram {
     }
 }
 
-/// What is timed, in the order of the report.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    ModelLoad,
-    SimBuild,
-    RendererCreation,
-    Step,
-    Rapier,
-    Crushing,
-    Crumple,
-    LatticeBend,
-    Hulls,
-    Acquire,
-    Rebuild,
-    Normals,
-    NormalTurns,
-    VertexWrites,
-    Uploads,
-    Encode,
-    Submit,
-    Present,
-}
+/// What a module times: an enum of its phases.
+pub trait Phases: Copy + 'static {
+    /// Every phase once, in the order of the report.
+    const ALL: &'static [Self];
 
-impl Phase {
-    const ALL: [Phase; 18] = [
-        Phase::ModelLoad,
-        Phase::SimBuild,
-        Phase::RendererCreation,
-        Phase::Step,
-        Phase::Rapier,
-        Phase::Crushing,
-        Phase::Crumple,
-        Phase::LatticeBend,
-        Phase::Hulls,
-        Phase::Acquire,
-        Phase::Rebuild,
-        Phase::Normals,
-        Phase::NormalTurns,
-        Phase::VertexWrites,
-        Phase::Uploads,
-        Phase::Encode,
-        Phase::Submit,
-        Phase::Present,
-    ];
+    /// Its place in `ALL`.
+    fn index(self) -> usize;
 
-    fn name(self) -> &'static str {
-        match self {
-            Phase::ModelLoad => "load: car model",
-            Phase::SimBuild => "load: simulation build",
-            Phase::RendererCreation => "load: renderer creation",
-            Phase::Step => "step: total",
-            Phase::Rapier => "step: rapier",
-            Phase::Crushing => "step: crushing (denting steps)",
-            Phase::Crumple => "step:   crumple",
-            Phase::LatticeBend => "step:   lattice bend",
-            Phase::Hulls => "step: collision hulls",
-            Phase::Acquire => "frame: surface acquire",
-            Phase::Rebuild => "frame: mesh rebuild",
-            Phase::Normals => "frame:   normals",
-            Phase::NormalTurns => "frame:   normal turns",
-            Phase::VertexWrites => "frame:   vertex buffer writes",
-            Phase::Uploads => "frame: instance/debris/paint uploads",
-            Phase::Encode => "frame: encode",
-            Phase::Submit => "frame: submit",
-            Phase::Present => "frame: present",
-        }
-    }
+    /// What the report calls it.
+    fn name(self) -> &'static str;
 }
 
 /// One histogram per phase.
 #[derive(Clone, Debug)]
-pub struct Profile {
-    phases: [Histogram; Phase::ALL.len()],
+pub struct Profile<P> {
+    phases: Box<[Histogram]>,
+    of: PhantomData<P>,
 }
 
-impl Default for Profile {
+impl<P: Phases> Default for Profile<P> {
     fn default() -> Self {
         Self {
-            phases: std::array::from_fn(|_| Histogram::default()),
+            phases: P::ALL.iter().map(|_| Histogram::default()).collect(),
+            of: PhantomData,
         }
     }
 }
 
-impl Profile {
-    pub fn record(&mut self, phase: Phase, time: Duration) {
-        self.phases[phase as usize].record(time);
+impl<P: Phases> Profile<P> {
+    pub fn record(&mut self, phase: P, time: Duration) {
+        self.phases[phase.index()].record(time);
     }
 
     /// Records `time` only if the phase ran at all.
-    pub fn record_nonzero(&mut self, phase: Phase, time: Duration) {
+    pub fn record_nonzero(&mut self, phase: P, time: Duration) {
         if !time.is_zero() {
             self.record(phase, time);
         }
@@ -190,8 +133,8 @@ impl Profile {
         }
     }
 
-    pub fn summary(&self, phase: Phase) -> Option<Summary> {
-        self.phases[phase as usize].summary()
+    pub fn summary(&self, phase: P) -> Option<Summary> {
+        self.phases[phase.index()].summary()
     }
 
     /// The table of `--profile`: one line per phase that was recorded.
@@ -200,7 +143,7 @@ impl Profile {
             "profile, CPU ms: {:<37}{:>8}{:>10}{:>10}{:>10}",
             "phase", "count", "average", "p99", "max"
         );
-        for phase in Phase::ALL {
+        for &phase in P::ALL {
             if let Some(s) = self.summary(phase) {
                 // Writing to a `String` cannot fail.
                 let _ = write!(
@@ -218,64 +161,30 @@ impl Profile {
     }
 }
 
-/// What the car renderer measures.
-#[derive(Clone, Debug, Default)]
-pub struct RenderStats {
-    pub profile: Profile,
-    frames: u64,
-    drawn: DrawCount,
-    /// By index of the car in the scene.
-    rebuilds: [Histogram; MAX_CARS],
-}
-
-impl RenderStats {
-    /// Adds what one rendered frame drew.
-    pub fn frame(&mut self, drawn: DrawCount) {
-        self.frames += 1;
-        self.drawn.draws += drawn.draws;
-        self.drawn.triangles += drawn.triangles;
-    }
-
-    /// Adds one mesh rebuild of the car at `index`. Those of the first frame, which makes
-    /// every mesh, are loading rather than damage and are left out.
-    pub fn rebuild(&mut self, index: usize, time: Duration) {
-        if self.frames > 0
-            && let Some(histogram) = self.rebuilds.get_mut(index)
-        {
-            histogram.record(time);
-        }
-    }
-
-    /// The lines of `--frames` in the car scene; `names` are the cars' by index.
-    pub fn report(&self, names: &[String]) -> String {
-        let per_frame = |total: u64| total as f64 / self.frames.max(1) as f64;
-        let mut out = format!(
-            "drawn per frame ({} frames, all passes, without UI): average {:.0} triangles, {:.1} draw calls",
-            self.frames,
-            per_frame(self.drawn.triangles),
-            per_frame(self.drawn.draws)
-        );
-        for (name, histogram) in names.iter().zip(&self.rebuilds) {
-            // Writing to a `String` cannot fail.
-            let _ = match histogram.summary() {
-                Some(s) => write!(
-                    out,
-                    "\nmesh rebuilds, {name}: {}, ms: average {:.3}, p99 {:.3}, max {:.3}",
-                    s.count, s.average, s.p99, s.max
-                ),
-                None => write!(out, "\nmesh rebuilds, {name}: 0"),
-            };
-        }
-        out
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn ms(value: u64) -> Duration {
         Duration::from_millis(value)
+    }
+
+    #[derive(Clone, Copy)]
+    enum Work {
+        Whole,
+        Part,
+    }
+
+    impl Phases for Work {
+        const ALL: &'static [Self] = &[Self::Whole, Self::Part];
+
+        fn index(self) -> usize {
+            self as usize
+        }
+
+        fn name(self) -> &'static str {
+            ["work: total", "work:   part"][self.index()]
+        }
     }
 
     #[test]
@@ -310,40 +219,17 @@ mod tests {
 
     #[test]
     fn profiles_add_up_and_report_only_what_ran() {
-        let mut first = Profile::default();
-        first.record(Phase::Step, ms(2));
-        first.record_nonzero(Phase::Crumple, Duration::ZERO);
-        let mut second = Profile::default();
-        second.record(Phase::Step, ms(4));
+        let mut first = Profile::<Work>::default();
+        first.record(Work::Whole, ms(2));
+        first.record_nonzero(Work::Part, Duration::ZERO);
+        let mut second = Profile::<Work>::default();
+        second.record(Work::Whole, ms(4));
         first.add(&second);
-        let step = first.summary(Phase::Step).expect("recorded");
+        let step = first.summary(Work::Whole).expect("recorded");
         assert_eq!((step.count, step.average, step.max), (2, 3.0, 4.0));
-        assert_eq!(first.summary(Phase::Crumple), None);
+        assert_eq!(first.summary(Work::Part), None);
         let report = first.report();
-        assert!(report.contains("step: total"), "{report}");
-        assert!(!report.contains("crumple"), "{report}");
-        // The enum and the list of all phases agree.
-        assert!(Phase::ALL.iter().enumerate().all(|(i, &p)| p as usize == i));
-    }
-
-    #[test]
-    fn render_stats_average_per_frame_and_name_the_cars() {
-        let mut stats = RenderStats::default();
-        // Before the first counted frame: the full build at load, left out.
-        stats.rebuild(1, ms(100));
-        for triangles in [100, 300] {
-            let mut drawn = DrawCount::default();
-            drawn.draw(triangles, 2);
-            stats.frame(drawn);
-        }
-        stats.rebuild(0, ms(5));
-        let names = ["sedan 1".to_string(), "crossover 1".to_string()];
-        let report = stats.report(&names);
-        assert!(
-            report.contains("average 400 triangles, 1.0 draw calls"),
-            "{report}"
-        );
-        assert!(report.contains("sedan 1: 1, ms: average 5.000"), "{report}");
-        assert!(report.contains("crossover 1: 0"), "{report}");
+        assert!(report.contains("work: total"), "{report}");
+        assert!(!report.contains("part"), "{report}");
     }
 }

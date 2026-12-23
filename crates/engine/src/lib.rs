@@ -16,6 +16,7 @@ pub mod car_editor;
 pub mod car_model;
 pub mod car_objects;
 pub mod car_params;
+pub mod car_profile;
 pub mod car_renderer;
 pub mod car_type;
 mod crease;

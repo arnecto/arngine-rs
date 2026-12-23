@@ -25,6 +25,7 @@ use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Faces, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PART_COUNT, PartKind,
     Surface, TAILLIGHT, TRIM,
 };
+use crate::car_profile::{Phase, RenderStats};
 use crate::car_type::CarType;
 use crate::debris::{MAX_PIECES, MAX_SPARKS, Material, Particle};
 use crate::editor::gizmo::Camera;
@@ -37,7 +38,6 @@ use crate::lattice::{Lattice, Moved, NormalTurns};
 use crate::obstacle::ObstacleKind;
 use crate::orbit_camera::OrbitCamera;
 use crate::parts::PartState;
-use crate::profile::{Phase, RenderStats};
 use crate::render::mesh::{
     FLOATS_PER_INSTANCE, FLOATS_PER_VERTEX, INSTANCE_LAYOUT, Mesh, VERTEX_LAYOUT, box_mesh,
     highlighted, instance, instance_buffer,
