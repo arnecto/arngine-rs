@@ -2,8 +2,8 @@
 //! cameras, the world and its fixed step, the scene renderer, levels and the editor.
 //!
 //! - The root of the crate is the game API: what a game is written with. It shows no type of
-//!   rapier, wgpu, winit or egui. A game implements `Game`, and `Program` runs it on a
-//!   module, such as the one of `crates/cars`.
+//!   rapier, wgpu, winit or egui. A game implements `Game`, and `Program` runs it on the
+//!   engine's scene or on a module, such as the one of `crates/cars`.
 //! - `module` is what authors of modules and programs get. It shows those types and makes no
 //!   promise to games.
 //! - Everything else is internal. An item is `pub` only if `module` lists it (or its type);

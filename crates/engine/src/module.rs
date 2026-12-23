@@ -14,7 +14,7 @@
 //! | draws things | [`render::RenderLayer`] | [`render::SceneRenderer::render`] |
 //! | describes objects of levels | an [`object::Catalog`] | [`level::load_file`] |
 //! | lets the editor change them | [`editor::EditScene`] | [`editor::Editor`], [`editor_ui::EditorUi`] |
-//! | has games played on it | [`game::Module`], [`game::Stage`] | [`crate::Program::new`] |
+//! | has games played on it | [`game::Module`], [`game::Stage`] | [`crate::Program::module`] |
 //! | measures itself | [`profile::Phases`] | [`profile::Profile`] |
 
 // Programs: the window, its input and the files.

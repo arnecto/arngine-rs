@@ -13,7 +13,7 @@ use crate::base::Pose;
 use crate::gpu::Gpu;
 use crate::world::{ObjectId, World};
 
-/// A module as a game names it for `Program::new`.
+/// A module as a game names it for `Program::module`.
 pub trait Module {
     /// Makes what the game is played on, with the module's data from `folders` and the scene
     /// that the module begins with. Data that cannot be used is reported, and the module's
@@ -47,6 +47,14 @@ pub trait Stage: App + Any {
     /// Gives `each` the objects that move, which are those that zones notice, in an order
     /// that is the same in every run, with the middle of each.
     fn movers(&self, each: &mut dyn FnMut(ObjectId, Vec3));
+
+    /// Moves an object of the level there at once, in the running scene alone: a restart
+    /// puts it back. The object becomes one of the `movers`. Returns whether it did: not
+    /// for an object that cannot be moved, nor to a place that is none. A module that does
+    /// not say otherwise moves nothing.
+    fn put(&mut self, _id: ObjectId, _pose: Pose) -> bool {
+        false
+    }
 
     /// Runs one fixed step with what the game has commanded since the last one.
     fn advance(&mut self);

@@ -65,7 +65,7 @@ Start the program again: the list is read once, at start (the car data files sti
 
 ## Writing a game
 
-A game implements `engine::Game` and is run by an `engine::Program` on a module; the cars are the module `cars::game::Cars`. It uses only the root of `engine` and `cars::game`. `crates/cars/tests/game.rs` is a small complete one. The API is young and will change.
+A game implements `engine::Game` and is run by an `engine::Program`: on the engine's own scene of obstacles and zones, or on a module; the cars are the module `cars::game::Cars` (`Program::new(title).module(Cars::new())`). It uses only the root of `engine` and `cars::game`. `crates/cars/tests/game.rs` is a small complete one. The API is young and will change.
 
 The editor is behind the Cargo feature `editor`, on by default. A game that is released turns it off with `default-features = false` for `engine` and `cars`.
 

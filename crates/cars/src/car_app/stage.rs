@@ -27,7 +27,7 @@ use engine::module::game::{Module, Stage};
 use engine::module::gpu::Gpu;
 use engine::module::world::{ObjectId, World};
 
-/// The cars, for `Program::new`. Without a level the scene is the default one.
+/// The cars, for `Program::module`. Without a level the scene is the default one.
 ///
 /// A list of cars that cannot be read (`assets/car_list.json`) is reported, and the built-in
 /// one is used. That is for a game of one player. A run that several players share must not
@@ -293,7 +293,9 @@ mod tests {
     }
 
     fn watched(steps: u32) -> Headless<Watcher> {
-        let program = Program::new("Watch", Cars::new()).assets(root().join("assets"));
+        let program = Program::new("Watch")
+            .module(Cars::new())
+            .assets(root().join("assets"));
         let mut game = program.headless(Watcher::default()).expect("it loads");
         game.steps(steps);
         game

@@ -398,6 +398,10 @@ impl Stage for SceneApp {
         }
     }
 
+    fn put(&mut self, id: ObjectId, pose: Pose) -> bool {
+        self.scene.put(id, pose)
+    }
+
     fn advance(&mut self) {
         self.scene.advance();
     }

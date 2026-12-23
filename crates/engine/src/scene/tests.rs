@@ -3,6 +3,7 @@ use glam::{Quat, Vec3};
 use super::*;
 use crate::object::{Choice, Group, ObjectKind, Property, Section, Turns};
 use crate::obstacle::{ObstacleKind, RAMP_ANGLE_DEG};
+use crate::placement::AREA;
 
 /// Entries of the engine's Add menu, in the order of `ObstacleKind::ALL`.
 const WALL: usize = 0;
@@ -88,6 +89,31 @@ fn what_stays_keeps_its_put_pose_through_undo() {
         start.objects()[0].object.pose
     );
     check(&scene, "undone");
+}
+
+#[test]
+fn a_put_is_refused_for_no_place_and_kept_within_the_limits() {
+    let mut scene = Scene::new();
+    scene.load(&level());
+    let wall = scene.layout().objects()[0].id;
+    let start = scene.pose(wall).expect("it is there");
+    let mut no_place = [start; 4];
+    no_place[0].position.x = f32::NAN;
+    no_place[1].position.y = f32::INFINITY;
+    no_place[2].rotation = Quat::from_xyzw(f32::NAN, 0.0, 0.0, 1.0);
+    no_place[3].rotation = Quat::from_xyzw(0.0, 0.0, 0.0, 0.0);
+    for pose in no_place {
+        assert!(!scene.put(wall, pose), "{pose:?}");
+    }
+    assert_eq!(scene.pose(wall), Some(start));
+    assert_eq!(scene.moved().count(), 0);
+    let mut far = start;
+    far.position = Vec3::new(1.0e9, -5.0, -1.0e9);
+    assert!(scene.put(wall, far));
+    let at = scene.pose(wall).expect("it is there").position;
+    assert_eq!((at.x, at.z), (AREA, -AREA));
+    // Lifted to stand on the ground.
+    assert!(at.y > 0.0);
 }
 
 #[test]

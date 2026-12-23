@@ -15,13 +15,14 @@ use crate::assets::Folders;
 use crate::audio::{Audio, SOUNDS_DIR};
 use crate::gpu::RenderOptions;
 use crate::log;
+use crate::scene::SceneApp;
 use crate::window::{self, WindowConfig};
 
-/// A game's program: its title, the module it is played on, its folders and its keys. `run`
-/// opens the window and returns when it is closed.
+/// A game's program: its title, the module it is played on if it has one, its folders and
+/// its keys. `run` opens the window and returns when it is closed.
 pub struct Program {
     title: String,
-    module: Box<dyn Module>,
+    module: Option<Box<dyn Module>>,
     assets: Option<PathBuf>,
     levels: Option<PathBuf>,
     saves: Option<PathBuf>,
@@ -31,16 +32,28 @@ pub struct Program {
 }
 
 impl Program {
-    pub fn new(title: &str, module: impl Module + 'static) -> Self {
+    /// A program without a module: the game is played on the engine's own scene, with its
+    /// obstacles and zones.
+    pub fn new(title: &str) -> Self {
         Self {
             title: title.to_string(),
-            module: Box::new(module),
+            module: None,
             assets: None,
             levels: None,
             saves: None,
             actions: Actions::default(),
             error: None,
         }
+    }
+
+    /// Puts the game on a module, which brings its own scene, for example that of the
+    /// cars. There can be one; a second is reported by `run`.
+    pub fn module(mut self, module: impl Module + 'static) -> Self {
+        if self.module.replace(Box::new(module)).is_some() {
+            let second = "a program can have one module only".to_string();
+            self.error = self.error.or(Some(second));
+        }
+        self
     }
 
     /// The folder of the assets. Without this it is the first folder `assets` that is found
@@ -106,7 +119,10 @@ impl Program {
             // Without a window nothing of the editor is remembered.
             folders.editor_settings = None;
         }
-        let stage = self.module.open(&folders)?;
+        let stage = match self.module {
+            Some(module) => module.open(&folders)?,
+            None => Box::new(SceneApp::new(&folders)),
+        };
         let (save, told) = match self.saves {
             Some(folder) => Save::open(folder),
             None if heard => Save::of_profile(&self.title),

@@ -248,9 +248,19 @@ impl Scene {
     }
 
     /// Moves an object in the world alone, as a game does: `reset` puts it back. It jumps
-    /// and pushes nothing. Returns whether there is such an object.
+    /// and pushes nothing, and is kept within the limits of `placement`. Returns whether it
+    /// was moved: not without such an object, for a position that is not finite or for a
+    /// rotation that is not of length 1.
     pub fn put(&mut self, id: ObjectId, pose: Pose) -> bool {
-        if self.layout.get(id).is_none() || !self.world.place_prop(id, pose) {
+        let Some(object) = self.layout.get(id) else {
+            return false;
+        };
+        if !pose.position.is_finite() || !pose.rotation.is_normalized() {
+            return false;
+        }
+        let object = &object.object;
+        let pose = clamped(pose, (object.kind.bounds)(&object.values));
+        if !self.world.place_prop(id, pose) {
             return false;
         }
         if !self.moved.contains(&id) {

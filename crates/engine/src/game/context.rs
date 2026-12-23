@@ -224,6 +224,17 @@ impl Tick<'_> {
         self.state.quit = true;
     }
 
+    /// Puts an object of the level somewhere else, for example a gate that opens. It jumps
+    /// there and pushes nothing, and from then on zones notice it. The place is kept over
+    /// the ground and above it, as in the editor; restarting the level puts the object back.
+    ///
+    /// Returns whether it was moved: not for a position that is no number, a rotation that
+    /// is no unit quaternion or an object that cannot be moved. On a module, objects may
+    /// not be movable at all.
+    pub fn place(&mut self, object: ObjectId, pose: Pose) -> bool {
+        self.stage.put(object, pose)
+    }
+
     /// Lets the camera follow an object from behind.
     pub fn follow(&mut self, object: ObjectId) {
         self.state.followed = Some(object);

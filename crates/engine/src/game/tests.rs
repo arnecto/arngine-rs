@@ -303,7 +303,8 @@ impl Game for Notes {
 
 fn program() -> Program {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
-    Program::new("Track", Track)
+    Program::new("Track")
+        .module(Track)
         .assets(folder.join("no assets"))
         .levels(folder.join("tests/levels"))
         .action("go", &["W", "Up"])
@@ -368,6 +369,13 @@ fn what_cannot_be_loaded_is_an_error_with_the_name() {
     let wrong = program().action("go", &["Q"]).action("x", &["Pedal"]);
     let error = wrong.headless(Notes::default()).err().expect("an error");
     assert!(error.to_string().contains("two actions \"go\""), "{error}");
+}
+
+#[test]
+fn a_program_has_one_module_at_most() {
+    let two = program().module(Track).headless(Notes::default());
+    let error = two.err().expect("an error").to_string();
+    assert!(error.contains("one module"), "{error}");
 }
 
 /// The game as the window runs it, with the keys of a frame.

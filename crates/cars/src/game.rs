@@ -1,4 +1,4 @@
-//! What a game gets of the cars, besides the engine's own API: `Cars` for `Program::new`, the
+//! What a game gets of the cars, besides the engine's own API: `Cars` for `Program::module`, the
 //! names of their events, and methods for the contexts of a game, which it imports from
 //! here. The rest of the crate is not meant for games.
 

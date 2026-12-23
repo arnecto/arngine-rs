@@ -78,7 +78,8 @@ impl Game for Wreck {
 
 fn played() -> (Wreck, u64) {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut game = Program::new("Wreck", Cars::new())
+    let mut game = Program::new("Wreck")
+        .module(Cars::new())
         .assets(tests.join("../../assets"))
         .levels(tests.join("tests/levels"))
         .action("gas", &["W", "Up"])
@@ -157,7 +158,8 @@ fn tries(level: Option<&'static str>, parked: bool) -> Headless<Tries> {
         parked,
         ..Tries::default()
     };
-    Program::new("Tries", Cars::new())
+    Program::new("Tries")
+        .module(Cars::new())
         .assets(root.join("assets"))
         .levels(root.join("scenes"))
         .action("gas", &["W"])
