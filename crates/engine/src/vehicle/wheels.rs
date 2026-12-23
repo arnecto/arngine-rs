@@ -1,6 +1,6 @@
-//! The engine's own wheel model (`WheelModel::Own`, spec section 3.12, "Own tyre model"):
-//! a ray cast per wheel, the same suspension and bump stops as with the library, and the
-//! tyres of `tyre`.
+//! The wheels (spec section 3.12, "Wheels and tyres"): a ray cast per wheel with its
+//! suspension, engine, brakes and pedals; the bump stops are in `bump_stop`, the tyres in
+//! `tyre`.
 //!
 //! Portable maths: `+ - * /`, square roots and rotations by the engine's `glam` (feature
 //! `libm`), in a fixed order, so every system gets the same bits.
@@ -13,7 +13,7 @@ use rapier3d::prelude::{
 use super::bump_stop::BumpStops;
 use super::tyre::{self, Spinning, Torques, TyreState};
 use super::{Pedal, WHEEL_COUNT, WHEEL_RADIUS, WheelState, is_front, to_vector};
-use crate::car_params::{CarParams, OwnWheelParams, SuspensionParams};
+use crate::car_params::{CarParams, SuspensionParams, WheelParams};
 use crate::sim::DT;
 
 /// Smallest cosine between the ground's normal and the suspension that counts in full: on
@@ -58,7 +58,7 @@ impl Pedals {
         }
     }
 
-    fn move_to(&mut self, wanted: Self, wheels: &OwnWheelParams) {
+    fn move_to(&mut self, wanted: Self, wheels: &WheelParams) {
         let toward = |level: &mut f32, wanted: f32| {
             // Off the one side before on to the other.
             let on = wanted * *level >= 0.0 && wanted.abs() > level.abs();
@@ -77,29 +77,20 @@ impl Pedals {
 }
 
 /// What the model remembers from step to step besides `WheelState`.
-pub(super) struct OwnWheels {
+pub(super) struct Wheels {
     tyres: [TyreState; WHEEL_COUNT],
-    /// None: they are where the driver wants them in the next step.
-    pedals: Option<Pedals>,
+    pedals: Pedals,
     /// The wheels take the speed of the ground under them at the start of the next step.
     roll_along: bool,
 }
 
-impl OwnWheels {
+impl Wheels {
     /// Of a car that starts with nobody on the pedals.
     pub(super) fn new() -> Self {
         Self {
             tyres: [TyreState::default(); WHEEL_COUNT],
-            pedals: Some(Pedals::default()),
+            pedals: Pedals::default(),
             roll_along: true,
-        }
-    }
-
-    /// Of a car that has been driving with another model.
-    pub(super) fn taking_over() -> Self {
-        Self {
-            pedals: None,
-            ..Self::new()
         }
     }
 
@@ -110,11 +101,10 @@ impl OwnWheels {
 
     /// For the state hash.
     pub(super) fn state(&self) -> impl Iterator<Item = f32> + '_ {
-        let pedals = self.pedals.unwrap_or_default();
         self.tyres.iter().flat_map(TyreState::values).chain([
-            pedals.throttle,
-            pedals.brake,
-            pedals.handbrake,
+            self.pedals.throttle,
+            self.pedals.brake,
+            self.pedals.handbrake,
         ])
     }
 
@@ -128,12 +118,11 @@ impl OwnWheels {
         let CarParams {
             engine,
             brakes,
-            own_wheels,
+            wheels,
             ..
         } = params;
-        let wanted = Pedals::wanted(demand);
-        let pedals = self.pedals.get_or_insert(wanted);
-        pedals.move_to(wanted, own_wheels);
+        let pedals = &mut self.pedals;
+        pedals.move_to(Pedals::wanted(demand), wheels);
         // The engine feels the speed of the wheels that it turns, not that of the car.
         let [.., left, right] = speeds;
         let speed = (left + right) * 0.5;
@@ -162,7 +151,7 @@ impl OwnWheels {
                 1.0 - pedals.throttle.abs()
             };
             let brake = (pedals.brake * pedal)
-                .max(hand * own_wheels.handbrake_impulse_ns_per_step)
+                .max(hand * brakes.handbrake_impulse_ns_per_step)
                 .max(brakes.coast_impulse_ns_per_step * loses);
             Torques {
                 drive,
@@ -222,9 +211,9 @@ impl OwnWheels {
         let mean_gravity = gravity * (DT * (substeps + 1.0) / (2.0 * substeps));
         let mut spinning = Spinning {
             speeds,
-            mass: params.own_wheels.inertia_kgm2 / (WHEEL_RADIUS * WHEEL_RADIUS),
+            mass: params.wheels.inertia_kgm2 / (WHEEL_RADIUS * WHEEL_RADIUS),
             torques: self.torques(demand, &speeds, params),
-            differential: params.own_wheels.differential_impulse_ns_per_step,
+            differential: params.wheels.differential_impulse_ns_per_step,
         };
         tyre::apply(
             body,
@@ -350,7 +339,6 @@ mod tests {
 
     use super::*;
     use crate::car::{CAR_REST_HEIGHT, CarSim, ObstacleKind, Pose};
-    use crate::car_params::WheelModel;
     use crate::car_type::CarType;
     use crate::editor::Launch;
     use crate::vehicle::CarInput;
@@ -383,24 +371,20 @@ mod tests {
         ..NONE
     };
 
-    fn params(car_type: CarType, wheel_model: WheelModel) -> CarParams {
+    fn params(car_type: CarType) -> CarParams {
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets");
         let file = std::path::Path::new(file).join(car_type.data_file());
-        CarParams {
-            wheel_model,
-            ..CarParams::load(&file).expect("loads")
-        }
+        CarParams::load(&file).expect("loads")
     }
 
     fn scene(car_type: CarType, pose: Pose, obstacles: &[(ObstacleKind, Pose)]) -> CarSim {
         let mut sim = CarSim::new();
-        sim.set_kit(car_type, None, params(car_type, WheelModel::Own));
+        sim.set_kit(car_type, None, params(car_type));
         let obstacles: Vec<_> = (1..)
             .zip(obstacles)
             .map(|(number, &(kind, pose))| (kind, number, pose))
             .collect();
         sim.load(vec![(car_type, 1, pose, Launch::default())], 0, obstacles);
-        assert_eq!(sim.params().wheel_model, WheelModel::Own);
         sim
     }
 
@@ -441,7 +425,7 @@ mod tests {
         sim.car_velocity().1.y
     }
 
-    /// The gravity at the end of a step is not a motion (see `OwnWheels::update`), so
+    /// The gravity at the end of a step is not a motion (see `Wheels::update`), so
     /// places are compared.
     #[test]
     fn a_car_held_by_its_brakes_does_not_creep_down_a_slope() {
@@ -648,7 +632,7 @@ mod tests {
     fn the_foot_brake_locks_a_wheel_only_if_it_is_too_strong() {
         for (strength, locks) in [(1.0, false), (3.0, true)] {
             let mut sim = in_the_open(CarType::Sedan);
-            let mut params = params(CarType::Sedan, WheelModel::Own);
+            let mut params = params(CarType::Sedan);
             params.brakes.front_impulse_ns_per_step *= strength;
             sim.set_params(params);
             launch(&mut sim, 80.0);
@@ -684,7 +668,7 @@ mod tests {
 
     #[test]
     fn pedals_take_time_to_go_down_and_up() {
-        let wheels = CarParams::default().own_wheels;
+        let wheels = CarParams::default().wheels;
         let demand = |pedal, handbrake| Demand {
             pedal,
             handbrake,
@@ -713,7 +697,7 @@ mod tests {
         let turn = count(&mut pedals, demand(Pedal::Backwards, false));
         assert!((15..=16).contains(&turn), "{turn}");
         // At once with times of 0.
-        let at_once = OwnWheelParams {
+        let at_once = WheelParams {
             pedal_build_up_s: 0.0,
             pedal_release_s: 0.0,
             ..wheels
@@ -724,7 +708,7 @@ mod tests {
     }
 
     /// The car stops, moves back by no more than springs and tyres give (5 cm of it is the
-    /// body rocking on its springs, as with the library), and stands.
+    /// body rocking on its springs), and stands.
     #[test]
     fn braking_ends_in_a_calm_stop() {
         for car_type in CarType::ALL {
@@ -807,47 +791,5 @@ mod tests {
             radius(-Vector::X, (Vector::X - up).normalize(), Vector::Z),
             MAX_RADIUS
         );
-    }
-
-    #[test]
-    fn changing_the_model_while_driving_goes_on_without_a_jump() {
-        for (from, to) in [
-            (WheelModel::Library, WheelModel::Own),
-            (WheelModel::Own, WheelModel::Library),
-        ] {
-            let turn = CarInput {
-                left: true,
-                ..THROTTLE
-            };
-            let [mut sim, mut always] = [from, to].map(|model| {
-                let mut sim = in_the_open(CarType::Sedan);
-                sim.set_params(params(CarType::Sedan, model));
-                launch(&mut sim, 50.0);
-                run(&mut sim, turn, 60);
-                sim
-            });
-            let (wheels, hubs) = (sim.wheel_poses(), sim.hub_poses());
-            let (pose, motion) = (sim.car_pose(), sim.car_velocity());
-            sim.set_params(params(CarType::Sedan, to));
-            assert_eq!(sim.params().wheel_model, to);
-            assert_eq!((sim.wheel_poses(), sim.hub_poses()), (wheels, hubs));
-            assert_eq!((sim.car_pose(), sim.car_velocity()), (pose, motion));
-            let mut before = motion.0;
-            for step in 0..60 {
-                sim.step(turn);
-                let (now, _) = sim.car_velocity();
-                // No harder than the tyres can push.
-                let change = (now - before).length() / DT;
-                assert!(change < 16.0, "{from:?} to {to:?}, {step}: {change} m/s^2");
-                before = now;
-                assert!((sim.car_pose().position.y - CAR_REST_HEIGHT).abs() < 0.04);
-            }
-            // It now turns like a car that had the new model all along (the models themselves
-            // differ by more than this under full throttle).
-            run(&mut always, turn, 60);
-            let (now, expected) = (yaw_rate(&sim), yaw_rate(&always));
-            assert!((now / expected - 1.0).abs() < 0.02, "{now} {expected}");
-            assert_eq!(sim.drive_status().wheels_on_ground, 4);
-        }
     }
 }

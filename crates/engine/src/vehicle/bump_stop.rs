@@ -1,9 +1,9 @@
 //! The bump stops (spec section 3.12, "Bump stop"): what keeps the tyres out of the ground
 //! when the suspension is pushed to the end of its travel.
 //!
-//! In both wheel models the length of the spring is limited to the end of its travel, so
-//! the push of the spring no longer grows there while the body sinks on. The
-//! stop works with the real length of the ray instead. It is no spring: it limits how fast
+//! The length of the spring is limited to the end of its travel, so its push no longer
+//! grows there while the body sinks on. The stop works with the real length of the ray
+//! instead. It is no spring: it limits how fast
 //! the body may still close in on the ground at each wheel in the coming step, so that the
 //! wheel comes to rest within the length of the rubber. All wheels hold one body, so their
 //! impulses are solved for together. A stop bears a limited force; after a harder fall the

@@ -1,4 +1,4 @@
-//! The tyres of the engine's own wheel model (spec section 3.12, "Own tyre model").
+//! The tyres (spec section 3.12, "Wheels and tyres").
 //!
 //! Between the wheel and the ground sits a patch of rubber that bends: it is dragged along
 //! by the sliding of the tyre over the ground and straightens as the wheel rolls on and
@@ -21,7 +21,7 @@
 use rapier3d::prelude::{RigidBody, Vector};
 
 use super::{WHEEL_COUNT, WheelState, is_front};
-use crate::car_params::{CarParams, OwnTyreParams};
+use crate::car_params::{CarParams, TyreParams};
 use crate::sim::DT;
 
 /// Rounds over the wheels. The rubber gives way, so few are needed.
@@ -53,7 +53,7 @@ pub(super) struct SlipCurve {
 }
 
 impl SlipCurve {
-    pub(super) fn new(tyres: &OwnTyreParams) -> Self {
+    pub(super) fn new(tyres: &TyreParams) -> Self {
         Self {
             steepness: tyres.steepness,
             fall: 1.0 / (1.0 - tyres.slide_share),
@@ -167,7 +167,7 @@ struct Rubber {
 }
 
 impl Rubber {
-    fn new(tyres: &OwnTyreParams, peak_slip: f32) -> Self {
+    fn new(tyres: &TyreParams, peak_slip: f32) -> Self {
         Self {
             curve: SlipCurve::new(tyres),
             peak_slip,
@@ -413,7 +413,7 @@ fn solve(
     tyres: &[TyreState; WHEEL_COUNT],
     spinning: &Spinning,
 ) -> [Patch; WHEEL_COUNT] {
-    let data = &params.own_tyres;
+    let data = &params.tyres;
     let mut patches: [Patch; WHEEL_COUNT] = std::array::from_fn(|i| {
         let (grip, peak_slip) = if is_front(i) {
             (data.front_grip, data.front_peak_slip)
@@ -467,14 +467,14 @@ mod tests {
 
     #[test]
     fn the_slip_curve_peaks_and_falls_to_the_sliding_share() {
-        let shipped = CarParams::default().own_tyres;
+        let shipped = CarParams::default().tyres;
         for (steepness, slide_share) in [
             (shipped.steepness, shipped.slide_share),
             (1.0, 0.3),
             (10.0, 0.98),
             (3.0, 0.75),
         ] {
-            let curve = SlipCurve::new(&OwnTyreParams {
+            let curve = SlipCurve::new(&TyreParams {
                 steepness,
                 slide_share,
                 ..shipped
@@ -503,7 +503,7 @@ mod tests {
     /// and has done two thirds of the way after the relaxation length.
     #[test]
     fn the_force_follows_the_curve_after_a_short_distance() {
-        let data = CarParams::default().own_tyres;
+        let data = CarParams::default().tyres;
         let rubber = Rubber::new(&data, 0.12);
         for rolling in [3.0, 10.0, 30.0] {
             for slip in [0.1, 0.5, 1.0, 2.0, 5.0_f32] {
@@ -586,7 +586,7 @@ mod tests {
 
     /// The mass of the wheels at the surface of their tyres.
     fn mass() -> f32 {
-        CarParams::default().own_wheels.inertia_kgm2 / (WHEEL_RADIUS * WHEEL_RADIUS)
+        CarParams::default().wheels.inertia_kgm2 / (WHEEL_RADIUS * WHEEL_RADIUS)
     }
 
     /// All wheels rolling at `speed` with the same torques, and an open differential.
@@ -724,7 +724,7 @@ mod tests {
     #[test]
     fn a_driven_wheel_spins_only_where_it_has_too_little_load() {
         let params = CarParams::default();
-        let grip = params.own_tyres.rear_grip;
+        let grip = params.tyres.rear_grip;
         let drive = Torques {
             drive: 50.0,
             brake: 0.0,
@@ -736,7 +736,7 @@ mod tests {
         // The other one runs away, and slides with what is left of its grip.
         assert!(wheels.speeds[3] > 40.0, "{:?}", wheels.speeds);
         let share = impulses[3] / (grip * 10.0);
-        let slide = params.own_tyres.slide_share;
+        let slide = params.tyres.slide_share;
         assert!((slide - 0.01..0.9).contains(&share), "{share}");
         // In the air it only turns up.
         let (wheels, impulses) = held_at(10.0, [60.0, 0.0], drive, 0.0, 6);
@@ -769,7 +769,7 @@ mod tests {
 
     #[test]
     fn a_brake_locks_the_wheel_if_it_is_stronger_than_the_grip() {
-        let grip = CarParams::default().own_tyres.rear_grip * 60.0;
+        let grip = CarParams::default().tyres.rear_grip * 60.0;
         let brake = |brake: f32| held_at(20.0, [60.0; 2], Torques { drive: 0.0, brake }, 0.0, 60);
         let (wheels, impulses) = brake(0.8 * grip);
         assert!(wheels.speeds[2] > 18.0, "{:?}", wheels.speeds);

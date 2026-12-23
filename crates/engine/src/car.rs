@@ -2800,7 +2800,7 @@ impl Car {
                 (scrape_speed, scrape_position) = (along, c.world_point);
             }
         }
-        let slide = self.vehicle.tyre_slide(world, self.input.handbrake);
+        let slide = self.vehicle.tyre_slide(world);
         DriveStatus {
             input: self.input,
             forward_speed: linear.dot(heading),
@@ -3036,7 +3036,7 @@ pub(crate) fn from_rapier(v: RapierVec3) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::car_params::{AirParams, WheelModel};
+    use crate::car_params::AirParams;
     use crate::panels::Panel;
     use crate::sheet::SheetTopology;
 
@@ -3662,8 +3662,7 @@ mod tests {
     /// friction was fitted to the push that stays (`friction`, the same day), and both when
     /// the suspension got its bump stops (`vehicle::bump_stop`, 2026-12-23): the rear drops
     /// onto them after the crash. Both again when the engine's own wheels became the default
-    /// (3 of `docs/PLAN_PHYSICS.md`, 2026-12-23); the library's keep the values before
-    /// that. Recorded on Windows; before, the values were the same on Linux (x86-64), as
+    /// (step 3 of `docs/PLAN_PHYSICS.md`, 2026-12-23). Recorded on Windows; before, the values were the same on Linux (x86-64), as
     /// the engine's math comes from `libm`.
     #[cfg(target_arch = "x86_64")]
     #[test]
@@ -3685,36 +3684,6 @@ mod tests {
                 sim.step(scripted_input(tick));
             }
             assert_eq!(sim.state_hash(), hash, "{}", car_type.name());
-        }
-    }
-
-    /// The same for the library's wheels (`--wheel-model library`).
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn the_scripted_runs_with_the_librarys_wheels_keep_their_recorded_hashes() {
-        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        let recorded = [
-            (CarType::Sedan, 0x6f1c_021d_75bc_422c_u64),
-            (CarType::Crossover, 0xd150_1a7b_7455_ebcc),
-        ];
-        for (car_type, hash) in recorded {
-            for _ in 0..2 {
-                let model = assets.join(car_type.model_file());
-                let (mut sim, error) =
-                    crate::car_model::sim_with_model_or_fallback(car_type, Some(&model));
-                assert_eq!(error, None);
-                let files = crate::car_params::CarFiles::start_with_model(
-                    Some(assets.clone()),
-                    &mut sim,
-                    Some(WheelModel::Library),
-                );
-                assert!(!files.status(car_type).error);
-                for tick in 0..1000 {
-                    sim.step(scripted_input(tick));
-                }
-                let now = sim.state_hash();
-                assert_eq!(now, hash, "{}: {now:#018x}", car_type.name());
-            }
         }
     }
 
@@ -5031,33 +5000,6 @@ mod tests {
             );
         }
         assert!(before.0 > 20.0, "{}", before.0);
-    }
-
-    /// The own wheels pull to the same side as the library's and about as hard. The bend is
-    /// from the same hit: the model changes after it, which keeps the damage.
-    #[test]
-    fn a_bent_frame_pulls_alike_with_both_wheel_models() {
-        for (speed, side) in [(50.0, 1.0), (50.0, -1.0), (88.0, 1.0)] {
-            let [library, own] = [WheelModel::Library, WheelModel::Own].map(|wheel_model| {
-                let mut sim = side_pole(speed, side, true);
-                let (toe, damage) = (sim.wheel_toe(), sim.damage_version());
-                sim.set_params(CarParams {
-                    wheel_model,
-                    ..CarParams::default()
-                });
-                assert_eq!((sim.wheel_toe(), sim.damage_version()), (toe, damage));
-                move_to_a_long_run(&mut sim);
-                let run = fifty_metres(&mut sim, false);
-                println!(
-                    "{speed} km/h side {side} {wheel_model:?}: drift {:.2} m, 0-50 in {:.2} s",
-                    run.drift, run.to_speed
-                );
-                assert!(run.slide < 0.25, "{}", run.slide);
-                run.drift
-            });
-            assert!(library * side > 5.0 && own * side > 5.0, "{library} {own}");
-            assert!((own / library - 1.0).abs() < 0.2, "{library} {own}");
-        }
     }
 
     #[test]

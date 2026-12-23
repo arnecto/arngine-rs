@@ -2,10 +2,9 @@
 //! suspension, rear-wheel drive, front-wheel steering, brakes, reverse and handbrake. The
 //! tunable driving values are data (`car_params`).
 //!
-//! There are two models of the wheels, named by the car data (`WheelModel`): rapier's
-//! vehicle controller (`library`) and the engine's own one (`own`, `tyre`). Steering,
-//! pedals, damage, bump stops and poses are shared, and what the wheels are doing is kept
-//! here (`WheelState`), so a running car can change from one to the other.
+//! The forces are worked out in `wheels` (suspension, engine, brakes), `tyre` and
+//! `bump_stop`, from what is kept here: steering, what the keys ask for, crash damage and
+//! what each wheel is doing (`WheelState`). The poses for drawing come from here too.
 //!
 //! The car body (rigid body and collider) belongs to `car`; this module only pushes on it.
 //! No window, GPU or wall-clock dependency. Car frame: +x forward, +y up, +z right.
@@ -16,15 +15,14 @@ use rapier3d::prelude::{
 };
 
 use crate::car::{CAR_REST_HEIGHT, GRAVITY, Pose};
-use crate::car_params::{CarParams, SuspensionParams, WheelModel};
+use crate::car_params::{CarParams, SuspensionParams};
 use crate::sim::DT;
 
 mod bump_stop;
-mod library;
-mod own;
 mod tyre;
+mod wheels;
 
-use bump_stop::BumpStops;
+use wheels::{Demand, Wheels};
 
 /// What the driver holds during one fixed step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,22 +110,8 @@ enum Pedal {
     Backwards,
 }
 
-/// What a wheel of the library's model is told to do in one step.
-#[derive(Clone, Copy, Debug, Default)]
-struct WheelCommand {
-    /// Angle of the wheel, damage included (rad), positive to the left.
-    steering: f32,
-    /// Drive force (N), positive forwards.
-    drive_n: f32,
-    /// The most that the brake takes off in a step (N s); without effect while the wheel
-    /// is driven.
-    brake_ns: f32,
-    /// Held by the handbrake.
-    held: bool,
-}
-
-/// What a wheel is doing, whichever model moves it: the ray cast of the last update (in the
-/// world) and the wheel's angles.
+/// What a wheel is doing: the ray cast of the last update (in the world) and the wheel's
+/// angles.
 #[derive(Clone, Copy, Debug, Default)]
 struct WheelState {
     on_ground: bool,
@@ -146,22 +130,16 @@ struct WheelState {
     length: f32,
     /// Rolling angle (rad), forwards positive.
     rotation: f32,
-    /// Its speed (rad/s). Of the own model only: the library keeps none.
+    /// Its speed (rad/s).
     spin: f32,
     /// Angle of the wheel in the last update, damage included (rad), positive to the left.
     steering: f32,
 }
 
-/// The wheel models and what each of them keeps to itself.
-enum Model {
-    Library(library::LibraryWheels),
-    Own(own::OwnWheels),
-}
-
 pub struct Vehicle {
     chassis: RigidBodyHandle,
-    model: Model,
-    wheels: [WheelState; WHEEL_COUNT],
+    wheels: Wheels,
+    states: [WheelState; WHEEL_COUNT],
     /// Current front wheel angle; positive is to the left.
     steering: f32,
     /// Crash damage: share of the drive force left, and what happened to each wheel.
@@ -176,7 +154,7 @@ pub struct Vehicle {
     /// (see `measure_shown`); 0 before the first step.
     shown_lengths: [f32; WHEEL_COUNT],
     /// Slip (as a ratio) up to which a tyre counts as gripping, front and rear (see
-    /// `tyre_slide`); 0 with the library.
+    /// `tyre_slide`).
     gripping_slip: [f32; 2],
 }
 
@@ -184,8 +162,8 @@ impl Vehicle {
     pub fn new(chassis: RigidBodyHandle, params: &CarParams) -> Self {
         let mut vehicle = Self {
             chassis,
-            model: Model::Own(own::OwnWheels::new()),
-            wheels: [WheelState::default(); WHEEL_COUNT],
+            wheels: Wheels::new(),
+            states: [WheelState::default(); WHEEL_COUNT],
             steering: 0.0,
             power: 1.0,
             damage: [WheelDamage::default(); WHEEL_COUNT],
@@ -199,48 +177,23 @@ impl Vehicle {
         vehicle
     }
 
-    /// Changes the suspension and the wheel model of the running vehicle. A new model goes
-    /// on with the steering, the suspension lengths and the rolling angles as they are.
+    /// Changes what the running vehicle keeps of the car data; the rest is given to
+    /// `update`.
     pub fn set_params(&mut self, params: &CarParams) {
         self.suspension = params.suspension;
         self.connection_y = connection_height(&params.suspension);
-        self.gripping_slip = match params.wheel_model {
-            WheelModel::Library => [0.0; 2],
-            WheelModel::Own => [
-                params.own_tyres.front_peak_slip,
-                params.own_tyres.rear_peak_slip,
-            ],
-        };
-        match (&mut self.model, params.wheel_model) {
-            (Model::Library(library), WheelModel::Library) => {
-                library.set_suspension(&params.suspension);
-                self.place_mountings();
-            }
-            (Model::Own(_), WheelModel::Own) => {}
-            (_, WheelModel::Own) => self.model = Model::Own(own::OwnWheels::taking_over()),
-            (_, WheelModel::Library) => {
-                self.model = Model::Library(library::LibraryWheels::new(
-                    self.chassis,
-                    &params.suspension,
-                    &self.mountings(),
-                    &self.wheels,
-                ));
-            }
-        }
+        self.gripping_slip = [params.tyres.front_peak_slip, params.tyres.rear_peak_slip];
     }
 
     /// Lets the wheels roll with the car, which has been given a new speed.
     pub fn roll_along(&mut self) {
-        if let Model::Own(own) = &mut self.model {
-            own.roll_along();
-        }
+        self.wheels.roll_along();
     }
 
     /// Sets the crash damage that affects driving.
     pub fn set_damage(&mut self, power: f32, wheels: [WheelDamage; WHEEL_COUNT]) {
         self.power = power;
         self.damage = wheels;
-        self.place_mountings();
     }
 
     /// Upper end of a wheel's suspension in the car frame, moved as the damage says.
@@ -252,13 +205,6 @@ impl Vehicle {
         std::array::from_fn(|i| self.mounting(i))
     }
 
-    fn place_mountings(&mut self) {
-        let mountings = self.mountings();
-        if let Model::Library(library) = &mut self.model {
-            library.set_mountings(&mountings);
-        }
-    }
-
     /// Applies the driver's input and the wheel forces for one step. Call it right before
     /// stepping `world`.
     pub fn update(&mut self, input: CarInput, world: &mut PhysicsWorld, params: &CarParams) {
@@ -266,34 +212,22 @@ impl Vehicle {
         let speed = body.linvel().dot(*body.rotation() * RapierVec3::X);
         self.update_steering(input, speed, params);
         let pedal = pedal(input, speed, params);
-        let commands = self.commands(input, pedal, speed, params);
-        let demand = own::Demand {
+        let demand = Demand {
             pedal,
             handbrake: input.handbrake,
-            steering: commands.map(|command| command.steering),
+            steering: self.wheel_angles(),
             power: self.power,
             scrub: self.damage.map(|damage| damage.scrub),
         };
         let mountings = self.mountings();
-        self.bump_stops = match &mut self.model {
-            Model::Library(library) => {
-                library.update(world, &commands, &params.tyres, &mut self.wheels);
-                // Last, as it has to know all that the wheels do to the body.
-                let gravity = world.gravity;
-                let body = &mut world.bodies[self.chassis];
-                let mut stops = BumpStops::find(body, &self.wheels, gravity, &params.suspension);
-                stops.push(body);
-                stops.impulses()
-            }
-            Model::Own(own) => own.update(
-                world,
-                self.chassis,
-                &mountings,
-                &demand,
-                params,
-                &mut self.wheels,
-            ),
-        };
+        self.bump_stops = self.wheels.update(
+            world,
+            self.chassis,
+            &mountings,
+            &demand,
+            params,
+            &mut self.states,
+        );
     }
 
     /// Push of each wheel's bump stop in the last update (N s); 0 while the suspension is
@@ -318,50 +252,14 @@ impl Vehicle {
         self.steering = (self.steering + change).clamp(-limit, limit);
     }
 
-    /// Engine force and brake of each wheel of the library's model.
-    fn commands(
-        &self,
-        input: CarInput,
-        pedal: Pedal,
-        speed: f32,
-        params: &CarParams,
-    ) -> [WheelCommand; WHEEL_COUNT] {
-        let CarParams { engine, brakes, .. } = params;
-        let fade = |top: f32| (1.0 - (speed / top) * (speed / top)).max(0.0);
-        let drive = match pedal {
-            Pedal::Forwards => engine.drive_force_n * fade(engine.top_speed_mps),
-            Pedal::Backwards => -engine.reverse_force_n * fade(engine.top_reverse_speed_mps),
-            Pedal::Brake | Pedal::None => 0.0,
-        };
+    /// Angle of each wheel, damage included (rad), positive to the left.
+    fn wheel_angles(&self) -> [f32; WHEEL_COUNT] {
         std::array::from_fn(|index| {
-            let front = is_front(index);
-            let held = input.handbrake && !front;
-            let mut steering = if front { self.steering } else { 0.0 };
+            let steering = if is_front(index) { self.steering } else { 0.0 };
             // Added only when bent, so an undamaged car keeps the sign of a zero.
-            let damage = &self.damage[index];
-            if damage.toe != 0.0 {
-                steering += damage.toe;
-            }
-            let brake = if held {
-                brakes.handbrake_impulse_ns_per_step
-            } else if pedal == Pedal::Brake {
-                if front {
-                    brakes.front_impulse_ns_per_step
-                } else {
-                    brakes.rear_impulse_ns_per_step
-                }
-            } else {
-                brakes.coast_impulse_ns_per_step
-            };
-            WheelCommand {
-                steering,
-                drive_n: if front || held {
-                    0.0
-                } else {
-                    drive * 0.5 * self.power
-                },
-                brake_ns: brake + damage.scrub,
-                held,
+            match self.damage[index].toe {
+                0.0 => steering,
+                toe => steering + toe,
             }
         })
     }
@@ -381,10 +279,9 @@ impl Vehicle {
         let down = RapierVec3::from_array((car.rotation * -Vec3::Y).to_array());
         let mountings = self.mountings();
         let longest = self.suspension.rest_length_m;
-        let own = matches!(self.model, Model::Own(_));
-        let reach = longest + if own { own::MAX_RADIUS } else { WHEEL_RADIUS };
+        let reach = longest + wheels::MAX_RADIUS;
         let rotation = Rotation::from_array(car.rotation.to_array());
-        let shown = self.shown_lengths.iter_mut().zip(&self.wheels);
+        let shown = self.shown_lengths.iter_mut().zip(&self.states);
         for ((shown, wheel), mounting) in shown.zip(mountings) {
             let upper = car.position + car.rotation * mounting;
             let ray = Ray::new(RapierVec3::from_array(upper.to_array()), down);
@@ -392,13 +289,8 @@ impl Vehicle {
                 queries
                     .cast_ray_and_get_normal(&ray, reach, true)
                     .map_or(longest, |(_, hit)| {
-                        let radius = if own {
-                            let axle = own::axle(rotation, wheel.steering);
-                            own::radius(hit.normal, down, axle)
-                        } else {
-                            WHEEL_RADIUS
-                        };
-                        hit.time_of_impact - radius
+                        let axle = wheels::axle(rotation, wheel.steering);
+                        hit.time_of_impact - wheels::radius(hit.normal, down, axle)
                     });
             *shown = hub.clamp(longest - self.suspension.travel_m, longest);
         }
@@ -408,7 +300,7 @@ impl Vehicle {
     /// it includes steering and rolling.
     pub fn wheel_poses(&self, car: Pose) -> [Pose; WHEEL_COUNT] {
         let mut poses = self.hub_poses(car);
-        for (pose, wheel) in poses.iter_mut().zip(&self.wheels) {
+        for (pose, wheel) in poses.iter_mut().zip(&self.states) {
             pose.rotation *= Quat::from_rotation_z(-wheel.rotation);
         }
         poses
@@ -422,12 +314,12 @@ impl Vehicle {
 
     /// `hub_poses` with the lengths that the simulation uses, measured before the last step.
     pub(crate) fn simulated_hub_poses(&self, car: Pose) -> [Pose; WHEEL_COUNT] {
-        self.hubs_at(car, self.wheels.map(|wheel| wheel.length))
+        self.hubs_at(car, self.states.map(|wheel| wheel.length))
     }
 
     fn hubs_at(&self, car: Pose, lengths: [f32; WHEEL_COUNT]) -> [Pose; WHEEL_COUNT] {
         std::array::from_fn(|i| {
-            let wheel = &self.wheels[i];
+            let wheel = &self.states[i];
             // Before the first step (an edited or reset scene) the wheels hang as at rest.
             let length = match lengths[i] {
                 length if length > 0.0 => length,
@@ -445,16 +337,14 @@ impl Vehicle {
     }
 
     /// The wheels on the ground and the tyre that slides fastest over it, after the last
-    /// step. With the own model that is the speed of the tyre's surface over the ground, as
-    /// far as it is beyond the slip that the tyre needs for its best grip. The library knows
-    /// no spin: there a tyre slides sideways only, and a rear wheel that the handbrake holds
-    /// is taken as locked, so it slides at its full ground speed. Reads only.
-    pub fn tyre_slide(&self, world: &PhysicsWorld, handbrake: bool) -> TyreSlide {
+    /// step: the speed of the tyre's surface over the ground, as far as it is beyond the slip
+    /// that the tyre needs for its best grip. Reads only.
+    pub fn tyre_slide(&self, world: &PhysicsWorld) -> TyreSlide {
         let Some(body) = world.bodies.get(self.chassis) else {
             return TyreSlide::default();
         };
         let mut slide = TyreSlide::default();
-        for (index, wheel) in self.wheels.iter().enumerate() {
+        for (index, wheel) in self.states.iter().enumerate() {
             if !wheel.on_ground {
                 continue;
             }
@@ -465,15 +355,9 @@ impl Vehicle {
             let on_ground = velocity - normal * velocity.dot(normal);
             let axle = Vec3::from_array(wheel.axle.to_array());
             let gripping = self.gripping_slip[usize::from(!is_front(index))];
-            let speed = if gripping > 0.0 {
-                let surface = wheel.spin * WHEEL_RADIUS;
-                let sliding = on_ground - normal.cross(axle).normalize_or_zero() * surface;
-                (sliding.length() - gripping * surface.abs()).max(0.0)
-            } else if handbrake && !is_front(index) {
-                on_ground.length()
-            } else {
-                on_ground.dot(axle).abs()
-            };
+            let surface = wheel.spin * WHEEL_RADIUS;
+            let sliding = on_ground - normal.cross(axle).normalize_or_zero() * surface;
+            let speed = (sliding.length() - gripping * surface.abs()).max(0.0);
             if speed > slide.speed {
                 slide.speed = speed;
                 slide.position = Vec3::from_array(point.to_array());
@@ -484,24 +368,17 @@ impl Vehicle {
 
     /// How many wheels touched the ground in the last update.
     pub fn wheels_on_ground(&self) -> usize {
-        self.wheels.iter().filter(|wheel| wheel.on_ground).count()
+        self.states.iter().filter(|wheel| wheel.on_ground).count()
     }
 
-    /// Suspension length, rolling angle and steering angle of each wheel, for the hash. The
-    /// own model adds the spin of each wheel, the bend of its rubber and the pedals.
+    /// For the hash: suspension length, rolling angle and steering angle of each wheel, then
+    /// the spin of each, the bend of its rubber and the pedals.
     pub fn wheel_state(&self) -> impl Iterator<Item = f32> + '_ {
-        let own = match &self.model {
-            Model::Own(own) => Some(own),
-            Model::Library(_) => None,
-        };
-        let spins = self.wheels.iter().map(|wheel| wheel.spin);
-        self.wheels
+        self.states
             .iter()
             .flat_map(|wheel| [wheel.length, wheel.rotation, wheel.steering])
-            .chain(
-                own.into_iter()
-                    .flat_map(move |own| spins.clone().chain(own.state())),
-            )
+            .chain(self.states.iter().map(|wheel| wheel.spin))
+            .chain(self.wheels.state())
     }
 }
 

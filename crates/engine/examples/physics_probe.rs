@@ -7,10 +7,7 @@
 //! cargo run --release -p engine --example physics_probe            (lists the sections)
 //! cargo run --release -p engine --example physics_probe drops ramp (runs these two)
 //! cargo run --release -p engine --example physics_probe all        (runs all, in seconds)
-//! cargo run --release -p engine --example physics_probe --wheel-model own slip
 //! ```
-//!
-//! `--wheel-model library` or `own` puts all cars on that model, whatever their files say.
 //!
 //! What each section shows is in `SECTIONS`. Units are in the output; g is 9.81 m/s^2 and a
 //! step is 1/60 s.
@@ -21,7 +18,7 @@ use std::time::Instant;
 use engine::assets;
 use engine::car::{CAR_REST_HEIGHT, CarSim, GRAVITY, ObstacleKind, Pose, SimEvent};
 use engine::car_model::CarLibrary;
-use engine::car_params::{CarFiles, WheelModel};
+use engine::car_params::CarFiles;
 use engine::car_type::CarType;
 use engine::editor::Launch;
 use engine::parts::PartState;
@@ -130,16 +127,7 @@ const SECTIONS: &[Section] = &[
 ];
 
 fn main() {
-    let mut names: Vec<String> = std::env::args().skip(1).collect();
-    let mut model = None;
-    if let Some(at) = names.iter().position(|name| name == "--wheel-model") {
-        let value = names.drain(at..(at + 2).min(names.len())).nth(1);
-        model = value.as_deref().and_then(WheelModel::from_name);
-        if model.is_none() {
-            eprintln!("--wheel-model needs one of: {}", WheelModel::names());
-            std::process::exit(2);
-        }
-    }
+    let names: Vec<String> = std::env::args().skip(1).collect();
     if names.is_empty() {
         println!("Give the sections to run, or `all`:");
         for (name, shows, _) in SECTIONS {
@@ -152,7 +140,7 @@ fn main() {
         eprintln!("no section `{name}`; run without arguments for the list");
         std::process::exit(2);
     }
-    let mut bench = Bench::new(model);
+    let mut bench = Bench::new();
     for (name, _, run) in SECTIONS {
         if names.iter().any(|wanted| wanted == name || wanted == "all") {
             run(&mut bench);
@@ -168,12 +156,11 @@ struct Bench {
 }
 
 impl Bench {
-    fn new(model: Option<WheelModel>) -> Self {
+    fn new() -> Self {
         let mut sim = CarSim::new();
-        let files = CarFiles::start_with_model(assets::find_assets_dir(), &mut sim, model);
+        let files = CarFiles::start(assets::find_assets_dir(), &mut sim);
         for car_type in CarType::ALL {
-            let model = files.params(car_type).wheel_model.name();
-            println!("{} Wheel model: {model}.", files.status(car_type).text);
+            println!("{}", files.status(car_type).text);
         }
         let library = CarLibrary::new(assets::find_assets_dir(), &sim);
         Self {
