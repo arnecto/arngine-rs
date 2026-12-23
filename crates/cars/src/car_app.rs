@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use winit::window::Window;
 
-use crate::car::{self, CarEvent, CarSim};
+use crate::car::{self, CarEvent, CarSim, MAX_CARS};
 #[cfg(feature = "editor")]
 use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
 use crate::car_model::CarLibrary;
@@ -37,6 +37,10 @@ use engine::module::input::{Binding, Input, KeyCode};
 use engine::module::render;
 use engine::module::sun::Sun;
 use engine::module::ui_layer::UiLayer;
+
+mod stage;
+
+pub use stage::Cars;
 
 // The held actions of the car scene. The arrows drive but do not fly: in edit mode they are
 // editor commands.
@@ -111,6 +115,11 @@ pub struct CarApp {
     hooks: Box<dyn CarHooks>,
     #[cfg(feature = "editor")]
     panels: editor_ui::EditorUi,
+    /// The folder of the scene files.
+    #[cfg(feature = "editor")]
+    scenes: Option<PathBuf>,
+    /// What a game (`stage`) holds in each car in the coming step.
+    commands: [Option<CarInput>; MAX_CARS],
 }
 
 impl CarApp {
@@ -148,6 +157,9 @@ impl CarApp {
             hooks,
             #[cfg(feature = "editor")]
             panels: editor_ui::EditorUi::open(folders.editor_settings.clone()),
+            #[cfg(feature = "editor")]
+            scenes: folders.scenes.clone(),
+            commands: [None; MAX_CARS],
         }
     }
 
@@ -166,6 +178,11 @@ impl CarApp {
             return;
         }
         self.sim.step(input);
+        self.after_step();
+    }
+
+    /// Tells the hooks and the user what a step did.
+    fn after_step(&mut self) {
         self.hooks.after_step(&self.sim);
         while let Some(hit) = self.sim.take_hit_report() {
             let who = match hit.other_car {

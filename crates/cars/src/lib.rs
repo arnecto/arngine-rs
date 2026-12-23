@@ -1,5 +1,6 @@
 //! The cars, a module on top of the engine: driving, deformation, parts, glass, paint and
-//! debris, their renderer layer, their data files, and the car scene with its editor.
+//! debris, their renderer layer, their data files, and the car scene with its editor. A game uses
+//! `game` only.
 pub mod breakage;
 pub mod car;
 pub mod car_app;
@@ -17,6 +18,7 @@ mod crease;
 pub mod damage;
 pub mod debris;
 pub mod engine_bay;
+pub mod game;
 pub mod hooks;
 mod lattice;
 pub mod paint_damage;

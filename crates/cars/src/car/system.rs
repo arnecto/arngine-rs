@@ -34,10 +34,9 @@ pub(super) struct CarSystem {
     /// The cars that are jammed on an obstacle, found anew in every step; kept to reuse
     /// the allocation.
     pub(super) jams: Vec<jam::Jam>,
-    /// For the coming step: the car the driver controls (an index into `cars`) and what the
-    /// driver holds.
-    pub(super) driven: usize,
-    pub(super) input: CarInput,
+    /// For the coming step: what the driver of each car holds, by index into `cars`. A car
+    /// that nobody drives has none.
+    pub(super) inputs: [Option<CarInput>; MAX_CARS],
     /// Wall-clock time of phases B and C of the last step. Measured only.
     pub(super) crush_time: Duration,
 }
@@ -49,8 +48,7 @@ impl CarSystem {
             debris,
             hulls: Vec::new(),
             jams: Vec::new(),
-            driven: 0,
-            input: CarInput::default(),
+            inputs: [None; MAX_CARS],
             crush_time: Duration::ZERO,
         };
         system.rebuild_hulls();
@@ -108,11 +106,8 @@ impl System for CarSystem {
     fn before_step(&mut self, world: &mut World) {
         let physics = &mut world.physics;
         for (index, car) in self.cars.iter_mut().enumerate() {
-            let input = if index == self.driven {
-                self.input
-            } else {
-                car.coast_input(physics)
-            };
+            let driven = self.inputs.get(index).copied().flatten();
+            let input = driven.unwrap_or_else(|| car.coast_input(physics));
             car.begin_step(physics, input);
         }
         pair::look_ahead(&self.cars, physics);

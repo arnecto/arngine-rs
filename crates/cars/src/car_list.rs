@@ -279,12 +279,15 @@ pub fn install(list: CarList) -> Result<(), ListInUse> {
     LIST.set(list).map_err(|_| ListInUse)
 }
 
-/// Installs the list in `assets`. Returns the line to report if the built-in list is used
+/// Installs the list in `assets`; one with the same cars may be in use already. Returns the line to report if the built-in list is used
 /// instead, or if the list came too late.
 pub fn install_from(assets: Option<&Path>) -> Option<String> {
     let (list, error) = CarList::load_or_built_in(assets);
+    let wanted = list.fingerprint();
     match install(list) {
         Ok(()) => error,
+        // The same cars once more, as a second game in one process asks for them.
+        Err(_) if self::list().fingerprint() == wanted => error,
         Err(late) => Some(format!("cannot install the car list: {late}")),
     }
 }

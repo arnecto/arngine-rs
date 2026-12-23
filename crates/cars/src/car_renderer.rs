@@ -736,8 +736,11 @@ pub struct CarRenderer {
     scene: SceneRenderer,
     layer: CarLayer,
     camera: FollowCamera,
-    /// The driven car of the last frame: the chase camera snaps when it changes.
-    driven: usize,
+    /// What the camera and the near shadows follow; `None` for the driven car.
+    follow: Option<ObjectId>,
+    /// `follow` and the driven car of the last frame: the chase camera snaps when they
+    /// change.
+    followed: (Option<ObjectId>, usize),
     orbit: OrbitCamera,
     /// Eye and target of the last frame, for picking; `None` before the first one.
     view: Option<(Vec3, Vec3)>,
@@ -1435,7 +1438,8 @@ impl CarRenderer {
             scene,
             layer,
             camera: FollowCamera::new(CHASE_SIDE_DEGREES.to_radians(), CHASE_TURN_RATE),
-            driven: 0,
+            follow: None,
+            followed: (None, 0),
             orbit: OrbitCamera::default(),
             view: None,
             editing: false,
@@ -1509,13 +1513,28 @@ impl CarRenderer {
         self.highlight = highlight;
     }
 
+    /// What the camera follows from the next frame on: a car or an obstacle, or with `None`
+    /// (or something that is not there) the driven car.
+    pub fn set_follow(&mut self, id: Option<ObjectId>) {
+        self.follow = id;
+    }
+
+    /// The index of the followed car, unless it is something else, and where it is.
+    fn subject(&self, sim: &CarSim) -> (Option<usize>, Pose) {
+        let followed = self
+            .follow
+            .and_then(|id| Some((sim.index_of_object(id), sim.pose_of_object(id)?)));
+        followed.unwrap_or_else(|| (Some(sim.driven_index()), sim.car_pose()))
+    }
+
     /// The eye and the look-at point of this frame. The free camera starts from the view
     /// of the frame before, so entering edit mode does not jump.
     fn view(&mut self, sim: &CarSim) -> (Vec3, Vec3) {
-        // Another car is driven now: the chase camera starts from its heading (the orbit
-        // offset stays).
-        if sim.driven_index() != self.driven {
-            self.driven = sim.driven_index();
+        // Another car is driven or followed now: the chase camera starts from its heading
+        // (the orbit offset stays).
+        let followed = (self.follow, sim.driven_index());
+        if followed != self.followed {
+            self.followed = followed;
             self.camera.snap();
         }
         if self.editing
@@ -1527,7 +1546,8 @@ impl CarRenderer {
             return fly.view();
         }
         self.fly = None;
-        self.camera.update(sim.car_pose(), sim.time(), &self.orbit)
+        self.camera
+            .update(self.subject(sim).1, sim.time(), &self.orbit)
     }
 
     /// The eye and the look-at point of the last drawn frame; `None` before the first.
@@ -1655,11 +1675,12 @@ impl CarRenderer {
         let start = Instant::now();
         let debris = self.layer.update_debris(gpu, sim, &colours);
         upload_time += start.elapsed();
+        let (near, focus) = self.subject(sim);
         let view = SceneView {
             eye,
             target,
-            // The shadow maps follow the driven car.
-            focus: sim.car_pose().position,
+            // The shadow maps follow the same car as the camera.
+            focus: focus.position,
             props: sim.world().props(),
             // A car is no prop; its own instances show it.
             highlight: self.highlight,
@@ -1667,6 +1688,8 @@ impl CarRenderer {
         let cars = InFrame {
             layer: &self.layer,
             sim,
+            near,
+            focus: focus.position,
             debris,
         };
         let cost = self.scene.render(frame, &view, &[&cars], ui);
@@ -1806,6 +1829,9 @@ impl CarLayer {
 struct InFrame<'a> {
     layer: &'a CarLayer,
     sim: &'a CarSim,
+    /// The car that the camera and the near shadow map follow, and the middle of that map.
+    near: Option<usize>,
+    focus: Vec3,
     /// How many pieces of debris there are.
     debris: u32,
 }
@@ -1830,25 +1856,24 @@ impl InFrame<'_> {
         pass: &mut wgpu::RenderPass<'_>,
         counted: &mut DrawCount,
     ) {
-        let driven = self.sim.driven_index();
-        let centre = self.sim.car_pose().position;
+        let centre = self.focus;
         let whole = |i| !is_window_mesh(i);
         let parts = |i| i > WINDOW_MESH && !is_window_mesh(i);
         for (index, (car, view)) in self.layer.cars.iter().zip(self.sim.cars()).enumerate() {
             let position = view.pose().position;
             match map {
-                // The near map follows the driven car. Other cars shade through the far map,
+                // The near map follows one car. Other cars shade through the far map,
                 // except those that reach into the near map's area: there the shader reads
                 // the near map only.
                 ShadowMap::Near => {
-                    if index == driven || in_near_shadow_map(position, centre, CAR_REACH) {
+                    if self.near == Some(index) || in_near_shadow_map(position, centre, CAR_REACH) {
                         car.draw(pass, counted, whole);
                     }
                 }
-                // The driven car's own shadow is all in the near map, but parts that came
+                // The shadow of that car itself is all in the near map, but parts that came
                 // off may lie anywhere.
                 ShadowMap::Far if !in_far_shadow_map(position, centre) => {}
-                ShadowMap::Far if index == driven => car.draw(pass, counted, parts),
+                ShadowMap::Far if self.near == Some(index) => car.draw(pass, counted, parts),
                 ShadowMap::Far => car.draw(pass, counted, whole),
             }
         }

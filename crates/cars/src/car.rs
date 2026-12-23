@@ -1146,6 +1146,18 @@ impl CarSim {
         Some(car.pose(&self.world.physics))
     }
 
+    /// The index of the car that is the object `id`.
+    pub fn index_of_object(&self, id: ObjectId) -> Option<usize> {
+        let mut cars = self.system.cars.iter();
+        cars.position(|car| car.id.0 == id)
+    }
+
+    /// Where the car or obstacle `id` is now.
+    pub fn pose_of_object(&self, id: ObjectId) -> Option<Pose> {
+        self.pose_of_car(CarId(id))
+            .or_else(|| self.layout.obstacles.pose(id))
+    }
+
     /// Moves an obstacle; does nothing if there is none with this id.
     pub fn place_obstacle(&mut self, id: ObstacleId, pose: Pose) {
         self.layout.obstacles.place(&mut self.world, id, pose);
@@ -1246,9 +1258,17 @@ impl CarSim {
     /// gets; every other car gets no input (it coasts, and is held by its handbrake once it
     /// is slower than `PARKED_SPEED`). What the cars do in it: `system`.
     pub fn step(&mut self, input: CarInput) {
+        let mut inputs = [None; MAX_CARS];
+        if let Some(driven) = inputs.get_mut(self.driven_index()) {
+            *driven = Some(input);
+        }
+        self.step_inputs(inputs);
+    }
+
+    /// `step` with a driver in any of the cars, by index; one without gets no input.
+    pub fn step_inputs(&mut self, inputs: [Option<CarInput>; MAX_CARS]) {
         let start = Instant::now();
-        self.system.driven = self.driven_index();
-        self.system.input = input;
+        self.system.inputs = inputs;
         self.world.step(&mut self.system, &mut self.events);
         self.record_step(start.elapsed());
     }
