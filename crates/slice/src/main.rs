@@ -12,13 +12,14 @@ use engine::car::{self, CarSim};
 use engine::car_model::{self, CarLibrary};
 use engine::car_params::CarFiles;
 use engine::car_type::CarType;
+use engine::hooks::{CarHooks, NoHooks};
 use engine::profile::{Phase, Profile, RunReport};
 use engine::renderer::RenderOptions;
 use engine::scene_file::{self, SceneData};
 use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::sim::{DEFAULT_ENTITIES, Simulation};
 use engine::stats::{WARM_UP_FRAMES, after_warm_up, frame_stats};
-use engine::window::{self, WindowConfig};
+use engine::window::{self, Screenshot, WindowConfig};
 
 const USAGE: &str = "\
 usage: slice [options]
@@ -55,6 +56,11 @@ usage: slice [options]
                               calls and mesh rebuilds
   --profile                   print CPU times per phase at exit (needs --car; with
                               --frames or with --ticks/--headless-hash)
+  --screenshot <path.bmp> --at-tick <n>
+                              developer check: one simulation step per drawn frame, scripted
+                              car input, no keyboard, mouse, editor UI, sound or hot
+                              reload; saves the picture after n steps and exits (both
+                              needed; not with --headless-hash, --frames or --profile)
   --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
   --help                      print this message";
 
@@ -73,6 +79,8 @@ struct Args {
     profile: bool,
     ticks: Option<u64>,
     headless_hash: bool,
+    screenshot: Option<PathBuf>,
+    at_tick: Option<u64>,
     help: bool,
 }
 
@@ -107,6 +115,8 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 parsed.shadow_size = Some(size);
             }
             "--headless-hash" => parsed.headless_hash = true,
+            "--screenshot" => parsed.screenshot = Some(parse_value(&arg, iter.next())?),
+            "--at-tick" => parsed.at_tick = Some(parse_value(&arg, iter.next())?),
             "--help" | "-h" => parsed.help = true,
             other => return Err(format!("unknown argument: {other}")),
         }
@@ -127,6 +137,16 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
         return Err(
             "--headless-hash cannot be combined with --frames, --no-vsync, --no-shadows, --shadow-size or --no-textures"
                 .to_string(),
+        );
+    }
+    if parsed.screenshot.is_some() != parsed.at_tick.is_some() {
+        return Err("--screenshot <path.bmp> and --at-tick <n> need each other".to_string());
+    }
+    if parsed.screenshot.is_some()
+        && (parsed.headless_hash || parsed.frames.is_some() || parsed.profile)
+    {
+        return Err(
+            "--screenshot cannot be combined with --headless-hash, --frames or --profile".into(),
         );
     }
     if parsed.car && (parsed.entities.is_some() || parsed.physics || parsed.no_textures) {
@@ -288,6 +308,11 @@ fn main() -> ExitCode {
         },
         frame_limit: args.frames,
         measure: args.frames.is_some() || args.profile,
+        screenshot: args
+            .screenshot
+            .clone()
+            .zip(args.at_tick)
+            .map(|(path, tick)| Screenshot { path, tick }),
     };
     let mut load = Profile::default();
     let result = if args.car {
@@ -297,7 +322,10 @@ fn main() -> ExitCode {
         }
         let started = args.scene.as_deref().zip(scene.as_ref());
         // Temporary: the game layer will decide which sounds play.
-        let sounds = Box::new(sound_binding::SoundBinding::new());
+        let sounds: Box<dyn CarHooks> = match args.screenshot {
+            Some(_) => Box::new(NoHooks),
+            None => Box::new(sound_binding::SoundBinding::new()),
+        };
         window::run_car(config, sim, started, car_files, sounds)
     } else {
         window::run(config, simulation(&args))
@@ -483,6 +511,24 @@ mod tests {
         assert!(parse(&["--scene", "a.json"]).is_err());
         assert!(parse(&["--car", "--scene"]).is_err());
         assert!(parse(&["--scene", "a.json", "--physics"]).is_err());
+    }
+
+    #[test]
+    fn screenshot_option() {
+        let args = parse(&["--screenshot", "a.bmp", "--at-tick", "0"]).expect("valid");
+        assert_eq!(args.screenshot, Some(PathBuf::from("a.bmp")));
+        assert_eq!(args.at_tick, Some(0));
+        let shot = ["--screenshot", "a.bmp", "--at-tick", "5"];
+        let with = |rest: &[&str]| parse(&[&shot[..], rest].concat());
+        assert!(with(&["--car", "--scene", "a.json", "--no-shadows"]).is_ok());
+        assert!(with(&["--physics", "--entities", "5"]).is_ok());
+        assert!(with(&["--frames", "5"]).is_err());
+        assert!(with(&["--car", "--profile"]).is_err());
+        assert!(with(&["--ticks", "5", "--headless-hash"]).is_err());
+        assert!(parse(&["--screenshot", "a.bmp"]).is_err());
+        assert!(parse(&["--at-tick", "5"]).is_err());
+        assert!(parse(&["--screenshot"]).is_err());
+        assert!(parse(&["--screenshot", "a.bmp", "--at-tick", "-1"]).is_err());
     }
 
     #[test]

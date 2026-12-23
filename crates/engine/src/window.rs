@@ -4,17 +4,18 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::assets;
-use crate::car::{CarEvent, CarSim};
+use crate::bmp;
+use crate::car::{self, CarEvent, CarSim};
 use crate::car_model::CarLibrary;
 use crate::car_params::CarFiles;
 use crate::car_renderer::{self, CarRenderer};
@@ -23,6 +24,7 @@ use crate::editor::{self, Command, Editor};
 use crate::editor_settings;
 use crate::editor_ui;
 use crate::fly_camera::FlyInput;
+use crate::gpu::{CaptureError, Gpu};
 use crate::hooks::{CarHooks, FrameInfo};
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::orbit_camera::MouseDrag;
@@ -40,6 +42,8 @@ const PIXELS_PER_SCROLL_LINE: f64 = 40.0;
 /// Ctrl has to be held this long (s) before it flies the camera down, so that Ctrl+Z,
 /// Ctrl+Y and Ctrl+S do not move it.
 const CTRL_FLY_DELAY: f32 = 0.35;
+/// `--screenshot` gives up after this long without a drawn frame.
+const CAPTURE_STALL: Duration = Duration::from_secs(10);
 
 /// Window creation settings.
 pub struct WindowConfig {
@@ -51,6 +55,24 @@ pub struct WindowConfig {
     pub frame_limit: Option<u32>,
     /// Measure the car renderer (`--frames`, `--profile`).
     pub measure: bool,
+    /// Save the picture at one tick and exit (`--screenshot`).
+    pub screenshot: Option<Screenshot>,
+}
+
+/// `--screenshot <path> --at-tick <tick>`. The run then takes exactly one step per drawn
+/// frame, with `car::scripted_input`, without input, UI or hot reload.
+pub struct Screenshot {
+    pub path: PathBuf,
+    pub tick: u64,
+}
+
+/// How far a `--screenshot` run is.
+struct Capture {
+    /// Steps taken.
+    tick: u64,
+    last_drawn: Instant,
+    /// Set once the file is written or cannot be.
+    result: Option<Result<(), CaptureError>>,
 }
 
 struct App {
@@ -72,6 +94,8 @@ struct App {
     mouse: MouseDrag,
     /// The editor's panels (car scene).
     ui: Option<UiLayer>,
+    /// `Some` for a `--screenshot` run.
+    capture: Option<Capture>,
 }
 
 /// The driving and camera keys, one flag per physical key, so that releasing one of two keys with
@@ -412,6 +436,21 @@ impl Scene {
         }
     }
 
+    fn gpu_mut(&mut self) -> Option<&mut Gpu> {
+        match self {
+            Scene::Slice { renderer, .. } => renderer.as_mut().map(|r| r.gpu_mut()),
+            Scene::Car { renderer, .. } => renderer.as_mut().map(|r| r.gpu_mut()),
+        }
+    }
+
+    /// Whether the renderer exists and can draw the scene.
+    fn ready(&self) -> bool {
+        match self {
+            Scene::Slice { renderer, .. } => renderer.as_ref().is_some_and(|r| r.ready()),
+            Scene::Car { renderer, .. } => renderer.as_ref().is_some_and(|r| r.ready()),
+        }
+    }
+
     /// Restarts the car scene (key R); the slice has no reset.
     fn reset(&mut self) {
         if let Scene::Car { sim, editor, .. } = self {
@@ -714,6 +753,10 @@ impl App {
         if self.window.is_none() {
             return;
         }
+        if self.capture.is_some() {
+            self.capture_frame(event_loop);
+            return;
+        }
         let now = Instant::now();
         let elapsed = self.last_frame.map(|last| now.duration_since(last));
         self.last_frame = Some(now);
@@ -754,15 +797,80 @@ impl App {
     }
 }
 
+impl App {
+    /// A frame of a `--screenshot` run: draws the state, then takes one step, until the
+    /// wanted tick is drawn and saved.
+    fn capture_frame(&mut self, event_loop: &ActiveEventLoop) {
+        let (Some(wanted), Some(capture)) = (&self.config.screenshot, &mut self.capture) else {
+            return;
+        };
+        if capture.result.is_some() {
+            return;
+        }
+        let ready = self.scene.ready();
+        let Some(gpu) = self.scene.gpu_mut().filter(|_| ready) else {
+            capture.result = Some(Err(CaptureError::NothingToDraw));
+            event_loop.exit();
+            return;
+        };
+        let last = capture.tick == wanted.tick;
+        if last {
+            gpu.request_capture();
+        }
+        let before = gpu.presented();
+        self.scene.sync_car_type();
+        self.scene.render(None);
+        let Some(gpu) = self.scene.gpu_mut() else {
+            return;
+        };
+        if gpu.presented() == before {
+            // The surface was not available: draw the same state again.
+            if capture.last_drawn.elapsed() > CAPTURE_STALL {
+                capture.result = Some(Err(CaptureError::Stalled(CAPTURE_STALL)));
+                event_loop.exit();
+            }
+            return;
+        }
+        capture.last_drawn = Instant::now();
+        if !last {
+            self.scene.step(car::scripted_input(capture.tick));
+            capture.tick += 1;
+            return;
+        }
+        let picture = gpu.take_capture().unwrap_or(Err(CaptureError::NoAnswer));
+        capture.result = Some(picture.and_then(|picture| {
+            let file = bmp::encode(picture.width, picture.height, &picture.rgb)
+                .ok_or(CaptureError::Encode)?;
+            std::fs::write(&wanted.path, file)
+                .map_err(|err| CaptureError::Write(wanted.path.clone(), err))?;
+            println!(
+                "screenshot: {} ({} x {}) at tick {}",
+                wanted.path.display(),
+                picture.width,
+                picture.height,
+                wanted.tick
+            );
+            Ok(())
+        }));
+        event_loop.exit();
+    }
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
-        let attributes = Window::default_attributes()
+        let mut attributes = Window::default_attributes()
             .with_title(self.config.title.clone())
             .with_inner_size(LogicalSize::new(self.config.width, self.config.height))
             .with_resizable(true);
+        if self.capture.is_some() {
+            // The picture's size must not depend on the display scale or on the user.
+            attributes = attributes
+                .with_inner_size(PhysicalSize::new(self.config.width, self.config.height))
+                .with_resizable(false);
+        }
         match event_loop.create_window(attributes) {
             Ok(window) => {
                 let window = Arc::new(window);
@@ -773,7 +881,12 @@ impl ApplicationHandler for App {
                     self.config.measure,
                 ) {
                     Ok(()) => {
-                        if let Some(renderer) = self.scene.car_renderer_mut() {
+                        if self.capture.is_some() {
+                            if let Some(Err(err)) = self.scene.gpu_mut().map(Gpu::enable_capture) {
+                                self.error = Some(err.to_string());
+                                event_loop.exit();
+                            }
+                        } else if let Some(renderer) = self.scene.car_renderer_mut() {
                             self.ui = Some(UiLayer::new(&window, renderer.gpu()));
                         }
                         self.window = Some(window);
@@ -808,6 +921,11 @@ impl ApplicationHandler for App {
             (Some(ui), Some(window)) => ui.on_event(window, &event),
             _ => false,
         } && (pointer || self.scene.editing());
+        // A `--screenshot` run takes no input.
+        if self.capture.is_some() && (pointer || matches!(event, WindowEvent::KeyboardInput { .. }))
+        {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput {
@@ -989,7 +1107,14 @@ fn run_scene(config: WindowConfig, scene: Scene) -> Result<RunReport, String> {
     let event_loop = EventLoop::new().map_err(|e| format!("failed to create event loop: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let assets_dir = assets::find_assets_dir();
-    let watcher = match &assets_dir {
+    let capture = config.screenshot.is_some().then(|| Capture {
+        tick: 0,
+        last_drawn: Instant::now(),
+        result: None,
+    });
+    // A `--screenshot` run reloads nothing.
+    let watched = assets_dir.as_ref().filter(|_| capture.is_none());
+    let watcher = match watched {
         Some(dir) => match AssetWatcher::start(dir, scene.shader_name()) {
             Ok(watcher) => Some(watcher),
             Err(err) => {
@@ -997,6 +1122,7 @@ fn run_scene(config: WindowConfig, scene: Scene) -> Result<RunReport, String> {
                 None
             }
         },
+        None if capture.is_some() => None,
         None => {
             eprintln!(
                 "error: could not find an `assets` directory; nothing will be drawn and hot reload is off"
@@ -1018,11 +1144,18 @@ fn run_scene(config: WindowConfig, scene: Scene) -> Result<RunReport, String> {
         keys: HeldKeys::default(),
         mouse: MouseDrag::default(),
         ui: None,
+        capture,
     };
     event_loop
         .run_app(&mut app)
         .map_err(|e| format!("event loop error: {e}"))?;
-    match app.error {
+    let captured = app.capture.map(|capture| {
+        capture
+            .result
+            .unwrap_or(Err(CaptureError::Closed))
+            .map_err(|err| err.to_string())
+    });
+    match app.error.or_else(|| captured.and_then(Result::err)) {
         Some(err) => Err(err),
         None => {
             let mut report = RunReport {

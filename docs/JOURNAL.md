@@ -1163,3 +1163,13 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes: none known.
 - Surprises: the engine has no generic world, object renderer or editor of its own; all three are the car scene, so the split is mostly untangling, not moving files.
 - Not verified: see section 8 of the plan; nothing was built or run.
+
+### 2026-12-23 - engine split step 1: safety net - delegated to a Sonnet coder agent
+- Done: the hash test covers every file in `scenes/` (`default`, `test-far-car` and `test-four-idle` added) and fails for a file without a value. New developer flags `--screenshot <path.bmp> --at-tick <n>`: one step per drawn frame, scripted car input, no input, UI, sound or hot reload; the frame is read back in `gpu.rs` and written by `bmp.rs`.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new (BMP is written by hand).
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none found.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `-D warnings` clean; `cargo test --release --workspace` passed (385 engine, 16 binary). The binary prints the recorded hash for every scene, both car types, sphere and `--physics`. Four pictures taken twice each are byte-identical. `slice --car --frames 120` exit code 0.
+- Not verified: Linux; adapters without copy support; resize and close by hand.

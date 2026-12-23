@@ -6023,18 +6023,22 @@ mod tests {
         assert_ne!(run(Some(CarType::Sedan)), run(Some(CarType::Crossover)));
     }
 
-    /// The scripted 1,000 ticks of `--car --scene scenes/test-*.json --headless-hash`,
-    /// built the way the binary builds them, keep their recorded values: those of Windows
+    /// The scripted 1,000 ticks of `--car --scene scenes/<name>.json --headless-hash`,
+    /// for every file in `scenes/` (a file without a recorded value fails), built the way the binary builds them, keep their recorded values: those of Windows
     /// since the engine's own wheels are the default (2026-12-23), before that the same on
     /// Windows and Linux (x86-64). With `test-offset-front` they guard that: before the
     /// engine's math came from `libm`, its parts ended elsewhere on Linux.
     #[cfg(target_arch = "x86_64")]
     #[test]
-    fn the_scripted_runs_of_the_test_scenes_keep_their_recorded_hashes() {
+    fn the_scripted_runs_of_every_scene_keep_their_recorded_hashes() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let assets = root.join("assets");
         let recorded = [
-            ("test-thin-front", 0x5a02_57f4_b172_c800_u64),
+            // The same run as `--car` alone.
+            ("default", 0x6916_208d_230b_9d39_u64),
+            ("test-far-car", 0x181f_9488_df9a_31f5),
+            ("test-four-idle", 0xa5ee_cfe1_1235_f8ed),
+            ("test-thin-front", 0x5a02_57f4_b172_c800),
             ("test-thin-side", 0xe6d4_1dcc_451c_93d6),
             ("test-offset-front", 0x01ec_fe8b_d1f2_a32b),
             ("test-low-side", 0x4687_5b89_f7d0_f648),
@@ -6044,12 +6048,28 @@ mod tests {
             ("test-two-tbone", 0x72f0_fc7b_bc09_97e5),
             ("test-two-head-on", 0x3ea9_0701_de98_0cfe),
         ];
+        let scenes = root.join(crate::scene_file::DIR_NAME);
+        for entry in std::fs::read_dir(&scenes).expect("scenes/ is readable") {
+            let path = entry.expect("scenes/ lists").path();
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            {
+                let name = path.file_stem().and_then(|n| n.to_str());
+                assert!(
+                    recorded.iter().any(|&(known, _)| Some(known) == name),
+                    "{} has no recorded hash: add it to this test",
+                    path.display()
+                );
+            }
+        }
         for (name, hash) in recorded {
             let path = root.join(format!("scenes/{name}.json"));
             let scene = crate::scene_file::load_file(&path).expect("the scene loads");
-            let model = assets.join(CarType::Sedan.model_file());
+            let driven = scene.driven_type();
+            let model = assets.join(driven.model_file());
             let (mut sim, error) =
-                crate::car_model::sim_with_model_or_fallback(CarType::Sedan, Some(&model));
+                crate::car_model::sim_with_model_or_fallback(driven, Some(&model));
             assert_eq!(error, None);
             let files = crate::car_params::CarFiles::start(Some(assets.clone()), &mut sim);
             for car_type in CarType::ALL {

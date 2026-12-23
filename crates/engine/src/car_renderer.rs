@@ -1855,6 +1855,15 @@ impl CarRenderer {
         editor::look_point(eye, target)
     }
 
+    pub fn gpu_mut(&mut self) -> &mut Gpu {
+        &mut self.gpu
+    }
+
+    /// Whether there is what it takes to draw the scene.
+    pub fn ready(&self) -> bool {
+        self.pipelines.is_some()
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         self.gpu.resize(width, height);
     }

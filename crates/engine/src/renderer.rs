@@ -291,6 +291,15 @@ impl Renderer {
         })
     }
 
+    pub fn gpu_mut(&mut self) -> &mut Gpu {
+        &mut self.gpu
+    }
+
+    /// Whether there is what it takes to draw the scene.
+    pub fn ready(&self) -> bool {
+        self.pipelines.is_some() && self.mesh.is_some()
+    }
+
     /// Reconfigures the surface and depth buffer after a window resize.
     /// Zero sizes (minimized) are ignored.
     pub fn resize(&mut self, width: u32, height: u32) {
