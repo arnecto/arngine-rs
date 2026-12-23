@@ -23,6 +23,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec3};
 use rapier3d::prelude::{
@@ -45,6 +46,7 @@ use crate::lattice::Lattice;
 use crate::paint_damage::{PaintDamage, PaintTopology, Rub};
 use crate::parts::{PART_GROUP, Part, PartState, Parts, SCENE_GROUP, WHEEL_GROUP};
 use crate::physics::integration_parameters;
+use crate::profile::{Phase, Profile};
 use crate::side_crease::Ridge;
 use crate::sim::{DT, Fnv1a64};
 use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
@@ -606,6 +608,17 @@ struct Car {
     start_velocity: Vec3,
     /// Handed from one phase of the step to the next.
     carry: StepCarry,
+    /// Time spent since `CarSim::step` last read it. Measured only, never read by the
+    /// simulation.
+    times: CarTimes,
+}
+
+/// Wall-clock time of the parts of crushing and of reshaping the hulls.
+#[derive(Clone, Copy, Default)]
+struct CarTimes {
+    crumple: Duration,
+    bend: Duration,
+    hulls: Duration,
 }
 
 /// The car scene's simulation state: the physics world with the ground and the obstacles,
@@ -637,6 +650,8 @@ pub struct CarSim {
     step_events: Vec<SimEvent>,
     /// Counts the cars added and removed (not resets), for whoever keeps data per car.
     roster: u64,
+    /// Phase times, if `enable_profile` was called; kept through resets.
+    profile: Option<Box<Profile>>,
     /// The model and car data last used for each type: what a car of that type is built
     /// from when none of its type is in the scene.
     kits: [Option<Kit>; CarType::ALL.len()],
@@ -797,6 +812,7 @@ impl CarSim {
             jams: Vec::new(),
             step_events: Vec::with_capacity(32),
             roster: 0,
+            profile: None,
             kits,
         };
         built.rebuild_hulls();
@@ -810,7 +826,13 @@ impl CarSim {
         let (next_id, next_car_id, restarts, roster) =
             (self.next_id, self.next_car_id, self.restarts, self.roster);
         let kits = std::mem::take(&mut self.kits);
+        let mut profile = self.profile.take();
+        let start = Instant::now();
         *self = Self::build_reusing(self.layout.clone(), builds, kits);
+        if let Some(profile) = &mut profile {
+            profile.record(Phase::SimBuild, start.elapsed());
+        }
+        self.profile = profile;
         self.next_id = self.next_id.max(next_id);
         self.next_car_id = self.next_car_id.max(next_car_id);
         self.restarts = restarts + 1;
@@ -1166,7 +1188,7 @@ impl CarSim {
         }
         car.params = params;
         self.debris.set_capacity(params.breakage.max_pieces);
-        car.vehicle.set_suspension(&params.suspension);
+        car.vehicle.set_params(&params);
         car.apply_drive_damage();
         car.reported.0 = car.wheel_toe();
     }
@@ -1386,7 +1408,7 @@ impl CarSim {
     /// Gives every car the velocity and spin of its launch in the layout, relative to its
     /// heading; a car without a launch is left as it is.
     pub fn launch_all(&mut self) {
-        for (car, spawn) in self.cars.iter().zip(&self.layout.cars) {
+        for (car, spawn) in self.cars.iter_mut().zip(&self.layout.cars) {
             let launch = spawn.launch;
             if launch.is_still() {
                 continue;
@@ -1422,6 +1444,7 @@ impl CarSim {
     /// the paint, the impacts and the sparks; last the debris. With one car this is exactly
     /// the order of the single-car step, which the hash depends on.
     pub fn step(&mut self, input: CarInput) {
+        let step_start = Instant::now();
         let driven = self.driven_index();
         for (index, car) in self.cars.iter_mut().enumerate() {
             let input = if index == driven {
@@ -1445,8 +1468,11 @@ impl CarSim {
             jams: &self.jams,
             hulls: &self.hulls,
         };
+        let rapier_start = Instant::now();
         self.world.step_with_events(&hooks, &());
+        let rapier_time = rapier_start.elapsed();
         self.ticks += 1;
+        let crush_start = Instant::now();
         for car in &mut self.cars {
             car.crush_on_boxes(
                 &mut self.world,
@@ -1462,6 +1488,7 @@ impl CarSim {
                 pair::crash(first, &mut rest[0], &mut self.world, &mut self.debris);
             }
         }
+        let crush_time = crush_start.elapsed();
         for car in &mut self.cars {
             car.finish_step(
                 &mut self.world,
@@ -1474,7 +1501,47 @@ impl CarSim {
         for car in &self.cars {
             self.step_events.extend_from_slice(&car.step_events);
         }
+        for car in &mut self.cars {
+            let pose = car.pose(&self.world);
+            car.vehicle.measure_shown(pose, &self.world);
+        }
         self.move_debris();
+        self.record_step(step_start.elapsed(), rapier_time, crush_time);
+    }
+
+    /// Adds the times of the step just run to the profile, if there is one, and clears
+    /// those the cars gathered.
+    fn record_step(&mut self, total: Duration, rapier: Duration, crushing: Duration) {
+        let mut sum = CarTimes::default();
+        let mut dented = false;
+        for car in &mut self.cars {
+            let times = std::mem::take(&mut car.times);
+            sum.crumple += times.crumple;
+            sum.bend += times.bend;
+            sum.hulls += times.hulls;
+            dented |= car.damage_version != car.carry.damage_version;
+        }
+        let Some(profile) = &mut self.profile else {
+            return;
+        };
+        profile.record(Phase::Step, total);
+        profile.record(Phase::Rapier, rapier);
+        if dented {
+            profile.record(Phase::Crushing, crushing);
+        }
+        profile.record_nonzero(Phase::Crumple, sum.crumple);
+        profile.record_nonzero(Phase::LatticeBend, sum.bend);
+        profile.record_nonzero(Phase::Hulls, sum.hulls);
+    }
+
+    /// Starts gathering phase times of the steps and resets (`--profile`).
+    pub fn enable_profile(&mut self) {
+        self.profile.get_or_insert_default();
+    }
+
+    /// The times gathered since `enable_profile`; gathering stops.
+    pub fn take_profile(&mut self) -> Option<Box<Profile>> {
+        self.profile.take()
     }
 
     fn move_debris(&mut self) {
@@ -1738,6 +1805,11 @@ impl<'a> CarView<'a> {
     pub fn hub_poses(self) -> [Pose; WHEEL_COUNT] {
         self.car.vehicle.hub_poses(self.pose())
     }
+
+    /// Push of each wheel's bump stop in the last step (N s), 0 without one.
+    pub fn bump_stop_impulses(self) -> [f32; WHEEL_COUNT] {
+        self.car.vehicle.bump_stop_impulses()
+    }
 }
 
 impl Car {
@@ -1833,9 +1905,10 @@ impl Car {
             paint,
             hits: 0,
             chips: 0.0,
+            times: CarTimes::default(),
             params,
             car,
-            vehicle: Vehicle::new(car, &params.suspension),
+            vehicle: Vehicle::new(car, &params),
             parts,
             wheel_shapes,
             rest: surface.points.clone(),
@@ -1910,6 +1983,7 @@ impl Car {
         body.set_linvel(RapierVec3::ZERO, true);
         body.set_angvel(RapierVec3::ZERO, true);
         self.start_velocity = Vec3::ZERO;
+        self.vehicle.roll_along();
         self.move_wheel_shapes(world, true);
         // A hit cannot go on from somewhere else.
         if let Some((report, _)) = self.hit.take() {
@@ -1920,11 +1994,12 @@ impl Car {
 
     /// Gives the car the velocity `velocity` and the spin `spin` (rad/s about the car's
     /// own x, y and z axes).
-    fn launch_spinning(&self, world: &mut PhysicsWorld, velocity: Vec3, spin: Vec3) {
+    fn launch_spinning(&mut self, world: &mut PhysicsWorld, velocity: Vec3, spin: Vec3) {
         let rotation = self.pose(world).rotation;
         let body = &mut world.bodies[self.car];
         body.set_linvel(to_rapier(velocity), true);
         body.set_angvel(to_rapier(rotation * spin), true);
+        self.vehicle.roll_along();
     }
 
     /// Phase A of the step (`CarSim::step`): takes the driver's `input`, drives the wheels,
@@ -2012,6 +2087,8 @@ impl Car {
     /// The bend comes in over several steps: a shape that grew into an obstacle at once
     /// would be thrown out of it.
     fn shape_hulls(&mut self, world: &mut PhysicsWorld) {
+        let start = Instant::now();
+        let mut reshaped = false;
         let bent = self.hull_bend.follow(&self.lattice, HULL_BEND_SPEED * DT);
         for part in &mut self.parts {
             let moved = bent
@@ -2022,6 +2099,7 @@ impl Car {
                 continue;
             }
             part.dented = false;
+            reshaped = true;
             for (((out, given), &point), &rest) in part
                 .shape_points
                 .iter_mut()
@@ -2039,6 +2117,9 @@ impl Car {
             ) {
                 collider.set_shape(shape);
             }
+        }
+        if reshaped {
+            self.times.hulls += start.elapsed();
         }
     }
 
@@ -2093,7 +2174,7 @@ impl Car {
                 centre + from_rapier(body.linvel()) * DT + turn * (car.position - centre);
             car.rotation = (turn * car.rotation).normalize();
         }
-        let hubs = self.vehicle.hub_poses(car);
+        let hubs = self.vehicle.simulated_hub_poses(car);
         let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
         for (hub, &handle) in hubs.iter().zip(&self.wheel_shapes) {
             let Some(wheel) = world.bodies.get_mut(handle) else {
@@ -2602,7 +2683,9 @@ impl Car {
         let mut dent = Dent::new(direction, &self.car_points, depth, resistance.radius);
         if let Some(block) = crush.block {
             let shape = block.shape(carried);
+            let start = Instant::now();
             self.lattice.hit(direction, depth, crush.felt, &shape);
+            self.times.bend += start.elapsed();
             dent = dent.against(shape);
         }
         self.drive.hit(&dent);
@@ -2736,6 +2819,7 @@ impl Car {
 
     /// Deforms the visible body and the collision parts.
     fn apply(&mut self, dent: Dent, face: usize) {
+        let start = Instant::now();
         for (point, &rest) in self.dented.iter_mut().zip(&self.rest) {
             *point = dent.crumple(*point, rest);
         }
@@ -2751,6 +2835,7 @@ impl Car {
             let point = follower.point as usize;
             self.dented[point] = self.rest[point] + moved;
         }
+        self.times.crumple += start.elapsed();
         self.surface.points.copy_from_slice(&self.dented);
         self.creases
             .fold(&self.dented, &self.rest, &mut self.surface.points);
@@ -2769,8 +2854,10 @@ impl Car {
             part.used[face] += moved;
             part.dented = true;
         }
+        let start = Instant::now();
         self.lattice
             .bend(&self.surface.points, &self.rest, &mut self.shown);
+        self.times.bend += start.elapsed();
         self.damage_version += 1;
     }
 
@@ -2789,7 +2876,7 @@ impl Car {
                 (scrape_speed, scrape_position) = (along, c.world_point);
             }
         }
-        let slide = self.vehicle.tyre_slide(world, self.input.handbrake);
+        let slide = self.vehicle.tyre_slide(world);
         DriveStatus {
             input: self.input,
             forward_speed: linear.dot(heading),
@@ -3648,15 +3735,18 @@ mod tests {
     /// crossover`), built the way the binary builds them, keep the values recorded when the
     /// contacts with the ground were put right in every step (`ground`, 2026-12-22; until
     /// then those of before the split of `Car` from the scene), the crossover's again when
-    /// friction was fitted to the push that stays (`friction`, the same day). One value for Windows
-    /// and Linux (x86-64): they are equal since the engine's math comes from `libm`.
+    /// friction was fitted to the push that stays (`friction`, the same day), and both when
+    /// the suspension got its bump stops (`vehicle::bump_stop`, 2026-12-23): the rear drops
+    /// onto them after the crash. Both again when the engine's own wheels became the default
+    /// (step 3 of `docs/PLAN_PHYSICS.md`, 2026-12-23). Recorded on Windows; before, the values were the same on Linux (x86-64), as
+    /// the engine's math comes from `libm`.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_scripted_runs_keep_their_recorded_hashes() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let recorded = [
-            (CarType::Sedan, 0xb156_9cf3_10f6_30a1_u64),
-            (CarType::Crossover, 0x27d7_18cc_3ac4_cf4f),
+            (CarType::Sedan, 0x6916_208d_230b_9d39_u64),
+            (CarType::Crossover, 0x55d5_8826_0d45_1570),
         ];
         for (car_type, hash) in recorded {
             let model = assets.join(car_type.model_file());
@@ -4457,14 +4547,25 @@ mod tests {
     fn a_crossover_pillar_hit_folds_its_hood_and_no_roof() {
         let start = Vec3::new(6.2, CAR_REST_HEIGHT, PILLAR.centre.z);
         let mut sim = crossover_run(start, Vec3::NEG_X * (50.0 / 3.6));
-        let folded = folded_points(&mut sim);
+        let bands = CarType::Crossover.side_bands();
+        // The car turns a little as it hits, and the pillar may then dent a corner of the
+        // nose just enough for a trace of a ridge on that side: 1.0 mm with the engine's own
+        // wheels, and the same with the library's once the pillar stood 1 cm off the middle.
+        let (sides, folded): (Vec<_>, Vec<_>) = folded_points(&mut sim)
+            .into_iter()
+            .partition(|(_, by)| by.x == 0.0 && by.y == 0.0);
+        let trace = sides.iter().map(|(_, by)| by.z.abs()).fold(0.0, f32::max);
         println!(
-            "crossover pillar hit at 50 km/h: {} points folded",
+            "crossover pillar hit at 50 km/h: {} points folded, {trace} m at the sides",
             folded.len()
         );
+        for (rest, _) in &sides {
+            assert!((bands.sill..bands.belt).contains(&rest.y), "{rest}");
+        }
+        assert!(trace < 0.002, "{trace}");
         assert!(folded.len() > 30, "{}", folded.len());
         for (rest, by) in &folded {
-            // Only the hood folds, upwards and by a few centimetres.
+            // Otherwise only the hood folds, upwards and by a few centimetres.
             assert!(
                 (1.0..2.1).contains(&rest.x) && (0.15..0.4).contains(&rest.y),
                 "{rest}"
@@ -4524,7 +4625,7 @@ mod tests {
             layout.cars[0].pose.position = Vec3::new(6.2, CAR_REST_HEIGHT, PILLAR.centre.z);
             let velocity = Vec3::NEG_X * (speed / 3.6);
             let mut sim = CarSim::build(layout, velocity, Some(model()), CarParams::default());
-            let mut version = 0;
+            let (mut version, mut deepest) = (0, 0.0_f32);
             for _ in 0..90 {
                 run(&mut sim, NONE, 1);
                 if sim.cars[0].damage_version == version {
@@ -4539,8 +4640,20 @@ mod tests {
                     // rounded collision ends, but not at 78, 79.5, 80.5 or 81 km/h (up to
                     // 10.8 mm on 1595433); the rounded ends let the top and bottom edges of
                     // the nose reach up to 4 cm past the collision body (15.6 mm at 80).
-                    assert!(depth < 0.02, "{speed} km/h: {depth} inside");
+                    // The engine's own wheels go on turning while the body is stopped and
+                    // push it on, so it is up to 28.3 mm (80 km/h) in the step of the first
+                    // contact.
+                    assert!(depth < 0.03, "{speed} km/h: {depth} inside");
+                    deepest = depth.max(deepest);
                 }
+            }
+            println!("pillar at {speed} km/h: at most {deepest:.4} m inside");
+            // What stays to be seen is not inside at all.
+            let pose = sim.car_pose();
+            for &p in &sim.body().points {
+                let at = pose.position + pose.rotation * p - PILLAR.centre;
+                let depth = (PILLAR.half_extents - at.abs()).min_element();
+                assert!(depth < 0.001, "{speed} km/h: {depth} inside at the end");
             }
             // The front of the hood and bumper, in the middle and at the corners.
             let front = |z: f32| {
@@ -4843,14 +4956,15 @@ mod tests {
         slide: f32,
     }
 
-    /// Full throttle for 50 m from the car's present heading. With `hold` the driver
-    /// steers back towards the start line.
+    /// Full throttle for 50 m from the car's present heading, or on to 50 km/h if that
+    /// takes longer. With `hold` the driver steers back towards the start line.
     fn fifty_metres(sim: &mut CarSim, hold: bool) -> Fifty {
         let start = sim.car_pose();
         let into_start = start.rotation.inverse();
         let toe = sim.wheel_toe()[0];
         let mut to_speed = None;
         let (mut early, mut steered, mut slide) = (None, 0.0, 0.0_f32);
+        let mut seen: Option<Fifty> = None;
         for tick in 0..900 {
             let moved = into_start * (sim.car_pose().position - start.position);
             let heading = into_start * (sim.car_pose().rotation * Vec3::X);
@@ -4870,21 +4984,31 @@ mod tests {
             if to_speed.is_none() && forward_speed(sim) > 50.0 / 3.6 {
                 to_speed = Some(tick as f32 * DT);
             }
+            if let (Some(seen), Some(to_speed)) = (&mut seen, to_speed) {
+                seen.to_speed = to_speed;
+                break;
+            }
+            if seen.is_some() {
+                continue;
+            }
             let moved = into_start * (sim.car_pose().position - start.position);
             if early.is_none() && moved.length() >= 15.0 {
                 early = Some(moved.z);
             }
             if moved.length() >= 50.0 {
-                return Fifty {
+                seen = Some(Fifty {
                     early: early.unwrap_or(0.0),
                     drift: moved.z,
                     to_speed: to_speed.unwrap_or(f32::INFINITY),
                     counter: steered / (tick + 1) as f32,
                     slide,
-                };
+                });
+                if to_speed.is_some() {
+                    break;
+                }
             }
         }
-        panic!("50 m not reached: {}", sim.car_pose().position);
+        seen.unwrap_or_else(|| panic!("50 m not reached: {}", sim.car_pose().position))
     }
 
     #[test]
@@ -4915,7 +5039,10 @@ mod tests {
         };
         // Drift and seconds to 50 km/h of the hit before.
         let mut before = (0.0, 0.0);
-        for speed in [20.0, 30.0, 50.0, 88.0] {
+        // Not 30 km/h: there the frame only just begins to bend (the pull goes from 2 to 12 m
+        // within 3 km/h), so a tyre that slows the slide into the pillar by 0.3 km/h more
+        // decides. 33 km/h is past that.
+        for speed in [20.0, 33.0, 50.0, 88.0] {
             let (_, _, straight) = run_of(speed, 1.0, false, false);
             // Acceleration is measured while the driver holds the car straight.
             let (_, _, held) = run_of(speed, 1.0, true, true);
@@ -4931,9 +5058,7 @@ mod tests {
             assert!(toe[0] < 0.0 && toe[1] < 0.0, "{toe:?}");
             assert!(toe[2] > 0.0 && toe[3] > 0.0, "{toe:?}");
             assert!(shown[0] > 0.0 && shown[1] > 0.0 && free.drift > 0.0);
-            // At 30 km/h the frame only just begins to bend (1.5 m at 27.5, 12.7 m at 32.5).
-            let more = if speed == 30.0 { 2.5 } else { 3.0 };
-            assert!(free.drift > before.0 + more, "{speed}: {}", free.drift);
+            assert!(free.drift > before.0 + 3.0, "{speed}: {}", free.drift);
             assert!(held.to_speed.is_finite() && held.to_speed > before.1 + 0.2);
             before = (free.drift, held.to_speed);
             // It curves, but does not spin.
@@ -5899,7 +6024,8 @@ mod tests {
     }
 
     /// The scripted 1,000 ticks of `--car --scene scenes/test-*.json --headless-hash`,
-    /// built the way the binary builds them, keep their recorded values, the same on
+    /// built the way the binary builds them, keep their recorded values: those of Windows
+    /// since the engine's own wheels are the default (2026-12-23), before that the same on
     /// Windows and Linux (x86-64). With `test-offset-front` they guard that: before the
     /// engine's math came from `libm`, its parts ended elsewhere on Linux.
     #[cfg(target_arch = "x86_64")]
@@ -5908,15 +6034,15 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let assets = root.join("assets");
         let recorded = [
-            ("test-thin-front", 0xf1c0_dc6b_2460_6fd2_u64),
-            ("test-thin-side", 0xa226_ce33_8ac1_2ce2),
-            ("test-offset-front", 0xc9e1_e88e_c5a9_af7f),
-            ("test-low-side", 0x502f_b84c_5dbd_0331),
-            ("test-two-idle", 0x84d7_d910_d230_1751),
-            ("test-two-sedans", 0x2d33_df4a_0575_79a5),
+            ("test-thin-front", 0x5a02_57f4_b172_c800_u64),
+            ("test-thin-side", 0xe6d4_1dcc_451c_93d6),
+            ("test-offset-front", 0x01ec_fe8b_d1f2_a32b),
+            ("test-low-side", 0x4687_5b89_f7d0_f648),
+            ("test-two-idle", 0x7ed1_b0ad_db0f_ddd2),
+            ("test-two-sedans", 0x10e9_ddc2_afe2_2c58),
             // These two crash into each other.
-            ("test-two-tbone", 0xdafa_f0ea_6c7a_dbcc),
-            ("test-two-head-on", 0x12fb_82f6_1dcf_6e00),
+            ("test-two-tbone", 0x72f0_fc7b_bc09_97e5),
+            ("test-two-head-on", 0x3ea9_0701_de98_0cfe),
         ];
         for (name, hash) in recorded {
             let path = root.join(format!("scenes/{name}.json"));
@@ -6012,14 +6138,19 @@ mod tests {
     /// it getting worse. Measured before step D1 (Linux, equal to Windows for the car hash):
     /// thin pillar max 483.18 %, 99th percentile 281.93 %; offset barrier 262.36 % and
     /// 177.64 %, and 320.04 % and 169.62 % since a crushing car slides along what it hits
-    /// (`friction`, 2026-12-22). The target is at most 5 % and a 99th percentile of at most 2 %, for D2
-    /// (panel cages); a relaxation of the drawn sheet alone could not reach it (journal,
-    /// 2026-12-21). Shortening is reported, not limited, until D3.
+    /// (`friction`, 2026-12-22). With the engine's own wheels (2026-12-23) 628.32 % and
+    /// 303.99 %, and 874.63 % and 305.69 %. That is the luck of these two hits: moving the
+    /// obstacle by 1 mm changes the maximum by up to half. Over 41 places within 10 cm the
+    /// means are, thin pillar, 340 % and 219 % (439 % and 223 % with the library's wheels)
+    /// and, offset barrier, 573 % and 207 % (487 % and 182 %). The target is at most 5 % and
+    /// a 99th percentile of at most 2 %, for D2 (panel cages); a relaxation of the drawn
+    /// sheet alone could not reach it (journal, 2026-12-21). Shortening is reported, not
+    /// limited, until D3.
     #[test]
     fn front_sheet_keeps_its_edge_lengths() {
         for (name, most_before, p99_before) in [
-            ("test-thin-front", 4.8319, 2.8194),
-            ("test-offset-front", 3.2005, 1.6962),
+            ("test-thin-front", 6.28317, 3.0399),
+            ("test-offset-front", 8.7463, 3.0569),
         ] {
             let mut sim = scene_sim(name);
             run(&mut sim, NONE, 300);
@@ -6112,15 +6243,17 @@ mod tests {
     /// Steps that only change the drawing (D1, D3, D4 of `docs/PLAN_PANEL_CAGE.md`) must
     /// keep these. Recorded on Windows when the contacts with the ground were put right
     /// (`ground`, 2026-12-22), and again, all but the thin pillar's front hit and the
-    /// default, for `friction`; before that they were the same on Linux and Windows. If a
+    /// default, for `friction`, and the thin pillar's side hit and the default for the bump
+    /// stops, and all when the engine's own wheels became the default (both 2026-12-23);
+    /// before that they were the same on Linux and Windows. If a
     /// platform gives other values for an unchanged build, record them here.
     #[test]
     fn the_physics_digest_stays_as_recorded() {
         let expected: [(&str, u64, u64); 4] = [
-            ("test-thin-front", 400, 0xf50b_859b_db91_9bd1),
-            ("test-offset-front", 400, 0xa7bd_217d_f33a_ff6e),
-            ("test-thin-side", 400, 0xfdde_f833_948c_08ce),
-            ("default", 1000, 0xe64a_2827_a617_b0fd),
+            ("test-thin-front", 400, 0x1451_5c92_a30a_8aff),
+            ("test-offset-front", 400, 0x9e34_576a_d968_e9a5),
+            ("test-thin-side", 400, 0x3ed4_1b00_1ce7_59b9),
+            ("default", 1000, 0x9d3d_53be_b5f5_074f),
         ];
         for (name, ticks, digest) in expected {
             let mut sim = scene_sim(name);

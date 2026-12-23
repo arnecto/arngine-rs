@@ -26,7 +26,7 @@ use crate::debris::MAX_PIECES;
 use crate::vehicle::WHEEL_COUNT;
 
 /// The only version that can be read.
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 10;
 /// Larger files are not read.
 const MAX_FILE_BYTES: u64 = 1 << 16;
 
@@ -40,6 +40,7 @@ pub struct CarParams {
     pub steering: SteeringParams,
     pub suspension: SuspensionParams,
     pub tyres: TyreParams,
+    pub wheels: WheelParams,
     pub damage_zones: ZoneSet,
     pub parts: PartsParams,
     pub driving_damage: DriveDamageParams,
@@ -74,9 +75,11 @@ pub struct EngineParams {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrakeParams {
-    /// Brake limits per wheel, as impulse per step.
+    /// Brake limits per wheel, as impulse per step at the surface of the tyre.
     pub front_impulse_ns_per_step: f32,
     pub rear_impulse_ns_per_step: f32,
+    /// What the handbrake takes from each rear wheel. It locks the wheel if that is more
+    /// than the grip.
     pub handbrake_impulse_ns_per_step: f32,
     /// Engine braking and rolling resistance when no pedal is pressed.
     pub coast_impulse_ns_per_step: f32,
@@ -108,18 +111,55 @@ pub struct SuspensionParams {
     pub damping_compression_per_s: f32,
     pub damping_relaxation_per_s: f32,
     pub max_force_n: f32,
+    /// The bump stops work from this far before the end of the upward travel on.
+    pub bump_stop_length_m: f32,
+    /// How far beyond the end they let a wheel come: the give of rubber and tyre.
+    pub bump_stop_give_m: f32,
+    /// A stop pushes only once stopping the wheel in time takes more than this.
+    pub bump_stop_deceleration_mps2: f32,
+    /// The most that one stop bears; a harder fall brings the body down to the ground.
+    pub bump_stop_max_force_n: f32,
 }
 
+/// The tyres (`vehicle/tyre.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TyreParams {
-    /// Tyre friction relative to the load on the wheel.
+    /// The most friction, relative to the load on the wheel, which a tyre has at its peak
+    /// slip. More at the rear keeps the tail behind in a slide.
     pub front_grip: f32,
     pub rear_grip: f32,
-    pub handbrake_rear_grip: f32,
+    /// Sideways over forward speed of a tyre at its best grip (0.12 is 6.8 degrees). Grip
+    /// over peak slip says how stiff an axle is: the more it is alike in front and at the
+    /// rear, the less the car pushes over its front wheels.
+    pub front_peak_slip: f32,
+    pub rear_peak_slip: f32,
+    /// How much more steeply the side force rises at first than the straight line to the
+    /// peak: more makes the car answer to the first bit of steering.
+    pub steepness: f32,
+    /// Share of the grip left to a tyre that only slides.
+    pub slide_share: f32,
+    /// A tyre has two thirds of a new side force after rolling this far.
+    pub relaxation_length_m: f32,
     /// How much of the real lever arm a tyre's side force has for rolling the body
     /// (1 = physical).
     pub roll_influence: f32,
+}
+
+/// The wheels as things that turn, and the pedals that turn and brake them
+/// (`vehicle/wheels.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WheelParams {
+    /// Of one wheel about its axle, brake disc and tyre included.
+    pub inertia_kgm2: f32,
+    /// A pedal, and the handbrake, is all the way down or up this long after its key.
+    pub pedal_build_up_s: f32,
+    pub pedal_release_s: f32,
+    /// The most that the differential takes from the faster rear wheel for the slower one
+    /// per step, at the surface of the tyre. 0 is an open differential; more than the grip
+    /// locks both wheels together.
+    pub differential_impulse_ns_per_step: f32,
 }
 
 /// How one kind of structure gives way.
@@ -278,7 +318,8 @@ impl Default for CarParams {
             brakes: BrakeParams {
                 front_impulse_ns_per_step: 60.0,
                 rear_impulse_ns_per_step: 40.0,
-                handbrake_impulse_ns_per_step: 80.0,
+                // Well above the grip of a rear tyre, so the handbrake locks the wheels.
+                handbrake_impulse_ns_per_step: 150.0,
                 coast_impulse_ns_per_step: 4.0,
                 direction_change_speed_mps: 0.5,
             },
@@ -296,14 +337,30 @@ impl Default for CarParams {
                 damping_compression_per_s: 1.4,
                 damping_relaxation_per_s: 2.0,
                 max_force_n: 25_000.0,
+                bump_stop_length_m: 0.08,
+                bump_stop_give_m: 0.02,
+                bump_stop_deceleration_mps2: 30.0,
+                bump_stop_max_force_n: 40_000.0,
             },
-            // The physical rolling moment (1) lets quick left-right steering lift two
-            // wheels far off the ground.
+            // With these the car slides at the front before the rear, corners with 0.8 g and is
+            // straight again 0.2 to 0.4 s after a turn. The physical rolling moment (1) lets
+            // quick left-right steering lift two wheels far off the ground.
             tyres: TyreParams {
-                front_grip: 1.0,
-                rear_grip: 1.1,
-                handbrake_rear_grip: 0.7,
+                front_grip: 1.05,
+                rear_grip: 1.6,
+                front_peak_slip: 0.09,
+                rear_peak_slip: 0.15,
+                steepness: 1.6,
+                slide_share: 0.82,
+                relaxation_length_m: 0.65,
                 roll_influence: 0.65,
+            },
+            // With an open differential the car follows the steering best.
+            wheels: WheelParams {
+                inertia_kgm2: 1.2,
+                pedal_build_up_s: 0.15,
+                pedal_release_s: 0.1,
+                differential_impulse_ns_per_step: 0.0,
             },
             damage_zones: ZoneSet {
                 crumple: ZoneParams {
@@ -573,6 +630,20 @@ impl CarParams {
             8.0,
         )?;
         check("max_force_n", s.max_force_n, 1000.0, 1_000_000.0)?;
+        check("bump_stop_length_m", s.bump_stop_length_m, 0.0, 0.3)?;
+        check("bump_stop_give_m", s.bump_stop_give_m, 0.0, 0.1)?;
+        check(
+            "bump_stop_deceleration_mps2",
+            s.bump_stop_deceleration_mps2,
+            0.0,
+            1000.0,
+        )?;
+        check(
+            "bump_stop_max_force_n",
+            s.bump_stop_max_force_n,
+            0.0,
+            10_000_000.0,
+        )?;
         require(
             s.travel_m <= s.rest_length_m,
             "travel_m must not exceed rest_length_m",
@@ -585,8 +656,23 @@ impl CarParams {
         let t = &self.tyres;
         check("front_grip", t.front_grip, 0.0, 5.0)?;
         check("rear_grip", t.rear_grip, 0.0, 5.0)?;
-        check("handbrake_rear_grip", t.handbrake_rear_grip, 0.0, 5.0)?;
+        check("front_peak_slip", t.front_peak_slip, 0.02, 1.0)?;
+        check("rear_peak_slip", t.rear_peak_slip, 0.02, 1.0)?;
+        check("steepness", t.steepness, 1.0, 10.0)?;
+        check("slide_share", t.slide_share, 0.3, 0.98)?;
+        check("relaxation_length_m", t.relaxation_length_m, 0.05, 2.0)?;
         check("roll_influence", t.roll_influence, 0.0, 1.0)?;
+
+        let w = &self.wheels;
+        check("inertia_kgm2", w.inertia_kgm2, 0.1, 20.0)?;
+        check(
+            "differential_impulse_ns_per_step",
+            w.differential_impulse_ns_per_step,
+            0.0,
+            2000.0,
+        )?;
+        check("pedal_build_up_s", w.pedal_build_up_s, 0.0, 1.0)?;
+        check("pedal_release_s", w.pedal_release_s, 0.0, 1.0)?;
 
         let z = &self.damage_zones;
         for zone in [&z.crumple, &z.panel, &z.core] {
@@ -942,8 +1028,8 @@ mod tests {
         assert!(matches!(error(""), ParamsError::Json(_)));
         assert!(matches!(error("{}"), ParamsError::Json(_)));
         assert!(matches!(
-            error(&edited("\"version\": 6", "\"version\": 7")),
-            ParamsError::UnsupportedVersion(7)
+            error(&edited("\"version\": 10", "\"version\": 9")),
+            ParamsError::UnsupportedVersion(9)
         ));
         assert!(matches!(
             error(&edited("\"mass_kg\": 1500.0", "\"mass\": 1500.0")),
@@ -960,6 +1046,11 @@ mod tests {
             ("\"radius_m\": 0.45", "\"radius_m\": 0.0"),
             ("\"halving_speed_mps\": 6.5", "\"halving_speed_mps\": 0.0"),
             ("\"rate_radps\": 1.2", "\"rate_radps\": -1.2"),
+            ("\"bump_stop_give_m\": 0.02", "\"bump_stop_give_m\": -0.02"),
+            ("\"rear_peak_slip\": 0.15", "\"rear_peak_slip\": 0.0"),
+            ("\"slide_share\": 0.82", "\"slide_share\": 1.0"),
+            ("\"inertia_kgm2\": 1.2", "\"inertia_kgm2\": 0.0"),
+            ("\"pedal_release_s\": 0.1", "\"pedal_release_s\": -0.1"),
         ] {
             let error = error(&edited(from, to));
             assert!(
@@ -1152,6 +1243,10 @@ mod tests {
         low.suspension.damping_compression_per_s = 8.0;
         low.suspension.damping_relaxation_per_s = 8.0;
         low.suspension.max_force_n = 1_000_000.0;
+        low.suspension.bump_stop_length_m = 0.3;
+        low.suspension.bump_stop_give_m = 0.0;
+        low.suspension.bump_stop_deceleration_mps2 = 0.0;
+        low.suspension.bump_stop_max_force_n = 10_000_000.0;
         low.tyres.front_grip = 5.0;
         low.tyres.rear_grip = 5.0;
         low.tyres.roll_influence = 1.0;
@@ -1194,7 +1289,48 @@ mod tests {
         high.suspension.damping_compression_per_s = 0.0;
         high.suspension.damping_relaxation_per_s = 0.0;
         high.suspension.max_force_n = 1000.0;
-        for params in [low, high] {
+        high.suspension.bump_stop_length_m = 0.0;
+        high.suspension.bump_stop_give_m = 0.1;
+        high.suspension.bump_stop_deceleration_mps2 = 1000.0;
+        high.suspension.bump_stop_max_force_n = 1000.0;
+        // The tyres and wheels at both ends of their ranges, on the car that suits them least.
+        let mut sharp = low;
+        sharp.brakes.handbrake_impulse_ns_per_step = 2000.0;
+        sharp.tyres = TyreParams {
+            front_grip: 5.0,
+            rear_grip: 5.0,
+            front_peak_slip: 0.02,
+            rear_peak_slip: 0.02,
+            steepness: 10.0,
+            slide_share: 0.98,
+            relaxation_length_m: 0.05,
+            roll_influence: 1.0,
+        };
+        sharp.wheels = WheelParams {
+            inertia_kgm2: 0.1,
+            pedal_build_up_s: 0.0,
+            pedal_release_s: 0.0,
+            differential_impulse_ns_per_step: 2000.0,
+        };
+        let mut soft = high;
+        soft.brakes.handbrake_impulse_ns_per_step = 0.0;
+        soft.tyres = TyreParams {
+            front_grip: 0.0,
+            rear_grip: 0.1,
+            front_peak_slip: 1.0,
+            rear_peak_slip: 1.0,
+            steepness: 1.0,
+            slide_share: 0.3,
+            relaxation_length_m: 2.0,
+            roll_influence: 1.0,
+        };
+        soft.wheels = WheelParams {
+            inertia_kgm2: 20.0,
+            pedal_build_up_s: 1.0,
+            pedal_release_s: 1.0,
+            differential_impulse_ns_per_step: 0.0,
+        };
+        for params in [low, high, sharp, soft] {
             params.validate().expect("in range");
             let mut sim = CarSim::new();
             sim.set_params(params);

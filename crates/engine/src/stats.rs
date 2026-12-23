@@ -7,6 +7,7 @@ pub struct FrameStats {
     pub median: f64,
     pub p95: f64,
     pub p99: f64,
+    pub max: f64,
 }
 
 /// Computes average, median, p95 and p99 (nearest-rank) of `frame_ms`.
@@ -29,7 +30,18 @@ pub fn frame_stats(frame_ms: &[f64]) -> Option<FrameStats> {
         median,
         p95: nearest_rank(&sorted, 95.0),
         p99: nearest_rank(&sorted, 99.0),
+        max: sorted[len - 1],
     })
+}
+
+/// Frames at the start of a `--frames` run that the second line of statistics leaves out.
+pub const WARM_UP_FRAMES: usize = 30;
+
+/// The frame times after the warm-up; `None` if there are none.
+pub fn after_warm_up(frame_ms: &[f64]) -> Option<&[f64]> {
+    frame_ms
+        .get(WARM_UP_FRAMES..)
+        .filter(|rest| !rest.is_empty())
 }
 
 /// Nearest-rank percentile of an ascending, non-empty slice.
@@ -55,6 +67,15 @@ mod tests {
         assert_eq!(stats.median, 50.5);
         assert_eq!(stats.p95, 95.0);
         assert_eq!(stats.p99, 99.0);
+        assert_eq!(stats.max, 100.0);
+    }
+
+    #[test]
+    fn warm_up_is_left_out() {
+        let values: Vec<f64> = (0..32).map(f64::from).collect();
+        assert_eq!(after_warm_up(&values), Some(&[30.0, 31.0][..]));
+        assert_eq!(after_warm_up(&values[..30]), None);
+        assert_eq!(after_warm_up(&values[..3]), None);
     }
 
     #[test]

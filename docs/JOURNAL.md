@@ -1000,6 +1000,161 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
 - Not verified: real mouse, the chip and the list in the floating layout and other themes.
 
+### 2026-12-22 - optimization audit and plan (no code changed) - main session
+- Done: audit of multi-core use, measurements of frame, step, load, memory and build, three experiments (LTO, naive threads, parallel follower search) in a throw-away copy, research of other engines, `docs/PLAN_OPTIMIZATION.md`. Waiting for the owner's choice of steps.
+- Time spent: about 1.5 h wall clock, most of it builds (11 to 17 min each). Web pages were read by fetch subagents; no code was delegated.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none noted.
+- Surprises: a crash rebuild is 20 to 34 ms (the 11 to 21 ms noted earlier was not the whole of it on today's model); every reset rebuilds the creased surface (about 0.4 s); starting threads per loop made the crumple loop slower.
+- Verification: the car, sphere and physics hashes of the unchanged build are `6badf3cf6249af1c`, `d3a9a58b38f4fb59`, `616b5caecf5dbdfd`; the LTO and threaded copies gave the same car hashes. No tests, clippy or window smoke test were run, as no code changed.
+
+### 2026-12-22 - performance measurement in the engine (optimization O1 + LOD L3) - Sonnet coder agent (delegated)
+- Done: `engine::profile` (fixed-size histograms in plain fields of `CarSim` and `CarRenderer`), `--profile`, the extra `--frames` lines (without warm-up, triangles, draw calls, rebuilds per car), scenes `test-far-car` and `test-four-idle`. Spec 3.12. No optimization and no behaviour change.
+- Time spent: not timed; part of it waiting for other sessions' builds.
+- Blockers: none. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: a new field of `Car` was left out of its initializer (caught by the first clippy run).
+- Metrics recorded: none; no frame times taken for the record.
+
+### 2026-12-22 - baselines after the measurement step - main session
+- Done: checked the delegated step; `--frames` lines also give the maximum; the first frame's full mesh build is no longer counted as a rebuild.
+- Verification: fmt, clippy, 318 + 15 tests; the seven state hashes unchanged with `--profile`; window smoke test (resize, maximize, minimize, restore, close) on `test-two-tbone`. R and E keys and shader hot reload not tried.
+- Baselines (i3-N305, `--car --no-vsync --frames 600`, frame ms average / p99 without the first 30 frames; CPU load 16 to 59 %, so not a fully idle machine): one car 5.7 / 8.5, `test-thin-side` 6.4 / 9.9, `test-offset-front` 6.8 / 9.9, `test-two-idle` 8.4 / 13.1, `test-two-tbone` 9.0 / 14.2, `test-two-head-on` 9.6 / 13.3. The build without measurement was within the noise of these.
+- With `--profile`: mesh rebuild per car 15 to 26 ms on average (max 40), both cars in one frame up to 63 ms; crushing step 3 to 8 ms (max 10); car model load 0.26 s per build, two builds per run with a scene file; renderer creation 0.34 to 0.47 s.
+- A crash has 3 to 5 rebuild frames in 600, so judge it by the maximum and the rebuild lines, not by p99.
+- AI-agent mistakes: the main session started a short windowed run while another session's game was running; its times were discarded.
+
+### 2026-12-22 - parallel nearest-triangle searches at model load (optimization O2a) - Sonnet coder agent (delegated)
+- Done: `car_model.rs` has `parallel_map` (ordered map over a slice on `std::thread::scope` threads; a worker's panic is passed on), used by `Skin::tie`, `Skin::followers` (now through `tie`) and `under_hood` in `tie_bay`. Spec 3.12 noted. No change to the model's content.
+- Where the sedan's load went before (temporary timers, removed): bay followers 175 ms, welding the body nodes 115 ms, body followers 103 ms, under-hood 60 ms, underside welds and followers about 40 ms, bay weld 20 ms. Welding depends on the order of insertion and stays on one core.
+- Metrics recorded: `--profile` "load: car model", `--car --ticks 1 --headless-hash`, no cargo, rustc or game process running at the start of the series: sedan 533 to 540 ms (3 runs) to 271 to 297 ms (5 runs), crossover 662 to 678 ms to 294 to 309 ms.
+- Verification: fmt, clippy `--all-targets -- -D warnings`, `cargo test --release` 320 engine and 15 binary; the recorded hashes of `--car` and five scenes unchanged. The window was not opened.
+- Time spent: not timed. Blockers: none (waited once for another session's build). Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none. AI-agent mistakes: the temporary timers gave an `unused_assignments` warning (removed with them).
+- Main session afterwards: fmt, clippy, 320 + 15 tests and ten car hashes (all the recorded ones for `--car`, crossover and the scenes) as before; window smoke test on `test-two-tbone` (resize, maximize, minimize, restore, close: exit 0); R not tried by hand. O2b needed no work: `main` already makes the cut surface once per model and type (`CarModel::creased`).
+
+### 2026-12-23 - cheaper crash rebuild on one core (optimization O3a) - Sonnet coder agent (delegated)
+- Done: `car_renderer.rs` keeps what the body's meshes were made from (`BodyInputs`) and makes again only the sections whose inputs changed; the paint's undamaged positions are written only when a part leaves the body; parts that are attached or off are skipped. `parts.rs` got a read-only `Part::drawn_for`. The rebuild trigger, the simulation and the picture are unchanged.
+- Where one rebuild went before (temporary timers, i3-N305, first hit and later ones, ms): body normals 4 to 19 (incremental already, high on the first hit), looks 2.4 to 7.5, parts 0.4 to 3.9, gear 1.2 to 2.7, underbody 0.8 to 2.2, bay 0 (hood closed) to 5, inner, lining, seats and panes under 1 each; of all that, vertex buffer writes 1 to 6 and normal turns 2 to 3.
+- How often inputs changed (13 crash rebuilds in `test-two-tbone`, `test-two-head-on`, `test-thin-side`, `test-offset-front`): damage and bend 13, panes 8, parts 9. No rebuild came without a dent.
+- Stale-mesh check (temporary, removed): every frame rebuilt with the skipping, then fully, and all vertex data, paint positions and creases compared bit for bit: 0 differences over 8 scenes, 600 frames each; with the bend's skip forced the check did report differences. Not met in any run: a dent without a bend, a change without a dent (hinge torn later), a reset; these are covered by the unit test only.
+- Time spent: not timed. Blockers: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none. Crates: none.
+- AI-agent mistakes: wrapping sections in `if` blocks hid two local bindings used later (caught by the compiler); the first before/after series ran the old executable always first.
+- Surprises: the step aimed at more than there was: `Shading` and `NormalTurns` already skip unchanged work.
+- Metrics recorded (`--car --no-vsync --frames 600 --profile`, mesh rebuild per car, ms, median of 8 runs before / after, random order, no cargo, rustc or game process at the start of a run; average, then max):
+
+  | Scene, car | Average | Max |
+  |---|---|---|
+  | `test-two-tbone`, sedan | 18.7 / 18.7 | 19.5 / 19.7 |
+  | `test-two-tbone`, crossover | 11.3 / 10.7 | 11.3 / 10.7 |
+  | `test-two-head-on`, sedan | 16.4 / 16.2 | 17.0 / 17.1 |
+  | `test-two-head-on`, crossover | 15.5 / 14.5 | 15.5 / 14.5 |
+  | `test-thin-side`, sedan | 11.3 / 10.8 | 13.4 / 13.4 |
+
+  Single runs spread by 1 to 3 ms (more in outliers), so these differences are close to the noise. With section timers in both builds (30 rebuilds of the two-car scenes) the mean was 16.7 before and 15.5 after.
+
+Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged; window smoke test on `test-two-tbone` (resize, maximize, minimize, restore, close: exit 0); R not tried by hand, the picture not looked at. The gain does not justify much for itself; keeping or reverting the commit is the owner's choice.
+
+### 2026-12-23 - optimization O3a reverted - main session
+- Done: the owner chose to revert the code of O3a (commit `c48d001`): 0 to 1 ms of gain did not justify the added logic and the risk of a stale mesh. The entry above stays as the record of the measurements.
+
+### 2026-12-23 - parallel rebuild probe (optimization O3b) - Sonnet coder agent (delegated)
+- Done: measured a throwaway parallel rebuild outside the repository; numbers and recommendation in `docs/PLAN_OPTIMIZATION.md`. No engine code changed.
+- Time spent: several series of game runs over about 1.5 h; series were repeated after a false-sharing bug and because of load from other processes.
+- AI-agent mistakes: the first probe had threads pushing into neighbouring `Vec` headers (false sharing), which invalidated its first timings.
+- Surprises: the plan's estimate for this step was also too optimistic; more threads were slower than four.
+- Not verified: `rayon` itself, a persistent pool in the game, the picture on screen.
+
+### 2026-12-22 - physics review and plan - main session
+- Done: read the physics code, measured it headless and in the window, compared it with open sources, wrote `docs/PLAN_PHYSICS.md`. No engine code changed.
+- Blockers: the first probe build ran at the same time as another session's build and ran out of memory; it was stopped, and finished dependencies from another worktree were reused.
+- Crates used: none new. `unsafe` added: none. Borrow-checker redesigns: none.
+- AI-agent mistakes: the first wall taps started too far away and coasted to a stop before the wall; the first wall probe recorded only nose-down pitch and so missed the nose rising. Both were measured again.
+- Surprises: friction during crushing is charged for the rigid hit (effective 1.33 instead of 0.6).
+
+### 2026-12-23 - physics measurements kept, bump stop (steps 0 and 2 of the physics plan) - Opus coder agent (delegated)
+- Done, delegated to an Opus coder agent because the routing hook required that tier. Step 0: the throwaway program is now the example `physics_probe` (17 sections, listed without arguments; `cost` is new). Merged: tyre depth into `drops` and `ramp`, slopes into `rest`, friction and angled wall hits into `glance`, both pillar tests, parts inside the car into `parts`. Dropped: straight wall hits at 3 to 8 km/h, which never reached the wall. What remains prints the numbers of the old program.
+- Step 2: bump stops (`vehicle/bump_stop.rs`), four new values in the car files, format version 7. Spec 3.12 "Bump stop" with cause, method, limits and all numbers. Step 1 of the plan was already in the code (`car/friction.rs`).
+- Numbers (sedan, before and now): tyre in the ground 0.235 and 0.019 m after a drop of 1.5 m, 0.290 and 0.020 m after the ramp at 60 km/h; peak load 2.5 and 6.5 g, 5.4 and 5.4 g; upwards at most 0.82 and 0.55 m/s; no wheel leaves the ground again. The ramp at 40 km/h gives 0.034 m, of which 0.017 m come from the tilt of the car.
+- Choice: a limit on the speed of closing in instead of a stiff spring, which at 60 steps per second throws the car up. The push does not grow over the length of the rubber but is about even, as that gives the lowest peak for the same length.
+- Hashes at 1,000 ticks, Windows, old to new: `--car` and `default` `b1569cf310f630a1` to `6f1c021d75bc422c`; crossover `27d718cc3ac4cf4f` to `d1501a7b7455ebcc`; `test-thin-side` `a226ce338ac12ce2` to `0a223675336fb2db`; `test-low-side` `502fb84c5dbd0331` to `71ff442611f00a78`; `test-two-idle` `84d7d910d2301751` to `521128f3763ae140`; `test-two-sedans` `2d33df4a057579a5` to `66506e0946828ee8`; `test-two-tbone` `dafaf0ea6c7adbcc` to `29d633e38210d33b`. Unchanged: `test-thin-front` `f1c0dc6b24606fd2`, `test-offset-front` `c9e1e88ec5a9af7f`, `test-two-head-on` `12fb82f61dcf6e00`, sphere `d3a9a58b38f4fb59`, physics `616b5caecf5dbdfd`. Digests: `test-thin-side` `66cdd9e07a2cd8f9`, `default` `dee8454f4c274b3b`; the other two unchanged.
+- Why: a stop pushes in every run that changed (a few steps in the scripted drive, when the car drops back onto its rear wheels after the wall; 7 in `test-low-side`, 51 in `test-two-tbone`, 344 in `test-thin-side`, where the car hangs on the pole) and in no step of the three car runs that did not. With the stops switched off for a test, all 13 values were the old ones.
+- For the owner to decide: the wheels are drawn one step late, so in fast landings they still dip into the road for about 0.1 s; and a hard landing no longer makes a sound, as the body does not touch the ground any more.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the first version had no limit on the force of a stop, although the plan asks for one; a sweep of 528 runs over props showed 28 g instead of 13 when climbing the ramp at 120 km/h (8 g with the limit). The first test measured the crossover with the sedan's data (noticed by equal numbers), and the first driving test ran off the edge of the ground. The new example first counted one turn of a part too many (found by comparing with the old output).
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 355 engine and 14 binary pass (6 new; no limit of an older test changed, only recorded hashes and digests). Hashes printed twice, equal. `slice --car --frames 120` exit code 0.
+- Not verified: Linux (the new hashes are Windows values), hand driving, landings on screen, frame time.
+
+### 2026-12-23 - physics steps 0 to 2 checked - main session
+- Done: reviewed both commits, marked the steps in the plan, moved the waiting entry of the plan into this journal.
+- Verification (main session, Windows): fmt and clippy clean, 355 engine and 14 binary tests pass; 8 of the 13 hashes run again, all as recorded; landing numbers measured again, as reported. `default` and `test-two-tbone` open, resize, maximize, minimize, restore and close with exit code 0.
+- Not verified: Linux, hand driving, landings on screen, frame time.
+
+### 2026-12-23 - wheels drawn where they stand - main session
+- Done, asked for by the owner: `Vehicle::measure_shown` measures the suspension again after the physics step, for drawing only; the simulation and the wheel cylinders keep the length from before the step (`simulated_hub_poses`). In fast landings the drawn tyres dipped 0.08 to 0.13 m into the ground, now they are as deep as the simulation has them: 0.019 m after a drop of 1.5 m, 0.020 m after the ramp at 60 km/h, 0.034 m at 40 km/h, 0 after a drop of 0.3 m. Not delegated: small, and it depended on the review just done.
+- Hashes: all 13 as after the bump stop, no recorded value changed. Cost: about 0.6 us per step (one run, near the noise).
+- `physics_probe` prints one tyre depth instead of two, as they are the same now.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the script of the window check took the window handle before the window of the game was there, so its first pictures were black and the game was not closed; repeated with the right window.
+- Verification (Windows): fmt and clippy clean, 356 engine (1 new) and 14 binary tests pass. Window: a drop from 2 m photographed during the landing, the wheels stay on the ground; resize, maximize, minimize, restore, close with exit code 0.
+- Not verified: Linux, hand driving, frame time.
+
+### 2026-12-23 - own tyre model, 3a of the physics plan - Opus coder agent (delegated)
+- Done, delegated to an Opus coder agent because the routing hook required that tier: the engine's own wheels and tyres beside rapier's vehicle controller (new `vehicle/own.rs`, `vehicle/tyre.rs`; the controller moved to `vehicle/library.rs`; `vehicle.rs` keeps what both share). `wheel_model` and `own_tyres` in the car files (format version 8), `--wheel-model <library|own>` in `slice` and `physics_probe`, two new probe sections (`lock`, `catch`). `library` stays the default. Spec 3.12 "Own tyre model, 3a" with method, values, limits and all numbers side by side.
+- Design: one state per tyre, the bend of its rubber, instead of separate rules for rolling, locked and parked tyres; force at the end of the step (implicit), four wheels solved together. Considered and left out: a force-only relaxation (does not hold a parked car), an anchor point with a switch at low speed (a second rule and a jump between them), less grip per load (the balance came right without it).
+- Numbers (sedan, `library` and `own`): the turn ends 0.08 / 0.07 / 0.05 s and 0.20 / 0.25 / 0.37 s after release at 50 / 80 / 110 km/h; cornering at 80 km/h 8.85 and 8.17 m/s^2; braking and acceleration the same; creep on 15 degrees 35 mm/s and none after two seconds. Missed: ramp at 40 km/h 0.038 m in the ground (limit 0.034).
+- Hashes at 1,000 ticks, Windows: all 13 with `library` unchanged. With `--wheel-model own`: `--car` and `default` `4a3deaf8d7377e14`, crossover `988d31ed0065578e` (both in a test), `test-low-side` `f7a817dcd2ccbbf1`, `test-offset-front` `6accf8c8ec85dfe8`, `test-thin-front` `a30bfc9b40e693c1`, `test-thin-side` `c09e7cba6350ebf2`, `test-two-head-on` `4c2622cd1da98046`, `test-two-idle` `af808ed60bd2a800`, `test-two-sedans` `57b38877ded3f890`, `test-two-tbone` `3ce2ce176e96b6b8`.
+- For the owner to decide after driving: a handbrake pull of 0.65 s or more at 60 km/h ends in a spin (the library forgives 1 s). If that is too hard, a light aid that brakes the turning in a slide is the candidate; more steering lock against the slide was tried and hardly helped.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the bump stops were first run a second time after the tyres with limits taken from the already slowed car, so they braked twice (9.3 g instead of 6.5 g after a drop of 1.5 m; found by running all tests with `own` as the default). The test of the model change had a wrong reference twice: first the turn at the moment of the change, although the car was speeding up, then a car that kept the old model, although the models turn differently under full throttle (0.37 and 0.45 rad/s at about 69 km/h). It now compares with a car that had the new model all along (within 2 %). The first catch test looked too soon after the slide.
+- Surprises: rapier adds gravity in four parts during a step, so a hold that brings the speed at the end of the step to zero creeps uphill. The balance needs two peak slips: with one, either the cornering at 80 km/h or the caught slide missed its target.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release --workspace` passed (370 engine, 15 slice). The hashes were printed twice, equal. `slice --car --wheel-model own --frames 120` exit code 0. 576 runs over props per model: 15 (`own`) and 12 (`library`) cars rolled over, no value that is not finite.
+- Not verified: Linux (the new hashes are Windows values), hand driving, the look and sound of slides, frame time.
+
+### 2026-12-23 - wheels that spin and pedals that take time, 3b of the physics plan - Opus coder agent (delegated)
+- Done, by the agent that did 3a: a spin speed per wheel in the own model, with engine, brakes and handbrake as torques, solved together with the rubber of the tyres; pedals that go down in 0.15 s and up in 0.1 s; drawn wheels, tyre sound and hash follow the spin. `own_wheels` in the car files (format version 9), probe section `wheels`. The 95 % limit for the pedals and the branch for held wheels of 3a are gone. `library` stays the default. Spec 3.12 "Own tyre model, 3a and 3b" has method, values, limits and the numbers of `library`, 3a and 3b.
+- Decisions: open differential, since a locked one costs 11 % of the cornering at 50 km/h and makes no slide easier to catch (the friction value stays in the data at 0). No ABS or traction control: full braking stays below the grip and the engine cannot spin the wheels on dry ground. The way to a slide that can be caught was much more grip at the rear (1.6) with a later peak, not a weaker handbrake.
+- Numbers (sedan; `library`, 3a, 3b): longest handbrake pull at 60 km/h that keyboard steering catches 0.98 / 0.63 / 0.88 s; cornering at 110 km/h 9.18 / 7.75 / 8.01 m/s^2; braking from 100 km/h 47.2 / 47.2 / 50.5 m; 0 to 100 km/h 9.2 / 9.2 / 9.7 s; tyre in the ground on the ramp at 40 km/h 0.034 / 0.038 / 0.019 m. Rear wheels stand still 0.13 s after the handbrake.
+- Found on the way: the tyres sink in on a nose-down landing because the wheel is put one radius along the tilted ray, `R (1 - cos pitch)` too low; the data matched to the millimetre with both models. The own tyres are round now, the library's still sink in.
+- Hashes at 1,000 ticks, Windows: all 13 with `library` unchanged. With `--wheel-model own` (they replace those of 3a): `--car` and `default` `2b55134ba30b3c99`, crossover `bbe830ddf6b0498c` (both in a test), `test-low-side` `2650736ee8d09ff2`, `test-offset-front` `c63e15382e678daf`, `test-thin-front` `80c4f5d7808614f9`, `test-thin-side` `49b7ca356e985b46`, `test-two-head-on` `66875cc6034f8c9d`, `test-two-idle` `a636d06824ccb4bf`, `test-two-sedans` `6520ea3f3936095d`, `test-two-tbone` `7ebb1be9fc0c691b`.
+- For the owner to judge: after a pull of 0.8 s the slide is caught, but the car has turned by some 75 degrees and is slow by then. If it should stay faster, a light aid that brakes the turning in a slide is still the candidate.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: a locked wheel that slides was first taken for a turning one, so it slid with 91 % of its grip instead of 82 % (found by a new test; the catch numbers before that were too good). The coast drag of the front wheels was dropped under throttle, which made the car faster (found because 0 to 100 km/h improved although the wheels had got inertia). The scrub of a bent wheel also acted on driven wheels, against what the car data say. In the first sweep a handbrake too weak to lock looked like the best one for catching slides, as nothing slid. A wheel in the air kept the bend of its tyre, and a standing tyre could bend further than its grip holds (found by the energy test; two failures of it were first overlooked in shortened test output).
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release --workspace` passed (378 engine, 15 slice). The hashes were printed twice, equal. `slice --car --wheel-model own --frames 120` exit code 0. 864 runs over props per model: 32 (`own`) and 27 (`library`) cars rolled over, all at the ramp, no value that is not finite.
+- Not verified: Linux (the new hashes are Windows values), hand driving, the look and sound of locked wheels, frame time against the library.
+
+### 2026-12-23 - physics step 3 checked - main session
+- Done: reviewed both commits of step 3 (3a before 3b was started), marked the step in the plan.
+- Verification (main session, Windows): fmt and clippy clean, 378 engine and 15 binary tests pass; all 13 `library` hashes and the 11 car runs with `own` as recorded; `physics_probe all` for both models gives the numbers of the reports. Window: the model changed in the car file while driving is taken over without a stop, then a turn with the handbrake; resize, maximize, minimize, restore, close with exit code 0.
+- Frame time (`--no-vsync --frames 400`, alternated, average ms): `library` 6.03 and 5.93, `own` 6.12 and 5.87; no measurable difference.
+- Not verified: Linux, hand driving, the sound of locked wheels.
+
+### 2026-12-23 - own wheels are the default, the library's are gone - Opus coder agent (delegated)
+- Done, after the owner had driven step 3 and confirmed it, by the agent that built it, in two commits. First `own` became the default. Then rapier's vehicle controller was removed with all that only it used: `vehicle/library.rs`, `WheelModel`, `wheel_model`, `--wheel-model` in `slice` and `physics_probe`, the forced model, the switch between models, `handbrake_rear_grip` and the old grips and handbrake impulse, and four tests that compared or switched the models. `vehicle/own.rs` is now `vehicle/wheels.rs`. Car files have format version 10: `own_tyres` is `tyres` (with `roll_influence`), `own_wheels` is `wheels`, the handbrake's impulse is in `brakes`. Spec 3.12 "Wheels and tyres".
+- Five tests of crashes failed with the new default. Each hit was run again with small changes of speed and place under both models:
+  - `each_prop_scene_dents_the_car_and_stops_it`: an error of 3b. The car rolled over the low block and lay on its roof behind it, from 50 km/h on instead of 52, because a tyre reached further along its suspension when the car rolled. The reach now follows the disc of the tyre; the car tips over from 52 to 53 km/h, and the test passes unchanged.
+  - `a_crossover_pillar_hit_folds_its_hood_and_no_roof`: a trace of a side ridge, 1 mm. The library's wheels gave the same with the pillar 1 cm off the middle; the test only held for an exactly central hit. It now allows 2 mm at the sides and still nothing on the roof.
+  - `front_sheet_keeps_its_edge_lengths`: chance of the one hit it looks at. Over 41 places the means of the largest stretch are 340 % (439 % with the library's wheels) on the thin pillar and 573 % (487 %) on the offset barrier. New recorded values.
+  - `the_nose_wraps_round_a_pillar`: the wheels go on turning while the body is stopped and push it on; nearly massless wheels halve the difference. Up to 28 mm of the bumper are inside the pillar in the step of the first contact at 80 km/h (limit now 30 mm, was 20), nothing at the end, which the test now checks too.
+  - `a_bent_frame_pulls_and_slows_the_car_the_more_the_harder_the_hit`: at 30 km/h the frame only just begins to bend, and tyres that grip better slow the car by 0.3 km/h before the pillar. The test now takes 33 km/h with the full limit. After the hit at 88 km/h 50 km/h is reached after 56 m, so the time is measured on beyond the 50 m.
+- Hashes at 1,000 ticks, Windows, `library` (the default until now), `own` of 3b, now: `--car` and `default` `6f1c021d75bc422c`, `2b55134ba30b3c99`, `6916208d230b9d39`; crossover `d1501a7b7455ebcc`, `bbe830ddf6b0498c`, `55d588260d451570`; `test-low-side` `71ff442611f00a78`, `2650736ee8d09ff2`, `46875b89f7d0f648`; `test-offset-front` `c9e1e88ec5a9af7f`, `c63e15382e678daf`, `01ecfe8bd1f2a32b`; `test-thin-front` `f1c0dc6b24606fd2`, `80c4f5d7808614f9`, `5a0257f4b172c800`; `test-thin-side` `0a223675336fb2db`, `49b7ca356e985b46`, `e6d41dcc451c93d6`; `test-two-head-on` `12fb82f61dcf6e00`, `66875cc6034f8c9d`, `3ea90701de980cfe`; `test-two-idle` `521128f3763ae140`, `a636d06824ccb4bf`, `7ed1b0addb0fddd2`; `test-two-sedans` `66506e0946828ee8`, `6520ea3f3936095d`, `10e9ddc2afe22c58`; `test-two-tbone` `29d633e38210d33b`, `7ebb1be9fc0c691b`, `72f0fc7bbc0997e5`. Sphere `d3a9a58b38f4fb59` and physics `616b5caecf5dbdfd` unchanged. Digests, old and new: `test-thin-front` `f50b859bdb919bd1`, `14515c92a30a8aff`; `test-offset-front` `a7bd217df33aff6e`, `9e34576ad968e9a5`; `test-thin-side` `66cdd9e07a2cd8f9`, `3ed41b001ce759b9`; `default` `dee8454f4c274b3b`, `9d3d53beb5f5074f`.
+- Driving against 3b, after the correction of the reach: the same to about the last printed digit (cornering at 50 km/h 7.74 instead of 7.79 m/s^2, roll 0.05 degrees less, longest pull that is caught 0.90 instead of 0.88 s). Tumbling cars and flying parts end elsewhere. The removal changed no hash, digest or number of the probe.
+- For the owner to judge: a car with a badly bent frame gets going more slowly than with the library (0 to 50 km/h in 7.7 instead of 6.5 s after a side hit at 88 km/h), as bent tyres scrub.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the reach of a rolled tyre (above), in 3b. It was missed there because the whole test suite was not run with `own` as the default at the end of 3b, although the same check had found an error in 3a.
+- Verification (agent, Windows), after each commit: `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release --workspace` passed (379 engine and 15 slice, then 375 and 14). Hashes printed twice, equal. `slice --car --frames 120` exit code 0.
+- Not verified: Linux (the new hashes are Windows values), hand driving and the look of rollovers after the correction.
+
+### 2026-12-23 - own wheels as the only model checked - main session
+- Done: the owner drove the new model and confirmed it. Reviewed both commits (default, removal) and every changed test limit, marked step 3 as done in the plan.
+- Verification (main session, Windows): fmt and clippy clean, 375 engine and 14 binary tests pass, all 13 hashes as recorded, `physics_probe all` as reported. `test-low-side` and `test-thin-front` open, resize, maximize, minimize, restore and close with exit code 0.
+- The owner drove the version before the fix of the tyre's reach in a rolling car (`5b23ba4`), so rollovers and sideways hits differ a little from what was driven.
+- AI mistakes: the main session accepted 3b without a run of the whole suite with the new model as the default, so the reach fault was found one step late.
+- Not verified: Linux (all car hashes are new), hand driving of the final version.
+
+### 2026-12-23 - physics steps 0 to 3 merged into main - main session
+- Done, on the owner's word: `main` (measurement and model loading of the optimization plan) merged with `feature/physics-steps`. The only conflict was this journal; both sides are kept.
+- Verification (Windows, merged code): fmt and clippy clean, 382 engine and 15 binary tests pass, all 13 hashes of the physics branch unchanged. The scenes that came from `main` now give `181f9488df9a31f5` (`test-far-car`) and `a5eecfe11235f8ed` (`test-four-idle`) after 1,000 ticks. `slice --car --frames 200 --profile` exits with code 0.
+- Not verified: Linux.
+
 ### 2026-12-23 - plan: separate the engine from the game - planning session (not delegated)
 - Done: audited `crates/engine` and `crates/slice` and wrote `docs/PLAN_ENGINE_SPLIT.md` (car couplings with file references, crate layout, game API sketch, ordered steps, decisions for the owner). No code changes, no new crates.
 - Time spent: not timed.

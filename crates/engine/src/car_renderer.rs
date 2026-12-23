@@ -15,6 +15,7 @@ use std::cmp::Reverse;
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use glam::{Mat3A, Mat4, Quat, Vec3, camera};
 use winit::window::Window;
@@ -37,6 +38,7 @@ use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
 use crate::lattice::{Lattice, Moved, NormalTurns};
 use crate::orbit_camera::OrbitCamera;
 use crate::parts::PartState;
+use crate::profile::{DrawCount, Phase, RenderStats};
 use crate::renderer::RenderOptions;
 use crate::shading::{self, FaceStarts, Shading};
 use crate::shadow;
@@ -497,17 +499,27 @@ impl RigidBuffers {
         }
     }
 
-    /// Writes the triangles as bent by `lattice` into `mesh`.
-    fn upload(&mut self, gpu: &Gpu, lattice: &Lattice, mesh: &mut Mesh, out: &mut Vec<f32>) {
+    /// Writes the triangles as bent by `lattice` into `mesh`. Returns the time the normal
+    /// turns took.
+    fn upload(
+        &mut self,
+        gpu: &Gpu,
+        lattice: &Lattice,
+        mesh: &mut Mesh,
+        out: &mut Vec<f32>,
+    ) -> Duration {
         for (point, &at) in self.points.iter_mut().zip(&self.rest) {
             *point = at + lattice.offset(at);
         }
+        let start = Instant::now();
         self.turns.update(lattice, &self.rest, Moved::WithBody);
+        let turned = start.elapsed();
         out.clear();
         for face in 0..self.faces {
             self.shading.push(face, &self.points, self.turns.get(), out);
         }
         mesh.write(gpu, out);
+        turned
     }
 }
 
@@ -590,6 +602,8 @@ struct Mesh {
     index_count: u32,
     /// Floats per vertex.
     stride: usize,
+    /// Time spent in `write` since `CarGpu::update_body` last read it.
+    write_time: Duration,
 }
 
 impl Mesh {
@@ -597,8 +611,10 @@ impl Mesh {
     fn write(&mut self, gpu: &Gpu, vertices: &[f32]) {
         self.index_count = (vertices.len() / self.stride) as u32;
         if !vertices.is_empty() {
+            let start = Instant::now();
             gpu.queue
                 .write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(vertices));
+            self.write_time += start.elapsed();
         }
     }
 
@@ -626,8 +642,25 @@ impl Mesh {
             ),
             index_count: indices.len() as u32,
             stride: FLOATS_PER_VERTEX,
+            write_time: Duration::ZERO,
         }
     }
+}
+
+/// Where the time of one mesh rebuild went.
+#[derive(Default)]
+struct RebuildTimes {
+    normals: Duration,
+    turns: Duration,
+    writes: Duration,
+}
+
+/// Runs `work` and adds the time it took to `total`.
+fn timed<T>(total: &mut Duration, work: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = work();
+    *total += start.elapsed();
+    result
 }
 
 struct Pipelines {
@@ -753,6 +786,8 @@ pub struct CarRenderer {
     highlight: Option<Object>,
     sun: Sun,
     assets_dir: Option<PathBuf>,
+    /// What is measured, if `enable_stats` was called.
+    stats: Option<Box<RenderStats>>,
 }
 
 impl CarGpu {
@@ -1007,16 +1042,24 @@ impl CarGpu {
                 .is_some_and(|built| built != Self::version_of(car))
     }
 
-    /// Uploads the body and the parts if the shape differs from the uploaded one.
-    fn update_body(&mut self, gpu: &Gpu, car: CarView, restarts: u64, out: &mut Vec<f32>) {
+    /// Uploads the body and the parts if the shape differs from the uploaded one. Returns
+    /// where the time went if it did.
+    fn update_body(
+        &mut self,
+        gpu: &Gpu,
+        car: CarView,
+        restarts: u64,
+        out: &mut Vec<f32>,
+    ) -> Option<RebuildTimes> {
         let breakage = car.breakage();
         let version = Self::version_of(car);
         self.body_restarts = restarts;
         self.body_waited = 0;
         if self.body_version == Some(version) {
-            return;
+            return None;
         }
         self.body_version = Some(version);
+        let mut times = RebuildTimes::default();
         let body = car.body();
         let rest = car.body_rest();
         let shown = car.body_shown();
@@ -1047,12 +1090,16 @@ impl CarGpu {
         // Normals are made without the bending, so that only dented faces are computed
         // again, and are turned by it when written. The faces of parts that came off
         // follow from the part's own points, below.
-        self.turns.update(lattice, rest, Moved::WithBody);
+        timed(&mut times.turns, || {
+            self.turns.update(lattice, rest, Moved::WithBody)
+        });
         let turns = self.turns.get();
-        shading.update(&body.points, |group| {
-            !parts
-                .iter()
-                .any(|p| !p.points().is_empty() && shading::group_of(Some(p.kind())) == group)
+        timed(&mut times.normals, || {
+            shading.update(&body.points, |group| {
+                !parts
+                    .iter()
+                    .any(|p| !p.points().is_empty() && shading::group_of(Some(p.kind())) == group)
+            })
         });
         for (look, (mesh, faces)) in self.meshes.iter_mut().zip(&body.looks).enumerate() {
             out.clear();
@@ -1064,10 +1111,14 @@ impl CarGpu {
                 out.clear();
                 let keep = |index, part| !missing(part) && opaque(look, index);
                 rest_vertices(faces, rest, keep, out);
-                write_floats(gpu, &self.rest_buffers[0], out);
+                timed(&mut times.writes, || {
+                    write_floats(gpu, &self.rest_buffers[0], out)
+                });
             }
         }
-        write_creases(gpu, &self.crease_buffer, car);
+        timed(&mut times.writes, || {
+            write_creases(gpu, &self.crease_buffer, car)
+        });
         // A model brings the dark faces under its parts. For the generated body they are
         // made where parts are missing: the same triangles, dark and sunk in. Their
         // borders stay, so there is no gap.
@@ -1116,21 +1167,27 @@ impl CarGpu {
                 let (soft_meshes, block_meshes) = meshes.split_at_mut(BAY_COLOUR_COUNT);
                 soft.points.copy_from_slice(&bay.soft.points);
                 bay.bend(under_hood, rest, &mut soft.points);
-                soft.shading.update(&soft.points, |_| true);
+                timed(&mut times.normals, || {
+                    soft.shading.update(&soft.points, |_| true)
+                });
                 for (point, &at) in soft.points.iter_mut().zip(&bay.soft.points) {
                     *point += lattice.offset(at);
                 }
-                soft.turns
-                    .update(lattice, &bay.soft.points, Moved::WithBody);
+                timed(&mut times.turns, || {
+                    soft.turns
+                        .update(lattice, &bay.soft.points, Moved::WithBody)
+                });
                 soft.upload(gpu, &bay.soft, soft_meshes, out);
                 let push = bay.push(under_hood, rest);
                 for (point, &at) in block.points.iter_mut().zip(&bay.block.points) {
                     *point = at + push + lattice.offset(at);
                 }
                 // The push moves it whole, so its unbent normals stay.
-                block
-                    .turns
-                    .update(lattice, &bay.block.points, Moved::WithBody);
+                timed(&mut times.turns, || {
+                    block
+                        .turns
+                        .update(lattice, &bay.block.points, Moved::WithBody)
+                });
                 block.upload(gpu, &bay.block, block_meshes, out);
             } else {
                 meshes.iter_mut().for_each(|mesh| mesh.index_count = 0);
@@ -1144,12 +1201,16 @@ impl CarGpu {
             let body = (under_hood, rest);
             soft.points.copy_from_slice(&under.soft.points);
             engine_bay::bend(&under.soft, &under.followers, body, 1.0, &mut soft.points);
-            soft.shading.update(&soft.points, |_| true);
+            timed(&mut times.normals, || {
+                soft.shading.update(&soft.points, |_| true)
+            });
             for (point, &at) in soft.points.iter_mut().zip(&under.soft.points) {
                 *point += lattice.offset(at);
             }
-            soft.turns
-                .update(lattice, &under.soft.points, Moved::WithBody);
+            timed(&mut times.turns, || {
+                soft.turns
+                    .update(lattice, &under.soft.points, Moved::WithBody)
+            });
             soft.upload(gpu, &under.soft, meshes, out);
         }
 
@@ -1159,9 +1220,11 @@ impl CarGpu {
             for (point, &at) in buffers.points.iter_mut().zip(&gear.points) {
                 *point = at + lattice.gear_offset(at);
             }
-            buffers
-                .turns
-                .update(lattice, &gear.points, Moved::AsRunningGear);
+            timed(&mut times.turns, || {
+                buffers
+                    .turns
+                    .update(lattice, &gear.points, Moved::AsRunningGear)
+            });
             buffers.upload(gpu, gear, meshes, out);
         }
 
@@ -1185,7 +1248,7 @@ impl CarGpu {
         // The model's seats and dashboard are rigid but for the bending of the body.
         let interior_meshes = &mut self.meshes[INTERIOR_MESH..BAY_MESH];
         for (mesh, cabin) in interior_meshes.iter_mut().zip(&mut self.cabin) {
-            cabin.upload(gpu, lattice, mesh, out);
+            times.turns += cabin.upload(gpu, lattice, mesh, out);
         }
 
         let attached = |part| !missing(part);
@@ -1213,7 +1276,9 @@ impl CarGpu {
                 _ => (part.points(), turns),
             };
             if !points.is_empty() {
-                shading.update(unbent, |group| group == shading::group_of(kind));
+                timed(&mut times.normals, || {
+                    shading.update(unbent, |group| group == shading::group_of(kind))
+                });
             }
             let own = |p: Option<PartKind>| p == kind && !points.is_empty();
             let (look_meshes, rest_meshes) = meshes.split_at_mut(LOOK_COUNT);
@@ -1231,7 +1296,9 @@ impl CarGpu {
                     let keep = |index, p| own(p) && opaque(look, index);
                     rest_vertices(&body.looks[look], rest, keep, out);
                     let slot = 1 + part.kind() as usize;
-                    write_floats(gpu, &self.rest_buffers[slot], out);
+                    timed(&mut times.writes, || {
+                        write_floats(gpu, &self.rest_buffers[slot], out)
+                    });
                 }
             }
             let lining = body.lining.iter().zip(&starts.lining);
@@ -1261,6 +1328,10 @@ impl CarGpu {
                 mesh.write(gpu, out);
             }
         }
+        for mesh in &mut self.meshes {
+            times.writes += std::mem::take(&mut mesh.write_time);
+        }
+        Some(times)
     }
 
     /// Uploads the paint damage if it differs from the uploaded one.
@@ -1349,7 +1420,12 @@ impl CarGpu {
     }
 
     /// One draw per mesh passing `drawn`: each has its own vertex buffer.
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, drawn: impl Fn(usize) -> bool) {
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        counted: &mut DrawCount,
+        drawn: impl Fn(usize) -> bool,
+    ) {
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
         let mut first = 0;
         for (index, (mesh, count)) in self.meshes.iter().zip(MESH_INSTANCES).enumerate() {
@@ -1365,6 +1441,7 @@ impl CarGpu {
             }
             pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, first..first + count);
+            counted.draw(mesh.index_count / 3, count);
             first += count;
         }
     }
@@ -1430,15 +1507,15 @@ impl SceneMeshes {
     /// Draws the obstacles, and the ground if `with_ground`: closed boxes, whose back
     /// faces are culled. The ground is left out of the shadow passes: nothing is below
     /// it, and at a low sun it would shade itself in stripes.
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, with_ground: bool) {
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, counted: &mut DrawCount, with_ground: bool) {
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
         if with_ground {
-            draw_mesh(pass, &self.ground, 0..1);
+            draw_mesh(pass, counted, &self.ground, 0..1);
         }
         let mut first = 1;
         for (mesh, &count) in self.obstacles.iter().zip(&self.obstacle_counts) {
             if count > 0 {
-                draw_mesh(pass, mesh, first..first + count);
+                draw_mesh(pass, counted, mesh, first..first + count);
             }
             first += count;
         }
@@ -1446,7 +1523,13 @@ impl SceneMeshes {
 }
 
 /// Draws the instances `instances` of `mesh`.
-fn draw_mesh(pass: &mut wgpu::RenderPass<'_>, mesh: &Mesh, instances: std::ops::Range<u32>) {
+fn draw_mesh(
+    pass: &mut wgpu::RenderPass<'_>,
+    counted: &mut DrawCount,
+    mesh: &Mesh,
+    instances: std::ops::Range<u32>,
+) {
+    counted.draw(mesh.index_count / 3, instances.end - instances.start);
     pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
     pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
     pass.draw_indexed(0..mesh.index_count, 0, instances);
@@ -1656,7 +1739,20 @@ impl CarRenderer {
             highlight: None,
             sun: Sun::default(),
             assets_dir,
+            stats: None,
         })
+    }
+
+    /// Starts measuring frames (`--frames`, `--profile`); `created` is the time `new`
+    /// took.
+    pub fn enable_stats(&mut self, created: Duration) {
+        let stats = self.stats.get_or_insert_default();
+        stats.profile.record(Phase::RendererCreation, created);
+    }
+
+    /// What was measured since `enable_stats`; measuring stops.
+    pub fn take_stats(&mut self) -> Option<Box<RenderStats>> {
+        self.stats.take()
     }
 
     pub fn gpu(&self) -> &Gpu {
@@ -1911,9 +2007,12 @@ impl CarRenderer {
             return;
         };
         let colours = driven_gpu.colours;
+        let start = Instant::now();
         let Some(frame) = self.gpu.acquire() else {
             return;
         };
+        let acquire_time = start.elapsed();
+        let start = Instant::now();
         let surface_texture = &frame.texture.texture;
         let lamps = [colours[HEADLIGHT], colours[TAILLIGHT]];
         self.update_uniforms(
@@ -1934,17 +2033,39 @@ impl CarRenderer {
         });
         let chosen = next_rebuild(waiting, driven);
         let cars = self.cars.iter_mut().zip(sim.cars()).zip(&sim.layout().cars);
+        let mut upload_time = start.elapsed();
+        let mut rebuild_time = Duration::ZERO;
+        let mut rebuild_parts = RebuildTimes::default();
         for (index, ((built, car), spawn)) in cars.enumerate() {
             let highlighted = self.highlight == Some(Object::Car(spawn.id));
-            built.update_instances(&self.gpu, car, highlighted);
+            timed(&mut upload_time, || {
+                built.update_instances(&self.gpu, car, highlighted)
+            });
             if chosen != Some(index) && built.rebuild_can_wait(car, restarts) {
                 built.body_waited = built.body_waited.saturating_add(1);
             } else {
-                built.update_body(&self.gpu, car, restarts, &mut self.scratch);
+                let start = Instant::now();
+                if let Some(times) = built.update_body(&self.gpu, car, restarts, &mut self.scratch)
+                {
+                    let total = start.elapsed();
+                    rebuild_time += total;
+                    rebuild_parts.normals += times.normals;
+                    rebuild_parts.turns += times.turns;
+                    rebuild_parts.writes += times.writes;
+                    if let Some(stats) = &mut self.stats {
+                        stats.rebuild(index, total);
+                    }
+                }
             }
-            built.update_paint(&self.gpu, car, restarts);
+            timed(&mut upload_time, || {
+                built.update_paint(&self.gpu, car, restarts)
+            });
         }
+        let start = Instant::now();
         let debris = self.update_debris(sim, &colours);
+        upload_time += start.elapsed();
+        let start = Instant::now();
+        let mut counted = DrawCount::default();
         let view = surface_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .gpu
@@ -1964,19 +2085,19 @@ impl CarRenderer {
             let mut pass = shadow_pass(&mut encoder, &self.near_shadow_view);
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
             pass.set_pipeline(&pipelines.shadow);
-            self.scene.draw(&mut pass, false);
+            self.scene.draw(&mut pass, &mut counted, false);
             pass.set_pipeline(&pipelines.car_shadow);
             let centre = sim.car_pose().position;
             for (index, (car, view)) in self.cars.iter().zip(sim.cars()).enumerate() {
                 if index == driven || in_near_shadow_map(view.pose().position, centre) {
-                    car.draw(&mut pass, near_cast);
+                    car.draw(&mut pass, &mut counted, near_cast);
                 }
             }
             drop(pass);
             let mut pass = shadow_pass(&mut encoder, &self.far_shadow_view);
             pass.set_bind_group(0, &self.uniform_bind_group, &[]);
             pass.set_pipeline(&pipelines.far_shadow);
-            self.scene.draw(&mut pass, false);
+            self.scene.draw(&mut pass, &mut counted, false);
             pass.set_pipeline(&pipelines.far_car_shadow);
             for (index, (car, view)) in self.cars.iter().zip(sim.cars()).enumerate() {
                 // Beyond the far map there is nothing to shade; leave those cars out.
@@ -1987,7 +2108,7 @@ impl CarRenderer {
                     true => parts_cast,
                     false => near_cast,
                 };
-                car.draw(&mut pass, cast);
+                car.draw(&mut pass, &mut counted, cast);
             }
         }
         {
@@ -2018,36 +2139,38 @@ impl CarRenderer {
                 pass.set_pipeline(&pipelines.main);
                 pass.set_bind_group(0, &self.uniform_bind_group, &[]);
                 pass.set_bind_group(1, &self.shadow_bind_group, &[]);
-                self.scene.draw(&mut pass, true);
+                self.scene.draw(&mut pass, &mut counted, true);
                 pass.set_pipeline(&pipelines.car);
                 for car in &self.cars {
-                    car.draw(&mut pass, |i| {
+                    car.draw(&mut pass, &mut counted, |i| {
                         !is_crack_mesh(i) && !is_window_mesh(i) && paint_slot(i).is_none()
                     });
                 }
                 pass.set_pipeline(&pipelines.paint);
                 for car in &self.cars {
                     pass.set_bind_group(2, &car.crease_bind_group, &[]);
-                    car.draw(&mut pass, |i| paint_slot(i).is_some());
+                    car.draw(&mut pass, &mut counted, |i| paint_slot(i).is_some());
                 }
                 pass.set_pipeline(&pipelines.crack);
                 for car in &self.cars {
-                    car.draw(&mut pass, is_crack_mesh);
+                    car.draw(&mut pass, &mut counted, is_crack_mesh);
                 }
                 if debris > 0 {
                     pass.set_pipeline(&pipelines.main);
                     pass.set_vertex_buffer(0, self.shard_buffer.slice(..));
                     pass.set_vertex_buffer(1, self.debris_buffer.slice(..));
                     pass.draw(0..SHARD_VERTICES, 0..debris);
+                    counted.draw(SHARD_VERTICES / 3, debris);
                 }
                 // Where nothing opaque was drawn.
                 pass.set_pipeline(&pipelines.sky);
                 pass.draw(0..3, 0..1);
+                counted.draw(1, 1);
                 // Last, over everything opaque.
                 for glass in [&pipelines.far_glass, &pipelines.near_glass] {
                     pass.set_pipeline(glass);
                     for car in &self.cars {
-                        car.draw(&mut pass, is_window_mesh);
+                        car.draw(&mut pass, &mut counted, is_window_mesh);
                     }
                 }
             }
@@ -2056,10 +2179,29 @@ impl CarRenderer {
         let buffers = ui.map_or_else(Vec::new, |ui| {
             ui.paint(&self.gpu, &mut encoder, &view, size)
         });
-        self.gpu
-            .queue
-            .submit(buffers.into_iter().chain([encoder.finish()]));
+        let commands = encoder.finish();
+        let encode_time = start.elapsed();
+        let start = Instant::now();
+        self.gpu.queue.submit(buffers.into_iter().chain([commands]));
+        let submit_time = start.elapsed();
+        let start = Instant::now();
         self.gpu.present(frame);
+        let present_time = start.elapsed();
+        let Some(stats) = &mut self.stats else {
+            return;
+        };
+        stats.frame(counted);
+        let profile = &mut stats.profile;
+        profile.record(Phase::Acquire, acquire_time);
+        // Only the frames that rebuilt a body.
+        profile.record_nonzero(Phase::Rebuild, rebuild_time);
+        profile.record_nonzero(Phase::Normals, rebuild_parts.normals);
+        profile.record_nonzero(Phase::NormalTurns, rebuild_parts.turns);
+        profile.record_nonzero(Phase::VertexWrites, rebuild_parts.writes);
+        profile.record(Phase::Uploads, upload_time);
+        profile.record(Phase::Encode, encode_time);
+        profile.record(Phase::Submit, submit_time);
+        profile.record(Phase::Present, present_time);
     }
 }
 

@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 10,
   "mass": {
     "mass_kg": 1500.0,
     "centre_of_mass_height_m": 0.6,
@@ -16,7 +16,7 @@
   "brakes": {
     "front_impulse_ns_per_step": 60.0,
     "rear_impulse_ns_per_step": 40.0,
-    "handbrake_impulse_ns_per_step": 80.0,
+    "handbrake_impulse_ns_per_step": 150.0,
     "coast_impulse_ns_per_step": 4.0,
     "direction_change_speed_mps": 0.5
   },
@@ -32,13 +32,27 @@
     "stiffness_per_s2": 12.0,
     "damping_compression_per_s": 1.4,
     "damping_relaxation_per_s": 2.0,
-    "max_force_n": 25000.0
+    "max_force_n": 25000.0,
+    "bump_stop_length_m": 0.08,
+    "bump_stop_give_m": 0.02,
+    "bump_stop_deceleration_mps2": 30.0,
+    "bump_stop_max_force_n": 40000.0
   },
   "tyres": {
-    "front_grip": 1.0,
-    "rear_grip": 1.1,
-    "handbrake_rear_grip": 0.7,
+    "front_grip": 1.05,
+    "rear_grip": 1.6,
+    "front_peak_slip": 0.09,
+    "rear_peak_slip": 0.15,
+    "steepness": 1.6,
+    "slide_share": 0.82,
+    "relaxation_length_m": 0.65,
     "roll_influence": 0.65
+  },
+  "wheels": {
+    "inertia_kgm2": 1.2,
+    "pedal_build_up_s": 0.15,
+    "pedal_release_s": 0.1,
+    "differential_impulse_ns_per_step": 0.0
   },
   "damage_zones": {
     "crumple": {
