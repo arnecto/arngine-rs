@@ -328,7 +328,11 @@ impl Scene {
                 .last_view()
                 .map_or(glam::Vec3::X, |(eye, target)| target - eye),
         };
-        let frame = editor_ui::FrameContext { spawn, seconds };
+        let frame = editor_ui::FrameContext {
+            spawn,
+            seconds,
+            camera: renderer.camera(),
+        };
         let mut focus = false;
         layer.run(window, renderer.gpu(), |ui| {
             let model = editor_ui::Model {
@@ -490,7 +494,7 @@ impl Scene {
             return false;
         };
         match cursor {
-            Some(cursor) if pressed => editor.press(sim, &renderer.cursor_ray(cursor), cursor),
+            Some(cursor) if pressed => editor.press_view(sim, &renderer.camera(), cursor),
             _ => {
                 editor.release(cursor);
                 false
@@ -507,7 +511,7 @@ impl Scene {
             ..
         } = self
         {
-            editor.drag(sim, &renderer.cursor_ray(cursor));
+            editor.drag_view(sim, &renderer.camera(), cursor);
         }
     }
 

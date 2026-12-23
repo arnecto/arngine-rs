@@ -12,7 +12,7 @@ use crate::editor::Editor;
 use crate::scene_file::SceneFiles;
 
 /// The keys that have no button in the editor.
-const HINTS: &str = "RMB look · WASD fly · wheel forward/back · C focus · Del delete · H hide UI";
+const HINTS: &str = "RMB look · WASD fly · wheel forward/back · C focus · Del delete · H hide UI · 1 select · 2 move";
 /// How long frames are counted before the frame rate shown changes, in seconds.
 const PERIOD: f32 = 0.5;
 

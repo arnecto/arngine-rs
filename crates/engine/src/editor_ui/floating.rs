@@ -110,6 +110,8 @@ pub(super) fn show(
                 ui.horizontal(|ui| {
                     toolbar::history(ui, editor, sim, sun);
                     ui.separator();
+                    toolbar::tools(ui, editor, &mut panels.settings.snap);
+                    ui.separator();
                     toolbar::add_menu(ui, editor, sim, spawn);
                     ui.separator();
                     toolbar::play(ui, editor, sim);

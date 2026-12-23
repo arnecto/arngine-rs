@@ -10,6 +10,7 @@ use super::widgets::IconButton;
 use crate::car::{CarSim, MAX_CARS, MAX_OBSTACLES, ObstacleKind};
 use crate::car_type::CarType;
 use crate::editor::Editor;
+use crate::editor::gizmo::Tool;
 use crate::editor_settings::Settings;
 use crate::scene_file::{self, SceneFiles};
 use crate::sun::Sun;
@@ -33,6 +34,8 @@ pub(super) fn show(
         ui.separator();
         history(ui, editor, sim, sun);
         ui.separator();
+        tools(ui, editor, &mut settings.snap);
+        ui.separator();
         add_menu(ui, editor, sim, spawn);
         ui.separator();
         play(ui, editor, sim);
@@ -40,6 +43,26 @@ pub(super) fn show(
         let gear = ui.add(IconButton::new(Icon::Gear, "Settings"));
         settings::menu(&gear, settings);
     });
+}
+
+/// The gizmo tools and the snap switch.
+pub(super) fn tools(ui: &mut Ui, editor: &mut Editor, snap: &mut bool) {
+    for (tool, icon, hint) in [
+        (Tool::Select, Icon::Select, "Select (1)"),
+        (Tool::Move, Icon::Move, "Move (2)"),
+    ] {
+        let button = IconButton::new(icon, "").on(editor.tool == tool);
+        if ui.add(button).on_hover_text(hint).clicked() {
+            editor.tool = tool;
+        }
+    }
+    // Step E7 brings it.
+    ui.add_enabled(false, IconButton::new(Icon::Rotate, ""))
+        .on_disabled_hover_text("Rotate (3): not there yet");
+    let magnet = ui.add(IconButton::new(Icon::Magnet, "").on(*snap));
+    if magnet.on_hover_text("Snap the gizmo to 0.25 m").clicked() {
+        *snap = !*snap;
+    }
 }
 
 /// Undo and redo.

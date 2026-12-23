@@ -42,10 +42,12 @@ pub enum ThemeName {
 pub struct Settings {
     pub layout: PanelLayout,
     pub theme: ThemeName,
+    /// Gizmo drags move in steps.
+    pub snap: bool,
 }
 
-/// The file. Keys of later versions of the editor that add settings (`snap`) are passed
-/// over; a missing setting has its default.
+/// The file. Keys that later versions of the editor add are passed over; a missing
+/// setting has its default.
 #[derive(Serialize, Deserialize)]
 struct Stored {
     version: u32,
@@ -53,6 +55,8 @@ struct Stored {
     layout: PanelLayout,
     #[serde(default)]
     theme: ThemeName,
+    #[serde(default)]
+    snap: bool,
 }
 
 #[derive(Debug)]
@@ -95,6 +99,7 @@ pub fn load(path: &Path) -> Result<Settings, SettingsError> {
     Ok(Settings {
         layout: stored.layout,
         theme: stored.theme,
+        snap: stored.snap,
     })
 }
 
@@ -105,6 +110,7 @@ pub fn save(path: &Path, settings: Settings) -> Result<(), SettingsError> {
         version: VERSION,
         layout: settings.layout,
         theme: settings.theme,
+        snap: settings.snap,
     };
     let text = serde_json::to_string_pretty(&stored).map_err(SettingsError::Json)?;
     let temporary = path.with_extension("json.tmp");
@@ -142,7 +148,12 @@ mod tests {
         let path = dir.join(FILE_NAME);
         for layout in [PanelLayout::Docked, PanelLayout::Float] {
             for theme in [ThemeName::Graphite, ThemeName::Slate, ThemeName::Light] {
-                let settings = Settings { layout, theme };
+                let snap = theme == ThemeName::Slate;
+                let settings = Settings {
+                    layout,
+                    theme,
+                    snap,
+                };
                 save(&path, settings).expect("saves");
                 assert_eq!(load(&path).expect("loads"), settings);
             }
@@ -180,9 +191,11 @@ mod tests {
             fs::write(&path, text).expect("writes");
             assert!(load(&path).is_err(), "{text}");
         }
-        // Settings of later steps are passed over.
-        fs::write(&path, "{\"version\": 1, \"snap\": true}").expect("writes");
+        // Keys of later versions are passed over, and a file without `snap` has it off.
+        fs::write(&path, "{\"version\": 1, \"other\": 3}").expect("writes");
         assert_eq!(load(&path).expect("loads"), Settings::default());
+        fs::write(&path, "{\"version\": 1, \"snap\": true}").expect("writes");
+        assert!(load(&path).expect("loads").snap);
         fs::remove_dir_all(dir).expect("cleans up");
     }
 }

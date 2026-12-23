@@ -956,3 +956,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
 - Verification: `cargo fmt --check`, clippy `-D warnings`, 325 engine and 14 binary tests pass after the width change.
 - Not verified: clicks with a real mouse, camera drag and picking next to the cards, the width change on screen, window resize and minimize.
+
+### 2026-12-23 - editor step E6: move gizmo - Sonnet coder agent (delegated)
+- Done: Select and Move tools (`1`, `2`), the move gizmo and the Snap switch. New `editor/gizmo.rs` (camera projection, hit test, closest point of the ray on an axis, snapping, the drag) and `editor_ui/gizmo.rs` (drawing). `window.rs` calls `press_view` and `drag_view` with `CarRenderer::camera()`. No new crate. Spec 3.12 updated.
+- Choices not in the plan: snap counts steps from where the drag began, as the keys do, not on a world grid; the free drag over the ground does not snap; the inner 18 % of an arrow is left to the free drag; an arrow that points at the camera is not shown.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): the editor's tool is set before the panels borrow the editor (a local fix). `unsafe` added: none. Panics: none.
+- AI-agent mistakes: wrote an invented method call into a test; patch scripts assumed line layouts that rustfmt had changed; the drag state made `Editor` too large for clippy's enum size lint (boxed).
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 335 engine and 14 binary pass (10 new: projection against the renderer's matrices and the cursor ray, ray to axis, handle hit test and constant size, drag along one axis as one undo step, limits, press without movement, handle before object, no handles with Select, hidden or running, snap, keys 1 and 2); the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the gizmo on screen, dragging with a real mouse.

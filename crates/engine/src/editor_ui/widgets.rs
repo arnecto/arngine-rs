@@ -31,6 +31,8 @@ pub(super) struct IconButton {
     fill: Option<Color32>,
     /// Content at the left edge rather than in the middle, for menu entries.
     left: bool,
+    /// Shown with the accent colour: the tool or option in use.
+    on: bool,
 }
 
 impl IconButton {
@@ -42,6 +44,7 @@ impl IconButton {
             min_width: 0.0,
             fill: None,
             left: false,
+            on: false,
         }
     }
 
@@ -52,6 +55,11 @@ impl IconButton {
 
     pub(super) fn fill(mut self, fill: Color32) -> Self {
         self.fill = Some(fill);
+        self
+    }
+
+    pub(super) fn on(mut self, on: bool) -> Self {
+        self.on = on;
         self
     }
 
@@ -78,11 +86,14 @@ impl Widget for IconButton {
         let width = (content + 2.0 * GAP).max(self.min_width);
         let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
         let enabled = ui.is_enabled();
-        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, enabled, self.label));
+        response
+            .widget_info(|| WidgetInfo::selected(egui::Role::Button, enabled, self.on, self.label));
         if ui.is_rect_visible(rect) {
             let visuals = ui.style().interact(&response);
             let hovered = enabled && response.hovered();
-            let background = match self.fill {
+            let theme = theme::of(ui.ctx());
+            let fill = self.fill.or(self.on.then_some(theme.accent));
+            let background = match fill {
                 Some(fill) if hovered => Some(fill.lerp_to_gamma(Color32::WHITE, 0.12)),
                 Some(fill) => Some(fill),
                 None => (self.boxed || hovered).then_some(visuals.weak_bg_fill),
@@ -91,10 +102,12 @@ impl Widget for IconButton {
                 ui.painter()
                     .rect_filled(rect, visuals.corner_radius, background);
             }
-            let color = if self.fill.is_some() {
+            let color = if self.on {
+                theme.on_accent
+            } else if self.fill.is_some() {
                 Color32::WHITE
             } else {
-                theme::of(ui.ctx()).text
+                theme.text
             };
             let left = if self.left {
                 rect.left() + GAP

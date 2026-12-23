@@ -3,6 +3,7 @@
 //! `SceneFiles`; the rules (limits, what moves, file checks) stay in those.
 
 mod floating;
+mod gizmo;
 mod icons;
 mod inspector;
 mod outliner;
@@ -20,6 +21,7 @@ use glam::Vec3;
 use crate::car::CarSim;
 use crate::car_params::CarFiles;
 use crate::editor::Editor;
+use crate::editor::gizmo::{Camera, GizmoView, Tool};
 use crate::editor_settings::{self, PanelLayout, Settings, ThemeName};
 use crate::scene_file::SceneFiles;
 use crate::sun::Sun;
@@ -46,6 +48,8 @@ pub struct FrameContext {
     pub spawn: Spawn,
     /// Length of the last frame, for the frame rate.
     pub seconds: f32,
+    /// The camera of the picture, for the gizmo.
+    pub camera: Camera,
 }
 
 /// What the panels ask of the window, which holds the camera.
@@ -112,8 +116,15 @@ impl EditorUi {
             theme::install(root.ctx(), self.settings.theme);
             root.set_style(root.ctx().global_style());
         }
-        if hide_key(root) {
+        if key_pressed(root, Key::H) {
             self.hidden = !self.hidden;
+        }
+        if !self.hidden {
+            for (key, tool) in [(Key::Num1, Tool::Select), (Key::Num2, Tool::Move)] {
+                if key_pressed(root, key) {
+                    model.editor.tool = tool;
+                }
+            }
         }
         let Model {
             editor,
@@ -122,14 +133,14 @@ impl EditorUi {
             files,
             car_data,
         } = model;
-        // The panels borrow the editor for a shorter time: it is needed below.
         let model = Model {
             editor: &mut *editor,
-            sim,
+            sim: &mut *sim,
             sun,
             files,
             car_data,
         };
+        // The panels borrow the editor for a shorter time: it is needed below.
         if self.hidden {
             self.hidden = !show_chip(root);
         } else {
@@ -140,6 +151,12 @@ impl EditorUi {
                 }
             }
         }
+        editor.set_gizmo_view(GizmoView {
+            shown: !self.hidden,
+            snap: self.settings.snap,
+            scale: root.ctx().pixels_per_point(),
+        });
+        gizmo::draw(root, editor, sim, &frame.camera);
         // A field being dragged is one undo step; a new press starts the next one.
         if root.input(|i| !i.pointer.any_down() || i.pointer.any_pressed()) {
             editor.commit();
@@ -208,8 +225,9 @@ impl EditorUi {
     }
 }
 
-/// Whether H was pressed, to hide or show the UI. Not while a text field has the keys.
-fn hide_key(ui: &Ui) -> bool {
+/// Whether `wanted` was pressed, by its place on the keyboard. Not while a text field has
+/// the keys.
+fn key_pressed(ui: &Ui, wanted: Key) -> bool {
     // A frame laid out twice sees its keys twice.
     if ui.ctx().current_pass_index() != 0 || ui.ctx().text_edit_focused() {
         return false;
@@ -224,7 +242,7 @@ fn hide_key(ui: &Ui) -> bool {
                     pressed: true,
                     repeat: false,
                     modifiers,
-                } if physical_key.unwrap_or(*key) == Key::H && modifiers.is_none()
+                } if physical_key.unwrap_or(*key) == wanted && modifiers.is_none()
             )
         })
     })
@@ -267,15 +285,34 @@ mod tests {
     use crate::car_type::CarType;
     use crate::editor::Object;
 
+    /// Looking at the middle of the default scene from above.
+    fn test_camera() -> Camera {
+        Camera {
+            eye: Vec3::new(40.0, 12.0, 14.0),
+            target: Vec3::new(50.0, 0.0, 0.0),
+            fov_y: 1.0,
+            size: (1280.0, 720.0),
+        }
+    }
+
     #[test]
     fn showing_the_panels_without_input_changes_nothing() {
         let themes = [ThemeName::Graphite, ThemeName::Slate, ThemeName::Light];
         let sizes = [(853.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)];
         let layouts = [PanelLayout::Docked, PanelLayout::Float];
         let cases = layouts.into_iter().flat_map(|layout| {
-            themes
-                .into_iter()
-                .flat_map(move |theme| sizes.map(move |size| (Settings { layout, theme }, size)))
+            themes.into_iter().flat_map(move |theme| {
+                sizes.map(move |size| {
+                    (
+                        Settings {
+                            layout,
+                            theme,
+                            ..Settings::default()
+                        },
+                        size,
+                    )
+                })
+            })
         });
         for (settings, size) in cases {
             let context = egui::Context::default();
@@ -316,6 +353,7 @@ mod tests {
                                     facing: Vec3::X,
                                 },
                                 seconds: 1.0 / 60.0,
+                                camera: test_camera(),
                             };
                             let model = Model {
                                 editor: &mut editor,
@@ -379,6 +417,7 @@ mod tests {
                         facing: Vec3::X,
                     },
                     seconds: 1.0 / 60.0,
+                    camera: test_camera(),
                 };
                 let model = Model {
                     editor: &mut editor,
@@ -488,6 +527,7 @@ mod tests {
                         facing: Vec3::X,
                     },
                     seconds: 1.0 / 60.0,
+                    camera: test_camera(),
                 };
                 let model = Model {
                     editor: &mut self.editor,
@@ -532,9 +572,13 @@ mod tests {
         }
 
         fn press_h(&mut self) {
+            self.press(Key::H);
+        }
+
+        fn press(&mut self, code: Key) {
             let key = |pressed| Event::Key {
-                key: Key::H,
-                physical_key: Some(Key::H),
+                key: code,
+                physical_key: Some(code),
                 pressed,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
@@ -694,5 +738,19 @@ mod tests {
         let hide = harness.place_of("Hide UI");
         harness.click(hide);
         assert!(harness.panels.hidden);
+    }
+
+    #[test]
+    fn the_number_keys_choose_the_tool_outside_text_fields() {
+        let mut harness = Harness::new();
+        assert_eq!(harness.editor.tool, Tool::Move);
+        harness.press(Key::Num1);
+        assert_eq!(harness.editor.tool, Tool::Select);
+        harness.press(Key::Num2);
+        assert_eq!(harness.editor.tool, Tool::Move);
+        let search = harness.place_of("Search objects");
+        harness.click(search);
+        harness.press(Key::Num1);
+        assert_eq!(harness.editor.tool, Tool::Move);
     }
 }
