@@ -4,7 +4,7 @@ this file.
 Run: blender --background --factory-startup --python assets/models/make_crossover.py
 
 It is built the same way as make_sedan.py, from which it takes its method and most of its
-helpers, and follows the conventions of crates/engine/src/car_model.rs: the car frame is +x
+helpers, and follows the conventions of crates/cars/src/car_model.rs: the car frame is +x
 forward, +y up, +z right with the origin at the body centre (the same height above the wheels
 as the sedan's, so the wheels and their constants are unchanged), parts are separate nodes,
 and the outer surface of all body parts is one closed surface when welded by position. Under
@@ -37,7 +37,7 @@ import bpy
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-# The wheels and their mountings are the sedan's (crates/engine/src/vehicle.rs).
+# The wheels and their mountings are the sedan's (crates/cars/src/vehicle.rs).
 FRONT_AXLE, REAR_AXLE = 1.397, -1.308  # wheelbase 2.705
 WHEEL_RADIUS, WHEEL_WIDTH, WHEEL_Z = 0.32, 0.22, 0.775
 RIM_RADIUS = 0.232

@@ -1,6 +1,6 @@
 # Plan: separate the engine from the game
 
-Status: written 2026-12-23 from `main` at `41dcd57`, updated the same day for `b98c642` (optimization and physics steps 0 to 3 merged; the library's wheel model is gone). The owner approved starting the split; steps 1 to 6 are done, the rest and the decisions of section 7 marked neither done nor decided are open. Line numbers in section 2 are those of `41dcd57`.
+Status: written 2026-12-23 from `main` at `41dcd57`, updated the same day for `b98c642` (optimization and physics steps 0 to 3 merged; the library's wheel model is gone). The owner approved starting the split; steps 1 to 7 are done, the rest and the decisions of section 7 marked neither done nor decided are open. Line numbers in section 2 are those of `41dcd57`.
 
 Priority (owner, 2026-12-23): **the engine first.** Car and deformation work is paused, and the game starts once the engine is usable for games.
 
@@ -17,7 +17,7 @@ Goal: a game is written without touching the engine, and other people can use th
 
 ## 2. Where the engine knows about cars
 
-Paths are under `crates/engine/src/` unless noted.
+Paths are those of `41dcd57`, under `crates/engine/src/` unless noted; the car files are in `crates/cars/src/` since step 7.
 
 | Place | What it knows | What has to happen |
 |---|---|---|
@@ -25,16 +25,16 @@ Paths are under `crates/engine/src/` unless noted.
 | `window.rs:117-161`, `464` | `HeldKeys` produces `CarInput`; Tab cycles the driven car; R, Enter, Backspace | Input actions bound by the program |
 | `window.rs:223-270` | Fixed step drives `CarSim`, logs hits, rebuilds a car whose type changed | Module hooks |
 | `window.rs:416-495`, `567`, `621`, `939` | Editor keys, `log_car_event`, reload of car data files, `run_car` | Move to the car module |
-| `hooks.rs` | `CarHooks` receives `&CarSim` | Replaced by the game trait |
+| `hooks.rs` | `CarHooks` receives `&CarSim` | Moved to `cars` in step 7. Open: replaced by the game trait (step 8) |
 | `hot_reload.rs:18-89` | Watches `CarType` data files; one shader file name | Modules register the files they watch |
 | `car.rs:613` `CarSim` | Owns the rapier world, the static boxes, the obstacles, the layout, the tick **and** the cars and debris | Done in step 4: `world::World` and the system `car/system.rs`; `CarSim` holds both |
-| `car.rs:89-200`, `227` | Ground, wall, pillar, ramp as constants and a closed `ObstacleKind`; `Layout` of cars and obstacles | Done in step 4: props in `world.rs`, which takes sizes and surfaces. Step 6: levels name the kinds by the module's catalog. Open: `Layout` is still the car scene's own |
+| `car.rs:89-200`, `227` | Ground, wall, pillar, ramp as constants and a closed `ObstacleKind`; `Layout` of cars and obstacles | Done in step 4: props in `world.rs`, which takes sizes and surfaces. Step 6: levels name the kinds by the module's catalog. Step 7: the obstacle kinds are engine objects (`obstacle.rs`), and so are their names in files. Open: `Layout` is still the car scene's own |
 | `car/ground.rs` | The fix for flat ground throwing bodies is generic, but sits in the car code | Done in step 4: `world/ground.rs`; the tests with cars stay |
-| `car_renderer.rs` (2,668 lines) | Camera, sun, shadows, sky, ground, obstacles, debris **and** car meshes, paint, glass | Done in step 5: `render.rs` (engine) and the car layer in `car_renderer.rs`. Open: the layer moves to `cars` in step 7 |
+| `car_renderer.rs` (2,668 lines) | Camera, sun, shadows, sky, ground, obstacles, debris **and** car meshes, paint, glass | Done in step 5: `render.rs` (engine) and the car layer in `car_renderer.rs`. Step 7: the layer is in `cars` |
 | `car_renderer.rs:351`, `1784`, `2102` | Chase camera, uniform block with lamp colours and the shade under cars | Done in step 5: `follow_camera.rs`; a general list of ground shades; lamp colours in a buffer of the car layer. Open: which camera is shown (chase or free) is still chosen by `CarRenderer` |
 | `assets/shaders/car.wgsl` | Lighting and shadows mixed with paint wear, creases, glass, contact shade | Done in step 5: `scene.wgsl` (engine) and `car.wgsl` (cars) |
-| `profile.rs` | Generic timing and histograms, but its phases name car work (crumple, lattice bend, hulls) and it takes `MAX_CARS` | Modules register their phases |
-| `vehicle/` (`bump_stop.rs`, `tyre.rs`, `wheels.rs`), `examples/physics_probe.rs` | The engine's own wheel and tyre model and its measurements | Move to `cars` |
+| `profile.rs` | Generic timing and histograms, but its phases name car work (crumple, lattice bend, hulls) and it takes `MAX_CARS` | Done in step 7: a module says its phases (`profile::Phases`); those of the cars are in `car_profile.rs` |
+| `vehicle/` (`bump_stop.rs`, `tyre.rs`, `wheels.rs`), `examples/physics_probe.rs` | The engine's own wheel and tyre model and its measurements | Done in step 7: in `cars` |
 | `renderer.rs`, `sim.rs`, `physics.rs` | The sphere slice: demo content inside the engine. `sim.rs` also holds `DT`, `Accumulator`, the hash and the random generator, which are generic | Demo to `slice`; the generic items stay |
 | `sun.rs:6` | Takes `LIGHT_DIRECTION` from the sphere renderer | Own constant |
 | `editor.rs:44`, `130-190`, `470` | `Object::Car` or `Obstacle`, `Direction`, `Launch`, spin; `add_car`, `drive`, `set_car_type`; undo stores `Layout`; works on `CarSim` | Done in step 6: `editor::Editor` works on any `editor::EditScene`; the car scene is one in `car_editor.rs`, with the launch keys |
@@ -52,17 +52,27 @@ Paths are under `crates/engine/src/` unless noted.
 
 ```
 crates/engine      world, physics, renderer, shadows, audio, assets, input, UI, editor base, levels, saves
-crates/cars        suspension, deformation, parts, debris, glass, paint, car data, car renderer layer, car editor section
+crates/cars        suspension, deformation, parts, debris, glass, paint, car data, car renderer layer, car editor section,
+                   the car scene as a program (car_app.rs)
 crates/game        the owner's game: concrete cars, levels, rules, menus, sounds
 crates/slice       the experiment's binary: sphere slice (spec 3.1 to 3.11) and the car sandbox, flags unchanged
 examples/wreck-minute   example game using only the public API
 ```
 
-Dependencies go one way: `engine` <- `cars` <- games. Cargo enforces it from step 7 on; until then a unit test fails if an engine-side module names a car module.
+Dependencies go one way: `engine` <- `cars` <- games. Cargo enforces it since step 7; a unit test of the engine (`boundary.rs`) also fails if its code or its manifest has a word for a car.
 
-- `engine` has no knowledge of cars, and no `rapier`, `wgpu`, `winit` or `hecs` type in what a game sees. Module authors get a lower-level `engine::module` API that may expose `rapier` and `wgpu`; it is versioned with the engine and makes no promise to games.
+- `engine` has no knowledge of cars, and no `rapier`, `wgpu`, `winit` or `hecs` type in what a game sees. Module authors get a lower-level `engine::module` API that may expose `rapier` and `wgpu`; it is versioned with the engine and makes no promise to games. The root of the crate is empty until step 8: that is the place of the game API, so what a game uses and what only a module may use never share a path.
 - `cars` is optional: a game without cars does not depend on it.
-- Car models, car data files and the car shader stay in `assets/`; who owns which file is written down at step 7.
+- All assets stay in `assets/`, found at run time as before. Who owns what:
+
+| Files | Owner |
+|---|---|
+| `assets/shaders/scene.wgsl` | `engine` (the only asset it needs by name) |
+| `assets/shaders/car.wgsl`, `assets/models/*`, `assets/cars/*.json` | `cars` |
+| `scenes/*.json` | `cars` (owner, 2026-12-23): the car scene's levels and the recorded hashes. A game has its own later. The folder name `scenes` is still the engine's default for levels (`level::DIR_NAME`) |
+| `assets/shaders/mesh.wgsl`, `assets/meshes/*` | `slice` (sphere demo) |
+| `assets/sounds/*` | the program that plays them: `slice` today (`sound_binding.rs`), the game from step 10 on |
+| `editor_settings.json` next to `assets` | `engine` (editor panels) |
 
 ### What a module plugs into
 
@@ -175,7 +185,7 @@ Checks of **every** step: `cargo fmt --check`, clippy `-D warnings`, `cargo test
 | 4 | **Done.** World: the engine owns the rapier world, static props, ground fix, step, hook chain, object ids, events; cars become a simulation system | L | **high** | Hashes, with bodies added in today's order (ground, props, cars) |
 | 5 | **Done.** Renderer: scene renderer with render layers; `car.wgsl` split into engine and car files | L | **high** | Pictures of step 1 identical pixel for pixel; shader hot reload of both files; frame time |
 | 6 | **Done.** Levels and editor base: level format with typed objects and named zones; editor, gizmo and panels over object kinds and module sections | L | medium | Old scene files load and give the same hashes; save and load round trip; editor tests pass |
-| 7 | Move: `git mv` into `crates/cars`; engine public API reduced to what is meant | M | low | Hashes and pictures; `cargo tree -p engine` shows no `cars`; a pure move in its own commit |
+| 7 | **Done.** Move: `git mv` into `crates/cars`; engine public API reduced to what is meant | M | low | Hashes and pictures; `cargo tree -p engine` shows no `cars`; a pure move in its own commit |
 | 7a | Tunables in data files: a game changes without rewriting the engine (below) | L | medium | Hashes and pictures with default files; a broken file never panics; fingerprint of the simulation data |
 | 8 | Game API: `Game`, events (zones, timers, module events), camera follow, audio access | M | medium | Headless test: a small game in a test counts a zone entry and a part off, same result twice |
 | 9 | Game UI, level change, restart, saved progress (written atomically; a broken save never panics) | M | low | Tests for broken and missing saves; a level change frees the old world |
@@ -218,7 +228,19 @@ Done in step 6:
 - `engine::editor`: `Editor<S: EditScene>`. The scene keeps its own layout type, which undo copies; the engine sees objects as `ObjectView`. The selection is a list, with at most one object for now. Property changes go by name through `EditScene::set_value`, so undo and limits are written once. Generic, not `dyn`: the layout is a type of the scene, and nothing has to choose a scene at run time.
 - `editor_ui` draws the object list, the Add menu and the inspector from the catalog. The tests of editor and panels run on a small scene without cars (`editor/toy.rs`).
 - `editor`, `editor_ui`, `level`, `object`, `placement` and `zone` are on the boundary test's list.
-- Still car code: which editor key does what and the shortcuts (`car_app.rs`), the picking of the free camera (`CarRenderer`), the start of a scene file (`SceneData::start`). `engine::object` and `editor` serve one module per scene; several need a catalog made of theirs, like the systems of step 4.
+- Still car code: which editor key does what and the shortcuts (`car_app.rs`; in the engine since step 7), the picking of the free camera (`CarRenderer`), the start of a scene file (`SceneData::start`). `engine::object` and `editor` serve one module per scene; several need a catalog made of theirs, like the systems of step 4.
+
+Done in step 7:
+
+- `crates/cars` holds everything about cars, with today's file names, and the measurements (`examples/physics_probe.rs`). It depends on `engine`; `slice` depends on both. Order of the commits: obstacles, editor keys, profile, `engine::module`, the move alone, the narrower API.
+- **What a module author gets** is one file, `crates/engine/src/module.rs`: the re-exports of `engine::module::{app, assets, audio, base, editor, editor_ui, fly_camera, follow_camera, gpu, hash, hot_reload, input, level, object, obstacle, orbit_camera, placement, profile, random, render, shader, shadow, stats, sun, texture, time, ui_layer, window, world, zone}`. The traits to implement are `app::App`, `world::System`, `render::RenderLayer`, `editor::EditScene`, `profile::Phases`, and the data to give is an `object::Catalog`. The engine's own modules are private. The lint `unreachable_pub` reports an item that is `pub` without being in that list.
+- **Internal** are, among others, saving of pictures, file watching and its delays, the editor's gizmo handles, panels, themes and settings, the shadow projections of the scene renderer, tolerances and limits of levels, and the accumulator of the fixed step.
+- `engine::obstacle`: the kinds wall, pillar, ramp and block with their sizes, looks, bounds and catalog entries. Names in level files are unchanged. Which obstacles the car scene begins with is its own.
+- `engine::editor::keys`: the general editor keys and the Ctrl shortcuts for any `EditScene`; a program adds its own (the cars: Tab, T, + and -). The keys of the free camera are `fly_camera::BINDINGS`.
+- `engine::profile::Profile<P: Phases>`: times by the phases of a module. `app::RunReport` still carries a program's measurements as `Any`: only the program that made them prints them.
+- `shader::ShaderSource::check` checks a module's shader in a test without a GPU.
+- Versions and features of crates that several members use are in the workspace's `Cargo.toml`, so `enhanced-determinism` (rapier), `libm` (glam) and `float_roundtrip` (serde_json) hold for `cars` too, also when it is built alone.
+- **Open:** the layout of props is kept by each scene, so another program with obstacles repeats what `car.rs` does for them; picking and the choice of the camera are still in `CarRenderer`; the public side of `cars` was not reduced (`slice` and the example use 12 of its modules; some items are used by its own tests only); `sound_binding.rs` stays in `slice` until step 10.
 
 Notes on the risky steps:
 
@@ -238,11 +260,11 @@ Goal: change a game without rewriting the engine or recompiling it.
 | Car list (name, label, model and data file, body profile, panel bands, folds, side bands, bounds) | Code: `enum CarType` in `car_type.rs` and the tables it points to |
 | Deformation, paint damage, lattice, crease, wheel and debris rules | Code: about 160 named constants in the simulation files (`car.rs` not counted) |
 | Sound to event mapping, sound file names, gears, engine pitch, gains | Code: `slice/src/sound_binding.rs` (the `.wav` files are assets) |
-| Key bindings | Code: `BINDINGS` in `car_app.rs`; editor keys also in code |
+| Key bindings | Code: `BINDINGS` in `cars/src/car_app.rs` and `engine/src/fly_camera.rs`; editor keys in `engine/src/editor/keys.rs` |
 | Gamepad | Not supported at all |
 | Camera (chase distance and height, field of view, limits, sensitivity) | Code: `orbit_camera.rs`, `fly_camera.rs`, `render.rs`, `car_renderer.rs` |
 | Sun, sky, ambient light | Code: default direction in `sun.rs`, sky colours in `scene.wgsl` |
-| Materials and colours (paint, glass, inner, ground, obstacles, highlight) | Code: `car_renderer.rs`, `car.wgsl`; ground and obstacles in `car.rs` (`PropLook`); highlight in `render/mesh.rs` |
+| Materials and colours (paint, glass, inner, ground, obstacles, highlight) | Code: `car_renderer.rs`, `car.wgsl`; ground in `car.rs`, obstacles in `engine/src/obstacle.rs` (`PropLook`); highlight in `render/mesh.rs` |
 | UI texts | Code, English only; there are no Ukrainian texts and no translation system |
 
 **Two groups, kept apart:**
@@ -268,9 +290,18 @@ Goal: change a game without rewriting the engine or recompiling it.
 **Order inside the step:** car list and car shapes; presentation data (bindings, sounds, camera, light and
 colours); UI texts with a language choice; then the damage rules a game actually wants to tune.
 
-**Place in the step order:** after step 7 (the data then belongs to `cars`, and files are not moved twice)
-and before step 8, so the game API is written against loaded data. It can use the loading and error
-reporting that step 6 adds for levels.
+**Place in the step order:** next, after step 7 and before step 8, so the game API is written against
+loaded data. It can use the loading and error reporting of levels (step 6).
+
+Since step 7 each value has an owner, and the step falls into parts that can be done apart:
+
+- `cars`: the car list and shapes, then the damage rules (simulation data, with the fingerprint). Only the
+  car list has to come before step 8, because games name cars by it.
+- `engine`: one loader for versioned, checked files that keep the last good value; camera, sun and sky,
+  obstacle colours, bindings of the free camera and the editor (presentation data). The program says which
+  file it wants, as it does for its folders.
+- The program: its own bindings, the sounds and texts. The sound table fits step 10, where
+  `sound_binding.rs` moves to the game.
 
 Size L, risk medium. Extra acceptance: hashes and pictures unchanged with the default files; tests for a
 missing, broken and out-of-range file of each kind; the fingerprint changes when a simulation value does.
