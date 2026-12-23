@@ -6,8 +6,8 @@ mod tests {
     use rapier3d::prelude::ColliderHandle;
 
     use super::super::*;
-    use crate::base::GRAVITY;
     use crate::car_type::CarType;
+    use engine::module::base::GRAVITY;
 
     const NONE: CarInput = CarInput {
         throttle: false,

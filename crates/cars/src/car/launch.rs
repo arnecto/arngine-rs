@@ -2,7 +2,7 @@
 
 use glam::{Quat, Vec3};
 
-use crate::placement::heading;
+use engine::module::placement::heading;
 
 pub const MAX_SPEED_KMH: u32 = 150;
 /// Largest launch spin about each axis, in degrees per second.

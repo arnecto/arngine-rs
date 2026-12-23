@@ -15,12 +15,12 @@ use glam::{Quat, Vec3};
 use rapier3d::prelude::{ColliderHandle, PhysicsHooks};
 
 use super::{Car, MAX_CARS, MAX_OBSTACLES, Other, SimEvent, jam, pair};
-use crate::base::Pose;
 use crate::debris::Debris;
-use crate::hash::Fnv1a64;
-use crate::time::DT;
 use crate::vehicle::CarInput;
-use crate::world::{Events, Prop, System, World};
+use engine::module::base::Pose;
+use engine::module::hash::Fnv1a64;
+use engine::module::time::DT;
+use engine::module::world::{Events, Prop, System, World};
 
 /// The cars of a scene and what they share.
 pub(super) struct CarSystem {

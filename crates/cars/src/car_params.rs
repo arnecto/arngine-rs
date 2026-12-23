@@ -20,12 +20,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::base::GRAVITY;
 use crate::car::CarSim;
 use crate::car_type::CarType;
 use crate::debris::MAX_PIECES;
-use crate::level::files::Message;
 use crate::vehicle::WHEEL_COUNT;
+use engine::module::base::GRAVITY;
+use engine::module::level::files::Message;
 
 /// The only version that can be read.
 pub const FORMAT_VERSION: u32 = 10;

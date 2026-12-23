@@ -10,8 +10,6 @@ use std::time::Instant;
 
 use winit::window::Window;
 
-use crate::app::{App, KeyPress, RunReport};
-use crate::assets::Folders;
 use crate::car::{self, CarEvent, CarSim};
 use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
 use crate::car_model::CarLibrary;
@@ -19,20 +17,22 @@ use crate::car_params::CarFiles;
 use crate::car_profile::{Profile, RenderStats};
 use crate::car_renderer::{self, CarRenderer};
 use crate::car_type::CarType;
-use crate::editor::Spawn;
-use crate::editor::keys::{self, Pressed};
-use crate::editor_ui::{self, DataReport};
-use crate::fly_camera::{self, FlyInput};
-use crate::gpu::{Gpu, RenderOptions};
 use crate::hooks::{CarHooks, FrameInfo};
-use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
-use crate::input::{Binding, Input, KeyCode};
 use crate::parts::PartState;
-use crate::render;
 use crate::scene_file::SceneData;
-use crate::sun::Sun;
-use crate::ui_layer::UiLayer;
 use crate::vehicle::CarInput;
+use engine::module::app::{App, KeyPress, RunReport};
+use engine::module::assets::Folders;
+use engine::module::editor::Spawn;
+use engine::module::editor::keys::{self, Pressed};
+use engine::module::editor_ui::{self, DataReport};
+use engine::module::fly_camera::{self, FlyInput};
+use engine::module::gpu::{Gpu, RenderOptions};
+use engine::module::hot_reload::{FileSet, ReadyChanges, WatchList};
+use engine::module::input::{Binding, Input, KeyCode};
+use engine::module::render;
+use engine::module::sun::Sun;
+use engine::module::ui_layer::UiLayer;
 
 // The held actions of the car scene. The arrows drive but do not fly: in edit mode they are
 // editor commands.
@@ -499,7 +499,7 @@ fn log_car_reload(car_files: &CarFiles, car_type: CarType, first_change: Instant
 mod tests {
     use super::*;
     use crate::hooks::NoHooks;
-    use crate::hot_reload::WatchedFiles;
+    use engine::module::hot_reload::WatchedFiles;
 
     /// A car scene without a window, renderer or files.
     fn app() -> CarApp {

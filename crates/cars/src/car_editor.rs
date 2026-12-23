@@ -3,21 +3,21 @@
 
 use glam::Vec3;
 
-use crate::base::Pose;
 use crate::car::launch::Launch;
 use crate::car::{CarId, CarSim, CarSpawn, Layout, Obstacle};
 use crate::car_objects::{self, Added, CATALOG, DIRECTION, DRIVEN, SPEED, TYPE};
 use crate::car_type::CarType;
-use crate::editor::{self, EditScene, Name, ObjectView, Spawn};
-use crate::level::{Level, LevelObject};
-use crate::object::{Catalog, ObjectKind, Value};
-use crate::placement::{clamped, facing, free_spot, heading};
 use crate::scene_file::SceneData;
-use crate::sun::Sun;
-use crate::world::{ObjectId, World};
+use engine::module::base::Pose;
+use engine::module::editor::{self, EditScene, Name, ObjectView, Spawn};
+use engine::module::level::{Level, LevelObject};
+use engine::module::object::{Catalog, ObjectKind, Value};
+use engine::module::placement::{clamped, facing, free_spot, heading};
+use engine::module::sun::Sun;
+use engine::module::world::{ObjectId, World};
 
 pub type Editor = editor::Editor<CarSim>;
-pub type SceneFiles = crate::level::files::LevelFiles<CarSim>;
+pub type SceneFiles = engine::module::level::files::LevelFiles<CarSim>;
 
 const SPEED_STEP_KMH: i32 = 10;
 
@@ -330,11 +330,11 @@ mod tests {
     use crate::car::{CAR_REST_HEIGHT, DEFAULT_CAR, DEFAULT_PILLAR, DEFAULT_WALL, MAX_CARS, WALL};
     use crate::car_objects::SPIN;
     use crate::car_params::CarFiles;
-    use crate::editor::{Command, Ray, pick};
-    use crate::editor_ui;
-    use crate::obstacle::{MAX_OBSTACLES, ObstacleKind, RAMP_ANGLE_DEG};
-    use crate::placement::{AREA, MAX_HEIGHT, floor_height, footprints_overlap};
     use crate::vehicle::CarInput;
+    use engine::module::editor::{Command, Ray, pick};
+    use engine::module::editor_ui;
+    use engine::module::obstacle::{MAX_OBSTACLES, ObstacleKind, RAMP_ANGLE_DEG};
+    use engine::module::placement::{AREA, MAX_HEIGHT, floor_height, footprints_overlap};
 
     /// A ray straight down onto (x, z).
     fn down(x: f32, z: f32) -> Ray {

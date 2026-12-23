@@ -4,9 +4,9 @@
 //! that. Runs of the same build print the same numbers, except for `cost`.
 //!
 //! ```text
-//! cargo run --release -p engine --example physics_probe            (lists the sections)
-//! cargo run --release -p engine --example physics_probe drops ramp (runs these two)
-//! cargo run --release -p engine --example physics_probe all        (runs all, in seconds)
+//! cargo run --release -p cars --example physics_probe            (lists the sections)
+//! cargo run --release -p cars --example physics_probe drops ramp (runs these two)
+//! cargo run --release -p cars --example physics_probe all        (runs all, in seconds)
 //! ```
 //!
 //! What each section shows is in `SECTIONS`. Units are in the output; g is 9.81 m/s^2 and a
@@ -15,17 +15,17 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::time::Instant;
 
-use engine::car::launch::Launch;
-use engine::car::{CAR_REST_HEIGHT, CarSim, SimEvent};
-use engine::car_model::CarLibrary;
-use engine::car_params::CarFiles;
-use engine::car_type::CarType;
+use cars::car::launch::Launch;
+use cars::car::{CAR_REST_HEIGHT, CarSim, SimEvent};
+use cars::car_model::CarLibrary;
+use cars::car_params::CarFiles;
+use cars::car_type::CarType;
+use cars::parts::PartState;
+use cars::vehicle::{CarInput, WHEEL_RADIUS};
 use engine::module::assets;
 use engine::module::base::{GRAVITY, Pose};
 use engine::module::obstacle::ObstacleKind;
 use engine::module::time::DT;
-use engine::parts::PartState;
-use engine::vehicle::{CarInput, WHEEL_RADIUS};
 use glam::{Quat, Vec3};
 
 const IDLE: CarInput = CarInput {

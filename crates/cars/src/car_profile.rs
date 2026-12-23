@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use crate::car::MAX_CARS;
-use crate::profile::{self, Histogram, Phases};
-use crate::stats::DrawCount;
+use engine::module::profile::{self, Histogram, Phases};
+use engine::module::stats::DrawCount;
 
 pub type Profile = profile::Profile<Phase>;
 

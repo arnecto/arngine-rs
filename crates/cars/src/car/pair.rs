@@ -14,10 +14,10 @@ use super::{
     Against, Block, Car, Contact, Crush, IMPACT_GAP_STEPS, IMPACT_MIN_SPEED, MIN_DENT, Other,
     Resistance, SimEvent, StepCarry, contacts_with, face_of,
 };
-use crate::base::{Pose, from_rapier, to_rapier};
 use crate::debris::Debris;
 use crate::paint_damage::{PaintDamage, Rub};
-use crate::time::DT;
+use engine::module::base::{Pose, from_rapier, to_rapier};
+use engine::module::time::DT;
 
 /// The points of a car's collision parts within this distance (m) of the foremost one
 /// towards the other car are the face that is pressed into it. What lies farther back (the
@@ -525,14 +525,14 @@ mod tests {
     use glam::Quat;
 
     use super::*;
-    use crate::base::GRAVITY;
     use crate::car::{CAR_REST_HEIGHT, CarSim, CarSpawn, FRICTION, Layout, WALL};
     use crate::car_model::{self, CarModel};
     use crate::car_params::CarParams;
     use crate::car_type::CarType::{self, Crossover, Sedan};
-    use crate::obstacle::ObstacleKind;
     use crate::vehicle::CarInput;
-    use crate::world::ObjectId;
+    use engine::module::base::GRAVITY;
+    use engine::module::obstacle::ObstacleKind;
+    use engine::module::world::ObjectId;
 
     const NONE: CarInput = CarInput {
         throttle: false,

@@ -28,7 +28,7 @@ use glam::Vec3;
 use crate::car_body::{PAINT, PART_COUNT, PartKind, Surface};
 use crate::damage::ObstacleShape;
 use crate::parts::{Part, PartState};
-use crate::time::DT;
+use engine::module::time::DT;
 
 /// Largest value of each amount (also the range of the packed values).
 pub const MAX_WEAR: f32 = 2.0;

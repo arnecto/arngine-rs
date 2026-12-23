@@ -17,7 +17,7 @@ use rapier3d::prelude::{ActiveHooks, ColliderHandle, ContactModificationContext,
 
 use super::system::CarSystem;
 use super::{Car, Other};
-use crate::world::World;
+use engine::module::world::World;
 
 /// Two pushes of one obstacle whose directions are further apart than this (cosine, about
 /// 45 degrees) jam a car.

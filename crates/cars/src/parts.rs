@@ -17,11 +17,11 @@ use rapier3d::prelude::{
     Rotation as RapierRotation, SharedShape,
 };
 
-use crate::base::{Pose, from_rapier, to_rapier, to_rapier_rotation};
 use crate::car_body::{PART_COUNT, PartKind, Surface};
 use crate::car_params::{PartParams, PartsParams};
 use crate::lattice::Lattice;
-use crate::world::SCENE_GROUP;
+use engine::module::base::{Pose, from_rapier, to_rapier, to_rapier_rotation};
+use engine::module::world::SCENE_GROUP;
 
 /// Collision membership of free parts.
 pub const PART_GROUP: Group = Group::GROUP_2;

@@ -14,7 +14,7 @@ use super::bump_stop::BumpStops;
 use super::tyre::{self, Spinning, Torques, TyreState};
 use super::{Pedal, WHEEL_COUNT, WHEEL_RADIUS, WheelState, is_front, to_vector};
 use crate::car_params::{CarParams, SuspensionParams, WheelParams};
-use crate::time::DT;
+use engine::module::time::DT;
 
 /// Smallest cosine between the ground's normal and the suspension that counts in full: on
 /// steeper ground the spring does not push any harder.
@@ -338,12 +338,12 @@ mod tests {
     use std::f32::consts::PI;
 
     use super::*;
-    use crate::base::Pose;
     use crate::car::launch::Launch;
     use crate::car::{CAR_REST_HEIGHT, CarSim};
     use crate::car_type::CarType;
-    use crate::obstacle::ObstacleKind;
     use crate::vehicle::CarInput;
+    use engine::module::base::Pose;
+    use engine::module::obstacle::ObstacleKind;
 
     const NONE: CarInput = CarInput {
         throttle: false,

@@ -33,7 +33,6 @@ use rapier3d::prelude::{
     RigidBodyHandle, SharedShape, Vector as RapierVec3,
 };
 
-use crate::base::{Pose, from_rapier, to_rapier, to_rapier_rotation};
 use crate::breakage::{Breakage, Impact, Pane, PaneKind, PaneState};
 use crate::car_body::{self, PART_COUNT, PartKind, Section, Surface};
 use crate::car_model::CarModel;
@@ -43,16 +42,17 @@ use crate::car_type::CarType;
 use crate::crease::Creases;
 use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
-use crate::hash::Fnv1a64;
 use crate::lattice::Lattice;
-use crate::level::Passive;
-use crate::obstacle::{MAX_OBSTACLES, ObstacleKind};
 use crate::paint_damage::{PaintDamage, PaintTopology, Rub};
 use crate::parts::{PART_GROUP, Part, PartState, Parts, WHEEL_GROUP};
 use crate::side_crease::Ridge;
-use crate::time::DT;
 use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
-use crate::world::{Events, ObjectId, Prop, PropLook, PropSpec, World, solved_on_ground};
+use engine::module::base::{Pose, from_rapier, to_rapier, to_rapier_rotation};
+use engine::module::hash::Fnv1a64;
+use engine::module::level::Passive;
+use engine::module::obstacle::{MAX_OBSTACLES, ObstacleKind};
+use engine::module::time::DT;
+use engine::module::world::{Events, ObjectId, Prop, PropLook, PropSpec, World, solved_on_ground};
 
 mod friction;
 #[cfg(test)]
@@ -5945,7 +5945,7 @@ mod tests {
             ("test-two-tbone", 0x72f0_fc7b_bc09_97e5),
             ("test-two-head-on", 0x3ea9_0701_de98_0cfe),
         ];
-        let scenes = root.join(crate::level::DIR_NAME);
+        let scenes = root.join(engine::module::level::DIR_NAME);
         for entry in std::fs::read_dir(&scenes).expect("scenes/ is readable") {
             let path = entry.expect("scenes/ lists").path();
             if path

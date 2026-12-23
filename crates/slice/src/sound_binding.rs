@@ -13,11 +13,11 @@
 
 use std::path::Path;
 
-use engine::breakage::{PaneKind, PaneState};
-use engine::car::{CarSim, SimEvent};
-use engine::hooks::{CarHooks, FrameInfo, KeyCode};
+use cars::breakage::{PaneKind, PaneState};
+use cars::car::{CarSim, SimEvent};
+use cars::hooks::{CarHooks, FrameInfo, KeyCode};
+use cars::parts::PartState;
 use engine::module::audio::{self, Audio, LoopId, PlayParams, SoundId};
-use engine::parts::PartState;
 
 /// Top speed (m/s) of each made-up gear; the engine loop's pitch climbs through each.
 const GEARS: [f32; 5] = [9.0, 17.0, 26.0, 36.0, 48.0];
@@ -323,8 +323,8 @@ mod tests {
         SimEvent::Impact {
             car,
             other_car: None,
-            position: engine::car::CAR_START * scale,
-            normal: engine::car::CAR_START.normalize(),
+            position: cars::car::CAR_START * scale,
+            normal: cars::car::CAR_START.normalize(),
             speed: 8.0,
             impulse: 1000.0,
             ground: false,
@@ -351,13 +351,13 @@ mod tests {
             car: 1,
             kind: PaneKind::Window,
             state: PaneState::Broken,
-            position: engine::car::CAR_START * 0.0,
+            position: cars::car::CAR_START * 0.0,
         };
         let part = SimEvent::Part {
             car: 0,
-            kind: engine::car_body::PartKind::Hood,
+            kind: cars::car_body::PartKind::Hood,
             state: PartState::Off,
-            position: engine::car::CAR_START * 0.0,
+            position: cars::car::CAR_START * 0.0,
         };
         assert_eq!(one_shots(&[impact(0, 1.0), pane, part, pane, part]), 5);
     }

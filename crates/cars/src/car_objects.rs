@@ -4,12 +4,12 @@
 use crate::car::MAX_CARS;
 use crate::car::launch::{Direction, Launch, MAX_SPEED_KMH, MAX_SPIN_DPS};
 use crate::car_type::CarType;
-use crate::object::{
+use crate::scene_file;
+use engine::module::object::{
     Addition, Catalog, Choice, Group, Mark, ObjectKind, Part, Property, PropertyKind, Section,
     Turns, Value, Values,
 };
-use crate::obstacle::{self, ObstacleKind};
-use crate::scene_file;
+use engine::module::obstacle::{self, ObstacleKind};
 
 // The properties of a car.
 pub const TYPE: &str = "type";

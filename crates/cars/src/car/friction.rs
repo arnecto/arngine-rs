@@ -71,10 +71,10 @@ pub(super) mod tests {
     use glam::{Quat, Vec3};
 
     use super::super::*;
-    use crate::base::GRAVITY;
     use crate::car_model::{self, CarModel};
     use crate::car_type::CarType::{self, Crossover, Sedan};
     use crate::parts::PartState;
+    use engine::module::base::GRAVITY;
 
     pub(in crate::car) const NONE: CarInput = CarInput {
         throttle: false,

@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 use glam::{Mat3A, Mat4, Vec2, Vec3};
 use winit::window::Window;
 
-use crate::base::Pose;
 use crate::breakage::{Breakage, PaneKind, PaneState};
 use crate::car::{CAR_REST_HEIGHT, CarSim, CarView, MAX_CARS};
 use crate::car_body::{
@@ -28,31 +27,32 @@ use crate::car_body::{
 use crate::car_profile::{Phase, RenderStats};
 use crate::car_type::CarType;
 use crate::debris::{MAX_PIECES, MAX_SPARKS, Material, Particle};
-use crate::editor::gizmo::Camera;
-use crate::editor::{self, Ray};
 use crate::engine_bay::{self, BAY_COLOUR_COUNT, BayMesh, EngineBay};
-use crate::fly_camera::{FlyCamera, FlyInput};
-use crate::follow_camera::FollowCamera;
-use crate::gpu::{Gpu, RenderOptions};
 use crate::lattice::{Lattice, Moved, NormalTurns};
-use crate::obstacle::ObstacleKind;
-use crate::orbit_camera::OrbitCamera;
 use crate::parts::PartState;
-use crate::render::mesh::{
+use crate::shading::{self, FaceStarts, Shading};
+use crate::side_crease::MAX_RIDGES;
+use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
+use engine::module::base::Pose;
+use engine::module::editor::gizmo::Camera;
+use engine::module::editor::{self, Ray};
+use engine::module::fly_camera::{FlyCamera, FlyInput};
+use engine::module::follow_camera::FollowCamera;
+use engine::module::gpu::{Gpu, RenderOptions};
+use engine::module::obstacle::ObstacleKind;
+use engine::module::orbit_camera::OrbitCamera;
+use engine::module::render::mesh::{
     FLOATS_PER_INSTANCE, FLOATS_PER_VERTEX, INSTANCE_LAYOUT, Mesh, VERTEX_LAYOUT, box_mesh,
     highlighted, instance, instance_buffer,
 };
-use crate::render::{
+use engine::module::render::{
     FOV_Y_DEGREES, GroundShade, GroundShades, LitPipeline, MESH_BUFFERS, RenderLayer,
     SceneRenderer, SceneShader, SceneView, ShadowMap, Stage, in_far_shadow_map, in_near_shadow_map,
 };
-use crate::shading::{self, FaceStarts, Shading};
-use crate::side_crease::MAX_RIDGES;
-use crate::stats::DrawCount;
-use crate::sun::Sun;
-use crate::ui_layer::UiLayer;
-use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
-use crate::world::ObjectId;
+use engine::module::stats::DrawCount;
+use engine::module::sun::Sun;
+use engine::module::ui_layer::UiLayer;
+use engine::module::world::ObjectId;
 
 /// File name of the cars' shader in `assets/shaders/`, joined after the engine's.
 pub const SHADER_FILE: &str = "car.wgsl";
@@ -1974,8 +1974,8 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    use crate::render::{MAX_GROUND_SHADES, shader_files};
-    use crate::shader::ShaderSource;
+    use engine::module::render::{MAX_GROUND_SHADES, shader_files};
+    use engine::module::shader::ShaderSource;
 
     #[test]
     fn cylinder_triangles_face_outwards() {

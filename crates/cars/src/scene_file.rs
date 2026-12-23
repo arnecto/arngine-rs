@@ -6,16 +6,18 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::base::Pose;
 use crate::car::CarSim;
 use crate::car::launch::Launch;
 use crate::car_objects::{self, CATALOG};
 use crate::car_type::CarType;
-use crate::level::{self, Draft, DraftObject, Level, LevelError, LevelObject, UnknownObjects};
-use crate::object::Value;
-use crate::obstacle::ObstacleKind;
-use crate::sun::Sun;
-use crate::zone::Zone;
+use engine::module::base::Pose;
+use engine::module::level::{
+    self, Draft, DraftObject, Level, LevelError, LevelObject, UnknownObjects,
+};
+use engine::module::object::Value;
+use engine::module::obstacle::ObstacleKind;
+use engine::module::sun::Sun;
+use engine::module::zone::Zone;
 
 // ---------------------------------------------------------------------------------------
 // The file formats of versions 1 and 2. Files of them exist, so these types do not change.
@@ -409,10 +411,10 @@ mod tests {
     use crate::car::{self, CAR_REST_HEIGHT, DEFAULT_CAR, MAX_CARS};
     use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
     use crate::car_objects::{Added, SPEED, SPIN};
-    use crate::editor::Command;
-    use crate::level::{DIR_NAME, MAX_FILE_BYTES, list_levels};
-    use crate::obstacle::MAX_OBSTACLES;
     use crate::vehicle::CarInput;
+    use engine::module::editor::Command;
+    use engine::module::level::{DIR_NAME, MAX_FILE_BYTES, list_levels};
+    use engine::module::obstacle::MAX_OBSTACLES;
 
     /// A fresh, empty directory for one test.
     fn temp_dir(test: &str) -> PathBuf {
