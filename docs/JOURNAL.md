@@ -964,3 +964,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: wrote an invented method call into a test; patch scripts assumed line layouts that rustfmt had changed; the drag state made `Editor` too large for clippy's enum size lint (boxed).
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 335 engine and 14 binary pass (10 new: projection against the renderer's matrices and the cursor ray, ray to axis, handle hit test and constant size, drag along one axis as one undo step, limits, press without movement, handle before object, no handles with Select, hidden or running, snap, keys 1 and 2); the three hashes unchanged; `slice --car` started and closed, exit code 0.
 - Not verified: Linux, the gizmo on screen, dragging with a real mouse.
+
+### 2026-12-23 - editor step E7: rotate gizmo, obstacle yaw - Sonnet coder agent (delegated)
+- Done: the Rotate tool (`3`) with yaw, pitch and roll rings, and a Yaw field for obstacles (`Editor::set_yaw`). The drag math is in `editor/gizmo.rs`. No new crate. Spec 3.12 updated.
+- Choices not in the plan: rings turn as the keys do, with no stop at 90 degrees of pitch; whether a ring is turned in its plane or across the screen is settled when it is taken, so it cannot jump during a drag.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none found by the checks.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 343 engine and 14 binary pass (8 new: which objects have which rings; each ring turns a car exactly as its key does; 270 degrees without a jump and as one undo step; edge-on; a rolled car lifted and set down again; press without movement; 15 degree snap; the yaw of a tilted obstacle keeps the tilt); the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the rings on screen, turning with a real mouse.

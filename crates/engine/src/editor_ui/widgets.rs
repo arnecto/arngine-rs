@@ -237,6 +237,17 @@ pub(super) fn triple(ui: &mut Ui, tags: [Tag; 3], mut add: impl FnMut(&mut Ui, u
     }
 }
 
+/// One tagged number field across the width.
+pub(super) fn single(ui: &mut Ui, tag: Tag, add: impl FnOnce(&mut Ui, egui::Vec2)) {
+    let width = ui.available_width() - TAG_WIDTH;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        tag_box(ui, &tag);
+        number_style(ui);
+        add(ui, vec2(width, ROW_HEIGHT));
+    });
+}
+
 fn tag_box(ui: &mut Ui, tag: &Tag) {
     let (rect, response) = ui.allocate_exact_size(vec2(TAG_WIDTH, ROW_HEIGHT), Sense::hover());
     let corners = CornerRadius {

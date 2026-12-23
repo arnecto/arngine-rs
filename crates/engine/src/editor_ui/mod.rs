@@ -120,7 +120,11 @@ impl EditorUi {
             self.hidden = !self.hidden;
         }
         if !self.hidden {
-            for (key, tool) in [(Key::Num1, Tool::Select), (Key::Num2, Tool::Move)] {
+            for (key, tool) in [
+                (Key::Num1, Tool::Select),
+                (Key::Num2, Tool::Move),
+                (Key::Num3, Tool::Rotate),
+            ] {
                 if key_pressed(root, key) {
                     model.editor.tool = tool;
                 }
@@ -335,6 +339,8 @@ mod tests {
                 pose.position = Vec3::new(10.123_456, 25.0, -0.000_123);
                 pose.rotation = Quat::from_euler(glam::EulerRot::YZX, 1.234_567, 0.3, 2.9);
                 sim.place_car(sim.layout().cars[1].id, pose);
+                pose.position = Vec3::new(-3.000_111, 9.0, 4.0);
+                sim.place_obstacle(sim.layout().obstacles[0].id, pose);
                 editor.select(object);
                 let hash = sim.state_hash();
                 for _ in 0..4 {
@@ -746,6 +752,8 @@ mod tests {
         assert_eq!(harness.editor.tool, Tool::Move);
         harness.press(Key::Num1);
         assert_eq!(harness.editor.tool, Tool::Select);
+        harness.press(Key::Num3);
+        assert_eq!(harness.editor.tool, Tool::Rotate);
         harness.press(Key::Num2);
         assert_eq!(harness.editor.tool, Tool::Move);
         let search = harness.place_of("Search objects");

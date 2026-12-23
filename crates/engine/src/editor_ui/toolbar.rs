@@ -50,17 +50,18 @@ pub(super) fn tools(ui: &mut Ui, editor: &mut Editor, snap: &mut bool) {
     for (tool, icon, hint) in [
         (Tool::Select, Icon::Select, "Select (1)"),
         (Tool::Move, Icon::Move, "Move (2)"),
+        (Tool::Rotate, Icon::Rotate, "Rotate (3)"),
     ] {
         let button = IconButton::new(icon, "").on(editor.tool == tool);
         if ui.add(button).on_hover_text(hint).clicked() {
             editor.tool = tool;
         }
     }
-    // Step E7 brings it.
-    ui.add_enabled(false, IconButton::new(Icon::Rotate, ""))
-        .on_disabled_hover_text("Rotate (3): not there yet");
     let magnet = ui.add(IconButton::new(Icon::Magnet, "").on(*snap));
-    if magnet.on_hover_text("Snap the gizmo to 0.25 m").clicked() {
+    if magnet
+        .on_hover_text("Snap the gizmo to 0.25 m and 15 degrees")
+        .clicked()
+    {
         *snap = !*snap;
     }
 }

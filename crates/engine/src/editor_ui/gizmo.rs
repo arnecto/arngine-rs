@@ -7,7 +7,7 @@ use egui::{Color32, Pos2, Shape, Stroke, Ui, pos2};
 use super::theme::{self, Theme};
 use crate::car::CarSim;
 use crate::editor::Editor;
-use crate::editor::gizmo::{Axis, Camera, Handle};
+use crate::editor::gizmo::{Axis, Camera, Handle, Ring};
 
 /// Line widths, and the length of an arrow head, in points.
 const WIDTH: f32 = 3.0;
@@ -44,17 +44,28 @@ pub(super) fn draw(root: &Ui, editor: &Editor, sim: &CarSim, camera: &Camera) {
     let painter = root.painter_at(root.available_rect_before_wrap());
     let point = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
     for shape in &shapes {
-        let Handle::Move(axis) = shape.handle;
-        let width = if active == Some(shape.handle) {
-            WIDTH_ACTIVE
-        } else {
-            WIDTH
-        };
-        let color = color(theme, axis);
-        let centre = point(shape.centre);
-        let tip = point(shape.line[shape.line.len() - 1]);
-        painter.line_segment([centre, tip], Stroke::new(width, color));
-        painter.add(arrow_head(centre, tip, HEAD.max(width * 2.0), color));
+        let held = active == Some(shape.handle);
+        let width = if held { WIDTH_ACTIVE } else { WIDTH };
+        match shape.handle {
+            Handle::Move(axis) => {
+                let color = color(theme, axis);
+                let centre = point(shape.centre);
+                let tip = point(shape.line[shape.line.len() - 1]);
+                painter.line_segment([centre, tip], Stroke::new(width, color));
+                painter.add(arrow_head(centre, tip, HEAD.max(width * 2.0), color));
+            }
+            Handle::Turn(ring) => {
+                // The colours of the inspector's Y, P and R.
+                let axis = match ring {
+                    Ring::Yaw => Axis::Y,
+                    Ring::Pitch => Axis::Z,
+                    Ring::Roll => Axis::X,
+                };
+                let points = shape.line.iter().map(|&p| point(p)).collect();
+                let stroke = Stroke::new(width, color(theme, axis));
+                painter.add(Shape::line(points, stroke));
+            }
+        }
     }
     painter.circle_filled(point(shapes[0].centre), 4.0, Color32::WHITE);
 }

@@ -37,7 +37,7 @@ usage: slice [options]
                               up to 4 cars; left click/drag selects and moves a car or an
                               obstacle. Free camera: W/A/S/D fly,
                               Space up, Ctrl down, Shift faster, right drag look, wheel
-                              forward/back, C centres on the selection, H hides the panels, 1 and 2 choose the select and move tools. Up/Down height,
+                              forward/back, C centres on the selection, H hides the panels, 1, 2 and 3 choose the select, move and rotate tools. Up/Down height,
                               Left/Right yaw, Z/X roll and F/V pitch (car). +/- launch
                               speed, T launch direction, Enter start, R restore edited
                               layout, Backspace default, Ctrl+Z/Ctrl+Y undo/redo, Ctrl+S

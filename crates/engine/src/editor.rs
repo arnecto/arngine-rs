@@ -735,6 +735,24 @@ impl Editor {
         }
     }
 
+    /// Turns the selected obstacle about the world's vertical to `degrees` of yaw (see
+    /// `euler_degrees`); a tilt it has from a scene file stays. Does nothing unless an
+    /// obstacle is selected in edit mode.
+    pub fn set_yaw(&mut self, sim: &mut CarSim, degrees: f32) {
+        if let Some(object @ Object::Obstacle(_)) = self.highlight()
+            && let Some(old) = object.pose(sim)
+            && let Some(bounds) = object.bounds(sim)
+        {
+            let [yaw, ..] = euler_degrees(old.rotation);
+            let turn = Quat::from_rotation_y((degrees - yaw).to_radians());
+            let pose = Pose {
+                rotation: (turn * old.rotation).normalize(),
+                ..old
+            };
+            self.edit(sim, |_, sim| object.place(sim, clamped(pose, bounds)));
+        }
+    }
+
     /// Asks for the selected car to be of another type: the layout gets the type, and the
     /// car's place in it is brought inside the type's limits. The running scene is rebuilt
     /// for the type by whoever owns the cars' assets (`car_model::CarLibrary::sync`). Does
@@ -1005,7 +1023,7 @@ pub struct Summary {
 /// The keys of the editor, for the stderr line.
 pub const KEYS: &str = "E edit/resume, Enter start with launch, R restore edited layout, \
 Backspace default scene, Tab next car (run mode, several cars), +/- launch speed, T launch direction (of the selected car, else the driven one); in edit mode: left click/drag \
-select and move, H hide or show the editor panels, 1/2 select and move tool (the move gizmo drags along one axis), Delete removes the selected obstacle or car, Ctrl+Z undo, Ctrl+Y or \
+select and move, H hide or show the editor panels, 1/2/3 select, move and rotate tool (the gizmo drags along or round one axis), Delete removes the selected obstacle or car, Ctrl+Z undo, Ctrl+Y or \
 Ctrl+Shift+Z redo, Ctrl+S save the scene file; camera: W/A/S/D fly, Space up, Ctrl down, Shift faster, right drag look, \
 wheel forward/back, C centre on selection; Up/Down height, Left/Right yaw, Z/X roll, \
 F/V pitch";

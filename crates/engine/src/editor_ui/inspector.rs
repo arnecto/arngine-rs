@@ -8,7 +8,7 @@ use glam::Vec3;
 use super::Actions;
 use super::icons::{self, Icon};
 use super::theme::{self, ROW_HEIGHT};
-use super::widgets::{IconButton, Tag, field, number_style, section, segmented, triple};
+use super::widgets::{IconButton, Tag, field, number_style, section, segmented, single, triple};
 use crate::car::{CarId, CarSim};
 use crate::car_params::CarFiles;
 use crate::car_type::CarType;
@@ -166,7 +166,32 @@ fn transform(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object)
     });
     if matches!(object, Object::Car(_)) {
         rotation(ui, editor, sim, object);
+    } else {
+        obstacle_yaw(ui, editor, sim, object);
     }
+}
+
+/// An obstacle turns about the vertical only.
+fn obstacle_yaw(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object) {
+    let theme = theme::of(ui.ctx());
+    let Some(pose) = object.pose(sim) else {
+        return;
+    };
+    let [yaw, ..] = editor::euler_degrees(pose.rotation);
+    field(ui, "Yaw", "Yaw, degrees", |ui| {
+        let tag = Tag {
+            letter: "Y",
+            color: theme.axis_y,
+            hint: "Yaw, deg",
+        };
+        let mut new = None;
+        single(ui, tag, |ui, size| {
+            new = number(ui, size, yaw, -360.0..=360.0, 0.5);
+        });
+        if let Some(new) = new {
+            editor.set_yaw(sim, new);
+        }
+    });
 }
 
 fn rotation(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object) {

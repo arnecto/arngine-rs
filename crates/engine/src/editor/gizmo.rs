@@ -1,10 +1,12 @@
-//! The handles on the selected object that move it along one axis of the world: where they
-//! are on screen, which one is under the cursor, and what dragging it does. Headless: the
+//! The handles on the selected object that move it along one axis of the world or turn it
+//! round one: where they are on screen, which one is under the cursor, and what dragging it does. Headless: the
 //! panels only draw what `Editor::handles` says, so picture and hit test cannot differ.
 
-use glam::Vec3;
+use std::f32::consts::{PI, TAU};
 
-use super::{Editor, HEIGHT_STEP, Object, Ray, clamped};
+use glam::{Quat, Vec3};
+
+use super::{ANGLE_STEP, Editor, HEIGHT_STEP, Object, Ray, clamped};
 use crate::car::{CarSim, Pose};
 
 /// Length of an axis on screen, in points.
@@ -12,6 +14,15 @@ const AXIS_LENGTH: f32 = 90.0;
 /// The part of an axis next to the object that is not grabbed, so that a press there still
 /// drags the object over the ground.
 const AXIS_FREE: f32 = 0.18;
+/// Radius of a ring on screen, in points.
+const RING_RADIUS: f32 = 70.0;
+/// Straight pieces a ring is drawn and hit with.
+const RING_STEPS: u16 = 64;
+/// A ring whose plane the cursor's ray meets at a flatter angle than this (the sine) is
+/// seen edge-on: the cursor's way across the screen turns it instead.
+const EDGE_ON: f32 = 0.25;
+/// Flatter than this, the ray says nothing about an angle in the plane.
+const PARALLEL: f32 = 0.05;
 /// How far from a handle the cursor still takes it, in points.
 const HIT_DISTANCE: f32 = 8.0;
 /// An axis shorter than this on screen points at the camera and cannot be dragged, in
@@ -76,6 +87,7 @@ pub enum Tool {
     Select,
     #[default]
     Move,
+    Rotate,
 }
 
 /// An axis of the world.
@@ -98,10 +110,33 @@ impl Axis {
     }
 }
 
+/// What a ring turns, as the arrow and letter keys and the inspector's fields do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ring {
+    /// About the world's vertical.
+    Yaw,
+    /// About the car's side axis.
+    Pitch,
+    /// About the car's length.
+    Roll,
+}
+
+impl Ring {
+    /// The axis in the world for an object turned by `rotation`.
+    fn normal(self, rotation: Quat) -> Vec3 {
+        match self {
+            Self::Yaw => Vec3::Y,
+            Self::Pitch => (rotation * Vec3::Z).normalize_or(Vec3::Z),
+            Self::Roll => (rotation * Vec3::X).normalize_or(Vec3::X),
+        }
+    }
+}
+
 /// A part of the gizmo that can be dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Handle {
     Move(Axis),
+    Turn(Ring),
 }
 
 /// A handle as it is seen.
@@ -110,7 +145,7 @@ pub struct HandleShape {
     pub handle: Handle,
     /// The object's origin on screen, in pixels.
     pub centre: [f32; 2],
-    /// The line that is drawn and, past its free start, grabbed, in pixels.
+    /// The line that is drawn and grabbed (of an arrow past its free start), in pixels.
     pub line: Vec<[f32; 2]>,
 }
 
@@ -119,7 +154,7 @@ pub struct HandleShape {
 pub struct GizmoView {
     /// The editor's UI is shown.
     pub shown: bool,
-    /// Drags move in steps of 0.25 m.
+    /// Drags move in steps of 0.25 m and turn in steps of 15 degrees.
     pub snap: bool,
     /// Pixels per point of the window.
     pub scale: f32,
@@ -132,10 +167,72 @@ pub(super) struct Drag {
     handle: Handle,
     /// The pose when the drag began.
     start: Pose,
-    /// Where on the axis the cursor took hold, in metres from the start position.
-    grabbed: f32,
+    hold: Hold,
     /// Something was placed: from then on, returning to the start places it too.
     moved: bool,
+}
+
+/// Where the cursor took hold.
+#[derive(Clone, Copy, Debug)]
+enum Hold {
+    /// On an arrow, in metres from the start position along its axis.
+    Along(f32),
+    /// On a ring about `normal`, and how far it has been turned since, in radians.
+    Round {
+        normal: Vec3,
+        turned: f32,
+        by: Turning,
+    },
+}
+
+/// How the cursor's movement becomes an angle; chosen when the ring is taken.
+#[derive(Clone, Copy, Debug)]
+enum Turning {
+    /// The angle of the point under the cursor in the ring's plane, from `zero`.
+    Plane { zero: Vec3, last: f32 },
+    /// The ring is seen edge-on: the way of the cursor along `along` (unit, on screen)
+    /// from `press`, in pixels, over the ring's radius.
+    Screen {
+        press: [f32; 2],
+        along: [f32; 2],
+        radius: f32,
+    },
+}
+
+/// The angle about `normal` of the point where `ray` meets the plane through `centre`,
+/// from the direction `zero`; `None` if the ray does not meet it in front of the camera,
+/// or at a flatter angle than `least`.
+fn angle_in_plane(ray: &Ray, centre: Vec3, normal: Vec3, zero: Vec3, least: f32) -> Option<f32> {
+    let facing = normal.dot(ray.direction);
+    if facing.abs() < least {
+        return None;
+    }
+    let distance = normal.dot(centre - ray.origin) / facing;
+    if distance <= 0.0 {
+        return None;
+    }
+    let from_centre = ray.origin + ray.direction * distance - centre;
+    Some(
+        from_centre
+            .dot(normal.cross(zero))
+            .atan2(from_centre.dot(zero)),
+    )
+}
+
+/// The turn from angle `from` to angle `to` the short way, so that crossing half a turn
+/// is no jump.
+fn short_way(from: f32, to: f32) -> f32 {
+    (to - from + PI).rem_euclid(TAU) - PI
+}
+
+/// A fixed direction and every `RING_STEPS`th of a turn from it: the points of a ring.
+fn ring_points(centre: Vec3, normal: Vec3, radius: f32) -> impl Iterator<Item = Vec3> {
+    let zero = normal.any_orthonormal_vector();
+    let side = normal.cross(zero);
+    (0..=RING_STEPS).map(move |step| {
+        let (sin, cos) = (f32::from(step) / f32::from(RING_STEPS) * TAU).sin_cos();
+        centre + (zero * cos + side * sin) * radius
+    })
 }
 
 /// How far along the axis from `origin` (unit `axis`) the point closest to `ray` is;
@@ -198,6 +295,29 @@ impl Editor {
             return Vec::new();
         };
         let scale = self.gizmo.scale;
+        if self.tool == Tool::Rotate {
+            let car = matches!(self.highlight(), Some(Object::Car(_)));
+            let radius = camera.length_at(origin, RING_RADIUS * scale);
+            let rings: &[Ring] = if car {
+                &[Ring::Yaw, Ring::Pitch, Ring::Roll]
+            } else {
+                &[Ring::Yaw]
+            };
+            return rings
+                .iter()
+                .filter_map(|&ring| {
+                    let points = ring_points(origin, ring.normal(pose.rotation), radius);
+                    let line = points
+                        .map(|p| camera.project(p))
+                        .collect::<Option<Vec<_>>>()?;
+                    Some(HandleShape {
+                        handle: Handle::Turn(ring),
+                        centre,
+                        line,
+                    })
+                })
+                .collect();
+        }
         let length = camera.length_at(origin, AXIS_LENGTH * scale);
         Axis::ALL
             .into_iter()
@@ -260,29 +380,70 @@ impl Editor {
         let handle = self.handle_at(sim, camera, cursor)?;
         let object = self.highlight()?;
         let start = object.pose(sim)?;
-        let Handle::Move(axis) = handle;
+        let hold = match handle {
+            Handle::Move(axis) => {
+                Hold::Along(axis_parameter(ray, start.position, axis.direction())?)
+            }
+            Handle::Turn(ring) => {
+                let normal = ring.normal(start.rotation);
+                let by = self.turning(camera, ray, start.position, normal, cursor)?;
+                Hold::Round {
+                    normal,
+                    turned: 0.0,
+                    by,
+                }
+            }
+        };
         Some(Drag {
             object,
             handle,
             start,
-            grabbed: axis_parameter(ray, start.position, axis.direction())?,
+            hold,
             moved: false,
+        })
+    }
+
+    /// How a ring taken with `ray` at pixel `cursor` is turned.
+    fn turning(
+        &self,
+        camera: &Camera,
+        ray: &Ray,
+        centre: Vec3,
+        normal: Vec3,
+        cursor: (f64, f64),
+    ) -> Option<Turning> {
+        let zero = normal.any_orthonormal_vector();
+        if let Some(last) = angle_in_plane(ray, centre, normal, zero, EDGE_ON) {
+            return Some(Turning::Plane { zero, last });
+        }
+        // Edge-on: the cursor goes the way the front of the ring goes.
+        let to_eye = camera.eye - centre;
+        let towards = (to_eye - normal * normal.dot(to_eye)).try_normalize()?;
+        let radius = RING_RADIUS * self.gizmo.scale;
+        let world_radius = camera.length_at(centre, radius);
+        let front = centre + towards * world_radius;
+        let ahead = front + normal.cross(towards) * (world_radius * 0.1);
+        let ([x, y], [to_x, to_y]) = (camera.project(front)?, camera.project(ahead)?);
+        let length = (to_x - x).hypot(to_y - y);
+        (length > 1e-3).then(|| Turning::Screen {
+            press: [cursor.0 as f32, cursor.1 as f32],
+            along: [(to_x - x) / length, (to_y - y) / length],
+            radius,
         })
     }
 
     /// Carries on with what `press_view` grabbed.
     pub fn drag_view(&mut self, sim: &mut CarSim, camera: &Camera, cursor: (f64, f64)) {
         let ray = camera.ray(cursor);
-        let Some(drag) = self.handle.as_deref().copied() else {
+        let snap = self.gizmo.snap;
+        let Some(drag) = self.handle.as_mut() else {
             self.drag(sim, &ray);
             return;
         };
-        let Some(pose) = self.dragged_pose(sim, &drag, &ray) else {
+        let Some(pose) = drag.pose(sim, &ray, cursor, snap) else {
             return;
         };
-        if let Some(held) = &mut self.handle {
-            held.moved = true;
-        }
+        drag.moved = true;
         // Placing stops the car, so only a real change places.
         let object = drag.object;
         if object.pose(sim).is_some_and(|now| {
@@ -292,25 +453,51 @@ impl Editor {
             self.edit(sim, |_, sim| object.place(sim, pose));
         }
     }
+}
 
-    /// Where the drag puts its object for `ray`; `None` while nothing is to be placed.
-    fn dragged_pose(&self, sim: &CarSim, drag: &Drag, ray: &Ray) -> Option<Pose> {
-        let bounds = drag.object.bounds(sim)?;
-        let Handle::Move(axis) = drag.handle;
-        let direction = axis.direction();
-        let delta = axis_parameter(ray, drag.start.position, direction)? - drag.grabbed;
-        let delta = snapped(delta, HEIGHT_STEP, self.gizmo.snap);
-        if !drag.moved && delta.abs() < 1e-4 {
+impl Drag {
+    /// Where the drag puts its object for the cursor; `None` while nothing is to be placed.
+    fn pose(&mut self, sim: &CarSim, ray: &Ray, cursor: (f64, f64), snap: bool) -> Option<Pose> {
+        let bounds = self.object.bounds(sim)?;
+        let mut pose = self.start;
+        let amount = match (&mut self.hold, self.handle) {
+            (Hold::Along(grabbed), Handle::Move(axis)) => {
+                let along = axis_parameter(ray, self.start.position, axis.direction())?;
+                let delta = snapped(along - *grabbed, HEIGHT_STEP, snap);
+                pose.position += axis.direction() * delta;
+                delta
+            }
+            (Hold::Round { normal, turned, by }, Handle::Turn(_)) => {
+                match by {
+                    Turning::Plane { zero, last } => {
+                        let centre = self.start.position;
+                        let angle = angle_in_plane(ray, centre, *normal, *zero, PARALLEL)?;
+                        *turned += short_way(*last, angle);
+                        *last = angle;
+                    }
+                    Turning::Screen {
+                        press,
+                        along,
+                        radius,
+                    } => {
+                        let way = [cursor.0 as f32 - press[0], cursor.1 as f32 - press[1]];
+                        *turned = (way[0] * along[0] + way[1] * along[1]) / *radius;
+                    }
+                }
+                let angle = snapped(*turned, ANGLE_STEP, snap);
+                pose.rotation = (Quat::from_axis_angle(*normal, angle) * pose.rotation).normalize();
+                angle
+            }
+            // `grab_handle` makes the two match.
+            (Hold::Along(_), Handle::Turn(_)) | (Hold::Round { .. }, Handle::Move(_)) => {
+                return None;
+            }
+        };
+        if !self.moved && amount.abs() < 1e-4 {
             return None;
         }
-        let position = drag.start.position + direction * delta;
-        Some(clamped(
-            Pose {
-                position,
-                ..drag.start
-            },
-            bounds,
-        ))
+        // Turned, the car is lifted out of the ground as `set_car_angles` does.
+        Some(clamped(pose, bounds))
     }
 }
 
@@ -319,7 +506,7 @@ mod tests {
     use glam::{Mat4, camera};
 
     use super::*;
-    use crate::editor::{AREA, MAX_HEIGHT};
+    use crate::editor::{AREA, Command, MAX_HEIGHT, floor_height, obstacle_bounds};
     use crate::sun::Sun;
 
     const SIZE: (f32, f32) = (1280.0, 720.0);
@@ -579,5 +766,243 @@ mod tests {
             let moved = position(&sim, wall).z - start.z;
             assert!((moved - expected).abs() < 1e-4, "{metres}: {moved}");
         }
+    }
+
+    fn rotation(sim: &CarSim, object: Object) -> Quat {
+        object.pose(sim).expect("object").rotation
+    }
+
+    /// The object selected with the Rotate tool, seen from above and aside.
+    fn turning(object: impl Fn(&CarSim) -> Object) -> (CarSim, Editor, Camera, Object) {
+        let (sim, mut editor, _, _) = wall_selected();
+        let object = object(&sim);
+        editor.select(Some(object));
+        editor.tool = Tool::Rotate;
+        let camera = view_of(position(&sim, object));
+        (sim, editor, camera, object)
+    }
+
+    fn a_car(sim: &CarSim) -> Object {
+        Object::Car(sim.layout().cars[0].id)
+    }
+
+    fn a_wall(sim: &CarSim) -> Object {
+        Object::Obstacle(sim.layout().obstacles[0].id)
+    }
+
+    /// A pixel on `ring` that no other ring is near.
+    fn on_ring(sim: &CarSim, editor: &Editor, camera: &Camera, ring: Ring) -> (f64, f64) {
+        let shapes = editor.handles(sim, camera);
+        let handle = Handle::Turn(ring);
+        let shape = shapes.iter().find(|s| s.handle == handle).expect("ring");
+        let clear = shape.line.iter().find(|&&[x, y]| {
+            shapes.iter().filter(|s| s.handle != handle).all(|other| {
+                other
+                    .line
+                    .windows(2)
+                    .all(|s| distance_to_segment([x, y], s[0], s[1]) > 12.0)
+            })
+        });
+        let [x, y] = clear.expect("a clear point");
+        (f64::from(*x), f64::from(*y))
+    }
+
+    /// The pixel that shows the point of the ring's plane under `from`, turned by `degrees`.
+    fn turned_pixel(
+        camera: &Camera,
+        centre: Vec3,
+        normal: Vec3,
+        from: (f64, f64),
+        degrees: f32,
+    ) -> (f64, f64) {
+        let ray = camera.ray(from);
+        let distance = normal.dot(centre - ray.origin) / normal.dot(ray.direction);
+        let held = ray.origin + ray.direction * distance - centre;
+        let turned = Quat::from_axis_angle(normal, degrees.to_radians()) * held;
+        let [x, y] = camera.project(centre + turned).expect("in front");
+        (f64::from(x), f64::from(y))
+    }
+
+    #[test]
+    fn a_car_has_three_rings_and_an_obstacle_one() {
+        let (sim, editor, camera, _) = turning(a_car);
+        for ring in [Ring::Yaw, Ring::Pitch, Ring::Roll] {
+            let at = on_ring(&sim, &editor, &camera, ring);
+            assert_eq!(
+                editor.handle_at(&sim, &camera, at),
+                Some(Handle::Turn(ring))
+            );
+        }
+        let (sim, editor, camera, _) = turning(a_wall);
+        let handles: Vec<Handle> = editor
+            .handles(&sim, &camera)
+            .iter()
+            .map(|s| s.handle)
+            .collect();
+        assert_eq!(handles, [Handle::Turn(Ring::Yaw)]);
+    }
+
+    #[test]
+    fn a_ring_turns_as_the_keys_do() {
+        for (ring, command) in [
+            (Ring::Yaw, Command::YawLeft),
+            (Ring::Pitch, Command::PitchUp),
+            (Ring::Roll, Command::RollRight),
+        ] {
+            // A car turned every way, so that its own axes are not the world's.
+            let (mut sim, mut editor, _, car) = turning(a_car);
+            editor.set_car_angles(&mut sim, [40.0, 20.0, -30.0]);
+            editor.commit();
+            let mut by_key = CarSim::new();
+            by_key.set_layout(sim.layout());
+            editor.command(&mut by_key, command);
+            let camera = view_of(position(&sim, car));
+            let normal = ring.normal(rotation(&sim, car));
+            let from = on_ring(&sim, &editor, &camera, ring);
+            let to = turned_pixel(&camera, position(&sim, car), normal, from, 15.0);
+            assert!(editor.press_view(&sim, &camera, from));
+            assert_eq!(editor.grabbed_handle(), Some(Handle::Turn(ring)));
+            editor.drag_view(&mut sim, &camera, to);
+            let off = rotation(&sim, car).angle_between(rotation(&by_key, car));
+            assert!(off < 0.01, "{ring:?}: {off}");
+        }
+    }
+
+    #[test]
+    fn turning_past_half_a_turn_does_not_jump_and_is_one_undo_step() {
+        let (mut sim, mut editor, camera, wall) = turning(a_wall);
+        let start = rotation(&sim, wall);
+        let centre = position(&sim, wall);
+        let from = on_ring(&sim, &editor, &camera, Ring::Yaw);
+        assert!(editor.press_view(&sim, &camera, from));
+        let mut before = start;
+        for step in 1..=27 {
+            let degrees = step as f32 * 10.0;
+            let to = turned_pixel(&camera, centre, Vec3::Y, from, degrees);
+            editor.drag_view(&mut sim, &camera, to);
+            editor.commit();
+            let now = rotation(&sim, wall);
+            let moved = now.angle_between(before).to_degrees();
+            assert!((moved - 10.0).abs() < 0.5, "{degrees}: {moved}");
+            let off = now.angle_between(Quat::from_rotation_y(degrees.to_radians()) * start);
+            assert!(off < 0.01, "{degrees}: {off}");
+            before = now;
+        }
+        editor.release(None);
+        editor.undo(&mut sim, &mut Sun::default());
+        assert_eq!(rotation(&sim, wall), start);
+        assert!(!editor.can_undo());
+    }
+
+    #[test]
+    fn a_ring_seen_edge_on_is_turned_by_the_way_across_the_screen() {
+        let (mut sim, mut editor, _, wall) = turning(a_wall);
+        let centre = position(&sim, wall);
+        // Level with the ring's centre: the yaw ring is a line.
+        let camera = Camera {
+            eye: centre + Vec3::new(-12.0, 0.0, 0.0),
+            target: centre,
+            ..view_of(centre)
+        };
+        let from = on_ring(&sim, &editor, &camera, Ring::Yaw);
+        let start = rotation(&sim, wall);
+        assert!(editor.press_view(&sim, &camera, from));
+        // The front of a ring turned about +y goes to the right of this camera or left of
+        // it: half the ring's radius is half a radian.
+        let to = (from.0 + f64::from(RING_RADIUS) * 0.5, from.1);
+        editor.drag_view(&mut sim, &camera, to);
+        let turned = rotation(&sim, wall).angle_between(start);
+        assert!((turned - 0.5).abs() < 0.01, "{turned}");
+        // The front point follows the cursor.
+        let front = |rotation: Quat| {
+            let point = centre + rotation * start.inverse() * Vec3::NEG_X * 2.0;
+            camera.project(point).expect("in front")[0]
+        };
+        assert!(front(rotation(&sim, wall)) > front(start));
+        editor.drag_view(&mut sim, &camera, from);
+        assert!(rotation(&sim, wall).angle_between(start) < 1e-3);
+    }
+
+    #[test]
+    fn a_rolled_car_is_lifted_out_of_the_ground_and_comes_back_down() {
+        let (mut sim, mut editor, camera, car) = turning(a_car);
+        let start = car.pose(&sim).expect("car");
+        let bounds = car.bounds(&sim).expect("car");
+        let normal = Ring::Roll.normal(start.rotation);
+        let from = on_ring(&sim, &editor, &camera, Ring::Roll);
+        assert!(editor.press_view(&sim, &camera, from));
+        for degrees in [30.0, 60.0, 90.0] {
+            let to = turned_pixel(&camera, start.position, normal, from, degrees);
+            editor.drag_view(&mut sim, &camera, to);
+        }
+        let rolled = car.pose(&sim).expect("car");
+        let floor = floor_height(rolled.rotation, bounds);
+        assert!(rolled.position.y >= floor - 1e-4 && rolled.position.y > start.position.y);
+        editor.drag_view(&mut sim, &camera, from);
+        let back = car.pose(&sim).expect("car");
+        assert!((back.position - start.position).length() < 1e-4);
+        assert!(back.rotation.angle_between(start.rotation) < 1e-3);
+    }
+
+    #[test]
+    fn a_press_on_a_ring_without_movement_places_nothing() {
+        let (mut sim, mut editor, _, car) = turning(a_car);
+        sim.launch_all();
+        for _ in 0..20 {
+            sim.step(crate::vehicle::CarInput::default());
+        }
+        let camera = view_of(position(&sim, car));
+        let hash = sim.state_hash();
+        for ring in [Ring::Yaw, Ring::Pitch, Ring::Roll] {
+            let from = on_ring(&sim, &editor, &camera, ring);
+            assert!(editor.press_view(&sim, &camera, from));
+            editor.drag_view(&mut sim, &camera, from);
+            editor.release(Some(from));
+        }
+        assert_eq!(sim.state_hash(), hash);
+        assert!(!editor.can_undo());
+    }
+
+    #[test]
+    fn snap_turns_in_steps_of_15_degrees() {
+        let (mut sim, mut editor, camera, wall) = turning(a_wall);
+        editor.set_gizmo_view(GizmoView {
+            snap: true,
+            ..editor.gizmo
+        });
+        let start = rotation(&sim, wall);
+        let centre = position(&sim, wall);
+        let from = on_ring(&sim, &editor, &camera, Ring::Yaw);
+        assert!(editor.press_view(&sim, &camera, from));
+        for (degrees, expected) in [(5.0, 0.0), (10.0, 15.0), (44.0, 45.0), (0.0, 0.0)] {
+            let to = turned_pixel(&camera, centre, Vec3::Y, from, degrees);
+            editor.drag_view(&mut sim, &camera, to);
+            let turned = rotation(&sim, wall).angle_between(start).to_degrees();
+            assert!((turned - expected).abs() < 0.1, "{degrees}: {turned}");
+        }
+    }
+
+    #[test]
+    fn the_yaw_of_a_tilted_obstacle_keeps_its_tilt() {
+        let (mut sim, mut editor, _, wall) = turning(a_wall);
+        let Object::Obstacle(id) = wall else {
+            unreachable!("a wall");
+        };
+        let tilted = Pose {
+            position: Vec3::new(2.0, 8.0, 1.0),
+            rotation: Quat::from_euler(glam::EulerRot::YZX, 0.5, 0.3, -0.4),
+        };
+        sim.place_obstacle(id, tilted);
+        editor.set_yaw(&mut sim, 100.0);
+        let turned = wall.pose(&sim).expect("wall");
+        let [yaw, pitch, roll] = crate::editor::euler_degrees(turned.rotation);
+        assert!((yaw - 100.0).abs() < 0.01, "{yaw}");
+        assert!((pitch - 0.3_f32.to_degrees()).abs() < 0.01, "{pitch}");
+        assert!((roll - (-0.4_f32).to_degrees()).abs() < 0.01, "{roll}");
+        assert_eq!(turned.position, tilted.position);
+        let Some(o) = sim.layout().obstacle(id) else {
+            unreachable!("still there");
+        };
+        assert!(floor_height(turned.rotation, obstacle_bounds(o.kind)) <= turned.position.y);
     }
 }
