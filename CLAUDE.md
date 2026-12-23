@@ -32,7 +32,7 @@ A full game-engine project in Rust that is also an experiment: how well does Rus
 
 ## Layout
 The engine is being separated from the car game (`docs/PLAN_ENGINE_SPLIT.md`); this is the layout now, not the target.
-- `crates/engine`: library. Car-free: the window loop, the `app::App` trait a program implements, input actions, GPU setup, assets, audio, cameras, shadows, fixed step (`boundary.rs` lists these modules and tests that they name no car module). Still in the same crate until the split is done: the car scene (`car_app.rs`, the car simulation, deformation and renderer, the editor and its panels, scene files).
+- `crates/engine`: library. Car-free: the window loop, the `app::App` trait a program implements, input actions, GPU setup, assets, audio, cameras, shadows, the physics world (`world.rs`: ground, static props, object ids, events; a module runs in its step as a `world::System`), fixed step (`boundary.rs` lists these modules and tests that they name no car module). Still in the same crate until the split is done: the car scene (`car_app.rs`, the car simulation, deformation and renderer, the editor and its panels, scene files).
 - `crates/slice`: binary (arguments, folders) and the sphere demo of the vertical slice (simulation, physics, renderer), a program run by the engine's window.
 - `assets/`: models, meshes, shaders, car data and sounds loaded at runtime (shaders, meshes and car data hot reload).
 - `scenes/`: scene files of the car scene.
