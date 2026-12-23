@@ -109,7 +109,7 @@ pub mod editor_ui {
 }
 
 pub mod scene {
-    pub use crate::scene::{GROUND, GROUND_CENTRE, Layout, Scene, SceneObject};
+    pub use crate::scene::{GROUND, GROUND_CENTRE, Layout, Scene, SceneApp, SceneObject};
 }
 
 pub mod level {

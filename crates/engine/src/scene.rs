@@ -1,5 +1,6 @@
 //! The level that runs: the world with its ground, the layout of the engine's objects and
-//! the props that follow it (`docs/PLAN_SCENE.md`). It needs no window, renderer or editor.
+//! the props that follow it (`docs/PLAN_SCENE.md`). It needs no window, renderer or editor;
+//! `SceneApp` is the program that shows and edits it.
 //!
 //! An object stands where the layout has it, until a game `put`s it elsewhere: the layout
 //! is not told, so `reset` puts it back.
@@ -15,10 +16,12 @@ use crate::obstacle;
 use crate::placement::{clamped, free_spot};
 use crate::world::{Events, ObjectId, PropLook, PropSpec, System, World};
 
+mod app;
 #[cfg(feature = "editor")]
 mod edit;
 mod objects;
 
+pub use app::SceneApp;
 pub use objects::{Layout, SceneObject};
 use objects::{change_to, insert_prop, is_called, keep_only_ones, next_number, prop_spec};
 
@@ -303,6 +306,17 @@ impl Scene {
     pub fn pose(&self, id: ObjectId) -> Option<Pose> {
         self.layout.get(id)?;
         self.world.prop(id).map(|prop| prop.pose())
+    }
+
+    /// The objects that were `put` since the level began, with where they are now, in the
+    /// order of the layout.
+    pub(crate) fn moved(&self) -> impl Iterator<Item = (ObjectId, Pose)> + '_ {
+        let moved = self
+            .layout
+            .own
+            .iter()
+            .filter(|o| self.moved.contains(&o.id));
+        moved.filter_map(|o| Some((o.id, self.world.prop(o.id)?.pose())))
     }
 
     /// The objects as a level file has them, where a reset puts them.
