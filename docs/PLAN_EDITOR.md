@@ -99,7 +99,7 @@ Shortcuts, gizmo details and play-mode tint of Godot, Unity and Blender were **n
 
 All steps go to Sonnet coder agents (`standard-worker`); the main session reviews, runs and shows each result. Each ends with `cargo fmt --check`, clippy `-D warnings`, release tests, the three headless hashes unchanged, a window smoke test (resize, minimize, close), a journal entry and one commit.
 
-| # | Step | Files (in `crates/engine/src` unless said) | Size | The owner sees |
+| # | Step | Files (in `crates/engine/src` at the time; the car files are in `crates/cars/src` now) | Size | The owner sees |
 |---|---|---|---|---|
 | E0 | Split `editor_ui.rs` into `editor_ui/` (`mod`, `outliner`, `inspector`); no visible change | `editor_ui*` | about 500, mostly moved | nothing |
 | E1 | Graphite theme, icons, new Inspector look (sections, coloured X Y Z, segmented choices) | `editor_ui/theme.rs`, `icons.rs`, `inspector.rs`, `ui_layer.rs` | about 450 | a modern inspector |

@@ -9,11 +9,11 @@ pub const DEFAULT_SHADOW_MAP_SIZE: u32 = 2048;
 /// Radius of the bounding sphere the light projection covers, centred at the origin:
 /// the half diagonal of the 100-unit simulation cube (50 * sqrt(3)) plus 2 units of
 /// margin, which is more than the largest sphere radius (1.5).
-pub const SCENE_RADIUS: f32 = 50.0 * 1.732_050_8 + 2.0;
+pub(crate) const SCENE_RADIUS: f32 = 50.0 * 1.732_050_8 + 2.0;
 
 /// Extra depth range in front of and behind the bounding sphere, in world units, so
 /// geometry on the sphere's surface never touches the near or far plane.
-pub const DEPTH_MARGIN: f32 = 2.0;
+pub(crate) const DEPTH_MARGIN: f32 = 2.0;
 
 /// Constant depth bias subtracted from the fragment's light-space depth (0..1 range).
 pub const DEPTH_BIAS: f32 = 0.0005;
@@ -34,13 +34,18 @@ pub fn light_view_proj(light_dir: Vec3) -> Mat4 {
 }
 
 /// The same projection for any bounding sphere (`centre`, `radius`).
-pub fn light_view_proj_sphere(light_dir: Vec3, centre: Vec3, radius: f32) -> Mat4 {
+pub(crate) fn light_view_proj_sphere(light_dir: Vec3, centre: Vec3, radius: f32) -> Mat4 {
     light_view_proj_box(light_dir, centre, radius, radius + DEPTH_MARGIN)
 }
 
 /// Orthographic view-projection of a light that covers `radius` to each side of `centre`
 /// across the light and `distance` in front of and behind it along the light.
-pub fn light_view_proj_box(light_dir: Vec3, centre: Vec3, radius: f32, distance: f32) -> Mat4 {
+pub(crate) fn light_view_proj_box(
+    light_dir: Vec3,
+    centre: Vec3,
+    radius: f32,
+    distance: f32,
+) -> Mat4 {
     let dir = light_dir.normalize_or(Vec3::Y);
     let eye = centre + dir * distance;
     // Any up vector works for a directional light as long as it is not parallel to

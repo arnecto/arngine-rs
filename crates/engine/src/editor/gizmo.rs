@@ -6,8 +6,11 @@ use std::f32::consts::{PI, TAU};
 
 use glam::{Quat, Vec3};
 
-use super::{ANGLE_STEP, Editor, HEIGHT_STEP, Object, Ray, clamped};
-use crate::car::{CarSim, Pose};
+use super::{ANGLE_STEP, EditScene, Editor, HEIGHT_STEP, Ray, place, view};
+use crate::base::Pose;
+use crate::object::Turns;
+use crate::placement::clamped;
+use crate::world::ObjectId;
 
 /// Length of an axis on screen, in points.
 const AXIS_LENGTH: f32 = 90.0;
@@ -92,14 +95,14 @@ pub enum Tool {
 
 /// An axis of the world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Axis {
+pub(crate) enum Axis {
     X,
     Y,
     Z,
 }
 
 impl Axis {
-    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+    pub(crate) const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
 
     fn direction(self) -> Vec3 {
         match self {
@@ -112,12 +115,12 @@ impl Axis {
 
 /// What a ring turns, as the arrow and letter keys and the inspector's fields do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ring {
+pub(crate) enum Ring {
     /// About the world's vertical.
     Yaw,
-    /// About the car's side axis.
+    /// About the object's side axis.
     Pitch,
-    /// About the car's length.
+    /// About the object's length.
     Roll,
 }
 
@@ -134,14 +137,14 @@ impl Ring {
 
 /// A part of the gizmo that can be dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Handle {
+pub(crate) enum Handle {
     Move(Axis),
     Turn(Ring),
 }
 
 /// A handle as it is seen.
 #[derive(Clone, Debug)]
-pub struct HandleShape {
+pub(crate) struct HandleShape {
     pub handle: Handle,
     /// The object's origin on screen, in pixels.
     pub centre: [f32; 2],
@@ -151,7 +154,7 @@ pub struct HandleShape {
 
 /// How the panels want the gizmo. The default shows none, as before the first frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct GizmoView {
+pub(crate) struct GizmoView {
     /// The editor's UI is shown.
     pub shown: bool,
     /// Drags move in steps of 0.25 m and turn in steps of 15 degrees.
@@ -163,7 +166,7 @@ pub struct GizmoView {
 /// A handle being dragged.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Drag {
-    object: Object,
+    object: ObjectId,
     handle: Handle,
     /// The pose when the drag began.
     start: Pose,
@@ -237,7 +240,7 @@ fn ring_points(centre: Vec3, normal: Vec3, radius: f32) -> impl Iterator<Item = 
 
 /// How far along the axis from `origin` (unit `axis`) the point closest to `ray` is;
 /// `None` if the ray runs nearly along the axis or the point is behind the camera.
-pub fn axis_parameter(ray: &Ray, origin: Vec3, axis: Vec3) -> Option<f32> {
+pub(crate) fn axis_parameter(ray: &Ray, origin: Vec3, axis: Vec3) -> Option<f32> {
     let cosine = axis.dot(ray.direction);
     let crossing = 1.0 - cosine * cosine;
     if crossing < LEAST_CROSSING {
@@ -251,7 +254,7 @@ pub fn axis_parameter(ray: &Ray, origin: Vec3, axis: Vec3) -> Option<f32> {
 }
 
 /// `value` in whole steps of `step` if `snap`.
-pub fn snapped(value: f32, step: f32, snap: bool) -> f32 {
+pub(crate) fn snapped(value: f32, step: f32, snap: bool) -> f32 {
     if snap {
         (value / step).round() * step
     } else {
@@ -270,38 +273,37 @@ fn distance_to_segment(point: [f32; 2], from: [f32; 2], to: [f32; 2]) -> f32 {
     (point[0] - from[0] - share * dx).hypot(point[1] - from[1] - share * dy)
 }
 
-impl Editor {
+impl<S: EditScene> Editor<S> {
     /// Tells the editor what the panels show, each frame.
-    pub fn set_gizmo_view(&mut self, view: GizmoView) {
+    pub(crate) fn set_gizmo_view(&mut self, view: GizmoView) {
         self.gizmo = view;
     }
 
     /// The handle being dragged.
-    pub fn grabbed_handle(&self) -> Option<Handle> {
+    pub(crate) fn grabbed_handle(&self) -> Option<Handle> {
         self.handle.as_ref().map(|drag| drag.handle)
     }
 
     /// The handles of the selected object; none in run mode, with the Select tool or while
     /// the UI is hidden.
-    pub fn handles(&self, sim: &CarSim, camera: &Camera) -> Vec<HandleShape> {
+    pub(crate) fn handles(&self, scene: &S, camera: &Camera) -> Vec<HandleShape> {
         if !self.gizmo.shown || self.tool == Tool::Select {
             return Vec::new();
         }
-        let Some(pose) = self.highlight().and_then(|object| object.pose(sim)) else {
+        let Some(object) = self.selected().and_then(|id| view(scene, id)) else {
             return Vec::new();
         };
+        let pose = object.pose;
         let origin = pose.position;
         let Some(centre) = camera.project(origin) else {
             return Vec::new();
         };
         let scale = self.gizmo.scale;
         if self.tool == Tool::Rotate {
-            let car = matches!(self.highlight(), Some(Object::Car(_)));
             let radius = camera.length_at(origin, RING_RADIUS * scale);
-            let rings: &[Ring] = if car {
-                &[Ring::Yaw, Ring::Pitch, Ring::Roll]
-            } else {
-                &[Ring::Yaw]
+            let rings: &[Ring] = match object.turns {
+                Turns::Free => &[Ring::Yaw, Ring::Pitch, Ring::Roll],
+                Turns::Yaw => &[Ring::Yaw],
             };
             return rings
                 .iter()
@@ -338,10 +340,15 @@ impl Editor {
     }
 
     /// The handle under pixel `cursor`, the nearest if there are several.
-    pub fn handle_at(&self, sim: &CarSim, camera: &Camera, cursor: (f64, f64)) -> Option<Handle> {
+    pub(crate) fn handle_at(
+        &self,
+        scene: &S,
+        camera: &Camera,
+        cursor: (f64, f64),
+    ) -> Option<Handle> {
         let at = [cursor.0 as f32, cursor.1 as f32];
         let reach = HIT_DISTANCE * self.gizmo.scale;
-        self.handles(sim, camera)
+        self.handles(scene, camera)
             .into_iter()
             .filter_map(|shape| {
                 let distance = shape
@@ -357,29 +364,29 @@ impl Editor {
 
     /// The left button went down at `cursor`: a handle there is grabbed before any object,
     /// else as `press`. Returns whether something was grabbed.
-    pub fn press_view(&mut self, sim: &CarSim, camera: &Camera, cursor: (f64, f64)) -> bool {
+    pub fn press_view(&mut self, scene: &S, camera: &Camera, cursor: (f64, f64)) -> bool {
         if !self.active {
             return false;
         }
         self.commit();
         let ray = camera.ray(cursor);
-        if let Some(drag) = self.grab_handle(sim, camera, &ray, cursor) {
+        if let Some(drag) = self.grab_handle(scene, camera, &ray, cursor) {
             self.handle = Some(Box::new(drag));
             return true;
         }
-        self.press(sim, &ray, cursor)
+        self.press(scene, &ray, cursor)
     }
 
     fn grab_handle(
         &self,
-        sim: &CarSim,
+        scene: &S,
         camera: &Camera,
         ray: &Ray,
         cursor: (f64, f64),
     ) -> Option<Drag> {
-        let handle = self.handle_at(sim, camera, cursor)?;
-        let object = self.highlight()?;
-        let start = object.pose(sim)?;
+        let handle = self.handle_at(scene, camera, cursor)?;
+        let object = view(scene, self.selected()?)?;
+        let start = object.pose;
         let hold = match handle {
             Handle::Move(axis) => {
                 Hold::Along(axis_parameter(ray, start.position, axis.direction())?)
@@ -395,7 +402,7 @@ impl Editor {
             }
         };
         Some(Drag {
-            object,
+            object: object.id,
             handle,
             start,
             hold,
@@ -433,32 +440,41 @@ impl Editor {
     }
 
     /// Carries on with what `press_view` grabbed.
-    pub fn drag_view(&mut self, sim: &mut CarSim, camera: &Camera, cursor: (f64, f64)) {
+    pub fn drag_view(&mut self, scene: &mut S, camera: &Camera, cursor: (f64, f64)) {
         let ray = camera.ray(cursor);
         let snap = self.gizmo.snap;
         let Some(drag) = self.handle.as_mut() else {
-            self.drag(sim, &ray);
+            self.drag(scene, &ray);
             return;
         };
-        let Some(pose) = drag.pose(sim, &ray, cursor, snap) else {
+        let id = drag.object;
+        let Some(object) = view(scene, id) else {
+            return;
+        };
+        let Some(pose) = drag.pose(object.bounds, &ray, cursor, snap) else {
             return;
         };
         drag.moved = true;
-        // Placing stops the car, so only a real change places.
-        let object = drag.object;
-        if object.pose(sim).is_some_and(|now| {
-            now.position.distance(pose.position) > 1e-4
-                || now.rotation.angle_between(pose.rotation) > 1e-3
-        }) {
-            self.edit(sim, |_, sim| object.place(sim, pose));
+        // Placing stops the object, so only a real change places.
+        let now = object.pose;
+        if now.position.distance(pose.position) > 1e-4
+            || now.rotation.angle_between(pose.rotation) > 1e-3
+        {
+            self.edit(scene, |_, scene| place(scene, id, pose));
         }
     }
 }
 
 impl Drag {
-    /// Where the drag puts its object for the cursor; `None` while nothing is to be placed.
-    fn pose(&mut self, sim: &CarSim, ray: &Ray, cursor: (f64, f64), snap: bool) -> Option<Pose> {
-        let bounds = self.object.bounds(sim)?;
+    /// Where the drag puts its object, of these bounds, for the cursor; `None` while nothing
+    /// is to be placed.
+    fn pose(
+        &mut self,
+        bounds: [Vec3; 2],
+        ray: &Ray,
+        cursor: (f64, f64),
+        snap: bool,
+    ) -> Option<Pose> {
         let mut pose = self.start;
         let amount = match (&mut self.hold, self.handle) {
             (Hold::Along(grabbed), Handle::Move(axis)) => {
@@ -496,7 +512,7 @@ impl Drag {
         if !self.moved && amount.abs() < 1e-4 {
             return None;
         }
-        // Turned, the car is lifted out of the ground as `set_car_angles` does.
+        // Turned, it is lifted out of the ground as `set_angles` does.
         Some(clamped(pose, bounds))
     }
 }
@@ -506,7 +522,9 @@ mod tests {
     use glam::{Mat4, camera};
 
     use super::*;
-    use crate::editor::{AREA, Command, MAX_HEIGHT, floor_height, obstacle_bounds};
+    use crate::editor::Command;
+    use crate::editor::toy::{BLOCK, ROBOT, Toy};
+    use crate::placement::{AREA, MAX_HEIGHT, euler_degrees, floor_height};
     use crate::sun::Sun;
 
     const SIZE: (f32, f32) = (1280.0, 720.0);
@@ -521,34 +539,34 @@ mod tests {
     }
 
     /// An editor in edit mode with the wall selected, seen from nearby.
-    fn wall_selected() -> (CarSim, Editor, Camera, Object) {
-        let sim = CarSim::new();
+    fn wall_selected() -> (Toy, Editor<Toy>, Camera, ObjectId) {
+        let scene = Toy::default();
         let mut editor = Editor::default();
         editor.toggle();
-        let wall = Object::Obstacle(sim.layout().obstacles[0].id);
+        let wall = BLOCK;
         editor.select(Some(wall));
         editor.set_gizmo_view(GizmoView {
             shown: true,
             snap: false,
             scale: 1.0,
         });
-        let camera = view_of(wall.pose(&sim).expect("wall").position);
-        (sim, editor, camera, wall)
+        let camera = view_of(position(&scene, wall));
+        (scene, editor, camera, wall)
     }
 
-    fn position(sim: &CarSim, object: Object) -> Vec3 {
-        object.pose(sim).expect("object").position
+    fn position(scene: &Toy, object: ObjectId) -> Vec3 {
+        scene.object(object).expect("object").pose.position
     }
 
     /// A pixel on the handle, `share` of the way along its line.
     fn on_handle(
-        sim: &CarSim,
-        editor: &Editor,
+        scene: &Toy,
+        editor: &Editor<Toy>,
         camera: &Camera,
         handle: Handle,
         share: f32,
     ) -> (f64, f64) {
-        let shapes = editor.handles(sim, camera);
+        let shapes = editor.handles(scene, camera);
         let shape = shapes.iter().find(|s| s.handle == handle).expect("handle");
         let (from, to) = (shape.line[0], shape.line[1]);
         let at = |i: usize| f64::from(from[i] + share * (to[i] - from[i]));
@@ -615,29 +633,29 @@ mod tests {
 
     #[test]
     fn each_axis_has_a_handle_of_the_same_size_at_any_distance() {
-        let (sim, editor, camera, wall) = wall_selected();
+        let (scene, editor, camera, wall) = wall_selected();
         let handles: Vec<Handle> = editor
-            .handles(&sim, &camera)
+            .handles(&scene, &camera)
             .iter()
             .map(|s| s.handle)
             .collect();
         assert_eq!(handles, Axis::ALL.map(Handle::Move));
         for axis in Axis::ALL {
-            let at = on_handle(&sim, &editor, &camera, Handle::Move(axis), 0.8);
+            let at = on_handle(&scene, &editor, &camera, Handle::Move(axis), 0.8);
             assert_eq!(
-                editor.handle_at(&sim, &camera, at),
+                editor.handle_at(&scene, &camera, at),
                 Some(Handle::Move(axis))
             );
         }
-        assert_eq!(editor.handle_at(&sim, &camera, (5.0, 5.0)), None);
+        assert_eq!(editor.handle_at(&scene, &camera, (5.0, 5.0)), None);
         // Twice as far, the upright axis is about as long on screen.
-        let origin = position(&sim, wall);
+        let origin = position(&scene, wall);
         let farther = Camera {
             eye: origin + (camera.eye - origin) * 2.0,
             ..camera
         };
         let height = |camera: &Camera| {
-            let shape = editor.handles(&sim, camera).swap_remove(1);
+            let shape = editor.handles(&scene, camera).swap_remove(1);
             shape.centre[1] - shape.line[1][1]
         };
         let (near, far) = (height(&camera), height(&farther));
@@ -647,26 +665,26 @@ mod tests {
     #[test]
     fn dragging_an_axis_moves_along_it_only_as_one_undo_step() {
         for axis in Axis::ALL {
-            let (mut sim, mut editor, camera, wall) = wall_selected();
-            let start = position(&sim, wall);
-            let from = on_handle(&sim, &editor, &camera, Handle::Move(axis), 0.6);
-            assert!(editor.press_view(&sim, &camera, from));
+            let (mut scene, mut editor, camera, wall) = wall_selected();
+            let start = position(&scene, wall);
+            let from = on_handle(&scene, &editor, &camera, Handle::Move(axis), 0.6);
+            assert!(editor.press_view(&scene, &camera, from));
             assert_eq!(editor.grabbed_handle(), Some(Handle::Move(axis)));
             let direction = axis.direction();
             for metres in [0.4, 0.9, 1.3] {
                 let to = farther(&camera, start, direction, from, metres);
-                editor.drag_view(&mut sim, &camera, to);
+                editor.drag_view(&mut scene, &camera, to);
                 // The panels commit every frame; the drag stays one step.
                 editor.commit();
             }
             editor.release(None);
-            let moved = position(&sim, wall) - start;
+            let moved = position(&scene, wall) - start;
             assert!(
                 (moved - direction * 1.3).length() < 0.02,
                 "{axis:?}: {moved}"
             );
-            editor.undo(&mut sim, &mut Sun::default());
-            assert_eq!(position(&sim, wall), start);
+            editor.undo(&mut scene, &mut Sun::default());
+            assert_eq!(position(&scene, wall), start);
             assert!(!editor.can_undo());
         }
     }
@@ -680,119 +698,115 @@ mod tests {
             // The wall stands on the ground already.
             (Axis::Y, -10.0, 1.5),
         ] {
-            let (mut sim, mut editor, camera, wall) = wall_selected();
-            let start = position(&sim, wall);
-            let from = on_handle(&sim, &editor, &camera, Handle::Move(axis), 0.6);
+            let (mut scene, mut editor, camera, wall) = wall_selected();
+            let start = position(&scene, wall);
+            let from = on_handle(&scene, &editor, &camera, Handle::Move(axis), 0.6);
             let origin_ray = axis_parameter(&camera.ray(from), start, axis.direction());
             let grabbed = origin_ray.expect("crosses");
-            assert!(editor.press_view(&sim, &camera, from));
+            assert!(editor.press_view(&scene, &camera, from));
             // A camera above the target point, for a pixel far along the axis.
             let target = start + axis.direction() * (grabbed + metres);
             let looking = view_of(target);
             let (x, y) = (f64::from(SIZE.0) / 2.0, f64::from(SIZE.1) / 2.0);
-            editor.drag_view(&mut sim, &looking, (x, y));
-            let at = position(&sim, wall)[axis as usize];
+            editor.drag_view(&mut scene, &looking, (x, y));
+            let at = position(&scene, wall)[axis as usize];
             assert!((at - limit).abs() < 1e-3, "{axis:?} {metres}: {at}");
         }
     }
 
     #[test]
     fn a_press_without_movement_places_nothing() {
-        let (mut sim, mut editor, _, _) = wall_selected();
-        let car = Object::Car(sim.layout().cars[0].id);
-        editor.select(Some(car));
-        sim.launch_all();
-        for _ in 0..20 {
-            sim.step(crate::vehicle::CarInput::default());
-        }
-        let camera = view_of(position(&sim, car));
-        let hash = sim.state_hash();
-        let from = on_handle(&sim, &editor, &camera, Handle::Move(Axis::X), 0.6);
-        assert!(editor.press_view(&sim, &camera, from));
+        let (mut scene, mut editor, _, _) = wall_selected();
+        let robot = ROBOT;
+        editor.select(Some(robot));
+        let camera = view_of(position(&scene, robot));
+        let placed = scene.placed;
+        let from = on_handle(&scene, &editor, &camera, Handle::Move(Axis::X), 0.6);
+        assert!(editor.press_view(&scene, &camera, from));
         for _ in 0..3 {
-            editor.drag_view(&mut sim, &camera, from);
+            editor.drag_view(&mut scene, &camera, from);
         }
         editor.release(Some(from));
-        assert_eq!(sim.state_hash(), hash);
+        assert_eq!(scene.placed, placed);
         assert!(!editor.can_undo());
-        assert_eq!(editor.highlight(), Some(car));
+        assert_eq!(editor.selected(), Some(robot));
     }
 
     #[test]
     fn a_handle_is_taken_before_the_object_behind_it() {
-        let (sim, mut editor, camera, wall) = wall_selected();
+        let (scene, mut editor, camera, wall) = wall_selected();
         // A press on the axis of the selected wall, over whatever lies behind.
-        let at = on_handle(&sim, &editor, &camera, Handle::Move(Axis::Y), 0.9);
-        assert!(editor.press_view(&sim, &camera, at));
+        let at = on_handle(&scene, &editor, &camera, Handle::Move(Axis::Y), 0.9);
+        assert!(editor.press_view(&scene, &camera, at));
         assert_eq!(editor.grabbed_handle(), Some(Handle::Move(Axis::Y)));
-        assert_eq!(editor.highlight(), Some(wall));
+        assert_eq!(editor.selected(), Some(wall));
         editor.release(Some(at));
-        assert_eq!(editor.highlight(), Some(wall));
+        assert_eq!(editor.selected(), Some(wall));
     }
 
     #[test]
     fn there_are_no_handles_with_select_hidden_or_running() {
-        let (sim, mut editor, camera, _) = wall_selected();
-        let at = on_handle(&sim, &editor, &camera, Handle::Move(Axis::Y), 0.9);
+        let (scene, mut editor, camera, _) = wall_selected();
+        let at = on_handle(&scene, &editor, &camera, Handle::Move(Axis::Y), 0.9);
         let view = editor.gizmo;
         editor.tool = Tool::Select;
-        assert!(editor.handles(&sim, &camera).is_empty());
-        assert_eq!(editor.handle_at(&sim, &camera, at), None);
+        assert!(editor.handles(&scene, &camera).is_empty());
+        assert_eq!(editor.handle_at(&scene, &camera, at), None);
         editor.tool = Tool::Move;
         editor.set_gizmo_view(GizmoView {
             shown: false,
             ..view
         });
-        assert!(editor.handles(&sim, &camera).is_empty());
+        assert!(editor.handles(&scene, &camera).is_empty());
         editor.set_gizmo_view(view);
         editor.toggle();
-        assert!(editor.handles(&sim, &camera).is_empty());
-        assert!(!editor.press_view(&sim, &camera, at));
+        assert!(editor.handles(&scene, &camera).is_empty());
+        assert!(!editor.press_view(&scene, &camera, at));
     }
 
     #[test]
     fn snap_moves_in_quarter_metres_from_the_start() {
-        let (mut sim, mut editor, camera, wall) = wall_selected();
+        let (mut scene, mut editor, camera, wall) = wall_selected();
         editor.set_gizmo_view(GizmoView {
             snap: true,
             ..editor.gizmo
         });
-        let start = position(&sim, wall);
-        let from = on_handle(&sim, &editor, &camera, Handle::Move(Axis::Z), 0.6);
-        assert!(editor.press_view(&sim, &camera, from));
+        let start = position(&scene, wall);
+        let from = on_handle(&scene, &editor, &camera, Handle::Move(Axis::Z), 0.6);
+        assert!(editor.press_view(&scene, &camera, from));
         for (metres, expected) in [(0.1, 0.0), (0.2, 0.25), (1.1, 1.0), (0.0, 0.0)] {
             let to = farther(&camera, start, Vec3::Z, from, metres);
-            editor.drag_view(&mut sim, &camera, to);
-            let moved = position(&sim, wall).z - start.z;
+            editor.drag_view(&mut scene, &camera, to);
+            let moved = position(&scene, wall).z - start.z;
             assert!((moved - expected).abs() < 1e-4, "{metres}: {moved}");
         }
     }
 
-    fn rotation(sim: &CarSim, object: Object) -> Quat {
-        object.pose(sim).expect("object").rotation
+    fn rotation(scene: &Toy, object: ObjectId) -> Quat {
+        scene.object(object).expect("object").pose.rotation
     }
 
     /// The object selected with the Rotate tool, seen from above and aside.
-    fn turning(object: impl Fn(&CarSim) -> Object) -> (CarSim, Editor, Camera, Object) {
-        let (sim, mut editor, _, _) = wall_selected();
-        let object = object(&sim);
+    fn turning(object: impl Fn(&Toy) -> ObjectId) -> (Toy, Editor<Toy>, Camera, ObjectId) {
+        let (scene, mut editor, _, _) = wall_selected();
+        let object = object(&scene);
         editor.select(Some(object));
         editor.tool = Tool::Rotate;
-        let camera = view_of(position(&sim, object));
-        (sim, editor, camera, object)
+        let camera = view_of(position(&scene, object));
+        (scene, editor, camera, object)
     }
 
-    fn a_car(sim: &CarSim) -> Object {
-        Object::Car(sim.layout().cars[0].id)
+    fn a_robot(_: &Toy) -> ObjectId {
+        ROBOT
     }
 
-    fn a_wall(sim: &CarSim) -> Object {
-        Object::Obstacle(sim.layout().obstacles[0].id)
+    fn a_wall(_: &Toy) -> ObjectId {
+        BLOCK
     }
 
     /// A pixel on `ring` that no other ring is near.
-    fn on_ring(sim: &CarSim, editor: &Editor, camera: &Camera, ring: Ring) -> (f64, f64) {
-        let shapes = editor.handles(sim, camera);
+    fn on_ring(scene: &Toy, editor: &Editor<Toy>, camera: &Camera, ring: Ring) -> (f64, f64) {
+        let shapes = editor.handles(scene, camera);
         let handle = Handle::Turn(ring);
         let shape = shapes.iter().find(|s| s.handle == handle).expect("ring");
         let clear = shape.line.iter().find(|&&[x, y]| {
@@ -824,18 +838,18 @@ mod tests {
     }
 
     #[test]
-    fn a_car_has_three_rings_and_an_obstacle_one() {
-        let (sim, editor, camera, _) = turning(a_car);
+    fn an_object_has_a_ring_for_each_axis_it_turns_about() {
+        let (scene, editor, camera, _) = turning(a_robot);
         for ring in [Ring::Yaw, Ring::Pitch, Ring::Roll] {
-            let at = on_ring(&sim, &editor, &camera, ring);
+            let at = on_ring(&scene, &editor, &camera, ring);
             assert_eq!(
-                editor.handle_at(&sim, &camera, at),
+                editor.handle_at(&scene, &camera, at),
                 Some(Handle::Turn(ring))
             );
         }
-        let (sim, editor, camera, _) = turning(a_wall);
+        let (scene, editor, camera, _) = turning(a_wall);
         let handles: Vec<Handle> = editor
-            .handles(&sim, &camera)
+            .handles(&scene, &camera)
             .iter()
             .map(|s| s.handle)
             .collect();
@@ -849,39 +863,39 @@ mod tests {
             (Ring::Pitch, Command::PitchUp),
             (Ring::Roll, Command::RollRight),
         ] {
-            // A car turned every way, so that its own axes are not the world's.
-            let (mut sim, mut editor, _, car) = turning(a_car);
-            editor.set_car_angles(&mut sim, [40.0, 20.0, -30.0]);
+            // A robot turned every way, so that its own axes are not the world's.
+            let (mut scene, mut editor, _, robot) = turning(a_robot);
+            editor.set_angles(&mut scene, [40.0, 20.0, -30.0]);
             editor.commit();
-            let mut by_key = CarSim::new();
-            by_key.set_layout(sim.layout());
+            let mut by_key = Toy::default();
+            by_key.set_layout(scene.layout());
             editor.command(&mut by_key, command);
-            let camera = view_of(position(&sim, car));
-            let normal = ring.normal(rotation(&sim, car));
-            let from = on_ring(&sim, &editor, &camera, ring);
-            let to = turned_pixel(&camera, position(&sim, car), normal, from, 15.0);
-            assert!(editor.press_view(&sim, &camera, from));
+            let camera = view_of(position(&scene, robot));
+            let normal = ring.normal(rotation(&scene, robot));
+            let from = on_ring(&scene, &editor, &camera, ring);
+            let to = turned_pixel(&camera, position(&scene, robot), normal, from, 15.0);
+            assert!(editor.press_view(&scene, &camera, from));
             assert_eq!(editor.grabbed_handle(), Some(Handle::Turn(ring)));
-            editor.drag_view(&mut sim, &camera, to);
-            let off = rotation(&sim, car).angle_between(rotation(&by_key, car));
+            editor.drag_view(&mut scene, &camera, to);
+            let off = rotation(&scene, robot).angle_between(rotation(&by_key, robot));
             assert!(off < 0.01, "{ring:?}: {off}");
         }
     }
 
     #[test]
     fn turning_past_half_a_turn_does_not_jump_and_is_one_undo_step() {
-        let (mut sim, mut editor, camera, wall) = turning(a_wall);
-        let start = rotation(&sim, wall);
-        let centre = position(&sim, wall);
-        let from = on_ring(&sim, &editor, &camera, Ring::Yaw);
-        assert!(editor.press_view(&sim, &camera, from));
+        let (mut scene, mut editor, camera, wall) = turning(a_wall);
+        let start = rotation(&scene, wall);
+        let centre = position(&scene, wall);
+        let from = on_ring(&scene, &editor, &camera, Ring::Yaw);
+        assert!(editor.press_view(&scene, &camera, from));
         let mut before = start;
         for step in 1..=27 {
             let degrees = step as f32 * 10.0;
             let to = turned_pixel(&camera, centre, Vec3::Y, from, degrees);
-            editor.drag_view(&mut sim, &camera, to);
+            editor.drag_view(&mut scene, &camera, to);
             editor.commit();
-            let now = rotation(&sim, wall);
+            let now = rotation(&scene, wall);
             let moved = now.angle_between(before).to_degrees();
             assert!((moved - 10.0).abs() < 0.5, "{degrees}: {moved}");
             let off = now.angle_between(Quat::from_rotation_y(degrees.to_radians()) * start);
@@ -889,120 +903,111 @@ mod tests {
             before = now;
         }
         editor.release(None);
-        editor.undo(&mut sim, &mut Sun::default());
-        assert_eq!(rotation(&sim, wall), start);
+        editor.undo(&mut scene, &mut Sun::default());
+        assert_eq!(rotation(&scene, wall), start);
         assert!(!editor.can_undo());
     }
 
     #[test]
     fn a_ring_seen_edge_on_is_turned_by_the_way_across_the_screen() {
-        let (mut sim, mut editor, _, wall) = turning(a_wall);
-        let centre = position(&sim, wall);
+        let (mut scene, mut editor, _, wall) = turning(a_wall);
+        let centre = position(&scene, wall);
         // Level with the ring's centre: the yaw ring is a line.
         let camera = Camera {
             eye: centre + Vec3::new(-12.0, 0.0, 0.0),
             target: centre,
             ..view_of(centre)
         };
-        let from = on_ring(&sim, &editor, &camera, Ring::Yaw);
-        let start = rotation(&sim, wall);
-        assert!(editor.press_view(&sim, &camera, from));
+        let from = on_ring(&scene, &editor, &camera, Ring::Yaw);
+        let start = rotation(&scene, wall);
+        assert!(editor.press_view(&scene, &camera, from));
         // The front of a ring turned about +y goes to the right of this camera or left of
         // it: half the ring's radius is half a radian.
         let to = (from.0 + f64::from(RING_RADIUS) * 0.5, from.1);
-        editor.drag_view(&mut sim, &camera, to);
-        let turned = rotation(&sim, wall).angle_between(start);
+        editor.drag_view(&mut scene, &camera, to);
+        let turned = rotation(&scene, wall).angle_between(start);
         assert!((turned - 0.5).abs() < 0.01, "{turned}");
         // The front point follows the cursor.
         let front = |rotation: Quat| {
             let point = centre + rotation * start.inverse() * Vec3::NEG_X * 2.0;
             camera.project(point).expect("in front")[0]
         };
-        assert!(front(rotation(&sim, wall)) > front(start));
-        editor.drag_view(&mut sim, &camera, from);
-        assert!(rotation(&sim, wall).angle_between(start) < 1e-3);
+        assert!(front(rotation(&scene, wall)) > front(start));
+        editor.drag_view(&mut scene, &camera, from);
+        assert!(rotation(&scene, wall).angle_between(start) < 1e-3);
     }
 
     #[test]
-    fn a_rolled_car_is_lifted_out_of_the_ground_and_comes_back_down() {
-        let (mut sim, mut editor, camera, car) = turning(a_car);
-        let start = car.pose(&sim).expect("car");
-        let bounds = car.bounds(&sim).expect("car");
+    fn a_rolled_object_is_lifted_out_of_the_ground_and_comes_back_down() {
+        let (mut scene, mut editor, camera, robot) = turning(a_robot);
+        let start = scene.object(robot).expect("robot").pose;
+        let bounds = scene.object(robot).expect("robot").bounds;
         let normal = Ring::Roll.normal(start.rotation);
-        let from = on_ring(&sim, &editor, &camera, Ring::Roll);
-        assert!(editor.press_view(&sim, &camera, from));
+        let from = on_ring(&scene, &editor, &camera, Ring::Roll);
+        assert!(editor.press_view(&scene, &camera, from));
         for degrees in [30.0, 60.0, 90.0] {
             let to = turned_pixel(&camera, start.position, normal, from, degrees);
-            editor.drag_view(&mut sim, &camera, to);
+            editor.drag_view(&mut scene, &camera, to);
         }
-        let rolled = car.pose(&sim).expect("car");
+        let rolled = scene.object(robot).expect("robot").pose;
         let floor = floor_height(rolled.rotation, bounds);
         assert!(rolled.position.y >= floor - 1e-4 && rolled.position.y > start.position.y);
-        editor.drag_view(&mut sim, &camera, from);
-        let back = car.pose(&sim).expect("car");
+        editor.drag_view(&mut scene, &camera, from);
+        let back = scene.object(robot).expect("robot").pose;
         assert!((back.position - start.position).length() < 1e-4);
         assert!(back.rotation.angle_between(start.rotation) < 1e-3);
     }
 
     #[test]
     fn a_press_on_a_ring_without_movement_places_nothing() {
-        let (mut sim, mut editor, _, car) = turning(a_car);
-        sim.launch_all();
-        for _ in 0..20 {
-            sim.step(crate::vehicle::CarInput::default());
-        }
-        let camera = view_of(position(&sim, car));
-        let hash = sim.state_hash();
+        let (mut scene, mut editor, _, robot) = turning(a_robot);
+        let camera = view_of(position(&scene, robot));
+        let placed = scene.placed;
         for ring in [Ring::Yaw, Ring::Pitch, Ring::Roll] {
-            let from = on_ring(&sim, &editor, &camera, ring);
-            assert!(editor.press_view(&sim, &camera, from));
-            editor.drag_view(&mut sim, &camera, from);
+            let from = on_ring(&scene, &editor, &camera, ring);
+            assert!(editor.press_view(&scene, &camera, from));
+            editor.drag_view(&mut scene, &camera, from);
             editor.release(Some(from));
         }
-        assert_eq!(sim.state_hash(), hash);
+        assert_eq!(scene.placed, placed);
         assert!(!editor.can_undo());
     }
 
     #[test]
     fn snap_turns_in_steps_of_15_degrees() {
-        let (mut sim, mut editor, camera, wall) = turning(a_wall);
+        let (mut scene, mut editor, camera, wall) = turning(a_wall);
         editor.set_gizmo_view(GizmoView {
             snap: true,
             ..editor.gizmo
         });
-        let start = rotation(&sim, wall);
-        let centre = position(&sim, wall);
-        let from = on_ring(&sim, &editor, &camera, Ring::Yaw);
-        assert!(editor.press_view(&sim, &camera, from));
+        let start = rotation(&scene, wall);
+        let centre = position(&scene, wall);
+        let from = on_ring(&scene, &editor, &camera, Ring::Yaw);
+        assert!(editor.press_view(&scene, &camera, from));
         for (degrees, expected) in [(5.0, 0.0), (10.0, 15.0), (44.0, 45.0), (0.0, 0.0)] {
             let to = turned_pixel(&camera, centre, Vec3::Y, from, degrees);
-            editor.drag_view(&mut sim, &camera, to);
-            let turned = rotation(&sim, wall).angle_between(start).to_degrees();
+            editor.drag_view(&mut scene, &camera, to);
+            let turned = rotation(&scene, wall).angle_between(start).to_degrees();
             assert!((turned - expected).abs() < 0.1, "{degrees}: {turned}");
         }
     }
 
     #[test]
     fn the_yaw_of_a_tilted_obstacle_keeps_its_tilt() {
-        let (mut sim, mut editor, _, wall) = turning(a_wall);
-        let Object::Obstacle(id) = wall else {
-            unreachable!("a wall");
-        };
+        let (mut scene, mut editor, _, wall) = turning(a_wall);
         let tilted = Pose {
             position: Vec3::new(2.0, 8.0, 1.0),
             rotation: Quat::from_euler(glam::EulerRot::YZX, 0.5, 0.3, -0.4),
         };
-        sim.place_obstacle(id, tilted);
-        editor.set_yaw(&mut sim, 100.0);
-        let turned = wall.pose(&sim).expect("wall");
-        let [yaw, pitch, roll] = crate::editor::euler_degrees(turned.rotation);
+        scene.place(wall, tilted);
+        editor.set_angles(&mut scene, [100.0, 0.0, 0.0]);
+        let turned = scene.object(wall).expect("wall").pose;
+        let [yaw, pitch, roll] = euler_degrees(turned.rotation);
         assert!((yaw - 100.0).abs() < 0.01, "{yaw}");
         assert!((pitch - 0.3_f32.to_degrees()).abs() < 0.01, "{pitch}");
         assert!((roll - (-0.4_f32).to_degrees()).abs() < 0.01, "{roll}");
         assert_eq!(turned.position, tilted.position);
-        let Some(o) = sim.layout().obstacle(id) else {
-            unreachable!("still there");
-        };
-        assert!(floor_height(turned.rotation, obstacle_bounds(o.kind)) <= turned.position.y);
+        let bounds = scene.object(wall).expect("wall").bounds;
+        assert!(floor_height(turned.rotation, bounds) <= turned.position.y);
     }
 }

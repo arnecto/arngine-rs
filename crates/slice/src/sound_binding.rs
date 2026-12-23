@@ -11,12 +11,13 @@
 //! changes with Tab), while the one-shots play for every car, where it is. A hit between two
 //! cars gives one impact event for each of them at about the same place; it plays once.
 
-use engine::assets;
-use engine::audio::{self, Audio, LoopId, PlayParams, SoundId};
-use engine::breakage::{PaneKind, PaneState};
-use engine::car::{CarSim, SimEvent};
-use engine::hooks::{CarHooks, FrameInfo, KeyCode};
-use engine::parts::PartState;
+use std::path::Path;
+
+use cars::breakage::{PaneKind, PaneState};
+use cars::car::{CarSim, SimEvent};
+use cars::hooks::{CarHooks, FrameInfo, KeyCode};
+use cars::parts::PartState;
+use engine::module::audio::{self, Audio, LoopId, PlayParams, SoundId};
 
 /// Top speed (m/s) of each made-up gear; the engine loop's pitch climbs through each.
 const GEARS: [f32; 5] = [9.0, 17.0, 26.0, 36.0, 48.0];
@@ -58,10 +59,10 @@ pub struct SoundBinding {
 }
 
 impl SoundBinding {
-    /// Opens the audio output and loads the sounds from `assets/sounds`. Without a device
+    /// Opens the audio output and loads the sounds from `sounds` in `assets`. Without a device
     /// or an assets directory everything stays silent (each logged once).
-    pub fn new() -> Self {
-        let dir = assets::find_assets_dir().map(|dir| dir.join(audio::SOUNDS_DIR));
+    pub fn new(assets: Option<&Path>) -> Self {
+        let dir = assets.map(|dir| dir.join(audio::SOUNDS_DIR));
         // Without assets the window already reports it; no device is needed then.
         let mut audio = if dir.is_some() {
             Audio::new()
@@ -322,8 +323,8 @@ mod tests {
         SimEvent::Impact {
             car,
             other_car: None,
-            position: engine::car::CAR_START * scale,
-            normal: engine::car::CAR_START.normalize(),
+            position: cars::car::CAR_START * scale,
+            normal: cars::car::CAR_START.normalize(),
             speed: 8.0,
             impulse: 1000.0,
             ground: false,
@@ -350,13 +351,13 @@ mod tests {
             car: 1,
             kind: PaneKind::Window,
             state: PaneState::Broken,
-            position: engine::car::CAR_START * 0.0,
+            position: cars::car::CAR_START * 0.0,
         };
         let part = SimEvent::Part {
             car: 0,
-            kind: engine::car_body::PartKind::Hood,
+            kind: cars::car_body::PartKind::Hood,
             state: PartState::Off,
-            position: engine::car::CAR_START * 0.0,
+            position: cars::car::CAR_START * 0.0,
         };
         assert_eq!(one_shots(&[impact(0, 1.0), pane, part, pane, part]), 5);
     }

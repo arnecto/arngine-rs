@@ -5,4 +5,11 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
+cars = { path = "../cars" }
 engine = { path = "../engine" }
+bytemuck = { workspace = true }
+glam = { workspace = true }
+hecs = { workspace = true }
+rapier3d = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }

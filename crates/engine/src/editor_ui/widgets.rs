@@ -8,6 +8,7 @@ use egui::{
 
 use super::icons::{self, Icon};
 use super::theme::{self, RADIUS, ROW_HEIGHT};
+use crate::object::Choice;
 
 /// Gap between an icon and its label, and between tagged numbers.
 const GAP: f32 = 6.0;
@@ -284,15 +285,9 @@ pub(super) fn number_style(ui: &mut Ui) {
     inactive.bg_stroke = Stroke::new(1.0, theme.line);
 }
 
-/// One button per option in a common box; the chosen one has the accent colour. `label`
-/// is what the button shows, `hint` what hovering it tells.
-pub(super) fn segmented<T: Copy + PartialEq>(
-    ui: &mut Ui,
-    value: &mut T,
-    options: &[T],
-    label: impl Fn(T) -> &'static str,
-    hint: impl Fn(T) -> &'static str,
-) {
+/// One button per option in a common box; the one with the index `chosen` has the accent
+/// colour. A click chooses another.
+pub(super) fn segmented(ui: &mut Ui, chosen: &mut usize, options: &[Choice]) {
     let theme = theme::of(ui.ctx());
     let size = vec2(ui.available_width(), ROW_HEIGHT);
     let (rect, whole) = ui.allocate_exact_size(size, Sense::hover());
@@ -306,18 +301,18 @@ pub(super) fn segmented<T: Copy + PartialEq>(
     let inside = rect.shrink(2.0);
     let width = inside.width() / options.len().max(1) as f32;
     let mut left = inside.left();
-    for (index, &option) in options.iter().enumerate() {
+    for (index, option) in options.iter().enumerate() {
         let segment =
             egui::Rect::from_min_size(pos2(left, inside.top()), vec2(width, inside.height()));
         left += width;
         let response = ui.interact(segment, whole.id.with(index), Sense::click());
         if response.clicked() {
-            *value = option;
+            *chosen = index;
         }
-        let selected = *value == option;
+        let selected = *chosen == index;
         let enabled = ui.is_enabled();
         response.widget_info(|| {
-            WidgetInfo::selected(egui::Role::Button, enabled, selected, label(option))
+            WidgetInfo::selected(egui::Role::Button, enabled, selected, option.label)
         });
         let color = if selected {
             ui.painter()
@@ -331,10 +326,10 @@ pub(super) fn segmented<T: Copy + PartialEq>(
         ui.painter().with_clip_rect(segment).text(
             segment.center(),
             Align2::CENTER_CENTER,
-            label(option),
+            option.label,
             TextStyle::Button.resolve(ui.style()),
             color,
         );
-        response.on_hover_text(hint(option));
+        response.on_hover_text(option.hint);
     }
 }

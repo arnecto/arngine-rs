@@ -317,6 +317,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cars"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "engine",
+ "glam 0.34.3",
+ "gltf",
+ "rapier3d",
+ "serde",
+ "serde_json",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "cc"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -655,7 +671,6 @@ dependencies = [
  "egui-winit",
  "glam 0.34.3",
  "gltf",
- "hecs",
  "kira",
  "notify",
  "pollster",
@@ -2718,7 +2733,14 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 name = "slice"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
+ "cars",
  "engine",
+ "glam 0.34.3",
+ "hecs",
+ "rapier3d",
+ "wgpu",
+ "winit",
 ]
 
 [[package]]

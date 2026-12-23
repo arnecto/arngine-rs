@@ -1155,6 +1155,133 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Verification (Windows, merged code): fmt and clippy clean, 382 engine and 15 binary tests pass, all 13 hashes of the physics branch unchanged. The scenes that came from `main` now give `181f9488df9a31f5` (`test-far-car`) and `a5eecfe11235f8ed` (`test-four-idle`) after 1,000 ticks. `slice --car --frames 200 --profile` exits with code 0.
 - Not verified: Linux.
 
+### 2026-12-23 - plan: separate the engine from the game - planning session (not delegated)
+- Done: audited `crates/engine` and `crates/slice` and wrote `docs/PLAN_ENGINE_SPLIT.md` (car couplings with file references, crate layout, game API sketch, ordered steps, decisions for the owner). No code changes, no new crates.
+- Time spent: not timed.
+- Blockers: none. Waiting for the owner's decisions (section 7 of the plan).
+- Crates used: none new. Borrow-checker redesigns: n/a. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none known.
+- Surprises: the engine has no generic world, object renderer or editor of its own; all three are the car scene, so the split is mostly untangling, not moving files.
+- Not verified: see section 8 of the plan; nothing was built or run.
+
+### 2026-12-23 - engine split step 1: safety net - delegated to a Sonnet coder agent
+- Done: the hash test covers every file in `scenes/` (`default`, `test-far-car` and `test-four-idle` added) and fails for a file without a value. New developer flags `--screenshot <path.bmp> --at-tick <n>`: one step per drawn frame, scripted car input, no input, UI, sound or hot reload; the frame is read back in `gpu.rs` and written by `bmp.rs`.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new (BMP is written by hand).
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none found.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `-D warnings` clean; `cargo test --release --workspace` passed (385 engine, 16 binary). The binary prints the recorded hash for every scene, both car types, sphere and `--physics`. Four pictures taken twice each are byte-identical. `slice --car --frames 120` exit code 0.
+- Not verified: Linux; adapters without copy support; resize and close by hand.
+
+### 2026-12-23 - engine split step 2: leaves untangled, sphere demo to slice - delegated to a Sonnet coder agent
+- Done: new engine modules `base` (`Pose`, `GRAVITY`, integration parameters, rapier conversions), `time`, `hash`, `random`; `RenderOptions` to `gpu`; `sun` has its own light direction. `sim`, `physics`, `renderer` moved to `crates/slice` with their tests; the window runs the demo through `window::Program`. Test `boundary`: the listed engine-side files may name only each other (`hot_reload`, `profile`, `ui_layer` and `window` are not listed: they still name car or editor code).
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new; the ones both members use are now in `[workspace.dependencies]`, and `hecs` left the engine.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none found beyond imports the compiler caught.
+- Verification (agent, Windows): fmt and clippy clean; `cargo test --release --workspace` passed (374 engine, 29 slice). Sphere, `--physics` and `--car` hashes and the four step 1 pictures unchanged; `--frames 120` with and without `--car` exit 0; shader, mesh and texture hot reload of the sphere demo logged after touching the files.
+- Not verified: Linux, resize and close by hand.
+
+### 2026-12-23 - engine split steps 1-2 reviewed - main session
+- Done: merged `main` (b98c642) into the branch, updated the plan for it; steps 1 and 2 delegated to one Sonnet coder agent (about 6 and 7 minutes); diffs reviewed.
+- Verification (Windows): fmt and clippy `-D warnings` clean; `cargo test --release` 374 engine and 29 slice pass; sphere, `--physics` and `--car` hashes unchanged; the four step 1 pictures byte-identical; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close of both scenes by posted window messages, exit 0.
+- Not verified: Linux (CI has not run), resize with a real mouse.
+
+### 2026-12-23 - engine split step 3: the window runs any program - delegated to a Sonnet coder agent
+- Done: `engine::app::App` replaces `window::Program` and `enum Scene`; new `engine::input` (held keys, named actions, Ctrl as a modifier); the car scene moved from `window.rs` to `car_app.rs`; `assets::Folders` and `hot_reload::WatchList` are stated by the program; `app`, `input`, `window`, `hot_reload` and `ui_layer` joined the boundary test. Owner decision 7 recorded (games see no `rapier` or `wgpu` types).
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns (metric 7): none.
+- `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): a test assumed `CarFiles: Default`; removing `editor_settings::default_path` also removed an import its tests used; one needless `&mut`. All caught by the compiler or clippy.
+- Verification (agent, Windows): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 383 engine and 29 slice pass (before 374 and 29); sphere, `--physics` and `--car` hashes and the four pictures unchanged; the posted-key title trace and log lines equal to the old build's; `--frames 120` exit 0 with and without `--car`; `--car --no-vsync --frames 600` average 5.90 and 6.29 ms (old, alternated: 5.99 and 6.50); car shader, both car data files, sphere shader and mesh hot reload logged after touching the files.
+- Not verified: Linux; mouse orbit, drag and wheel (the code path changed, no automated check); the panels' look on screen; resize and close by hand.
+
+### 2026-12-23 - engine split step 3 reviewed - main session
+- Done: step 3 delegated to a new Sonnet coder agent (about 13 minutes); window loop and car app reviewed; `CLAUDE.md` "Layout" section updated with the owner's approval.
+- Verification (Windows): fmt and clippy `-D warnings` clean; 383 engine and 29 slice release tests pass; sphere, `--physics` and `--car` hashes unchanged; four pictures byte-identical; 36 posted key presses give the same window titles and log lines as the build before step 3; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close of the sphere demo exit 0.
+- Panics, crashes, failures: in the first resize test the car scene did not close within 8 s of the close request and was stopped. Not reproduced in five further runs of the same build (three with the same method, two with a posted close message); the build before step 3 also closed every time. Cause unknown.
+- Not verified: Linux; real mouse (orbit, drag, wheel, focus loss); the editor panels on screen.
+
+### 2026-12-23 - engine split step 4: the engine owns the world - delegated to an Opus coder agent (deep-worker)
+- Done, in two commits: `engine::world` with `World` (physics world, ground and props with ids, object ids, step count, ground fix), which `CarSim` holds; then `World::step` runs a `System`, and the cars are one (`car/system.rs`). `Events` is the channel of a step. Eight world tests without cars, two more with them. `world` and `world/ground` are on the boundary test's list. No behaviour change.
+- The owner checked the mouse (orbit, drag, wheel) by hand after step 3 and found it fine.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. The expected friction did not come up: world, system and events are separate fields, and the world lends the physics world and the props together (`World::lend`).
+- `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): test modules lost the imports they had through `car.rs` (`GRAVITY`, `ObjectId`); a closure in a test without the type it needed; one field use missed by a scripted rename. All caught by the compiler.
+- Surprises: the recorded runs never edited a scene in the middle of one, so nothing locked the order of changes by add, remove, undo and load. A new test does; its five values were recorded with the code before this step. In the posted-key trace Esc does not close the window, before and after this step alike: the trace ends in edit mode with a panel focused by Tab, which takes the key.
+- Verification (agent, Windows), after each commit: fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 391, then 393 engine and 29 slice pass (before 383 and 29); sphere, `--physics`, `--car` and crossover hashes and the four pictures unchanged; `--frames 120` exit 0 with and without `--car`. At the end also: titles and log of the posted-key trace equal to the old build's; log lines and pictures of four crashes equal.
+- Metrics recorded, old and new build in turn, two runs each, average ms: `--car --no-vsync --frames 600` 5.61, 5.96 and 5.96, 5.56; `test-two-head-on` 8.90, 8.75 and 9.43, 8.52; step of `--car` over 1,000 ticks 0.058, 0.055 and 0.055, 0.053, of which rapier 0.022, 0.020 and 0.020, 0.020, crushing per denting step 4.06, 3.92 and 3.79, 3.87.
+- Not verified: Linux; the editor and the mouse by hand after this step; resize and close by hand.
+
+### 2026-12-23 - engine split step 4 reviewed, tunables step planned - main session
+- Done: step 4 delegated to an Opus `deep-worker` agent (about 28 minutes, two commits); world and car system code reviewed. Added plan step 7a (tunables in data files) at the owner's request, plan only, from a read-only audit of what is hard-coded.
+- Verification (Windows): fmt and clippy `-D warnings` clean; 393 engine and 29 slice release tests pass; sphere, `--physics` and `--car` hashes unchanged; four pictures byte-identical; the key trace equals the one from before step 3; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close exit 0 (car scene twice, sphere once).
+- Not verified: Linux; mouse, editor panels and sound by hand after this step.
+- Note: the "Layout" section of `CLAUDE.md` does not name the engine world yet.
+
+### 2026-12-23 - engine split step 5: the engine draws the scene, cars are a layer of it - delegated to an Opus coder agent (deep-worker)
+- Done: `engine::render` with `SceneRenderer` and the `RenderLayer` trait (props, sky, sun, shadow maps and the shades on the ground are the engine's; cars, windows, debris and sparks a layer); `car.wgsl` split into `scene.wgsl` and `car.wgsl`, joined by `engine::shader`, which finds the file and line of an error again; `engine::follow_camera`; a prop's colour and checker are its `PropLook`. `car_renderer.rs` went from 2,819 to 2,106 lines. Seven modules joined the boundary test's list, and `scene.wgsl` may not name cars either. The owner's priority (engine first, car work paused) is in the plan. No visible change.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. The layer is brought up to date before the engine's `render`, and only lent to it, so nothing is borrowed twice.
+- `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): the first shader split passed values that had become always the same as constants of the shader, which was assumed to keep the pixels. It changed one to four pixels by one step in 7 of the 10 recorded pictures. They are in the uniform block now. After the first repair the recorded pictures were equal, but a wider set of 58 still showed one pixel in two of them (the same cause, in `car.wgsl`).
+- Surprises: ten pictures were not enough to prove equal pixels. The outliner's row under the mouse pointer is lit in editor pictures, so two runs of the same build can differ there.
+- Verification (agent, Windows, one GPU): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 405 engine and 29 slice pass (before 393 and 29); sphere, `--physics` and `--car` hashes unchanged; the 10 recorded pictures byte-identical, and 94 more against the build before this step (11 scenes at 4 ticks and without shadows, both car types, a small shadow map, three other suns with every kind of obstacle); editor views (selected car and obstacles, all kinds added, gizmo, panels) from temporary copies of both builds that enter edit mode by themselves: equal but for the row under the pointer; the posted-key trace and its log equal; `--frames 120` exit 0 with and without `--car`; resize, minimize, restore and close of both scenes exit 0; hot reload of `scene.wgsl`, `car.wgsl` and `mesh.wgsl` with a running window, with a broken line in each: file and line named correctly, last good pictures kept, repaired on the next save.
+- Metrics recorded, old and new build in turn, two runs each, average ms without the first 30 frames: `--car --no-vsync --frames 600` 5.55, 5.75 and 5.29, 5.89; `test-two-head-on` 8.74, 9.61 and 8.36, 8.77. No difference beyond noise.
+- Not verified: Linux and other GPUs, where the last bits may round another way; mouse in the editor by hand.
+
+### 2026-12-23 - engine split step 5 reviewed - main session
+- Done: step 5 delegated to an Opus `deep-worker` agent (about 37 minutes, one commit); renderer interface and shader joining read. `CLAUDE.md` "Layout" names the engine world (owner's yes).
+- Verification (Windows, one GPU): fmt and clippy `-D warnings` clean; 405 engine and 29 slice release tests pass; three hashes unchanged; 10 reference pictures byte-identical; key trace equals the one from before step 3; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close of the car scene exit 0 twice.
+- Panics, crashes, failures: the sphere demo (`--no-vsync`) once did not close within 8 s of a close request after resize and minimize, and was stopped. In six repeats (three per build) the step 5 build closed every time (0.4-0.5 s) and the build before step 5 once did not close within 15 s, so step 5 did not introduce it. The car scene did the same once after step 3. Cause unknown; the window reported itself as responding.
+- Not verified: Linux, other GPUs, the editor by hand with a real mouse.
+
+### 2026-12-23 - engine split step 6: levels with typed objects and zones, editor base - delegated to an Opus coder agent (deep-worker)
+- Done, in two commits: the level format version 3 (`engine::level`: objects of kinds that a module describes as data in `engine::object`, named zones, objects of unknown kinds kept and reported), with versions 1 and 2 still read by the car module; then the editor, gizmo, file panel and panels over any `EditScene`, with the car scene as one (`car_editor.rs`, `car_objects.rs`). 20 files joined the boundary test's list. Files in `scenes/` are unchanged. Colour and checker of props are not saved (owner's decision). Not done, by plan: adding, naming, resizing, drawing and picking zones in the editor; events of zones (step 8).
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns (metric 7): none of the design. Two local ones: the inspector takes pose and sections out of an object's view before it changes the scene, because the view borrows it; the iterator of the car scene's objects needed its item type with the lifetime of the scene, not `'static`.
+- `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): after the split of `scene_file.rs` its tests lacked imports and named functions that had become private; a wrong escape in a test string; a test that expected another wording of serde's error for `[]`; `choose` first worked outside edit mode, where the old calls did nothing (two tests found it); a wrong number in a test's object name. All caught by the compiler or a test before a commit.
+- Surprises: a list `[]` is a valid beginning of a struct for serde, so it fails on its length, not its type. The first two frame time pairs showed the new build 6 and 14 % slower; in balanced order the difference was gone.
+- Verification (agent, Windows, one GPU): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 425, then 439 engine and 29 slice pass (before 405 and 29; three tests have a new name and wording); sphere, `--physics`, `--car` and crossover hashes unchanged; every scene saved again as version 3 gives its recorded hash (test); the 10 recorded pictures byte-identical; 10 editor views (docked panels, selected cars and obstacles, all kinds added, damage) from temporary copies of both builds byte-identical; the posted-key trace and its log equal; broken, unknown-version, unknown-field and missing files print one line and exit 1; `--frames 120` exit 0 with and without `--car`; resize, minimize, restore and close of both scenes exit 0.
+- Metrics recorded, old and new build in balanced order, six runs each, average ms without the first 30 frames, `--car --no-vsync --frames 600`: old 5.98 (5.56 to 6.52), new 5.85 (5.46 to 6.33).
+- Not verified: Linux; mouse in the editor by hand (drag, gizmo, Add and Open menus, context menu); the floating layout and the other themes as pictures.
+
+### 2026-12-23 - engine split step 6 reviewed - main session
+- Done: step 6 delegated to an Opus `deep-worker` agent (about 50 minutes, two commits); level format code read.
+- Verification (Windows, one GPU): fmt and clippy `-D warnings` clean; 439 engine and 29 slice release tests pass; three hashes unchanged; 10 reference pictures byte-identical; key trace equals the one from before step 3; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close exit 0 (car scene twice, sphere once).
+- Not verified: Linux, other GPUs, the editor with a real mouse after this step (the owner checked it before this step).
+
+### 2026-12-23 - engine split step 7: the cars are a crate of their own - delegated to an Opus coder agent (deep-worker)
+- Done, in six commits: the kinds of obstacles are engine objects (`engine::obstacle`); the general editor keys, the Ctrl shortcuts and the keys of the free camera are the engine's (`editor::keys`, `fly_camera::BINDINGS`), the car scene keeps Tab, T, + and -; a module says which phases it measures (`profile::Phases`, `car_profile.rs`); `engine::module` lists what other crates may use; the move into `crates/cars`, alone in its commit; everything else in the engine is internal, reported by the lint `unreachable_pub`. The boundary test needs no list of files any more: no code of the engine and not its manifest may have a word for a car. No behaviour change. The plan says who owns which asset file and where step 7a fits.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: no new external crate; `cars` is new in the workspace. gltf, serde, serde_json and egui are now in `[workspace.dependencies]`, versions and features as before; `Cargo.lock` gained only the entry of `cars`.
+- Borrow-checker redesigns (metric 7): none.
+- `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): an unused import after the obstacles moved (clippy); the old boundary test did not know that `crate::editor_ui` is the file `editor_ui/mod.rs`, found by the test run, not before it; the new one found a car word in the engine's sound test, which had a list of the shipped sounds and now reads their folder; a scratch folder was made at `C:\tmpw`, outside the scratchpad, and could not be removed by the agent.
+- Surprises: private modules let the compiler find what nobody uses. In the cars it would report `CarRenderer::cursor_ray` (used by nothing) and `car_editor::launch`, `panels::owners` and `sheet::SheetTopology` (used by tests only). Not changed: the public side of `cars` was not part of the step.
+- Verification (agent, Windows, one GPU): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 284 cars, 163 engine and 29 slice pass, 476 (before 468; names compared: eight new, one of the boundary tests renamed, none lost); sphere, `--physics` and `--car` hashes unchanged; the 10 recorded pictures byte-identical; the posted-key trace and its log equal; `--frames 120` exit 0 with and without `--car`; hot reload of `scene.wgsl`, `car.wgsl` and `sedan.json` with a running window, with a broken line in each: file and line named, last good values kept, repaired on the next save; `cargo tree -p engine` names no `cars`; `git log --follow` goes back through the move.
+- Metrics recorded, old and new build in balanced order, average ms: `--car --no-vsync --frames 600` without the first 30 frames, four runs each, old 5.48, 5.36, 5.67, 5.42, new 6.89, 5.29, 5.60, 5.52 (medians old 5.39, 5.19, 5.64, 5.30, new 5.60, 5.20, 5.28, 5.42; the slow run has a p95 of 13.7, and an old one had 14.3 in an earlier set); step of `--car` over 1,000 ticks, two runs each, old 0.141, 0.126, new 0.128, 0.127, of which rapier 0.058, 0.049 and 0.049, 0.049, crushing per denting step 9.16, 8.75 and 9.27, 9.09. The crate boundary shows no lost inlining beyond noise.
+- Not verified: Linux and other GPUs; mouse, editor panels and sound by hand after this step.
+
+### 2026-12-23 - engine split step 7 reviewed - main session
+- Done: step 7 delegated to an Opus `deep-worker` agent (about 57 minutes, seven commits, the move in its own commit `cd51dae`).
+- Verification (Windows, one GPU): fmt and clippy `-D warnings` clean; 284 cars, 163 engine and 29 slice release tests pass; three hashes unchanged; 10 reference pictures byte-identical; key trace equals the one from before step 3; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close exit 0 (car scene twice, sphere once); `cargo tree -p engine` lists no `cars`.
+- Not verified: Linux, other GPUs, the editor with a real mouse after this step (the owner checked it before this step).
+- Leftovers outside the repository that the agent created and did not remove: `C:\tmpw` (one draft file) and helper scripts in the user's temp folder.
+
 ### 2026-12-23 - plan for the full editor - planning session
 - Done: `docs/PLAN_EDITOR_FULL.md`: what the editor lacks for building a game, a short comparison with Godot, Unity and Unreal, ordered steps with sizes, risks and checks, what waits for engine split step 6, and nine decisions for the owner. No code changes, no new crates.
 - Delegated: reading the other engines' documentation (a web-fetch agent).

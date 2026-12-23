@@ -1,4 +1,4 @@
-//! The player's view of the car scene (spec section 3.12): an orbit around the car,
+//! The player's view (spec section 3.12): an orbit around the thing that is followed,
 //! relative to the chase heading, and the mouse state that drives it. Pure data with no
 //! GPU or window types; the simulation never sees it.
 
@@ -6,7 +6,7 @@ use std::f32::consts::TAU;
 
 use glam::Vec3;
 
-/// Horizontal distance and height above the car centre of the default chase view.
+/// Horizontal distance and height above the target's centre of the default chase view.
 const CHASE_DISTANCE: f32 = 9.0;
 const CHASE_HEIGHT: f32 = 3.5;
 
@@ -16,18 +16,18 @@ const DRAG_SENSITIVITY: f32 = 0.005;
 /// the top.
 const MIN_PITCH: f32 = 0.035;
 const MAX_PITCH: f32 = 1.484;
-/// Limits of the distance from the car centre, in metres.
+/// Limits of the distance from the target's centre, in metres.
 const MIN_DISTANCE: f32 = 3.5;
 const MAX_DISTANCE: f32 = 30.0;
-/// Factor on the distance for one wheel notch towards the car.
+/// Factor on the distance for one wheel notch towards the target.
 const ZOOM_PER_LINE: f32 = 0.9;
 
-/// Where the camera sits relative to the car and its chase heading.
+/// Where the camera sits relative to its target and the chase heading.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrbitCamera {
     /// Added to the chase angle, in radians, within one turn.
     yaw: f32,
-    /// Elevation above the horizontal through the car centre, in radians.
+    /// Elevation above the horizontal through the target's centre, in radians.
     pitch: f32,
     distance: f32,
 }
@@ -62,7 +62,7 @@ impl OrbitCamera {
         *self = Self::default();
     }
 
-    /// From the car centre to the eye, for a chase angle measured from +x towards +z.
+    /// From the target's centre to the eye, for a chase angle measured from +x towards +z.
     pub fn eye_offset(&self, chase_angle: f32) -> Vec3 {
         let angle = chase_angle + self.yaw;
         let behind = -Vec3::new(angle.cos(), 0.0, angle.sin());
@@ -73,29 +73,29 @@ impl OrbitCamera {
 /// Turns cursor positions and button states into drag movements. Either of two buttons
 /// keeps a drag going.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct MouseDrag {
+pub(crate) struct MouseDrag {
     left: bool,
     right: bool,
     cursor: Option<(f64, f64)>,
 }
 
 impl MouseDrag {
-    pub fn set_left(&mut self, pressed: bool) {
+    pub(crate) fn set_left(&mut self, pressed: bool) {
         self.left = pressed;
     }
 
-    pub fn set_right(&mut self, pressed: bool) {
+    pub(crate) fn set_right(&mut self, pressed: bool) {
         self.right = pressed;
     }
 
     /// The last known cursor position, in window pixels.
-    pub fn cursor(&self) -> Option<(f64, f64)> {
+    pub(crate) fn cursor(&self) -> Option<(f64, f64)> {
         self.cursor
     }
 
     /// Records the cursor position; returns the movement since the last one if a button
     /// is held.
-    pub fn cursor_moved(&mut self, x: f64, y: f64) -> Option<(f32, f32)> {
+    pub(crate) fn cursor_moved(&mut self, x: f64, y: f64) -> Option<(f32, f32)> {
         let last = self.cursor.replace((x, y));
         let (last_x, last_y) = last.filter(|_| self.left || self.right)?;
         Some(((x - last_x) as f32, (y - last_y) as f32))

@@ -18,9 +18,10 @@ pub struct UiLayer {
 }
 
 impl UiLayer {
-    pub fn new(window: &Window, gpu: &Gpu) -> Self {
+    /// `theme` sets up the look of the program's UI.
+    pub fn new(window: &Window, gpu: &Gpu, theme: fn(&egui::Context)) -> Self {
         let context = egui::Context::default();
-        crate::editor_ui::install_theme(&context);
+        theme(&context);
         let state = egui_winit::State::new(
             context.clone(),
             egui::ViewportId::ROOT,
@@ -45,7 +46,7 @@ impl UiLayer {
     }
 
     /// Hands a window event to egui. Returns whether egui wants it for itself.
-    pub fn on_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
+    pub(crate) fn on_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
         self.state.on_window_event(window, event).consumed
     }
 

@@ -2,6 +2,8 @@
 
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2};
 
+use crate::object::Mark::{self, Circle, Closed, Line};
+
 /// Side of an icon on screen, in points.
 pub(super) const SIZE: f32 = 16.0;
 
@@ -10,8 +12,8 @@ const STROKE: f32 = 1.3;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Icon {
-    Car,
-    Cube,
+    /// Of a group of objects (`object::Group::icon`).
+    Marks(&'static [Mark]),
     Sun,
     Trash,
     Focus,
@@ -35,14 +37,6 @@ pub(super) enum Icon {
     Rotate,
     Magnet,
 }
-
-enum Part {
-    Line(&'static [[f32; 2]]),
-    Closed(&'static [[f32; 2]]),
-    Circle([f32; 2], f32),
-}
-
-use Part::{Circle, Closed, Line};
 
 /// The outline of the gear.
 const GEAR: [[f32; 2]; 32] = [
@@ -81,33 +75,9 @@ const GEAR: [[f32; 2]; 32] = [
 ];
 
 impl Icon {
-    fn parts(self) -> &'static [Part] {
+    fn marks(self) -> &'static [Mark] {
         match self {
-            Self::Car => &[
-                Closed(&[
-                    [4.0, 16.0],
-                    [4.0, 12.0],
-                    [6.0, 7.0],
-                    [18.0, 7.0],
-                    [20.0, 12.0],
-                    [20.0, 16.0],
-                ]),
-                Line(&[[4.0, 12.0], [20.0, 12.0]]),
-                Line(&[[7.0, 16.0], [7.0, 18.0]]),
-                Line(&[[17.0, 16.0], [17.0, 18.0]]),
-            ],
-            Self::Cube => &[
-                Closed(&[
-                    [12.0, 3.0],
-                    [20.0, 7.5],
-                    [20.0, 16.5],
-                    [12.0, 21.0],
-                    [4.0, 16.5],
-                    [4.0, 7.5],
-                ]),
-                Line(&[[4.0, 7.5], [12.0, 12.0], [20.0, 7.5]]),
-                Line(&[[12.0, 12.0], [12.0, 21.0]]),
-            ],
+            Self::Marks(marks) => marks,
             Self::Sun => &[
                 Circle([12.0, 12.0], 4.0),
                 Line(&[[12.0, 2.0], [12.0, 5.0]]),
@@ -285,8 +255,8 @@ pub(super) fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let scale = rect.width() / 24.0;
     let at = |[x, y]: [f32; 2]| -> Pos2 { rect.min + scale * pos2(x, y).to_vec2() };
     let stroke = Stroke::new(STROKE * rect.width() / SIZE, color);
-    for part in icon.parts() {
-        match part {
+    for mark in icon.marks() {
+        match mark {
             Line(points) => {
                 let points = points.iter().map(|&p| at(p)).collect();
                 painter.add(Shape::line(points, stroke));

@@ -1,18 +1,16 @@
-//! The bar on top: scene file, undo and redo, adding objects, and playing.
+//! The bar on top: level file, undo and redo, adding objects, and playing.
 
 use egui::{Popup, ScrollArea, Sense, TextEdit, Ui, vec2};
 
-use super::Spawn;
 use super::icons::Icon;
 use super::settings;
 use super::theme::{self, ROW_HEIGHT};
 use super::widgets::IconButton;
-use crate::car::{CarSim, MAX_CARS, MAX_OBSTACLES, ObstacleKind};
-use crate::car_type::CarType;
-use crate::editor::Editor;
 use crate::editor::gizmo::Tool;
+use crate::editor::{self, EditScene, Editor, Spawn};
 use crate::editor_settings::Settings;
-use crate::scene_file::{self, SceneFiles};
+use crate::level;
+use crate::level::files::LevelFiles;
 use crate::sun::Sun;
 
 /// Width of the scene name field, in points.
@@ -22,25 +20,25 @@ const MENU_WIDTH: f32 = 190.0;
 /// Height of the window that the list of scenes leaves to the rest, in points.
 const LIST_MARGIN: f32 = 150.0;
 
-pub(super) fn show(
+pub(super) fn show<S: EditScene>(
     ui: &mut Ui,
-    editor: &mut Editor,
-    sim: &mut CarSim,
+    editor: &mut Editor<S>,
+    scene: &mut S,
     sun: &mut Sun,
-    files: &mut SceneFiles,
+    files: &mut LevelFiles<S>,
     spawn: Spawn,
     settings: &mut Settings,
 ) {
     ui.horizontal_wrapped(|ui| {
-        file_controls(ui, editor, sim, sun, files, false);
+        file_controls(ui, editor, scene, sun, files, false);
         ui.separator();
-        history(ui, editor, sim, sun);
+        history(ui, editor, scene, sun);
         ui.separator();
         tools(ui, editor, &mut settings.snap);
         ui.separator();
-        add_menu(ui, editor, sim, spawn);
+        add_menu(ui, editor, scene, spawn);
         ui.separator();
-        play(ui, editor, sim);
+        play(ui, editor, scene);
         ui.separator();
         let gear = ui.add(IconButton::new(Icon::Gear, "Settings"));
         settings::menu(&gear, settings);
@@ -48,7 +46,7 @@ pub(super) fn show(
 }
 
 /// The gizmo tools and the snap switch.
-pub(super) fn tools(ui: &mut Ui, editor: &mut Editor, snap: &mut bool) {
+pub(super) fn tools<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, snap: &mut bool) {
     for (tool, icon, hint) in [
         (Tool::Select, Icon::Select, "Select (1)"),
         (Tool::Move, Icon::Move, "Move (2)"),
@@ -69,20 +67,25 @@ pub(super) fn tools(ui: &mut Ui, editor: &mut Editor, snap: &mut bool) {
 }
 
 /// Undo and redo.
-pub(super) fn history(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, sun: &mut Sun) {
+pub(super) fn history<S: EditScene>(
+    ui: &mut Ui,
+    editor: &mut Editor<S>,
+    scene: &mut S,
+    sun: &mut Sun,
+) {
     let undo = ui.add_enabled(editor.can_undo(), IconButton::new(Icon::Undo, ""));
     if undo.on_hover_text("Undo (Ctrl+Z)").clicked() {
-        editor.undo(sim, sun);
+        editor.undo(scene, sun);
     }
     let redo = ui.add_enabled(editor.can_redo(), IconButton::new(Icon::Redo, ""));
     let redo = redo.on_hover_text("Redo (Ctrl+Y or Ctrl+Shift+Z)");
     if redo.clicked() {
-        editor.redo(sim, sun);
+        editor.redo(scene, sun);
     }
 }
 
 /// Play and Restore layout.
-pub(super) fn play(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
+pub(super) fn play<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mut S) {
     let theme = theme::of(ui.ctx());
     let play = IconButton::new(Icon::Play, "Play (Enter)").fill(theme.play);
     if ui
@@ -90,38 +93,38 @@ pub(super) fn play(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
         .on_hover_text("While playing, press E to return to the editor.")
         .clicked()
     {
-        editor.start(sim);
-        eprintln!("info: {}", editor.status(sim));
+        editor.start(scene);
+        eprintln!("info: {}", editor.status(scene));
     }
     let restore = ui.add(IconButton::new(Icon::Reset, ""));
     if restore.on_hover_text("Restore layout (R)").clicked() {
-        editor.reset(sim);
+        editor.reset(scene);
     }
 }
 
 /// Name field, unsaved mark, the Open menu and Save.
-pub(super) fn file_controls(
+pub(super) fn file_controls<S: EditScene>(
     ui: &mut Ui,
-    editor: &mut Editor,
-    sim: &mut CarSim,
+    editor: &mut Editor<S>,
+    scene: &mut S,
     sun: &mut Sun,
-    files: &mut SceneFiles,
+    files: &mut LevelFiles<S>,
     // In a narrow card: a short name field, and icons without words.
     compact: bool,
 ) {
     let name = TextEdit::singleline(&mut files.name)
-        .char_limit(scene_file::MAX_NAME_LEN)
+        .char_limit(level::MAX_NAME_LEN)
         .hint_text("Scene name")
         .desired_width(if compact { 130.0 } else { NAME_WIDTH });
     ui.add(name).on_hover_ui(|ui| {
         ui.label(format!(
             "Scene name, stored as {}/<name>.json",
-            scene_file::DIR_NAME
+            level::DIR_NAME
         ));
     });
     // The room is kept without the dot too, so that nothing moves.
     let (rect, response) = ui.allocate_exact_size(vec2(8.0, ROW_HEIGHT), Sense::hover());
-    if files.unsaved(sim, *sun) {
+    if files.unsaved(scene, *sun) {
         ui.painter()
             .circle_filled(rect.center(), 4.0, theme::of(ui.ctx()).accent);
         response.on_hover_text("Unsaved changes.");
@@ -135,23 +138,23 @@ pub(super) fn file_controls(
     if open.clicked() {
         files.refresh_list();
     }
-    Popup::menu(&open).show(|ui| open_menu(ui, editor, sim, sun, files));
+    Popup::menu(&open).show(|ui| open_menu(ui, editor, scene, sun, files));
     let save = ui.add(IconButton::new(
         Icon::Save,
         if compact { "" } else { "Save" },
     ));
     if save.on_hover_text("Save (Ctrl+S)").clicked() {
-        files.save(sim, *sun);
+        files.save(scene, *sun);
     }
 }
 
 /// The saved scenes, a click loads one, and the default scene.
-fn open_menu(
+fn open_menu<S: EditScene>(
     ui: &mut Ui,
-    editor: &mut Editor,
-    sim: &mut CarSim,
+    editor: &mut Editor<S>,
+    scene: &mut S,
     sun: &mut Sun,
-    files: &mut SceneFiles,
+    files: &mut LevelFiles<S>,
 ) {
     let mut chosen = None;
     let height = (ui.ctx().content_rect().height() - LIST_MARGIN).max(ROW_HEIGHT);
@@ -185,47 +188,41 @@ fn open_menu(
         .align_left()
         .min_width(MENU_WIDTH);
     if ui.add(entry).clicked() {
-        editor.restore_default(sim);
+        editor.restore_default(scene);
     }
     if let Some(name) = chosen {
-        files.load(&name, sim, editor, sun);
+        files.load(&name, scene, editor, sun);
     }
 }
 
-/// The car types and the obstacles; an entry is disabled when the scene is full.
-pub(super) fn add_menu(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, spawn: Spawn) {
+/// What the scene's module says can be added; an entry is disabled when its group is full.
+pub(super) fn add_menu<S: EditScene>(
+    ui: &mut Ui,
+    editor: &mut Editor<S>,
+    scene: &mut S,
+    spawn: Spawn,
+) {
     let add = ui.add(IconButton::new(Icon::Plus, "Add").boxed());
     Popup::menu(&add).show(|ui| {
-        let room = sim.car_count() < MAX_CARS;
-        for (label, car_type) in [("Sedan", CarType::Sedan), ("Crossover", CarType::Crossover)] {
-            let entry = IconButton::new(Icon::Car, label)
-                .align_left()
-                .min_width(MENU_WIDTH);
-            let response = ui.add_enabled(room, entry).on_disabled_hover_ui(|ui| {
-                ui.label(format!("Limit of {MAX_CARS} cars reached."));
-            });
-            if response.clicked() {
-                editor.add_car(sim, car_type, spawn.at, spawn.facing);
+        let catalog = scene.catalog();
+        let mut above = None;
+        for (index, addition) in catalog.additions.iter().enumerate() {
+            let Some(group) = catalog.groups.get(addition.group) else {
+                continue;
+            };
+            if above.is_some_and(|above| above != addition.group) {
+                ui.separator();
             }
-        }
-        ui.separator();
-        let room = sim.layout().obstacles.len() < MAX_OBSTACLES;
-        for (label, kind) in [
-            ("Wall", ObstacleKind::Wall),
-            ("Pillar", ObstacleKind::Pillar),
-            ("Ramp", ObstacleKind::Ramp),
-            ("Thin pillar", ObstacleKind::ThinPillar),
-            ("Narrow barrier", ObstacleKind::NarrowBarrier),
-            ("Low block", ObstacleKind::LowBlock),
-        ] {
-            let entry = IconButton::new(Icon::Cube, label)
+            above = Some(addition.group);
+            let entry = IconButton::new(Icon::Marks(group.icon), addition.label)
                 .align_left()
                 .min_width(MENU_WIDTH);
+            let room = editor::can_add(scene, index);
             let response = ui.add_enabled(room, entry).on_disabled_hover_ui(|ui| {
-                ui.label(format!("Limit of {MAX_OBSTACLES} obstacles reached."));
+                ui.label(format!("Limit of {} {} reached.", group.most, group.many));
             });
             if response.clicked() {
-                editor.add(sim, kind, spawn.at);
+                editor.add(scene, index, spawn);
             }
         }
     });

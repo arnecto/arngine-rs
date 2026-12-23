@@ -2,7 +2,7 @@
 
 Run: blender --background --factory-startup --python assets/models/make_sedan.py
 
-It follows the conventions of crates/engine/src/car_model.rs: the car frame
+It follows the conventions of crates/cars/src/car_model.rs: the car frame
 is +x forward, +y up, +z right with the origin at the body centre, parts are separate nodes,
 and the outer surface of all body parts is one closed surface when welded by position. Under
 the hood, the boot lid and the bumpers, Body carries a sunk "Inner" copy of the part. Under

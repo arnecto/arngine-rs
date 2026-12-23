@@ -128,7 +128,7 @@ Also relevant but not watched: the GDC talk [Vehicle Physics and Tire Dynamics i
 Sizes: S = part of a session, M = one session, L = two or more. Targets are proposals. Each step is its own commit, and the owner tries it before the next.
 
 ### Step 0. Keep the measurements (S) - done
-Result: `crates/engine/examples/physics_probe.rs`.
+Result: `crates/cars/examples/physics_probe.rs` (in `crates/engine` until 2026-12-23).
 
 Turn the temporary program into tests or an example, so every later step shows before and after. No behaviour change, hashes unchanged.
 

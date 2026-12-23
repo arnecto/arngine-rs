@@ -1,183 +1,234 @@
-//! In-game editor of the car scene (spec section 3.12): selection, picking with the cursor,
-//! dragging on the horizontal plane, raising and turning objects, adding and deleting
-//! cars and obstacles, undo and redo, and the launch of each car. No window, GPU or UI types: `window` and `editor_ui` translate input into the calls
-//! here and the changes are made to the headless `CarSim`. Car frame: +x forward, +y up,
-//! +z right.
+//! The editor's base: selection, picking with the cursor, dragging on the horizontal plane,
+//! raising and turning objects, adding and deleting them, changing their properties, undo and
+//! redo. It works on any scene that is an `EditScene`; what objects there are, what they are
+//! called and what properties they have is the scene's (`object::Catalog`). Zones are the
+//! world's, so the editor has them in every scene. No window, GPU or UI types: the window's
+//! program and `editor_ui` translate input into the calls here. Object frame: +x forward, +y
+//! up, +z right.
 
 use std::collections::VecDeque;
 use std::f32::consts::PI;
+use std::fmt;
 
-use glam::{EulerRot, Quat, Vec3};
+use glam::{Quat, Vec3};
 
-use crate::car::{self, CarId, CarSim, Layout, MAX_CARS, ObstacleId, ObstacleKind, Pose};
-use crate::car_type::CarType;
-use crate::scene_file::SceneData;
+use crate::base::Pose;
+use crate::level::{Level, LevelObject, Passive};
+use crate::object::{Catalog, Group, Property, Section, Turns, Value};
+use crate::placement::{clamped, euler_degrees, rotation_from_degrees};
 use crate::sun::Sun;
+use crate::world::{ObjectId, World};
+use crate::zone;
 
-/// Height step of one key press, in metres, and the highest an object can be raised to.
+pub(crate) mod gizmo;
+pub(crate) mod keys;
+#[cfg(test)]
+pub(crate) mod toy;
+
+use gizmo::{Drag, GizmoView, Tool};
+
+/// Height step of one key press, in metres.
 const HEIGHT_STEP: f32 = 0.25;
-pub const MAX_HEIGHT: f32 = 20.0;
 /// Turn of one key press.
 const ANGLE_STEP: f32 = PI / 12.0;
-/// Objects stay this far inside the 200 x 200 m ground, in metres from its centre.
-pub const AREA: f32 = 96.0;
 /// Cursor positions farther than this from the eye do not move a dragged object (the
 /// drag plane runs off to the horizon).
 const MAX_DRAG_DISTANCE: f32 = 150.0;
 /// A left press on empty space that moves less than this (pixels) is a click.
 const CLICK_SLOP: f64 = 4.0;
-const SPEED_STEP_KMH: u32 = 10;
-pub const MAX_SPEED_KMH: u32 = 150;
-/// Largest launch spin about each axis, in degrees per second.
-pub const MAX_SPIN_DPS: i32 = 720;
 /// The most undo steps that are kept.
 const HISTORY_LIMIT: usize = 100;
 /// How far ahead a new object is placed when the camera does not look at the ground.
 const SPAWN_DISTANCE: f32 = 20.0;
 
-pub mod gizmo;
-
-use gizmo::{Drag, GizmoView, Tool};
-
-/// What can be selected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Object {
-    Car(CarId),
-    Obstacle(ObstacleId),
+/// Where a new object goes.
+#[derive(Clone, Copy, Debug)]
+pub struct Spawn {
+    /// The point on the ground that the camera looks at.
+    pub at: Vec3,
+    /// The camera's view, of any length.
+    pub facing: Vec3,
 }
 
-/// Minimum and maximum corner of an obstacle in its own frame.
-pub(crate) fn obstacle_bounds(kind: ObstacleKind) -> [Vec3; 2] {
-    let half = kind.shape().half_extents;
-    [-half, half]
+/// What an object is called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Name<'a> {
+    /// By what it is and a number, for example "wall 2".
+    Numbered(&'static str, u32),
+    Own(&'a str),
 }
 
-impl Object {
-    /// Every object of the scene, in the order of the object list.
-    pub fn all(sim: &CarSim) -> impl Iterator<Item = Self> + '_ {
-        let cars = sim.layout().cars.iter().map(|c| Self::Car(c.id));
-        let obstacles = sim.layout().obstacles.iter();
-        cars.chain(obstacles.map(|o| Self::Obstacle(o.id)))
-    }
-
-    /// The name in the object list, for example "wall 2".
-    pub fn name(self, sim: &CarSim) -> String {
+impl fmt::Display for Name<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Car(id) => sim
-                .layout()
-                .index_of(id)
-                .map_or_else(|| "nothing".to_string(), |index| sim.car_name(index)),
-            Self::Obstacle(id) => sim.layout().obstacle(id).map_or_else(
-                || "nothing".to_string(),
-                |o| format!("{} {}", o.kind.name(), o.number),
-            ),
+            Self::Numbered(called, number) => write!(f, "{called} {number}"),
+            Self::Own(name) => f.write_str(name),
         }
     }
+}
 
-    /// Minimum and maximum corner in the object's own frame; `None` if it is gone.
-    fn bounds(self, sim: &CarSim) -> Option<[Vec3; 2]> {
-        match self {
-            Self::Car(id) => sim.layout().car(id).map(|c| c.car_type.bounds()),
-            Self::Obstacle(id) => sim.layout().obstacle(id).map(|o| obstacle_bounds(o.kind)),
-        }
+/// An object as the editor sees it now.
+#[derive(Clone, Copy, Debug)]
+pub struct ObjectView<'a> {
+    pub id: ObjectId,
+    pub name: Name<'a>,
+    /// One of the catalog's, or `zone::GROUP`.
+    pub group: &'static Group,
+    pub turns: Turns,
+    /// Its properties, by the section of the inspector that shows them.
+    pub sections: &'static [Section],
+    /// Where it is now, which in a scene that has run is not where the layout has it.
+    pub pose: Pose,
+    /// Minimum and maximum corner in its own frame.
+    pub bounds: [Vec3; 2],
+}
+
+impl ObjectView<'_> {
+    fn property(&self, name: &str) -> Option<&'static Property> {
+        let mut all = self.sections.iter().flat_map(|section| section.properties);
+        all.find(|property| property.name == name)
+    }
+}
+
+/// A scene that the editor can change: a world, and a module's objects in it.
+///
+/// Every change of an object is one of the layout too, so that a reset keeps it. The order
+/// of the objects is part of a run: `set_layout` and `load` have to add them to the world in
+/// the order they were in.
+pub trait EditScene {
+    /// Where everything stands when the scene is reset, as plain data with the objects'
+    /// ids: what undo brings back. Without the zones, which the world has.
+    type Layout: Clone + PartialEq + fmt::Debug;
+
+    /// What the scene can hold.
+    fn catalog(&self) -> &'static Catalog;
+
+    fn world(&self) -> &World;
+
+    /// For the zones and the ids; the objects have methods here.
+    fn world_mut(&mut self) -> &mut World;
+
+    fn layout(&self) -> &Self::Layout;
+
+    /// Changes the scene to `layout` (undo and redo). What stays keeps its state.
+    fn set_layout(&mut self, layout: &Self::Layout);
+
+    /// The objects in the order of the object list, those of a group in one row.
+    fn objects(&self) -> impl Iterator<Item = ObjectView<'_>>;
+
+    fn object(&self, id: ObjectId) -> Option<ObjectView<'_>> {
+        self.objects().find(|object| object.id == id)
     }
 
-    /// Where the object is; `None` if it is gone.
-    pub fn pose(self, sim: &CarSim) -> Option<Pose> {
-        match self {
-            Self::Car(id) => sim.pose_of_car(id),
-            Self::Obstacle(id) => sim.layout().obstacle(id).map(|o| o.pose),
-        }
-    }
+    /// The value of a property of an object; `None` if it has no such property.
+    fn value(&self, id: ObjectId, property: &str) -> Option<Value>;
 
-    fn place(self, sim: &mut CarSim, pose: Pose) {
-        match self {
-            Self::Car(id) => sim.place_car(id, pose),
-            Self::Obstacle(id) => sim.place_obstacle(id, pose),
-        }
+    /// Changes a property to a value within its limits. An object that no longer fits where
+    /// it stands is moved within the limits of `placement`.
+    fn set_value(&mut self, id: ObjectId, property: &str, value: Value);
+
+    /// Moves an object, which then rests.
+    fn place(&mut self, id: ObjectId, pose: Pose);
+
+    /// Adds what the entry `addition` of the catalog's Add menu says, near `spawn`.
+    fn add(&mut self, addition: usize, spawn: Spawn) -> Option<ObjectId>;
+
+    /// Takes an object out. Returns whether there was one.
+    fn remove(&mut self, id: ObjectId) -> bool;
+
+    /// The objects as a level file has them, in the order they are to be loaded in.
+    fn capture(&self) -> Vec<LevelObject>;
+
+    /// Replaces all objects with those of a level, unused and with new ids. The zones are
+    /// not its concern.
+    fn load(&mut self, objects: &[LevelObject]);
+
+    /// The scene the program starts with, without zones.
+    fn restore_default(&mut self);
+
+    /// Back to the layout.
+    fn reset(&mut self);
+
+    /// Sets the scene in motion, from where it is (Enter).
+    fn begin(&mut self);
+
+    /// What the camera centres on when nothing is selected.
+    fn centre(&self) -> Vec3;
+
+    /// What the scene adds to the status line, starting with a separator.
+    fn status(&self, editing: bool, selected: Option<ObjectId>) -> String;
+}
+
+/// The object or zone `id`.
+pub(crate) fn view<S: EditScene>(scene: &S, id: ObjectId) -> Option<ObjectView<'_>> {
+    scene
+        .object(id)
+        .or_else(|| zones(scene).find(|zone| zone.id == id))
+}
+
+/// The zones of a scene, in their order.
+pub(crate) fn zones<S: EditScene>(scene: &S) -> impl Iterator<Item = ObjectView<'_>> {
+    let zones = scene.world().passive.zones.iter();
+    zones.map(|(id, zone)| ObjectView {
+        id,
+        name: Name::Own(&zone.name),
+        group: &zone::GROUP,
+        turns: Turns::Yaw,
+        sections: &[],
+        pose: zone.pose,
+        bounds: zone.bounds(),
+    })
+}
+
+/// How many objects of `group` the scene holds.
+pub(crate) fn count<S: EditScene>(scene: &S, group: &'static Group) -> usize {
+    let same = |object: &ObjectView| std::ptr::eq(object.group, group);
+    scene.objects().chain(zones(scene)).filter(same).count()
+}
+
+/// The scene as a level file: its objects where a reset puts them, its zones and unknown
+/// objects, and `sun`.
+pub fn capture<S: EditScene>(scene: &S, sun: Sun) -> Level {
+    let passive = &scene.world().passive;
+    Level {
+        objects: scene.capture(),
+        unknown: passive.unknown.clone(),
+        zones: passive.zones.iter().map(|(_, zone)| zone.clone()).collect(),
+        sun,
+    }
+}
+
+fn place<S: EditScene>(scene: &mut S, id: ObjectId, pose: Pose) {
+    if !scene.world_mut().passive.zones.place(id, pose) {
+        scene.place(id, pose);
     }
 }
 
 /// What one undo step brings back.
 #[derive(Debug, PartialEq)]
-struct Snapshot {
-    layout: Layout,
-    /// Only in a step that also changed the sun (loading a scene file); other steps leave
-    /// the sun alone.
+struct Snapshot<L> {
+    layout: L,
+    passive: Passive,
+    /// Only in a step that also changed the sun (loading a level); other steps leave the
+    /// sun alone.
     sun: Option<Sun>,
 }
 
-#[derive(Debug, Default)]
-struct History {
+#[derive(Debug)]
+struct History<L> {
     /// The states before each step, oldest first.
-    undo: VecDeque<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: VecDeque<Snapshot<L>>,
+    redo: Vec<Snapshot<L>>,
     /// Further changes belong to the newest step (a drag in progress).
     merging: bool,
 }
 
-impl History {
-    fn push(&mut self, before: Snapshot) {
+impl<L> History<L> {
+    fn push(&mut self, before: Snapshot<L>) {
         if self.undo.len() == HISTORY_LIMIT {
             self.undo.pop_front();
         }
         self.undo.push_back(before);
-    }
-}
-
-/// Where the car is thrown, relative to its heading.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Direction {
-    #[default]
-    Forward,
-    Right,
-    Back,
-    Left,
-}
-
-impl Direction {
-    pub const ALL: [Self; 4] = [Self::Forward, Self::Right, Self::Back, Self::Left];
-
-    fn next(self) -> Self {
-        match self {
-            Self::Forward => Self::Right,
-            Self::Right => Self::Back,
-            Self::Back => Self::Left,
-            Self::Left => Self::Forward,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Forward => "forward",
-            Self::Right => "to its right",
-            Self::Back => "backwards",
-            Self::Left => "to its left",
-        }
-    }
-}
-
-/// How Enter throws one car: the speed, the direction relative to its heading and the spin.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Launch {
-    pub speed_kmh: u32,
-    pub direction: Direction,
-    pub spin_dps: Spin,
-}
-
-impl Launch {
-    /// Whether Enter leaves the car at rest.
-    pub fn is_still(self) -> bool {
-        self.speed_kmh == 0 && self.spin_dps == [0; 3]
-    }
-
-    /// The same launch within `MAX_SPEED_KMH` and `MAX_SPIN_DPS`.
-    pub fn limited(self) -> Self {
-        Self {
-            speed_kmh: self.speed_kmh.min(MAX_SPEED_KMH),
-            direction: self.direction,
-            spin_dps: self.spin_dps.map(|v| v.clamp(-MAX_SPIN_DPS, MAX_SPIN_DPS)),
-        }
     }
 }
 
@@ -192,9 +243,6 @@ pub enum Command {
     RollRight,
     PitchUp,
     PitchDown,
-    Faster,
-    Slower,
-    TurnLaunch,
 }
 
 /// A half-line from the camera through a pixel.
@@ -261,107 +309,16 @@ impl Ray {
     }
 }
 
-/// The nearest object under the ray, with the distance to it.
-pub fn pick(sim: &CarSim, ray: &Ray) -> Option<(Object, f32)> {
-    Object::all(sim)
+/// The nearest object under the ray, with the distance to it. Zones cannot be seen, so they
+/// are not found.
+pub fn pick<S: EditScene>(scene: &S, ray: &Ray) -> Option<(ObjectId, f32)> {
+    scene
+        .objects()
         .filter_map(|object| {
-            ray.hit_box(object.pose(sim)?, object.bounds(sim)?)
-                .map(|distance| (object, distance))
+            ray.hit_box(object.pose, object.bounds)
+                .map(|distance| (object.id, distance))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
-}
-
-/// The lowest height of the origin at which nothing of the box is below the ground.
-pub(crate) fn floor_height(rotation: Quat, bounds: [Vec3; 2]) -> f32 {
-    let [low, high] = bounds;
-    // The smallest height of a corner, axis by axis.
-    -[Vec3::X, Vec3::Y, Vec3::Z]
-        .into_iter()
-        .enumerate()
-        .map(|(axis, unit)| {
-            let rise = (rotation * unit).y;
-            (rise * low[axis]).min(rise * high[axis])
-        })
-        .sum::<f32>()
-}
-
-/// Room left between a new car and whatever stands next to it, in metres.
-const SPAWN_GAP: f32 = 0.3;
-
-/// The eight corners of a box in the world.
-fn corners(pose: Pose, bounds: [Vec3; 2]) -> [Vec3; 8] {
-    std::array::from_fn(|i| {
-        let pick = |bit: usize| bounds[(i >> bit) & 1];
-        let local = Vec3::new(pick(0).x, pick(1).y, pick(2).z);
-        pose.position + pose.rotation * local
-    })
-}
-
-/// Whether two objects are closer than `SPAWN_GAP` seen from above. Separating axes
-/// test on the horizontal sides of both boxes.
-fn footprints_overlap(a: (Pose, [Vec3; 2]), b: (Pose, [Vec3; 2])) -> bool {
-    let (first, second) = (corners(a.0, a.1), corners(b.0, b.1));
-    let span = |points: &[Vec3; 8], axis: Vec3| {
-        points
-            .iter()
-            .map(|p| p.dot(axis))
-            .fold((f32::MAX, f32::MIN), |(low, high), v| {
-                (low.min(v), high.max(v))
-            })
-    };
-    [a.0, b.0].into_iter().all(|pose| {
-        let forward = heading(pose.rotation);
-        [forward, Vec3::new(-forward.z, 0.0, forward.x)]
-            .into_iter()
-            .all(|axis| {
-                let (low_a, high_a) = span(&first, axis);
-                let (low_b, high_b) = span(&second, axis);
-                low_a < high_b + SPAWN_GAP && low_b < high_a + SPAWN_GAP
-            })
-    })
-}
-
-/// The pose nearest to `wanted`, on rings of one metre around it, where a box of
-/// `bounds` overlaps nothing in the layout. `wanted` itself (kept inside the area) if
-/// there is no such spot within 30 m.
-fn free_spot(layout: &Layout, wanted: Pose, bounds: [Vec3; 2]) -> Pose {
-    const STEPS: u16 = 16;
-    let free = |pose: Pose| {
-        let cars = layout.cars.iter().map(|c| (c.pose, c.car_type.bounds()));
-        let obstacles = layout
-            .obstacles
-            .iter()
-            .map(|o| (o.pose, obstacle_bounds(o.kind)));
-        !cars
-            .chain(obstacles)
-            .any(|other| footprints_overlap((pose, bounds), other))
-    };
-    let around = (1..=30u16).flat_map(|radius| {
-        (0..STEPS).map(move |step| {
-            let angle = f32::from(step) / f32::from(STEPS) * std::f32::consts::TAU;
-            Vec3::new(angle.cos(), 0.0, angle.sin()) * f32::from(radius)
-        })
-    });
-    std::iter::once(Vec3::ZERO)
-        .chain(around)
-        .map(|offset| {
-            let moved = Pose {
-                position: wanted.position + offset,
-                ..wanted
-            };
-            clamped(moved, bounds)
-        })
-        .find(|&pose| free(pose))
-        .unwrap_or_else(|| clamped(wanted, bounds))
-}
-
-/// Keeps a pose over the ground area and above the ground.
-pub(crate) fn clamped(mut pose: Pose, bounds: [Vec3; 2]) -> Pose {
-    let floor = floor_height(pose.rotation, bounds);
-    pose.position.x = pose.position.x.clamp(-AREA, AREA);
-    pose.position.z = pose.position.z.clamp(-AREA, AREA);
-    pose.position.y = pose.position.y.min(MAX_HEIGHT).max(floor);
-    pose
 }
 
 /// The point on the ground that a camera at `eye` looking at `target` sees in the middle
@@ -378,87 +335,32 @@ pub fn look_point(eye: Vec3, target: Vec3) -> Vec3 {
     )
 }
 
-/// The pose after one press of a moving or turning command; `None` for other commands and
-/// for roll and pitch of anything but the car.
-fn transformed(object: Object, pose: Pose, bounds: [Vec3; 2], command: Command) -> Option<Pose> {
-    let mut new = pose;
-    let car = matches!(object, Object::Car(_));
+/// The pose after one press of a moving or turning command; `None` for a turn that the
+/// object does not make.
+fn transformed(object: &ObjectView, command: Command) -> Option<Pose> {
+    let mut new = object.pose;
+    let free = object.turns == Turns::Free;
     let step = ANGLE_STEP;
     match command {
         Command::Raise => new.position.y += HEIGHT_STEP,
         Command::Lower => new.position.y -= HEIGHT_STEP,
-        // Yaw about the world's vertical, roll and pitch about the car's own axes.
+        // Yaw about the world's vertical, roll and pitch about the object's own axes.
         Command::YawLeft => new.rotation = Quat::from_rotation_y(step) * new.rotation,
         Command::YawRight => new.rotation = Quat::from_rotation_y(-step) * new.rotation,
-        Command::RollLeft if car => new.rotation *= Quat::from_rotation_x(-step),
-        Command::RollRight if car => new.rotation *= Quat::from_rotation_x(step),
-        Command::PitchUp if car => new.rotation *= Quat::from_rotation_z(step),
-        Command::PitchDown if car => new.rotation *= Quat::from_rotation_z(-step),
+        Command::RollLeft if free => new.rotation *= Quat::from_rotation_x(-step),
+        Command::RollRight if free => new.rotation *= Quat::from_rotation_x(step),
+        Command::PitchUp if free => new.rotation *= Quat::from_rotation_z(step),
+        Command::PitchDown if free => new.rotation *= Quat::from_rotation_z(-step),
         _ => return None,
     }
     new.rotation = new.rotation.normalize();
-    Some(clamped(new, bounds))
-}
-
-/// Yaw (about the world's vertical), pitch (about the car's side axis) and roll (about its
-/// forward axis) of a rotation in degrees, applied in that order. Pitch is within 90
-/// degrees either way; yaw and roll within 180.
-pub fn euler_degrees(rotation: Quat) -> [f32; 3] {
-    let (yaw, pitch, roll) = rotation.to_euler(EulerRot::YZX);
-    [yaw.to_degrees(), pitch.to_degrees(), roll.to_degrees()]
-}
-
-/// The inverse of `euler_degrees`.
-fn rotation_from_degrees([yaw, pitch, roll]: [f32; 3]) -> Quat {
-    Quat::from_euler(
-        EulerRot::YZX,
-        yaw.to_radians(),
-        pitch.to_radians(),
-        roll.to_radians(),
-    )
-    .normalize()
-}
-
-/// The car's horizontal forward direction; for a car on its nose or tail, where its front
-/// pointed before it was tipped up.
-fn heading(rotation: Quat) -> Vec3 {
-    let flat = Vec3::new(1.0, 0.0, 1.0);
-    let forward = rotation * Vec3::X;
-    if (forward * flat).length() > 0.3 {
-        (forward * flat).normalize()
-    } else {
-        ((rotation * Vec3::Y) * flat * -forward.y.signum()).normalize_or(Vec3::X)
-    }
-}
-
-/// The velocity of a launch at `speed_kmh` in `direction` relative to the heading of a car
-/// turned by `rotation`, in the world; zero for no launch.
-pub fn launch_velocity(speed_kmh: u32, direction: Direction, rotation: Quat) -> Vec3 {
-    let forward = heading(rotation);
-    let right = forward.cross(Vec3::Y);
-    let along = match direction {
-        Direction::Forward => forward,
-        Direction::Right => right,
-        Direction::Back => -forward,
-        Direction::Left => -right,
-    };
-    along * (speed_kmh as f32 / 3.6)
+    Some(clamped(new, object.bounds))
 }
 
 /// An object being dragged.
-/// The launch spin in degrees per second: pitch (positive raises the nose), roll
-/// (positive to the right) and yaw (positive to the left), about the car's own axes.
-pub type Spin = [i32; 3];
-
-/// The spin of `spin` as rad/s about the car's own x, y and z axes.
-pub fn spin_rad(spin: Spin) -> Vec3 {
-    let [pitch, roll, yaw] = spin.map(|v| (v as f32).to_radians());
-    Vec3::new(roll, yaw, pitch)
-}
-
 #[derive(Clone, Copy, Debug)]
 struct Grab {
-    object: Object,
+    object: ObjectId,
     /// Height of the grabbed point, so that it stays under the cursor.
     height: f32,
     /// From the grabbed point to the object's origin, horizontal.
@@ -466,14 +368,14 @@ struct Grab {
 }
 
 /// The editor's state. It is inactive while the simulation runs.
-#[derive(Debug, Default)]
-pub struct Editor {
+pub struct Editor<S: EditScene> {
     active: bool,
-    selected: Option<Object>,
+    /// What is selected; at most one object for now.
+    selected: Vec<ObjectId>,
     grab: Option<Grab>,
     /// Where a left press on empty space happened.
     empty_press: Option<(f64, f64)>,
-    history: History,
+    history: History<S::Layout>,
     /// The gizmo tool in use.
     pub tool: Tool,
     /// What the panels show of the gizmo.
@@ -482,15 +384,44 @@ pub struct Editor {
     handle: Option<Box<Drag>>,
 }
 
-impl Editor {
+impl<S: EditScene> Default for Editor<S> {
+    fn default() -> Self {
+        Self {
+            active: false,
+            selected: Vec::new(),
+            grab: None,
+            empty_press: None,
+            history: History {
+                undo: VecDeque::new(),
+                redo: Vec::new(),
+                merging: false,
+            },
+            tool: Tool::default(),
+            gizmo: GizmoView::default(),
+            handle: None,
+        }
+    }
+}
+
+impl<S: EditScene> Editor<S> {
     /// Whether edit mode is on; the simulation is paused then.
     pub fn active(&self) -> bool {
         self.active
     }
 
-    /// The object to highlight.
-    pub fn highlight(&self) -> Option<Object> {
-        self.selected.filter(|_| self.active)
+    /// The selected objects, to highlight; none outside edit mode. At most one for now.
+    pub fn selection(&self) -> &[ObjectId] {
+        if self.active { &self.selected } else { &[] }
+    }
+
+    /// The selected object that the fields and keys change; `None` outside edit mode.
+    pub fn selected(&self) -> Option<ObjectId> {
+        self.selection().last().copied()
+    }
+
+    /// Whether `id` is selected, in edit mode.
+    pub fn is_selected(&self, id: ObjectId) -> bool {
+        self.selection().contains(&id)
     }
 
     /// Enters or leaves edit mode. Nothing in the scene changes.
@@ -500,25 +431,31 @@ impl Editor {
     }
 
     /// Selects an object, or nothing; a drag in progress ends.
-    pub fn select(&mut self, object: Option<Object>) {
+    pub fn select(&mut self, object: Option<ObjectId>) {
         self.end_step();
-        self.selected = object;
+        self.choose_only(object);
     }
 
-    fn snapshot(&self, sim: &CarSim) -> Snapshot {
+    fn choose_only(&mut self, object: Option<ObjectId>) {
+        self.selected.clear();
+        self.selected.extend(object);
+    }
+
+    fn snapshot(&self, scene: &S) -> Snapshot<S::Layout> {
         Snapshot {
-            layout: sim.layout().clone(),
+            layout: scene.layout().clone(),
+            passive: scene.world().passive.clone(),
             sun: None,
         }
     }
 
     /// Makes a change and records it for undo. Until `commit`, further changes join the
     /// same step (and need no further copy of the layout).
-    fn edit(&mut self, sim: &mut CarSim, change: impl FnOnce(&mut Self, &mut CarSim)) {
-        let before = (!self.history.merging).then(|| self.snapshot(sim));
-        change(self, sim);
+    fn edit(&mut self, scene: &mut S, change: impl FnOnce(&mut Self, &mut S)) {
+        let before = (!self.history.merging).then(|| self.snapshot(scene));
+        change(self, scene);
         if let Some(before) = before
-            && before.layout != *sim.layout()
+            && (before.layout != *scene.layout() || before.passive != scene.world().passive)
         {
             self.history.push(before);
             self.history.redo.clear();
@@ -547,14 +484,14 @@ impl Editor {
         !self.history.redo.is_empty()
     }
 
-    /// Takes back the last change of the layout (the launches are part of it) (and the sun, if a loaded
-    /// scene file changed it). Only in edit mode.
-    pub fn undo(&mut self, sim: &mut CarSim, sun: &mut Sun) {
+    /// Takes back the last change of the scene (and the sun, if a loaded level changed it).
+    /// Only in edit mode.
+    pub fn undo(&mut self, scene: &mut S, sun: &mut Sun) {
         if !self.active {
             return;
         }
         self.end_step();
-        let mut current = self.snapshot(sim);
+        let mut current = self.snapshot(scene);
         // A drag that ended where it began leaves a step that changes nothing.
         while let Some(previous) = self.history.undo.pop_back() {
             if previous != current {
@@ -562,7 +499,7 @@ impl Editor {
                     current.sun = Some(*sun);
                     *sun = earlier;
                 }
-                self.apply(sim, &previous);
+                self.apply(scene, &previous);
                 self.history.redo.push(current);
                 break;
             }
@@ -570,138 +507,76 @@ impl Editor {
     }
 
     /// Does again what `undo` took back. Only in edit mode.
-    pub fn redo(&mut self, sim: &mut CarSim, sun: &mut Sun) {
+    pub fn redo(&mut self, scene: &mut S, sun: &mut Sun) {
         if !self.active {
             return;
         }
         self.end_step();
         if let Some(next) = self.history.redo.pop() {
-            let mut current = self.snapshot(sim);
+            let mut current = self.snapshot(scene);
             if let Some(later) = next.sun {
                 current.sun = Some(*sun);
                 *sun = later;
             }
-            self.apply(sim, &next);
+            self.apply(scene, &next);
             self.history.push(current);
         }
     }
 
-    fn apply(&mut self, sim: &mut CarSim, snapshot: &Snapshot) {
-        sim.set_layout(&snapshot.layout);
-        self.selected = self.selected.filter(|object| object.pose(sim).is_some());
+    fn apply(&mut self, scene: &mut S, snapshot: &Snapshot<S::Layout>) {
+        scene.set_layout(&snapshot.layout);
+        scene.world_mut().passive.clone_from(&snapshot.passive);
+        self.selected.retain(|&id| view(scene, id).is_some());
     }
 
-    /// Replaces the scene with a loaded scene file: layout (with undamaged cars and their
-    /// launches) and sun; nothing is selected. One undo step, which also brings the sun back.
-    pub fn load_scene(&mut self, sim: &mut CarSim, scene: &SceneData, sun: &mut Sun) {
+    /// Replaces the scene with a level: objects (unused), zones and sun; nothing is
+    /// selected. One undo step, which also brings the sun back.
+    pub fn load_level(&mut self, scene: &mut S, level: &Level, sun: &mut Sun) {
         self.end_step();
-        let mut before = self.snapshot(sim);
+        let mut before = self.snapshot(scene);
         before.sun = Some(*sun);
-        scene.apply(sim);
-        *sun = scene.sun;
-        self.selected = None;
+        scene.load(&level.objects);
+        let world = scene.world_mut();
+        world.load_passive(&level.zones, level.unknown.clone());
+        *sun = level.sun;
+        self.selected.clear();
         self.history.push(before);
         self.history.redo.clear();
     }
 
-    /// Adds an obstacle on the ground at `at` (kept inside the area) and selects it. Does
-    /// nothing outside edit mode or when the layout is full.
-    pub fn add(&mut self, sim: &mut CarSim, kind: ObstacleKind, at: Vec3) {
-        if !self.active {
+    /// Adds what the entry `addition` of the Add menu says and selects it. Does nothing
+    /// outside edit mode or when there is no room for one more of its group. One undo step.
+    pub fn add(&mut self, scene: &mut S, addition: usize, spawn: Spawn) {
+        if !self.active || !can_add(scene, addition) {
             return;
         }
         self.end_step();
-        // A ramp rises along the car's heading, so that the car can drive up it.
-        let rotation = match kind {
-            ObstacleKind::Ramp => {
-                let forward = heading(sim.car_pose().rotation);
-                let yaw = Quat::from_rotation_y((-forward.z).atan2(forward.x));
-                yaw * Quat::from_rotation_z(car::RAMP_ANGLE_DEG.to_radians())
-            }
-            ObstacleKind::Wall
-            | ObstacleKind::Pillar
-            | ObstacleKind::ThinPillar
-            | ObstacleKind::NarrowBarrier
-            | ObstacleKind::LowBlock => Quat::IDENTITY,
-        };
-        let upright = Pose {
-            position: Vec3::new(at.x, 0.0, at.z),
-            rotation,
-        };
-        let pose = clamped(upright, obstacle_bounds(kind));
-        self.edit(sim, |editor, sim| {
-            if let Some(id) = sim.add_obstacle(kind, pose) {
-                editor.selected = Some(Object::Obstacle(id));
+        self.edit(scene, |editor, scene| {
+            if let Some(id) = scene.add(addition, spawn) {
+                editor.choose_only(Some(id));
             }
         });
         self.commit();
     }
 
-    /// Adds a car of `car_type` on its wheels at `at` (kept inside the area), or at the
-    /// nearest spot where it overlaps no car and no obstacle, heading along `facing`
-    /// (the camera's view; only its horizontal part counts), and selects it. Does nothing outside edit mode or when the scene holds `MAX_CARS`.
-    pub fn add_car(&mut self, sim: &mut CarSim, car_type: CarType, at: Vec3, facing: Vec3) {
-        if !self.active || sim.car_count() >= MAX_CARS {
-            return;
-        }
-        self.end_step();
-        let along = Vec3::new(facing.x, 0.0, facing.z).normalize_or(Vec3::X);
-        let upright = Pose {
-            position: Vec3::new(at.x, 0.0, at.z),
-            rotation: Quat::from_rotation_y((-along.z).atan2(along.x)),
-        };
-        let pose = free_spot(sim.layout(), upright, car_type.bounds());
-        self.edit(sim, |editor, sim| {
-            if let Ok(index) = sim.add_car(car_type, pose) {
-                editor.selected = Some(Object::Car(sim.layout().cars[index].id));
-            }
-        });
-        self.commit();
+    /// Whether `delete` would remove the selection: not if its group would have too few.
+    pub fn can_delete(&self, scene: &S) -> bool {
+        let selected = self.selected().and_then(|id| view(scene, id));
+        selected.is_some_and(|object| count(scene, object.group) > object.group.least)
     }
 
-    /// Whether `delete` would remove the selection: an obstacle, or a car while more than
-    /// one remains.
-    pub fn can_delete(&self, sim: &CarSim) -> bool {
-        match self.highlight() {
-            Some(Object::Car(_)) => sim.car_count() > 1,
-            Some(Object::Obstacle(_)) => true,
-            None => false,
-        }
-    }
-
-    /// Deletes the selected obstacle or car (never the last car). Only in edit mode.
-    pub fn delete(&mut self, sim: &mut CarSim) {
-        if !self.can_delete(sim) {
+    /// Deletes the selected object, if `can_delete`. Only in edit mode.
+    pub fn delete(&mut self, scene: &mut S) {
+        if !self.can_delete(scene) {
             return;
         }
-        let Some(object) = self.highlight() else {
+        let Some(id) = self.selected() else {
             return;
         };
         self.end_step();
-        self.edit(sim, |editor, sim| {
-            let gone = match object {
-                Object::Obstacle(id) => sim.remove_obstacle(id),
-                Object::Car(id) => sim
-                    .layout()
-                    .index_of(id)
-                    .is_some_and(|index| sim.remove_car(index)),
-            };
-            if gone {
-                editor.selected = None;
-            }
-        });
-        self.commit();
-    }
-
-    /// Makes the selected car the driven one. Only in edit mode. One undo step.
-    pub fn drive(&mut self, sim: &mut CarSim) {
-        let Some(Object::Car(id)) = self.highlight() else {
-            return;
-        };
-        self.end_step();
-        self.edit(sim, |_, sim| {
-            if let Some(index) = sim.layout().index_of(id) {
-                sim.set_driven(index);
+        self.edit(scene, |editor, scene| {
+            if scene.world_mut().passive.zones.remove(id) || scene.remove(id) {
+                editor.selected.retain(|&other| other != id);
             }
         });
         self.commit();
@@ -709,153 +584,87 @@ impl Editor {
 
     /// Moves the selected object to `position`, within the limits of the other edits. Does
     /// nothing outside edit mode. Part of the current undo step (see `commit`).
-    pub fn set_position(&mut self, sim: &mut CarSim, position: Vec3) {
-        if let Some(object) = self.highlight()
-            && let Some(pose) = object.pose(sim)
-            && let Some(bounds) = object.bounds(sim)
-        {
-            let pose = clamped(Pose { position, ..pose }, bounds);
-            self.edit(sim, |_, sim| object.place(sim, pose));
-        }
-    }
-
-    /// Turns the selected car to yaw, pitch and roll in degrees (see `euler_degrees`),
-    /// lifting it if it would reach into the ground. Does nothing unless a car is selected
-    /// in edit mode.
-    pub fn set_car_angles(&mut self, sim: &mut CarSim, angles: [f32; 3]) {
-        if let Some(object @ Object::Car(_)) = self.highlight()
-            && let Some(old) = object.pose(sim)
-            && let Some(bounds) = object.bounds(sim)
-        {
+    pub fn set_position(&mut self, scene: &mut S, position: Vec3) {
+        if let Some(object) = self.selected().and_then(|id| view(scene, id)) {
             let pose = Pose {
-                rotation: rotation_from_degrees(angles),
-                ..old
+                position,
+                ..object.pose
             };
-            self.edit(sim, |_, sim| object.place(sim, clamped(pose, bounds)));
+            let (id, pose) = (object.id, clamped(pose, object.bounds));
+            self.edit(scene, |_, scene| place(scene, id, pose));
         }
     }
 
-    /// Turns the selected obstacle about the world's vertical to `degrees` of yaw (see
-    /// `euler_degrees`); a tilt it has from a scene file stays. Does nothing unless an
-    /// obstacle is selected in edit mode.
-    pub fn set_yaw(&mut self, sim: &mut CarSim, degrees: f32) {
-        if let Some(object @ Object::Obstacle(_)) = self.highlight()
-            && let Some(old) = object.pose(sim)
-            && let Some(bounds) = object.bounds(sim)
-        {
-            let [yaw, ..] = euler_degrees(old.rotation);
-            let turn = Quat::from_rotation_y((degrees - yaw).to_radians());
+    /// Turns the selected object to yaw, pitch and roll in degrees (see
+    /// `placement::euler_degrees`), lifting it if it would reach into the ground. One that
+    /// only turns about the vertical gets the yaw, and keeps a tilt that it has from a level
+    /// file. Does nothing outside edit mode. Part of the current undo step.
+    pub fn set_angles(&mut self, scene: &mut S, angles: [f32; 3]) {
+        if let Some(object) = self.selected().and_then(|id| view(scene, id)) {
+            let old = object.pose.rotation;
+            let rotation = match object.turns {
+                Turns::Free => rotation_from_degrees(angles),
+                Turns::Yaw => {
+                    let [yaw, ..] = euler_degrees(old);
+                    (Quat::from_rotation_y((angles[0] - yaw).to_radians()) * old).normalize()
+                }
+            };
             let pose = Pose {
-                rotation: (turn * old.rotation).normalize(),
-                ..old
+                rotation,
+                ..object.pose
             };
-            self.edit(sim, |_, sim| object.place(sim, clamped(pose, bounds)));
+            let (id, pose) = (object.id, clamped(pose, object.bounds));
+            self.edit(scene, |_, scene| place(scene, id, pose));
         }
     }
 
-    /// Asks for the selected car to be of another type: the layout gets the type, and the
-    /// car's place in it is brought inside the type's limits. The running scene is rebuilt
-    /// for the type by whoever owns the cars' assets (`car_model::CarLibrary::sync`). Does
-    /// nothing unless a car is selected in edit mode. One undo step, which also brings the
-    /// other type back.
-    pub fn set_car_type(&mut self, sim: &mut CarSim, car_type: CarType) {
-        let Some(Object::Car(id)) = self.highlight() else {
+    /// Changes a property of an object, limited as its description says, in any mode. Part
+    /// of the current undo step.
+    pub fn set_value(&mut self, scene: &mut S, id: ObjectId, property: &str, value: Value) {
+        let known = scene
+            .object(id)
+            .and_then(|object| object.property(property));
+        let Some(value) = known.map(|property| property.limited(value)) else {
             return;
         };
-        if sim.layout().car(id).is_none_or(|c| c.car_type == car_type) {
+        if scene.value(id, property) != Some(value) {
+            self.edit(scene, |_, scene| scene.set_value(id, property, value));
+        }
+    }
+
+    /// `set_value` as an undo step of its own, only in edit mode.
+    pub fn choose(&mut self, scene: &mut S, id: ObjectId, property: &str, value: Value) {
+        if !self.active {
             return;
         }
         self.end_step();
-        self.edit(sim, |_, sim| {
-            sim.set_car_type(id, car_type);
-            if let Some(pose) = sim.layout().car(id).map(|c| c.pose) {
-                let lifted = clamped(pose, car_type.bounds());
-                if lifted != pose {
-                    sim.place_car(id, lifted);
-                }
-            }
-        });
+        self.set_value(scene, id, property, value);
         self.commit();
     }
 
-    /// The car whose launch the keys change: the selected one in edit mode, else the
-    /// driven one.
-    pub fn launch_target(&self, sim: &CarSim) -> CarId {
-        match self.highlight() {
-            Some(Object::Car(id)) => id,
-            _ => sim.layout().driven,
-        }
-    }
-
-    /// The launch of `launch_target`.
-    pub fn launch(&self, sim: &CarSim) -> Launch {
-        let car = sim.layout().car(self.launch_target(sim));
-        car.map_or_else(Launch::default, |c| c.launch)
-    }
-
-    /// Changes the launch of `launch_target`, limited as `Launch::limited` does. Part of
-    /// the current undo step.
-    fn change_launch(&mut self, sim: &mut CarSim, change: impl FnOnce(&mut Launch)) {
-        let id = self.launch_target(sim);
-        let old = self.launch(sim);
-        let mut launch = old;
-        change(&mut launch);
-        let launch = launch.limited();
-        if launch != old {
-            self.edit(sim, |_, sim| sim.set_launch(id, launch));
-        }
-    }
-
-    /// Sets the launch spin (see `Spin`).
-    pub fn set_spin_dps(&mut self, sim: &mut CarSim, spin: Spin) {
-        self.change_launch(sim, |launch| launch.spin_dps = spin);
-    }
-
-    pub fn set_speed_kmh(&mut self, sim: &mut CarSim, speed: u32) {
-        self.change_launch(sim, |launch| launch.speed_kmh = speed);
-    }
-
-    pub fn set_direction(&mut self, sim: &mut CarSim, direction: Direction) {
-        self.change_launch(sim, |launch| launch.direction = direction);
-    }
-
-    /// What the status line shows, to notice changes without building it.
-    pub fn summary(&self, sim: &CarSim) -> Summary {
-        Summary {
-            active: self.active,
-            selected: self.selected,
-            driven: sim.layout().driven,
-            car: sim
-                .layout()
-                .car(self.launch_target(sim))
-                .map(|c| (c.car_type, c.number, c.launch)),
-            cars: sim.car_count(),
-        }
-    }
-
-    /// What C centres the camera on: the selected object, or else the car.
-    pub fn centre(&self, sim: &CarSim) -> Vec3 {
-        let selected = self.selected.and_then(|object| object.pose(sim));
-        selected.unwrap_or_else(|| sim.car_pose()).position
+    /// What C centres the camera on: the selected object, or else what the scene says.
+    pub fn centre(&self, scene: &S) -> Vec3 {
+        let selected = self.selected.last().and_then(|&id| view(scene, id));
+        selected.map_or_else(|| scene.centre(), |object| object.pose.position)
     }
 
     /// The left button went down at `cursor`. Returns whether an object was grabbed;
     /// otherwise the button is free to orbit the camera.
-    pub fn press(&mut self, sim: &CarSim, ray: &Ray, cursor: (f64, f64)) -> bool {
+    pub fn press(&mut self, scene: &S, ray: &Ray, cursor: (f64, f64)) -> bool {
         if !self.active {
             return false;
         }
         self.commit();
-        let Some((object, distance)) = pick(sim, ray) else {
+        let Some((object, distance)) = pick(scene, ray) else {
             self.empty_press = Some(cursor);
             return false;
         };
         let point = ray.origin + ray.direction * distance;
-        let Some(pose) = object.pose(sim) else {
+        let Some(pose) = scene.object(object).map(|object| object.pose) else {
             return false;
         };
         let offset = (pose.position - point) * Vec3::new(1.0, 0.0, 1.0);
-        self.selected = Some(object);
+        self.choose_only(Some(object));
         self.grab = Some(Grab {
             object,
             height: point.y,
@@ -865,27 +674,27 @@ impl Editor {
     }
 
     /// Moves the grabbed object with the cursor.
-    pub fn drag(&mut self, sim: &mut CarSim, ray: &Ray) {
+    pub fn drag(&mut self, scene: &mut S, ray: &Ray) {
         let Some(grab) = self.grab else {
             return;
         };
         let Some(point) = ray.on_plane(grab.height) else {
             return;
         };
-        let (Some(pose), Some(bounds)) = (grab.object.pose(sim), grab.object.bounds(sim)) else {
+        let Some(object) = view(scene, grab.object) else {
             return;
         };
-        let target = point + grab.offset;
+        let (pose, target) = (object.pose, point + grab.offset);
         let moved = clamped(
             Pose {
                 position: Vec3::new(target.x, pose.position.y, target.z),
                 ..pose
             },
-            bounds,
+            object.bounds,
         );
-        // Placing stops the car, so a grab without a movement must place nothing.
+        // Placing stops the object, so a grab without a movement must place nothing.
         if moved.position.distance(pose.position) > 1e-4 {
-            self.edit(sim, |_, sim| grab.object.place(sim, moved));
+            self.edit(scene, |_, scene| place(scene, grab.object, moved));
         }
     }
 
@@ -899,144 +708,84 @@ impl Editor {
         if let (Some((x, y)), Some((now_x, now_y))) = (self.empty_press.take(), cursor)
             && (now_x - x).hypot(now_y - y) < CLICK_SLOP
         {
-            self.selected = None;
+            self.selected.clear();
         }
     }
 
     /// R: back to the edited layout.
-    pub fn reset(&mut self, sim: &mut CarSim) {
+    pub fn reset(&mut self, scene: &mut S) {
         self.end_step();
-        sim.reset();
+        scene.reset();
     }
 
-    /// Whether a key command does anything in the current mode: only the launch settings
-    /// can change outside edit mode.
-    pub fn accepts(&self, command: Command) -> bool {
-        self.active
-            || matches!(
-                command,
-                Command::Faster | Command::Slower | Command::TurnLaunch
-            )
-    }
-
-    /// Carries out a key command.
-    pub fn command(&mut self, sim: &mut CarSim, command: Command) {
+    /// Carries out a key command on the selected object. Only in edit mode.
+    pub fn command(&mut self, scene: &mut S, command: Command) {
         self.commit();
-        match command {
-            Command::Faster => {
-                self.change_launch(sim, |launch| launch.speed_kmh += SPEED_STEP_KMH);
-            }
-            Command::Slower => self.change_launch(sim, |launch| {
-                launch.speed_kmh = launch.speed_kmh.saturating_sub(SPEED_STEP_KMH);
-            }),
-            Command::TurnLaunch => {
-                self.change_launch(sim, |launch| launch.direction = launch.direction.next());
-            }
-            _ => {
-                if let Some(object) = self.highlight()
-                    && let Some(old) = object.pose(sim)
-                    && let Some(bounds) = object.bounds(sim)
-                    && let Some(pose) = transformed(object, old, bounds, command)
-                {
-                    self.edit(sim, |_, sim| object.place(sim, pose));
-                }
-            }
+        if let Some(object) = self.selected().and_then(|id| view(scene, id))
+            && let Some(pose) = transformed(&object, command)
+        {
+            let id = object.id;
+            self.edit(scene, |_, scene| place(scene, id, pose));
         }
         self.commit();
     }
 
     /// Enter: from edit mode, runs what is on screen; while running, goes back to the
-    /// edited layout and runs that again. Either way every car gets its launch.
-    pub fn start(&mut self, sim: &mut CarSim) {
+    /// edited layout and runs that again. Either way the scene is set in motion.
+    pub fn start(&mut self, scene: &mut S) {
         self.end_step();
         if self.active {
             self.toggle();
         } else {
-            sim.reset();
+            scene.reset();
         }
-        sim.launch_all();
+        scene.begin();
     }
 
     /// Backspace: the default scene, with nothing selected. Can be undone.
-    pub fn restore_default(&mut self, sim: &mut CarSim) {
+    pub fn restore_default(&mut self, scene: &mut S) {
         self.end_step();
-        self.edit(sim, |editor, sim| {
-            sim.restore_default();
-            editor.selected = None;
+        self.edit(scene, |editor, scene| {
+            scene.restore_default();
+            editor.selected.clear();
         });
         self.commit();
     }
 
-    /// Mode, selection, driven car and launch in one line. The launch is that of
-    /// `launch_target`, named when the scene has several cars.
-    pub fn status(&self, sim: &CarSim) -> String {
-        let several = sim.car_count() > 1;
-        let driven = sim.car_name(sim.driven_index());
-        let mode = if self.active {
-            let selected = self
-                .selected
-                .map_or_else(|| "nothing".to_string(), |object| object.name(sim));
-            let driving = if several {
-                format!(" | driving {driven}")
-            } else {
-                String::new()
-            };
-            format!("EDIT (E resume, Enter start) | selected: {selected}{driving}")
-        } else {
-            let driving = if several {
-                format!(" | driving {driven} (Tab switches)")
-            } else {
-                String::new()
-            };
-            format!("RUN (E edit, Enter replay, R restore, Backspace default){driving}")
-        };
-        let launch = self.launch(sim);
-        let whose = match sim.layout().index_of(self.launch_target(sim)) {
-            Some(index) if several => format!(" of {}", sim.car_name(index)),
-            _ => String::new(),
-        };
-        let [pitch, roll, yaw] = launch.spin_dps;
-        let spin = if launch.spin_dps == [0; 3] {
-            String::new()
-        } else {
-            format!(", spin pitch {pitch} roll {roll} yaw {yaw} deg/s")
-        };
-        format!(
-            "{mode} | launch{whose} {} km/h {}{spin}",
-            launch.speed_kmh,
-            launch.direction.name()
-        )
+    /// Mode, selection and what the scene adds, in one line.
+    pub fn status(&self, scene: &S) -> String {
+        let more = scene.status(self.active, self.selected());
+        if !self.active {
+            return format!("RUN (E edit, Enter replay, R restore, Backspace default){more}");
+        }
+        let selected = self.selected().and_then(|id| view(scene, id));
+        let name = selected.map_or(Name::Own("nothing"), |object| object.name);
+        format!("EDIT (E resume, Enter start) | selected: {name}{more}")
     }
 }
 
-/// See `Editor::summary`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Summary {
-    active: bool,
-    selected: Option<Object>,
-    driven: CarId,
-    /// Type, number and launch of the car whose launch the status shows.
-    car: Option<(CarType, u32, Launch)>,
-    cars: usize,
+/// Whether the scene has room for what the entry `addition` of the Add menu adds.
+pub(crate) fn can_add<S: EditScene>(scene: &S, addition: usize) -> bool {
+    let catalog = scene.catalog();
+    let entry = catalog.additions.get(addition);
+    let group = entry.and_then(|entry| catalog.groups.get(entry.group));
+    group.is_some_and(|group| count(scene, group) < group.most)
 }
-
-/// The keys of the editor, for the stderr line.
-pub const KEYS: &str = "E edit/resume, Enter start with launch, R restore edited layout, \
-Backspace default scene, Tab next car (run mode, several cars), +/- launch speed, T launch direction (of the selected car, else the driven one); in edit mode: left click/drag \
-select and move, H hide or show the editor panels, 1/2/3 select, move and rotate tool (the gizmo drags along or round one axis), Delete removes the selected obstacle or car, Ctrl+Z undo, Ctrl+Y or \
-Ctrl+Shift+Z redo, Ctrl+S save the scene file; camera: W/A/S/D fly, Space up, Ctrl down, Shift faster, right drag look, \
-wheel forward/back, C centre on selection; Up/Down height, Left/Right yaw, Z/X roll, \
-F/V pitch";
 
 #[cfg(test)]
 mod tests {
     use glam::{Mat4, camera};
 
-    use super::*;
-    use crate::car::{
-        CAR_REST_HEIGHT, DEFAULT_CAR, DEFAULT_PILLAR, DEFAULT_WALL, MAX_OBSTACLES, WALL,
+    use super::toy::{
+        ADD_BLOCK, ADD_LARGE, ADD_POST, ADD_SMALL, BLOCK, BLOCK_HALF, MOST_BLOCKS, MOST_ROBOTS,
+        POST, ROBOT, Toy,
     };
-    use crate::vehicle::CarInput;
+    use super::*;
+    use crate::placement::{AREA, MAX_HEIGHT, footprints_overlap};
+    use crate::zone::{Zone, ZoneShape};
+
+    /// The height of a robot on the ground.
+    const REST: f32 = 0.8;
 
     /// A ray straight down onto (x, z).
     fn down(x: f32, z: f32) -> Ray {
@@ -1046,45 +795,47 @@ mod tests {
         }
     }
 
-    fn editing() -> Editor {
+    fn editing() -> Editor<Toy> {
         let mut editor = Editor::default();
         editor.toggle();
         editor
     }
 
-    const CAR_OBJECT: Object = Object::Car(DEFAULT_CAR);
-    const WALL_OBJECT: Object = Object::Obstacle(DEFAULT_WALL);
-    const PILLAR_OBJECT: Object = Object::Obstacle(DEFAULT_PILLAR);
-
-    fn pose_of(sim: &CarSim, object: Object) -> Pose {
-        object.pose(sim).expect("the object exists")
+    fn pose_of(scene: &Toy, id: ObjectId) -> Pose {
+        view(scene, id).expect("the object exists").pose
     }
 
-    fn wall(sim: &CarSim) -> Pose {
-        pose_of(sim, WALL_OBJECT)
+    fn robot(scene: &Toy) -> Pose {
+        pose_of(scene, ROBOT)
     }
 
-    fn pillar(sim: &CarSim) -> Pose {
-        pose_of(sim, PILLAR_OBJECT)
+    fn block(scene: &Toy) -> Pose {
+        pose_of(scene, BLOCK)
     }
 
-    fn select(editor: &mut Editor, sim: &CarSim, object: Object) {
-        let at = pose_of(sim, object).position;
-        assert!(editor.press(sim, &down(at.x, at.z), (0.0, 0.0)));
+    fn select(editor: &mut Editor<Toy>, scene: &Toy, id: ObjectId) {
+        let at = pose_of(scene, id).position;
+        assert!(editor.press(scene, &down(at.x, at.z), (0.0, 0.0)));
         editor.release(Some((0.0, 0.0)));
-        assert_eq!(editor.highlight(), Some(object));
+        assert_eq!(editor.selection(), [id]);
     }
 
-    fn press(editor: &mut Editor, sim: &mut CarSim, command: Command, times: u32) {
+    fn press(editor: &mut Editor<Toy>, scene: &mut Toy, command: Command, times: u32) {
         for _ in 0..times {
-            editor.command(sim, command);
+            editor.command(scene, command);
         }
     }
 
-    fn run(sim: &mut CarSim, ticks: u32) {
-        for _ in 0..ticks {
-            sim.step(CarInput::default());
+    fn at(x: f32, y: f32, z: f32) -> Spawn {
+        Spawn {
+            at: Vec3::new(x, y, z),
+            facing: Vec3::X,
         }
+    }
+
+    fn names(scene: &Toy) -> Vec<String> {
+        let all = scene.objects().chain(zones(scene));
+        all.map(|object| object.name.to_string()).collect()
     }
 
     #[test]
@@ -1102,130 +853,115 @@ mod tests {
 
     #[test]
     fn picking_takes_the_nearest_object_and_follows_its_turn() {
-        let mut sim = CarSim::new();
-        let object = |ray: Ray, sim: &CarSim| pick(sim, &ray).map(|(object, _)| object);
-        assert_eq!(object(down(50.0, 0.0), &sim), Some(CAR_OBJECT));
-        assert_eq!(object(down(-0.5, 7.0), &sim), Some(WALL_OBJECT));
-        assert_eq!(object(down(3.0, -4.5), &sim), Some(PILLAR_OBJECT));
-        assert_eq!(object(down(20.0, 20.0), &sim), None);
-        // Along the ground towards -x: the car hides the wall.
+        let mut scene = Toy::default();
+        let object = |ray: Ray, scene: &Toy| pick(scene, &ray).map(|(object, _)| object);
+        assert_eq!(object(down(50.0, 0.0), &scene), Some(ROBOT));
+        assert_eq!(object(down(-0.5, 7.0), &scene), Some(BLOCK));
+        assert_eq!(object(down(3.0, -4.5), &scene), Some(POST));
+        assert_eq!(object(down(20.0, 20.0), &scene), None);
+        // Along the ground towards -x: the robot hides the block.
         let level = Ray {
             origin: Vec3::new(60.0, 1.0, 0.0),
             direction: Vec3::NEG_X,
         };
-        assert_eq!(object(level, &sim), Some(CAR_OBJECT));
-        // A quarter turn swaps the wall's long and short sides.
-        let mut turned = wall(&sim);
+        assert_eq!(object(level, &scene), Some(ROBOT));
+        // A quarter turn swaps the block's long and short sides.
+        let mut turned = block(&scene);
         turned.rotation = Quat::from_rotation_y(PI * 0.5);
-        sim.place_obstacle(DEFAULT_WALL, turned);
-        assert_eq!(object(down(-0.5, 7.0), &sim), None);
-        assert_eq!(object(down(6.0, 0.0), &sim), Some(WALL_OBJECT));
+        scene.place(BLOCK, turned);
+        assert_eq!(object(down(-0.5, 7.0), &scene), None);
+        assert_eq!(object(down(6.0, 0.0), &scene), Some(BLOCK));
     }
 
     #[test]
     fn dragging_keeps_the_grabbed_point_under_the_cursor() {
-        let mut sim = CarSim::new();
+        let mut scene = Toy::default();
         let mut editor = editing();
         let eye = Vec3::new(60.0, 10.0, 8.0);
         let towards = |point: Vec3| Ray {
             origin: eye,
             direction: (point - eye).normalize(),
         };
-        let start = sim.car_pose().position;
-        // A point on the car's roof, off its centre.
-        let grabbed = start + Vec3::new(1.0, 0.56, 0.3);
-        let ray = towards(grabbed);
-        assert!(editor.press(&sim, &ray, (0.0, 0.0)));
-        let (_, distance) = pick(&sim, &ray).expect("hit");
+        let start = robot(&scene).position;
+        // A point on its top, off its centre.
+        let ray = towards(start + Vec3::new(1.0, 0.56, 0.3));
+        assert!(editor.press(&scene, &ray, (0.0, 0.0)));
+        let (_, distance) = pick(&scene, &ray).expect("hit");
         let point = ray.origin + ray.direction * distance;
-        editor.drag(&mut sim, &ray);
-        assert!(sim.car_pose().position.distance(start) < 1e-3, "no jump");
+        editor.drag(&mut scene, &ray);
+        assert_eq!(scene.placed, 0, "no jump");
         let moved = point + Vec3::new(-20.0, 0.0, 5.0);
-        editor.drag(&mut sim, &towards(moved));
-        let now = sim.car_pose().position;
+        editor.drag(&mut scene, &towards(moved));
+        let now = robot(&scene).position;
         assert!(
             now.distance(start + Vec3::new(-20.0, 0.0, 5.0)) < 1e-3,
             "{now}"
         );
         // Above the horizon: stays.
-        editor.drag(&mut sim, &towards(eye + Vec3::new(-1.0, 0.5, 0.0)));
-        assert_eq!(sim.car_pose().position, now);
+        editor.drag(&mut scene, &towards(eye + Vec3::new(-1.0, 0.5, 0.0)));
+        assert_eq!(robot(&scene).position, now);
         editor.release(None);
-        editor.drag(&mut sim, &towards(point));
-        assert_eq!(sim.car_pose().position, now);
+        editor.drag(&mut scene, &towards(point));
+        assert_eq!(robot(&scene).position, now);
     }
 
     #[test]
     fn a_click_on_empty_ground_deselects_and_an_orbit_drag_does_not() {
-        let sim = CarSim::new();
+        let scene = Toy::default();
         let mut editor = editing();
-        select(&mut editor, &sim, PILLAR_OBJECT);
-        assert!(!editor.press(&sim, &down(30.0, 30.0), (10.0, 10.0)));
+        select(&mut editor, &scene, POST);
+        assert!(!editor.press(&scene, &down(30.0, 30.0), (10.0, 10.0)));
         editor.release(Some((90.0, 10.0)));
-        assert_eq!(editor.highlight(), Some(PILLAR_OBJECT));
-        assert!(!editor.press(&sim, &down(30.0, 30.0), (10.0, 10.0)));
+        assert_eq!(editor.selected(), Some(POST));
+        assert!(!editor.press(&scene, &down(30.0, 30.0), (10.0, 10.0)));
         editor.release(Some((11.0, 10.0)));
-        assert_eq!(editor.highlight(), None);
+        assert_eq!(editor.selected(), None);
     }
 
     #[test]
     fn keys_move_and_turn_above_the_ground() {
-        let mut sim = CarSim::new();
+        let mut scene = Toy::default();
         let mut editor = editing();
-        select(&mut editor, &sim, CAR_OBJECT);
-        press(&mut editor, &mut sim, Command::Lower, 10);
-        assert!((sim.car_pose().position.y - CAR_REST_HEIGHT).abs() < 1e-5);
-        press(&mut editor, &mut sim, Command::Raise, 4);
-        assert!((sim.car_pose().position.y - CAR_REST_HEIGHT - 1.0).abs() < 1e-5);
-        press(&mut editor, &mut sim, Command::RollRight, 12);
-        assert!((sim.car_pose().rotation * Vec3::Y).y < -0.999);
-        press(&mut editor, &mut sim, Command::Lower, 40);
-        assert!((sim.car_pose().position.y - 0.65).abs() < 1e-4);
-        // Turning only ever pushes it up, so it is lowered onto its side again.
-        press(&mut editor, &mut sim, Command::RollRight, 6);
-        press(&mut editor, &mut sim, Command::Lower, 4);
-        assert!((sim.car_pose().position.y - 0.93).abs() < 1e-4);
-        press(&mut editor, &mut sim, Command::Raise, 200);
-        assert_eq!(sim.car_pose().position.y, MAX_HEIGHT);
-        // Walls only yaw.
-        select(&mut editor, &sim, WALL_OBJECT);
-        press(&mut editor, &mut sim, Command::RollRight, 1);
-        press(&mut editor, &mut sim, Command::PitchUp, 1);
-        assert_eq!(wall(&sim).rotation, Quat::IDENTITY);
-        press(&mut editor, &mut sim, Command::YawLeft, 6);
-        assert!((wall(&sim).rotation * Vec3::X).z < -0.999);
-        press(&mut editor, &mut sim, Command::Lower, 1);
-        assert_eq!(wall(&sim).position.y, WALL.half_extents.y);
+        select(&mut editor, &scene, ROBOT);
+        press(&mut editor, &mut scene, Command::Lower, 10);
+        assert!((robot(&scene).position.y - REST).abs() < 1e-5);
+        press(&mut editor, &mut scene, Command::Raise, 4);
+        assert!((robot(&scene).position.y - REST - 1.0).abs() < 1e-5);
+        press(&mut editor, &mut scene, Command::RollRight, 12);
+        assert!((robot(&scene).rotation * Vec3::Y).y < -0.999);
+        // Upside down its top is what stands on the ground.
+        press(&mut editor, &mut scene, Command::Lower, 40);
+        assert!((robot(&scene).position.y - 0.6).abs() < 1e-4);
+        press(&mut editor, &mut scene, Command::Raise, 200);
+        assert_eq!(robot(&scene).position.y, MAX_HEIGHT);
+        // Blocks only yaw.
+        select(&mut editor, &scene, BLOCK);
+        press(&mut editor, &mut scene, Command::RollRight, 1);
+        press(&mut editor, &mut scene, Command::PitchUp, 1);
+        assert_eq!(block(&scene).rotation, Quat::IDENTITY);
+        press(&mut editor, &mut scene, Command::YawLeft, 6);
+        assert!((block(&scene).rotation * Vec3::X).z < -0.999);
+        press(&mut editor, &mut scene, Command::Lower, 1);
+        assert_eq!(block(&scene).position.y, BLOCK_HALF.y);
     }
 
     #[test]
     fn euler_angles_follow_the_keys_and_round_trip() {
-        let mut sim = CarSim::new();
+        let mut scene = Toy::default();
         let mut editor = editing();
-        select(&mut editor, &sim, CAR_OBJECT);
-        editor.set_car_angles(&mut sim, [30.0, 0.0, 0.0]);
-        let raise = |editor: &mut Editor, sim: &mut CarSim, command| {
-            press(editor, sim, command, 1);
-            euler_degrees(sim.car_pose().rotation)
+        select(&mut editor, &scene, ROBOT);
+        editor.set_angles(&mut scene, [30.0, 0.0, 0.0]);
+        let mut after = |command| {
+            press(&mut editor, &mut scene, command, 1);
+            euler_degrees(robot(&scene).rotation)
         };
         let close = |a: [f32; 3], e: [f32; 3]| {
-            assert!(
-                a.iter().zip(e).all(|(a, e)| (a - e).abs() < 0.01),
-                "{a:?} {e:?}"
-            );
+            let mut pairs = a.iter().zip(e);
+            assert!(pairs.all(|(a, e)| (a - e).abs() < 0.01), "{a:?} {e:?}");
         };
-        close(
-            raise(&mut editor, &mut sim, Command::YawLeft),
-            [45.0, 0.0, 0.0],
-        );
-        close(
-            raise(&mut editor, &mut sim, Command::PitchUp),
-            [45.0, 15.0, 0.0],
-        );
-        close(
-            raise(&mut editor, &mut sim, Command::RollRight),
-            [45.0, 15.0, 15.0],
-        );
+        close(after(Command::YawLeft), [45.0, 0.0, 0.0]);
+        close(after(Command::PitchUp), [45.0, 15.0, 0.0]);
+        close(after(Command::RollRight), [45.0, 15.0, 15.0]);
         for angles in [
             [-170.0, -80.0, 120.0],
             [180.0, 0.0, 180.0],
@@ -1239,459 +975,255 @@ mod tests {
 
     #[test]
     fn fields_obey_the_limits_and_need_a_selection_in_edit_mode() {
-        let mut sim = CarSim::new();
+        let mut scene = Toy::default();
         let mut editor = editing();
-        let start = sim.state_hash();
-        editor.set_position(&mut sim, Vec3::ZERO);
-        editor.set_car_angles(&mut sim, [0.0, 0.0, 180.0]);
-        assert_eq!(sim.state_hash(), start);
-        editor.select(Some(CAR_OBJECT));
-        editor.set_position(&mut sim, Vec3::new(500.0, -3.0, -500.0));
-        let position = sim.car_pose().position;
-        assert_eq!(position, Vec3::new(AREA, CAR_REST_HEIGHT, -AREA));
-        editor.set_position(&mut sim, Vec3::new(0.0, 100.0, 0.0));
-        assert_eq!(sim.car_pose().position.y, MAX_HEIGHT);
-        editor.set_position(&mut sim, Vec3::new(0.0, 0.0, 0.0));
-        editor.set_car_angles(&mut sim, [0.0, 0.0, 180.0]);
-        assert!(sim.car_pose().position.y >= CAR_REST_HEIGHT - 1e-4);
-        editor.set_speed_kmh(&mut sim, 900);
-        assert_eq!(editor.launch(&sim).speed_kmh, MAX_SPEED_KMH);
+        let start = scene.layout.clone();
+        editor.set_position(&mut scene, Vec3::ZERO);
+        editor.set_angles(&mut scene, [0.0, 0.0, 180.0]);
+        assert_eq!(scene.layout, start);
+        editor.select(Some(ROBOT));
+        editor.set_position(&mut scene, Vec3::new(500.0, -3.0, -500.0));
+        assert_eq!(robot(&scene).position, Vec3::new(AREA, REST, -AREA));
+        editor.set_position(&mut scene, Vec3::new(0.0, 100.0, 0.0));
+        assert_eq!(robot(&scene).position.y, MAX_HEIGHT);
+        editor.set_position(&mut scene, Vec3::ZERO);
+        editor.set_angles(&mut scene, [0.0, 0.0, 180.0]);
+        assert!(robot(&scene).position.y >= REST - 1e-4);
+        editor.set_value(&mut scene, ROBOT, "speed", Value::Integer(900));
+        assert_eq!(scene.value(ROBOT, "speed"), Some(Value::Integer(150)));
         editor.toggle();
-        let paused = sim.state_hash();
-        editor.set_position(&mut sim, Vec3::ZERO);
-        assert_eq!(sim.state_hash(), paused);
+        let paused = scene.layout.clone();
+        editor.set_position(&mut scene, Vec3::ZERO);
+        editor.choose(&mut scene, ROBOT, "size", Value::Choice(1));
+        assert_eq!(scene.layout, paused);
     }
 
     #[test]
     fn nothing_moves_outside_edit_mode() {
-        let mut sim = CarSim::new();
+        let mut scene = Toy::default();
         let mut editor = editing();
-        select(&mut editor, &sim, CAR_OBJECT);
+        select(&mut editor, &scene, ROBOT);
         editor.toggle();
-        press(&mut editor, &mut sim, Command::Raise, 1);
-        assert!(!editor.press(&sim, &down(50.0, 0.0), (0.0, 0.0)));
-        assert_eq!(sim.car_pose().position.y, CAR_REST_HEIGHT);
-        assert!(!editor.accepts(Command::Raise) && editor.accepts(Command::Faster));
+        assert_eq!((editor.selected(), editor.selection().len()), (None, 0));
+        press(&mut editor, &mut scene, Command::Raise, 1);
+        assert!(!editor.press(&scene, &down(50.0, 0.0), (0.0, 0.0)));
+        editor.add(&mut scene, ADD_BLOCK, at(0.0, 0.0, 0.0));
+        editor.delete(&mut scene);
+        assert_eq!(scene.layout, Toy::default().layout);
     }
 
     #[test]
-    fn launch_follows_the_heading() {
-        let sim = CarSim::new();
-        let mut direction = Direction::Forward;
-        let facing = sim.car_pose().rotation;
-        let close = |v: Vec3, e: Vec3| assert!(v.distance(e) < 1e-4, "{v} {e}");
-        let velocity = |direction, facing| launch_velocity(36, direction, facing);
-        close(velocity(direction, facing), Vec3::NEG_X * 10.0);
-        // Facing -x, its right is -z.
-        direction = Direction::Right;
-        close(velocity(direction, facing), Vec3::NEG_Z * 10.0);
-        direction = Direction::Forward;
-        // On its roof, on its nose and on its tail it keeps the same heading.
-        for tip in [
-            Quat::from_rotation_x(PI),
-            Quat::from_rotation_z(PI * 0.5),
-            Quat::from_rotation_z(-PI * 0.5),
-        ] {
-            close(velocity(direction, facing * tip), Vec3::NEG_X * 10.0);
-        }
-    }
-
-    #[test]
-    fn start_launches_reset_restores_the_layout_and_default_restores_the_scene() {
-        let mut sim = CarSim::new();
-        let default = sim.state_hash();
+    fn objects_are_added_and_deleted_within_the_limits_of_their_group() {
+        let mut scene = Toy::default();
         let mut editor = editing();
-        select(&mut editor, &sim, PILLAR_OBJECT);
-        press(&mut editor, &mut sim, Command::YawLeft, 3);
-        select(&mut editor, &sim, CAR_OBJECT);
-        press(&mut editor, &mut sim, Command::Raise, 4);
-        press(&mut editor, &mut sim, Command::Faster, 5);
-        let (car, turned) = (sim.car_pose(), pillar(&sim));
-        editor.start(&mut sim);
-        assert!(!editor.active());
-        let speed = sim.car_velocity().0;
-        assert!(speed.distance(Vec3::NEG_X * (50.0 / 3.6)) < 1e-4, "{speed}");
-        run(&mut sim, 120);
-        let first = sim.state_hash();
-        assert!(sim.car_pose().position.distance(car.position) > 3.0);
-        // Pausing and resuming changes nothing.
-        editor.toggle();
-        editor.toggle();
-        assert_eq!(sim.state_hash(), first);
-        // Enter while running replays.
-        editor.start(&mut sim);
-        run(&mut sim, 120);
-        assert_eq!(sim.state_hash(), first);
-        sim.reset();
-        assert_eq!(sim.car_pose().position, car.position);
-        assert!(sim.car_pose().rotation.angle_between(car.rotation) < 1e-3);
-        assert_eq!(pillar(&sim).rotation, turned.rotation);
-        assert_eq!(sim.car_velocity(), (Vec3::ZERO, Vec3::ZERO));
-        editor.restore_default(&mut sim);
-        assert_eq!(sim.state_hash(), default);
-        assert_eq!(pillar(&sim).rotation, Quat::IDENTITY);
-        assert_eq!(editor.launch(&sim).speed_kmh, 0);
-    }
-
-    #[test]
-    fn the_launch_spins_the_car_and_can_be_undone() {
-        let mut sim = CarSim::new();
-        run(&mut sim, 30);
-        let mut editor = editing();
-        editor.set_spin_dps(&mut sim, [-180, 0, 1000]);
-        assert_eq!(editor.launch(&sim).spin_dps, [-180, 0, MAX_SPIN_DPS]);
-        editor.set_spin_dps(&mut sim, [-180, 0, 0]);
-        // Lift the car, so that the ground does not stop the spin at once.
-        editor.select(Some(CAR_OBJECT));
-        editor.set_position(&mut sim, Vec3::new(50.0, 15.0, 0.0));
-        editor.start(&mut sim);
-        let (_, spin) = sim.car_velocity();
-        let local = sim.car_pose().rotation.inverse() * spin;
-        assert!(local.distance(Vec3::new(0.0, 0.0, -PI)) < 1e-4, "{local}");
-        run(&mut sim, 20);
-        let nose = sim.car_pose().rotation * Vec3::X;
-        assert!(nose.y < -0.5, "{nose}");
-        editor.toggle();
-        editor.undo(&mut sim, &mut Sun::default());
-        editor.undo(&mut sim, &mut Sun::default());
-        assert_eq!(editor.launch(&sim).spin_dps, [0; 3]);
-    }
-
-    #[test]
-    fn a_car_jumps_off_an_added_ramp() {
-        let mut sim = CarSim::new();
-        run(&mut sim, 30);
-        let mut editor = editing();
-        editor.add(&mut sim, ObstacleKind::Ramp, Vec3::new(30.0, 0.0, 0.0));
-        let Some(Object::Obstacle(id)) = editor.highlight() else {
-            panic!("the ramp is selected");
-        };
-        let ramp = sim.layout().obstacle(id).expect("added").pose;
-        // On the ground, rising towards where the car looks (-x).
-        let bounds = obstacle_bounds(ObstacleKind::Ramp);
-        assert!((ramp.position.y - floor_height(ramp.rotation, bounds)).abs() < 1e-5);
-        let up = ramp.rotation * Vec3::X;
-        assert!(up.x < -0.95 && (up.y - car::RAMP_ANGLE_DEG.to_radians().sin()).abs() < 1e-4);
-        editor.toggle();
-        sim.launch(Vec3::NEG_X * (60.0 / 3.6));
-        let (mut highest, mut farthest) = (0.0_f32, 0.0_f32);
-        for _ in 0..240 {
-            sim.step(CarInput::default());
-            let position = sim.car_pose().position;
-            highest = highest.max(position.y);
-            farthest = farthest.max(50.0 - position.x);
-        }
-        assert!(highest > CAR_REST_HEIGHT + 1.2, "{highest}");
-        // It flies on well past the ramp's top end, at about x = 27.6.
-        assert!(farthest > 30.0, "{farthest}");
-    }
-
-    #[test]
-    fn a_moved_pillar_is_solid_where_it_now_stands() {
-        let mut sim = CarSim::new();
-        run(&mut sim, 10);
-        let mut moved = pillar(&sim);
-        moved.position = Vec3::new(44.0, 2.0, 0.0);
-        sim.place_obstacle(DEFAULT_PILLAR, moved);
-        sim.launch(Vec3::NEG_X * 10.0);
-        run(&mut sim, 90);
-        assert!(sim.damage_version() > 0);
-        assert!(sim.car_pose().position.x > 45.0);
-    }
-
-    fn names(sim: &CarSim) -> Vec<String> {
-        Object::all(sim).map(|object| object.name(sim)).collect()
-    }
-
-    #[test]
-    fn the_type_of_the_car_is_a_change_of_the_layout_that_can_be_undone() {
-        let mut sim = CarSim::new();
-        let mut sun = Sun::default();
-        let mut editor = Editor::default();
-        // Outside edit mode nothing changes.
-        editor.set_car_type(&mut sim, CarType::Crossover);
-        assert_eq!(sim.layout().cars[0].car_type, CarType::Sedan);
-        editor.toggle();
-        editor.select(Some(CAR_OBJECT));
-        editor.set_car_type(&mut sim, CarType::Crossover);
-        assert_eq!(sim.layout().cars[0].car_type, CarType::Crossover);
-        assert_eq!(sim.wanted_type(), Some(CarType::Crossover));
-        assert_eq!(names(&sim)[0], "crossover 1");
-        assert!(editor.status(&sim).contains("selected: crossover 1"));
-        // Asking again for the same type is not a step.
-        editor.set_car_type(&mut sim, CarType::Crossover);
-        editor.undo(&mut sim, &mut sun);
-        assert_eq!(sim.layout().cars[0].car_type, CarType::Sedan);
-        assert_eq!(sim.wanted_type(), None);
-        assert!(!editor.can_undo());
-        editor.redo(&mut sim, &mut sun);
-        assert_eq!(sim.layout().cars[0].car_type, CarType::Crossover);
-        // The limits that keep the car above the ground are those of its type: turned
-        // onto its roof, the crossover's is higher.
-        let roof_height = |sim: &CarSim| sim.layout().cars[0].pose.position.y;
-        editor.set_car_angles(&mut sim, [0.0, 0.0, 180.0]);
-        let low = Vec3::new(50.0, 0.0, 0.0);
-        editor.set_position(&mut sim, low);
-        assert!(
-            (roof_height(&sim) - 0.85).abs() < 1e-4,
-            "{}",
-            roof_height(&sim)
-        );
-        editor.set_car_type(&mut sim, CarType::Sedan);
-        editor.set_position(&mut sim, low);
-        assert!(
-            (roof_height(&sim) - 0.65).abs() < 1e-4,
-            "{}",
-            roof_height(&sim)
-        );
-        // Going to a taller type lifts a car that would then be in the ground.
-        editor.set_car_type(&mut sim, CarType::Crossover);
-        assert!(
-            (roof_height(&sim) - 0.85).abs() < 1e-4,
-            "{}",
-            roof_height(&sim)
-        );
-        // Loading the default scene brings the sedan back.
-        editor.restore_default(&mut sim);
-        assert_eq!(sim.layout().cars[0].car_type, CarType::Sedan);
-    }
-
-    #[test]
-    fn obstacles_are_added_and_deleted_and_the_last_car_cannot_be() {
-        let mut sim = CarSim::new();
-        let mut editor = editing();
-        assert_eq!(names(&sim), ["sedan 1", "wall 1", "pillar 1"]);
-        editor.add(&mut sim, ObstacleKind::Wall, Vec3::new(500.0, 7.0, 3.0));
-        let added = editor.highlight().expect("selected");
-        assert_eq!(added.name(&sim), "wall 2");
+        assert_eq!(names(&scene), ["small robot 1", "block 1", "post 1"]);
+        editor.add(&mut scene, ADD_BLOCK, at(500.0, 7.0, 3.0));
+        let added = editor.selected().expect("selected");
         assert_eq!(
-            pose_of(&sim, added).position,
-            Vec3::new(AREA, WALL.half_extents.y, 3.0)
+            pose_of(&scene, added).position,
+            Vec3::new(AREA, BLOCK_HALF.y, 3.0)
         );
         // Deleting an earlier one changes neither the other's identity nor its name.
-        editor.select(Some(WALL_OBJECT));
-        editor.delete(&mut sim);
-        assert_eq!(editor.highlight(), None);
-        assert_eq!(names(&sim), ["sedan 1", "pillar 1", "wall 2"]);
-        assert_eq!(added.name(&sim), "wall 2");
-        editor.select(Some(CAR_OBJECT));
-        editor.delete(&mut sim);
-        assert_eq!(names(&sim)[0], "sedan 1");
-        for _ in 0..MAX_OBSTACLES + 3 {
-            editor.add(&mut sim, ObstacleKind::Pillar, Vec3::new(30.0, 0.0, 30.0));
+        editor.select(Some(BLOCK));
+        editor.delete(&mut scene);
+        assert_eq!(editor.selected(), None);
+        assert_eq!(names(&scene), ["small robot 1", "post 1", "block 2"]);
+        assert_eq!(
+            view(&scene, added).map(|o| o.name.to_string()),
+            Some("block 2".into())
+        );
+        // The group of robots needs one.
+        editor.select(Some(ROBOT));
+        assert!(!editor.can_delete(&scene));
+        editor.delete(&mut scene);
+        assert_eq!(names(&scene)[0], "small robot 1");
+        for _ in 0..MOST_BLOCKS + 3 {
+            editor.add(&mut scene, ADD_POST, at(30.0, 0.0, 30.0));
         }
-        assert_eq!(sim.layout().obstacles.len(), MAX_OBSTACLES);
-        sim.reset();
-        assert_eq!(sim.layout().obstacles.len(), MAX_OBSTACLES);
-        editor.toggle();
-        editor.add(&mut sim, ObstacleKind::Pillar, Vec3::ZERO);
-        editor.delete(&mut sim);
-        assert_eq!(sim.layout().obstacles.len(), MAX_OBSTACLES);
+        assert_eq!(count(&scene, &toy::CATALOG.groups[1]), MOST_BLOCKS);
+        assert!(!can_add(&scene, ADD_BLOCK) && can_add(&scene, ADD_SMALL));
+        assert!(!can_add(&scene, toy::CATALOG.additions.len()));
+        for _ in 0..MOST_ROBOTS + 3 {
+            editor.add(&mut scene, ADD_LARGE, at(0.0, 0.0, 0.0));
+        }
+        let robots = scene.objects().filter(|o| o.turns == Turns::Free);
+        let robots: Vec<_> = robots.map(|o| (o.pose, o.bounds)).collect();
+        assert_eq!(robots.len(), MOST_ROBOTS);
+        for (i, a) in robots.iter().enumerate() {
+            assert!(robots[i + 1..].iter().all(|b| !footprints_overlap(*a, *b)));
+        }
+        // With another one the first may go.
+        editor.select(Some(ROBOT));
+        assert!(editor.can_delete(&scene));
     }
 
     #[test]
     fn undo_and_redo_cover_every_kind_of_edit() {
-        let mut sim = CarSim::new();
+        let mut scene = Toy::default();
         let mut editor = editing();
         let mut sun = Sun::default();
-        let mut states = vec![editor.snapshot(&sim)];
-        editor.add(&mut sim, ObstacleKind::Pillar, Vec3::new(20.0, 0.0, 9.0));
-        states.push(editor.snapshot(&sim));
-        press(&mut editor, &mut sim, Command::YawLeft, 1);
-        states.push(editor.snapshot(&sim));
-        editor.select(Some(WALL_OBJECT));
-        editor.delete(&mut sim);
-        states.push(editor.snapshot(&sim));
-        press(&mut editor, &mut sim, Command::Faster, 1);
-        states.push(editor.snapshot(&sim));
-        editor.set_direction(&mut sim, Direction::Left);
-        editor.commit();
-        states.push(editor.snapshot(&sim));
-        editor.select(Some(CAR_OBJECT));
-        editor.set_car_angles(&mut sim, [20.0, 0.0, 0.0]);
-        editor.commit();
-        states.push(editor.snapshot(&sim));
-        editor.restore_default(&mut sim);
-        states.push(editor.snapshot(&sim));
+        let mut states = vec![editor.snapshot(&scene)];
+        let mut done = |editor: &mut Editor<Toy>, scene: &Toy| {
+            editor.commit();
+            states.push(editor.snapshot(scene));
+        };
+        editor.add(&mut scene, ADD_POST, at(20.0, 0.0, 9.0));
+        done(&mut editor, &scene);
+        press(&mut editor, &mut scene, Command::YawLeft, 1);
+        done(&mut editor, &scene);
+        editor.select(Some(BLOCK));
+        editor.delete(&mut scene);
+        done(&mut editor, &scene);
+        editor.set_value(&mut scene, ROBOT, "arms", Value::Integers([1, 2, 3]));
+        done(&mut editor, &scene);
+        editor.choose(&mut scene, ROBOT, "size", Value::Choice(1));
+        done(&mut editor, &scene);
+        editor.select(Some(ROBOT));
+        editor.set_angles(&mut scene, [20.0, 0.0, 0.0]);
+        done(&mut editor, &scene);
+        editor.restore_default(&mut scene);
+        done(&mut editor, &scene);
         for expected in states.iter().rev().skip(1) {
-            editor.undo(&mut sim, &mut sun);
-            assert_eq!(&editor.snapshot(&sim), expected);
+            editor.undo(&mut scene, &mut sun);
+            assert_eq!(&editor.snapshot(&scene), expected);
         }
         assert!(!editor.can_undo() && editor.can_redo());
-        editor.undo(&mut sim, &mut sun);
-        assert_eq!(editor.snapshot(&sim), states[0]);
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(editor.snapshot(&scene), states[0]);
         for expected in &states[1..] {
-            editor.redo(&mut sim, &mut sun);
-            assert_eq!(&editor.snapshot(&sim), expected);
+            editor.redo(&mut scene, &mut sun);
+            assert_eq!(&editor.snapshot(&scene), expected);
         }
         assert!(!editor.can_redo());
         // A new change forgets what was undone.
-        editor.undo(&mut sim, &mut sun);
-        press(&mut editor, &mut sim, Command::Faster, 1);
+        editor.undo(&mut scene, &mut sun);
+        editor.select(Some(ROBOT));
+        press(&mut editor, &mut scene, Command::Raise, 1);
         assert!(!editor.can_redo());
     }
 
     #[test]
     fn one_drag_is_one_undo_step_and_history_is_bounded() {
-        let mut sim = CarSim::new();
+        let mut scene = Toy::default();
         let mut editor = editing();
         let mut sun = Sun::default();
-        let start = wall(&sim);
-        assert!(editor.press(&sim, &down(-0.5, 7.0), (0.0, 0.0)));
+        let start = block(&scene);
+        assert!(editor.press(&scene, &down(-0.5, 7.0), (0.0, 0.0)));
         for x in 1..20 {
-            editor.drag(&mut sim, &down(x as f32, 7.0));
+            editor.drag(&mut scene, &down(x as f32, 7.0));
             // The panels end steps every frame, but not in the middle of a drag.
             editor.commit();
         }
         editor.release(None);
-        editor.undo(&mut sim, &mut sun);
-        assert_eq!(wall(&sim), start);
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(block(&scene), start);
         assert!(!editor.can_undo());
         // A field drag: changes without a commit between them.
-        editor.select(Some(WALL_OBJECT));
+        editor.select(Some(BLOCK));
         for x in 1..20 {
-            editor.set_position(&mut sim, Vec3::new(x as f32, 1.5, 0.0));
+            editor.set_position(&mut scene, Vec3::new(x as f32, 1.5, 0.0));
         }
         editor.commit();
-        editor.undo(&mut sim, &mut sun);
-        assert_eq!(wall(&sim), start);
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(block(&scene), start);
         assert!(!editor.can_undo());
         for _ in 0..HISTORY_LIMIT + 10 {
-            press(&mut editor, &mut sim, Command::YawLeft, 1);
+            press(&mut editor, &mut scene, Command::YawLeft, 1);
         }
         assert_eq!(editor.history.undo.len(), HISTORY_LIMIT);
     }
 
     #[test]
-    fn deleted_and_added_obstacles_keep_damage_and_are_solid() {
-        let mut sim = CarSim::new();
+    fn a_choice_is_a_step_of_its_own_and_asking_for_the_same_is_none() {
+        let mut scene = Toy::default();
         let mut editor = editing();
         let mut sun = Sun::default();
-        run(&mut sim, 10);
-        editor.add(&mut sim, ObstacleKind::Pillar, Vec3::new(44.0, 0.0, 0.0));
-        sim.launch(Vec3::NEG_X * 10.0);
-        run(&mut sim, 90);
-        let version = sim.damage_version();
-        assert!(version > 0);
-        assert!(sim.car_pose().position.x > 45.0);
-        let car = sim.car_pose();
-        editor.delete(&mut sim);
-        editor.undo(&mut sim, &mut sun);
-        editor.undo(&mut sim, &mut sun);
-        assert_eq!(sim.damage_version(), version);
-        assert_eq!(sim.car_pose().position, car.position);
-        assert_eq!(sim.layout().obstacles.len(), 2);
-        // Without the added pillar the same launch goes further.
-        sim.reset();
-        sim.launch(Vec3::NEG_X * 10.0);
-        run(&mut sim, 90);
-        assert!(sim.car_pose().position.x < 40.0);
-    }
-
-    #[test]
-    fn cars_are_added_driven_launched_and_deleted_with_undo() {
-        let mut sim = CarSim::new();
-        let mut sun = Sun::default();
-        let mut editor = Editor::default();
-        let facing = Vec3::new(0.0, -0.5, 1.0);
-        // Outside edit mode nothing is added.
-        editor.add_car(&mut sim, CarType::Sedan, Vec3::ZERO, facing);
-        assert_eq!(sim.car_count(), 1);
-        editor.toggle();
-        let start = sim.layout().clone();
-        editor.add_car(
-            &mut sim,
-            CarType::Crossover,
-            Vec3::new(20.0, 3.0, 12.0),
-            facing,
-        );
-        let added = editor.highlight().expect("selected");
-        assert_eq!(added.name(&sim), "crossover 1");
-        let pose = pose_of(&sim, added);
-        assert!(
-            pose.position
-                .distance(Vec3::new(20.0, CAR_REST_HEIGHT, 12.0))
-                < 1e-4
-        );
-        assert!((pose.rotation * Vec3::X).distance(Vec3::Z) < 1e-4);
-        assert_eq!(
-            pick(&sim, &down(20.0, 12.0)).map(|(object, _)| object),
-            Some(added)
-        );
-        // Keys and fields change the selected car's launch only.
-        editor.command(&mut sim, Command::Faster);
-        assert_eq!(sim.layout().cars[1].launch.speed_kmh, 10);
-        assert_eq!(sim.layout().cars[0].launch.speed_kmh, 0);
+        editor.select(Some(ROBOT));
+        // Turned onto its top, a large one stands higher.
+        editor.set_angles(&mut scene, [0.0, 0.0, 180.0]);
+        editor.set_position(&mut scene, Vec3::ZERO);
+        editor.choose(&mut scene, ROBOT, "size", Value::Choice(1));
+        assert_eq!(names(&scene)[0], "large robot 1");
         assert!(
             editor
-                .status(&sim)
-                .contains("launch of crossover 1 10 km/h")
+                .status(&scene)
+                .contains("selected: large robot 1 | toy")
         );
-        editor.drive(&mut sim);
-        assert_eq!(sim.driven_index(), 1);
-        // Without a selection they change the driven car's.
-        editor.select(None);
-        editor.command(&mut sim, Command::Faster);
-        assert_eq!(sim.layout().cars[1].launch.speed_kmh, 20);
-        for _ in 0..MAX_CARS {
-            editor.add_car(&mut sim, CarType::Sedan, Vec3::new(30.0, 0.0, 30.0), facing);
-        }
-        assert_eq!(sim.car_count(), MAX_CARS);
-        for _ in 0..MAX_CARS - 2 {
-            editor.undo(&mut sim, &mut sun);
-        }
-        assert_eq!(sim.car_count(), 2);
-        // Delete the driven car; undo brings it back, driven again.
-        let before = sim.layout().clone();
-        editor.select(Some(added));
-        editor.delete(&mut sim);
-        assert_eq!((sim.car_count(), sim.driven_index()), (1, 0));
-        assert_eq!(editor.highlight(), None);
-        editor.undo(&mut sim, &mut sun);
-        assert_eq!(sim.layout(), &before);
-        while editor.can_undo() {
-            editor.undo(&mut sim, &mut sun);
-        }
-        assert_eq!(sim.layout(), &start);
+        assert!((robot(&scene).position.y - 0.9).abs() < 1e-4);
+        editor.choose(&mut scene, ROBOT, "size", Value::Choice(1));
+        // Not one of the options, not a property, not an object.
+        editor.choose(&mut scene, ROBOT, "legs", Value::Integer(4));
+        editor.choose(&mut scene, BLOCK, "size", Value::Choice(1));
+        editor.choose(&mut scene, ObjectId::from_raw(99), "size", Value::Choice(1));
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(names(&scene)[0], "small robot 1");
+        assert!((robot(&scene).position.y - 0.6).abs() < 1e-4);
+        editor.undo(&mut scene, &mut sun);
+        assert!(!editor.can_undo());
+        // What only one can have is taken from the one that had it, and undo gives it back.
+        editor.add(&mut scene, ADD_SMALL, at(20.0, 0.0, 0.0));
+        let added = editor.selected().expect("selected");
+        editor.choose(&mut scene, added, "leads", Value::Flag(true));
+        let leads = |scene: &Toy, id| scene.value(id, "leads") == Some(Value::Flag(true));
+        assert!(leads(&scene, added) && !leads(&scene, ROBOT));
+        editor.undo(&mut scene, &mut sun);
+        assert!(leads(&scene, ROBOT) && !leads(&scene, added));
     }
 
     #[test]
-    fn a_new_car_takes_the_nearest_free_spot() {
-        let mut sim = CarSim::new();
+    fn zones_are_moved_turned_deleted_and_brought_back_but_not_picked() {
+        let mut scene = Toy::default();
         let mut editor = editing();
-        let first = sim.layout().cars[0].pose.position;
-        for _ in 1..MAX_CARS {
-            editor.add_car(&mut sim, CarType::Crossover, first, Vec3::X);
+        let mut sun = Sun::default();
+        let zone = Zone {
+            name: "start".to_string(),
+            pose: Pose {
+                position: Vec3::new(20.0, 1.0, 20.0),
+                rotation: Quat::IDENTITY,
+            },
+            shape: ZoneShape::Box {
+                half_extents: Vec3::ONE,
+            },
+        };
+        let level = Level {
+            zones: vec![zone.clone()],
+            ..capture(&scene, sun)
+        };
+        editor.load_level(&mut scene, &level, &mut sun);
+        assert_eq!(capture(&scene, sun), level);
+        assert_eq!(names(&scene).last().map(String::as_str), Some("start"));
+        let id = zones(&scene).next().expect("the zone").id;
+        assert_eq!(pick(&scene, &down(20.0, 20.0)), None);
+        editor.select(Some(id));
+        editor.command(&mut scene, Command::Raise);
+        editor.command(&mut scene, Command::PitchUp);
+        editor.set_angles(&mut scene, [90.0, 30.0, 30.0]);
+        editor.commit();
+        let [yaw, pitch, roll] = euler_degrees(pose_of(&scene, id).rotation);
+        assert!((yaw - 90.0).abs() < 0.01 && pitch.abs() + roll.abs() < 0.01);
+        assert_eq!(pose_of(&scene, id).position, Vec3::new(20.0, 1.25, 20.0));
+        assert!(editor.status(&scene).contains("selected: start"));
+        editor.delete(&mut scene);
+        assert_eq!((zones(&scene).count(), editor.selected()), (0, None));
+        for _ in 0..3 {
+            editor.undo(&mut scene, &mut sun);
         }
-        assert_eq!(sim.car_count(), MAX_CARS);
-        let layout = sim.layout();
-        for (i, a) in layout.cars.iter().enumerate() {
-            assert!(a.pose.position.distance(first) < 8.0);
-            for b in &layout.cars[i + 1..] {
-                assert!(!footprints_overlap(
-                    (a.pose, a.car_type.bounds()),
-                    (b.pose, b.car_type.bounds())
-                ));
-            }
-        }
+        assert_eq!(capture(&scene, sun), level);
+        // The step before is the loading: then there was no zone.
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(names(&scene), ["small robot 1", "block 1", "post 1"]);
+        assert!(!editor.can_undo());
     }
 
     #[test]
-    fn enter_launches_every_car() {
-        let mut sim = CarSim::new();
+    fn enter_sets_the_scene_in_motion_and_leaves_edit_mode() {
+        let mut scene = Toy::default();
         let mut editor = editing();
-        editor.add_car(
-            &mut sim,
-            CarType::Sedan,
-            Vec3::new(20.0, 0.0, 20.0),
-            Vec3::X,
-        );
-        editor.set_speed_kmh(&mut sim, 36);
-        editor.select(Some(CAR_OBJECT));
-        editor.set_speed_kmh(&mut sim, 72);
-        editor.start(&mut sim);
-        let speeds: Vec<f32> = sim.cars().map(|c| c.velocity().0.length()).collect();
-        assert!((speeds[0] - 20.0).abs() < 1e-4 && (speeds[1] - 10.0).abs() < 1e-4);
+        editor.start(&mut scene);
+        assert_eq!((editor.active(), scene.begun), (false, 1));
+        assert!(editor.status(&scene).starts_with("RUN"));
+        editor.start(&mut scene);
+        assert_eq!((editor.active(), scene.begun), (false, 2));
     }
 
     #[test]
@@ -1700,30 +1232,5 @@ mod tests {
         assert!(at.distance(Vec3::new(5.0, 0.0, 2.0)) < 1e-4, "{at}");
         let at = look_point(Vec3::new(10.0, 5.0, 0.0), Vec3::new(9.0, 6.0, 0.0));
         assert!(at.distance(Vec3::new(-10.0, 0.0, 0.0)) < 1e-4, "{at}");
-    }
-
-    #[test]
-    fn a_damaged_car_stays_damaged_when_moved_and_its_hanging_parts_move_too() {
-        let mut sim = CarSim::with_start(Vec3::new(2.6, CAR_REST_HEIGHT, 0.0), Vec3::NEG_X * 8.33);
-        run(&mut sim, 90);
-        let version = sim.damage_version();
-        assert!(version > 0);
-        let hanging = |sim: &CarSim| {
-            let part = &sim.detachable_parts()[0];
-            let pose = sim.part_pose(part).expect("the front bumper hangs");
-            let car = sim.car_pose();
-            car.rotation.inverse() * (pose.position - car.position)
-        };
-        let before = hanging(&sim);
-        let mut editor = editing();
-        select(&mut editor, &sim, CAR_OBJECT);
-        press(&mut editor, &mut sim, Command::Raise, 8);
-        press(&mut editor, &mut sim, Command::YawLeft, 4);
-        assert_eq!(sim.damage_version(), version);
-        assert!(hanging(&sim).distance(before) < 1e-3);
-        assert_eq!(sim.car_velocity(), (Vec3::ZERO, Vec3::ZERO));
-        sim.reset();
-        assert_eq!(sim.damage_version(), 0);
-        assert!(sim.car_pose().position.y > 2.0);
     }
 }

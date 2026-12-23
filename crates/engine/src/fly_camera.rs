@@ -1,10 +1,11 @@
-//! The free camera of the car scene's edit mode (spec section 3.12): flown with the keys,
-//! turned with the mouse. Pure data with no GPU or window types; the simulation never
-//! sees it.
+//! The free camera of edit mode: flown with the keys, turned with the mouse. Pure data with
+//! no GPU or window types; the simulation never sees it.
 
 use std::f32::consts::TAU;
 
 use glam::Vec3;
+
+use crate::input::{Binding, Input, KeyCode};
 
 /// Flying speed in metres per second, and the factor on it while `fast` is held.
 const SPEED: f32 = 10.0;
@@ -24,6 +25,28 @@ const MIN_HEIGHT: f32 = 0.3;
 const CENTRE_DISTANCE: f32 = 9.5;
 const CENTRE_PITCH: f32 = -0.37;
 
+/// Ctrl has to be held this long (s) before it flies the camera down, so that Ctrl+Z,
+/// Ctrl+Y and Ctrl+S do not move it.
+const CTRL_FLY_DELAY: f32 = 0.35;
+
+const FORWARD: &str = "fly forward";
+const BACK: &str = "fly back";
+const LEFT: &str = "fly left";
+const RIGHT: &str = "fly right";
+const UP: &str = "fly up";
+const FAST: &str = "fly fast";
+
+/// The flying keys, for the program's bindings (`App::bindings`). The arrows are not among
+/// them: they are commands of the editor. Ctrl, which flies down, needs no binding.
+pub const BINDINGS: [Binding; 6] = [
+    Binding::new(FORWARD, &[KeyCode::KeyW]),
+    Binding::new(BACK, &[KeyCode::KeyS]),
+    Binding::new(LEFT, &[KeyCode::KeyA]),
+    Binding::new(RIGHT, &[KeyCode::KeyD]),
+    Binding::new(UP, &[KeyCode::Space]),
+    Binding::new(FAST, &[KeyCode::ShiftLeft, KeyCode::ShiftRight]),
+];
+
 /// The flying keys held right now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FlyInput {
@@ -34,6 +57,23 @@ pub struct FlyInput {
     pub up: bool,
     pub down: bool,
     pub fast: bool,
+}
+
+impl FlyInput {
+    /// What is held of `BINDINGS`, and Ctrl.
+    pub fn held(input: &Input) -> Self {
+        Self {
+            forward: input.down(FORWARD),
+            back: input.down(BACK),
+            left: input.down(LEFT),
+            right: input.down(RIGHT),
+            up: input.down(UP),
+            down: input
+                .ctrl_alone_for()
+                .is_some_and(|time| time >= CTRL_FLY_DELAY),
+            fast: input.down(FAST),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,6 +165,43 @@ mod tests {
 
     fn level() -> FlyCamera {
         FlyCamera::from_view(Vec3::new(0.0, 5.0, 0.0), Vec3::new(1.0, 5.0, 0.0))
+    }
+
+    #[test]
+    fn a_ctrl_shortcut_does_not_fly_the_camera() {
+        let mut input = Input::new(&BINDINGS);
+        input.set(KeyCode::ControlLeft, true);
+        input.advance(0.1);
+        assert!(!FlyInput::held(&input).down);
+        input.use_ctrl();
+        input.advance(1.0);
+        assert!(!FlyInput::held(&input).down);
+        input.set(KeyCode::ControlLeft, false);
+        input.set(KeyCode::ControlLeft, true);
+        input.advance(CTRL_FLY_DELAY);
+        assert!(FlyInput::held(&input).down);
+    }
+
+    #[test]
+    fn flying_keys_leave_the_arrows_to_the_editor() {
+        let mut input = Input::new(&BINDINGS);
+        for key in [KeyCode::ArrowUp, KeyCode::ArrowLeft] {
+            input.set(key, true);
+        }
+        assert_eq!(FlyInput::held(&input), FlyInput::default());
+        input.set(KeyCode::ControlRight, true);
+        input.set(KeyCode::ShiftLeft, true);
+        input.set(KeyCode::ShiftRight, true);
+        input.set(KeyCode::ShiftLeft, false);
+        input.advance(1.0);
+        assert_eq!(
+            FlyInput::held(&input),
+            FlyInput {
+                down: true,
+                fast: true,
+                ..FlyInput::default()
+            }
+        );
     }
 
     fn close(a: Vec3, b: Vec3) {

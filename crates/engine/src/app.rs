@@ -1,0 +1,154 @@
+//! What the engine's window runs (`window::run`): a program with its own simulation,
+//! renderer, UI and keys.
+//!
+//! This is the module-author level of the engine: it may use `wgpu`, `winit` and `egui`
+//! types and makes no promise to games. The game-facing API comes later
+//! (`docs/PLAN_ENGINE_SPLIT.md`, step 8), and games will see no `wgpu` or `rapier` types.
+
+use std::any::Any;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use winit::window::Window;
+
+use crate::gpu::{Gpu, RenderOptions};
+use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
+use crate::input::{Binding, Input, KeyCode};
+use crate::ui_layer::UiLayer;
+
+/// A press or release of a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyPress {
+    pub key: KeyCode,
+    pub pressed: bool,
+    pub repeat: bool,
+}
+
+/// What a closed window leaves behind.
+#[derive(Debug, Default)]
+pub struct RunReport {
+    /// Wall-clock time between consecutive rendered frames (`--frames`), in milliseconds.
+    pub frame_ms: Vec<f64>,
+    /// What the program itself measured (`App::take_measurements`); its own type.
+    pub measurements: Option<Box<dyn Any>>,
+}
+
+/// A program the window runs. The window owns the event loop, Esc and close, the fixed-step
+/// accumulator, the frame limit, `--screenshot`, the UI layer and the held keys and mouse
+/// buttons.
+///
+/// A frame calls `step` zero or more times, then `update`, `build_ui`, `render` and
+/// `after_render`.
+pub trait App {
+    /// The actions of `Input` and their keys.
+    fn bindings(&self) -> &'static [Binding] {
+        &[]
+    }
+
+    /// The files watched for hot reload.
+    fn watch_list(&self) -> WatchList;
+
+    /// Called once, when the window exists. `measure` asks for the renderer's part of
+    /// `take_measurements`.
+    fn create_renderer(
+        &mut self,
+        window: Arc<Window>,
+        options: RenderOptions,
+        assets_dir: Option<PathBuf>,
+        measure: bool,
+    ) -> Result<(), String>;
+
+    /// The renderer's GPU; `None` before there is a renderer.
+    fn gpu_mut(&mut self) -> Option<&mut Gpu>;
+
+    /// Whether there is what it takes to draw (`--screenshot` fails otherwise).
+    fn ready(&self) -> bool;
+
+    /// Runs one fixed step of `time::DT`.
+    fn step(&mut self, input: &Input);
+
+    /// The step number `tick` of a `--screenshot` run, which takes no input.
+    fn scripted_step(&mut self, _tick: u64) {
+        self.step(&Input::default());
+    }
+
+    /// Once per frame, after the steps: what follows wall-clock time, such as a camera.
+    fn update(&mut self, _input: &Input, _seconds: f32) {}
+
+    /// For a program with an egui UI, what sets up its look; `None` means there is no UI.
+    fn ui_theme(&self) -> Option<fn(&egui::Context)> {
+        None
+    }
+
+    /// Builds the UI of this frame. Returns whether the status line changed.
+    fn build_ui(&mut self, _layer: &mut UiLayer, _window: &Window, _seconds: f32) -> bool {
+        false
+    }
+
+    /// Whether the UI may take keys. The pointer it takes is always its own.
+    fn ui_takes_keys(&self) -> bool {
+        false
+    }
+
+    /// The status line shown in the window title.
+    fn status(&self) -> Option<String> {
+        None
+    }
+
+    /// Draws one frame, with the UI on top if there is one.
+    fn render(&mut self, ui: Option<&mut UiLayer>);
+
+    /// After a frame was drawn; `cursor` is the last known one, in pixels.
+    fn after_render(&mut self, _seconds: f32, _cursor: Option<(f64, f64)>) {}
+
+    fn resize(&mut self, width: u32, height: u32);
+
+    /// Whether `Input` records this press or release.
+    fn holds_key(&self, _press: KeyPress, _input: &Input) -> bool {
+        true
+    }
+
+    /// A key that the UI did not take; releases always arrive, except of Escape. Returns
+    /// the new status line if it changed.
+    fn key(&mut self, _press: KeyPress, _input: &mut Input) -> Option<String> {
+        None
+    }
+
+    /// The left mouse button; a press the UI took does not arrive, and focus loss is a
+    /// release without a cursor. Returns whether the program grabbed something, so that the
+    /// drag must not turn a camera.
+    fn left_button(&mut self, _pressed: bool, _cursor: Option<(f64, f64)>) -> bool {
+        false
+    }
+
+    /// The pointer moved. `turn` is the movement if a held button turns the camera.
+    fn cursor_moved(&mut self, _cursor: (f64, f64), _turn: Option<(f32, f32)>) {}
+
+    /// The mouse wheel, in lines.
+    fn scroll(&mut self, _lines: f32) {}
+
+    /// Some of `watch_list().files` changed. Called whether or not there is a renderer.
+    fn files_changed(&mut self, _files: FileSet, _ready: ReadyChanges) {}
+
+    /// Hot reload of the shader; on an error the last good one stays.
+    fn reload_shader(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Hot reload of the mesh and its texture; `None` if the program reloads no mesh.
+    /// `Ok(Some(..))`: the mesh was reloaded but the texture failed.
+    fn reload_mesh(&mut self) -> Option<Result<Option<String>, String>> {
+        None
+    }
+
+    /// Hot reload of the texture alone; `None` if the program reloads none, `Ok(false)`
+    /// when textures are off.
+    fn reload_texture(&mut self) -> Option<Result<bool, String>> {
+        None
+    }
+
+    /// What was measured, once the window has closed.
+    fn take_measurements(&mut self) -> Option<Box<dyn Any>> {
+        None
+    }
+}
