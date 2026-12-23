@@ -104,11 +104,11 @@ impl LibraryWheels {
                 normal: hit.contact_normal_ws,
                 down: wheel.suspension(),
                 axle: wheel.axle(),
+                radius: WHEEL_RADIUS,
                 length: hit.suspension_length,
                 rotation: wheel.rotation,
                 steering: wheel.steering,
-                // Known to the library only.
-                rolled: 0.0,
+                spin: 0.0,
             };
         }
     }

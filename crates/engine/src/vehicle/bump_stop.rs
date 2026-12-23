@@ -13,7 +13,7 @@
 
 use rapier3d::prelude::{RigidBody, Vector};
 
-use super::{WHEEL_COUNT, WHEEL_RADIUS, WheelState};
+use super::{WHEEL_COUNT, WheelState};
 use crate::car_params::SuspensionParams;
 use crate::sim::DT;
 
@@ -136,7 +136,7 @@ fn near_end(
     }
     let end = suspension.rest_length_m - suspension.travel_m - suspension.bump_stop_give_m;
     // Across the ground, like the speeds.
-    let room = (distance - WHEEL_RADIUS - end) * facing;
+    let room = (distance - wheel.radius - end) * facing;
     let reach = (suspension.bump_stop_length_m + suspension.bump_stop_give_m) * facing;
     let arm = wheel.contact - body.center_of_mass();
     let closing = -(linear + body.angvel().cross(arm)).dot(normal);
@@ -186,7 +186,7 @@ mod tests {
     use crate::car_params::CarParams;
     use crate::car_type::CarType;
     use crate::editor::Launch;
-    use crate::vehicle::{CarInput, Vehicle};
+    use crate::vehicle::{CarInput, Vehicle, WHEEL_RADIUS};
 
     const NONE: CarInput = CarInput {
         throttle: false,

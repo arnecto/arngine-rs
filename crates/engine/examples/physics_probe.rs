@@ -81,6 +81,11 @@ const SECTIONS: &[Section] = &[
         |bench| CarType::ALL.into_iter().for_each(|t| catch(bench, t)),
     ),
     (
+        "wheels",
+        "speed of the tyres against the car: starting off, braking, handbrake, both cars",
+        |bench| CarType::ALL.into_iter().for_each(|t| wheels(bench, t)),
+    ),
+    (
         "rest",
         "creep on flat ground and on slopes with the handbrake, both cars",
         |bench| CarType::ALL.into_iter().for_each(|t| rest(bench, t)),
@@ -397,7 +402,7 @@ fn slow_down(bench: &mut Bench, car_type: CarType, kmh: f32, name: &str, input: 
     let (start, start_speed) = (bench.position(), bench.speed());
     let (mut dive, mut speed) = (0_f32, start_speed);
     let mut slowing = Vec::new();
-    let mut rolled = 0.0;
+    let (mut rolled, mut stopped) = (0.0, None);
     let mut wheel = bench.sim.wheel_poses()[2].rotation;
     while bench.own_velocity().x > 0.5 && slowing.len() < 600 {
         bench.sim.step(input);
@@ -405,7 +410,11 @@ fn slow_down(bench: &mut Bench, car_type: CarType, kmh: f32, name: &str, input: 
         speed = bench.speed();
         dive = dive.min(bench.pitch());
         let now = bench.sim.wheel_poses()[2].rotation;
-        rolled += wheel.angle_between(now).to_degrees();
+        let turned = wheel.angle_between(now).to_degrees();
+        rolled += turned;
+        if turned < 0.5 {
+            stopped.get_or_insert(seconds(slowing.len()));
+        }
         wheel = now;
         if bench.position().x < -98.0 {
             break;
@@ -420,7 +429,7 @@ fn slow_down(bench: &mut Bench, car_type: CarType, kmh: f32, name: &str, input: 
         highest = highest.max(bench.pitch());
     }
     println!(
-        "{name} from {kmh} (v0 {:.1}): {:.1} m, {time:.2} s, mean {:.2} m/s2, peak {:.2}, first steps {:.1?}, dive {dive:.2} deg, rock after stop {lowest:.2}..{highest:.2}, creep {:.3} m, rear wheel turned {rolled:.0} deg, vend {speed:.2}",
+        "{name} from {kmh} (v0 {:.1}): {:.1} m, {time:.2} s, mean {:.2} m/s2, peak {:.2}, first steps {:.1?}, dive {dive:.2} deg, rock after stop {lowest:.2}..{highest:.2}, creep {:.3} m, rear wheel turned {rolled:.0} deg and stood still after {stopped:?} s, vend {speed:.2}",
         start_speed * 3.6,
         end.distance(start),
         (start_speed - speed) / time,
@@ -702,6 +711,56 @@ fn slip(bench: &mut Bench) {
         }
         let when = ["start", "end"][usize::from(advance > 0.0)];
         println!("{kmh} km/h, angle at the {when} of the step (deg:g) {forces:?}");
+    }
+}
+
+/// How the wheels turn against the car on a straight line, and what the tyres report as
+/// sliding.
+fn wheels(bench: &mut Bench, car_type: CarType) {
+    println!("\n## speed of the tyres less that of the car (m/s) {car_type:?}");
+    let runs = [
+        ("full throttle from rest", 0.0, THROTTLE, 120),
+        ("reverse from rest", 0.0, BRAKE, 120),
+        ("brake from 100", 100.0, BRAKE, 240),
+        ("handbrake from 50", 50.0, HANDBRAKE, 200),
+        ("throttle on after 50", 50.0, THROTTLE, 60),
+    ];
+    for (name, kmh, input, steps) in runs {
+        bench.load_settled(car_type, 60.0, &[]);
+        if kmh > 0.0 {
+            bench.launch_forward(kmh);
+        }
+        let mut course = Vec::new();
+        let (mut least, mut most, mut sliding, mut back) = ([0_f32; 2], [0_f32; 2], 0_f32, 0_f32);
+        for step in 0..steps {
+            let before = bench.sim.wheel_poses();
+            let car = bench.rotation();
+            bench.sim.step(input);
+            let turn = car * bench.rotation().inverse();
+            let speed = bench.own_velocity().x;
+            back = back.min(speed);
+            sliding = sliding.max(bench.sim.drive_status().tyre_slide_speed);
+            for (axle, wheel) in [0, 2].into_iter().enumerate() {
+                let after = bench.sim.wheel_poses()[wheel].rotation;
+                let turned = before[wheel].rotation.inverse() * (turn * after);
+                let turned = -2.0 * turned.z.atan2(turned.w);
+                let turned = (turned + PI).rem_euclid(2.0 * PI) - PI;
+                let faster = turned * WHEEL_RADIUS / DT - speed;
+                least[axle] = least[axle].min(faster);
+                most[axle] = most[axle].max(faster);
+                if axle == 1 && step % 6 == 0 && step < 60 {
+                    course.push(format!("{faster:.2}"));
+                }
+            }
+        }
+        println!(
+            "{name}: front {:.2}..{:.2}, rear {:.2}..{:.2}, rear each 0.1 s {course:?}, reported sliding {sliding:.2}, lowest car speed {back:.3}, at the end {:.2}",
+            least[0],
+            most[0],
+            least[1],
+            most[1],
+            bench.own_velocity().x,
+        );
     }
 }
 

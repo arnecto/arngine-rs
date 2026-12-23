@@ -1386,7 +1386,7 @@ impl CarSim {
     /// Gives every car the velocity and spin of its launch in the layout, relative to its
     /// heading; a car without a launch is left as it is.
     pub fn launch_all(&mut self) {
-        for (car, spawn) in self.cars.iter().zip(&self.layout.cars) {
+        for (car, spawn) in self.cars.iter_mut().zip(&self.layout.cars) {
             let launch = spawn.launch;
             if launch.is_still() {
                 continue;
@@ -1919,6 +1919,7 @@ impl Car {
         body.set_linvel(RapierVec3::ZERO, true);
         body.set_angvel(RapierVec3::ZERO, true);
         self.start_velocity = Vec3::ZERO;
+        self.vehicle.roll_along();
         self.move_wheel_shapes(world, true);
         // A hit cannot go on from somewhere else.
         if let Some((report, _)) = self.hit.take() {
@@ -1929,11 +1930,12 @@ impl Car {
 
     /// Gives the car the velocity `velocity` and the spin `spin` (rad/s about the car's
     /// own x, y and z axes).
-    fn launch_spinning(&self, world: &mut PhysicsWorld, velocity: Vec3, spin: Vec3) {
+    fn launch_spinning(&mut self, world: &mut PhysicsWorld, velocity: Vec3, spin: Vec3) {
         let rotation = self.pose(world).rotation;
         let body = &mut world.bodies[self.car];
         body.set_linvel(to_rapier(velocity), true);
         body.set_angvel(to_rapier(rotation * spin), true);
+        self.vehicle.roll_along();
     }
 
     /// Phase A of the step (`CarSim::step`): takes the driver's `input`, drives the wheels,
@@ -3685,14 +3687,14 @@ mod tests {
     }
 
     /// The same for the engine's own wheels (`--wheel-model own`), run twice: recorded on
-    /// Windows with their first version (3a of `docs/PLAN_PHYSICS.md`, 2026-12-23).
+    /// Windows with the wheels that spin (3b of `docs/PLAN_PHYSICS.md`, 2026-12-23).
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_scripted_runs_with_the_own_wheels_keep_their_recorded_hashes() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let recorded = [
-            (CarType::Sedan, 0x4a3d_eaf8_d737_7e14_u64),
-            (CarType::Crossover, 0x988d_31ed_0065_578e),
+            (CarType::Sedan, 0x2b55_134b_a30b_3c99_u64),
+            (CarType::Crossover, 0xbbe8_30dd_f6b0_498c),
         ];
         for (car_type, hash) in recorded {
             for _ in 0..2 {

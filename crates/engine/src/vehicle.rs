@@ -97,11 +97,20 @@ pub struct WheelDamage {
     /// How far the mounting has moved along and across the car (m).
     pub shift: Vec3,
     /// Added to the wheel's brake limit (impulse per step): a misaligned wheel scrubs.
-    /// The library ignores it while the wheel is driven.
+    /// It does not count while the wheel is driven.
     pub scrub: f32,
 }
 
-/// What a wheel is told to do in one step.
+/// What the driver's foot does, as the way the car goes says what a key means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pedal {
+    None,
+    Brake,
+    Forwards,
+    Backwards,
+}
+
+/// What a wheel of the library's model is told to do in one step.
 #[derive(Clone, Copy, Debug, Default)]
 struct WheelCommand {
     /// Angle of the wheel, damage included (rad), positive to the left.
@@ -129,13 +138,15 @@ struct WheelState {
     down: RapierVec3,
     /// Unit vector along the axle, to the car's right.
     axle: RapierVec3,
+    /// How far the tyre reaches from its hub along the suspension (m).
+    radius: f32,
     /// Of the suspension (m); 0 before the first update.
     length: f32,
     /// Rolling angle (rad), forwards positive.
     rotation: f32,
-    /// How far it rolled in the last update (rad).
-    rolled: f32,
-    /// `WheelCommand::steering` of the last update.
+    /// Its speed (rad/s). Of the own model only: the library keeps none.
+    spin: f32,
+    /// Angle of the wheel in the last update, damage included (rad), positive to the left.
     steering: f32,
 }
 
@@ -162,8 +173,8 @@ pub struct Vehicle {
     /// Length of each suspension where the car stands after the last step, for drawing only
     /// (see `measure_shown`); 0 before the first step.
     shown_lengths: [f32; WHEEL_COUNT],
-    /// Side slip (as a ratio) up to which a tyre counts as gripping, front and rear (see
-    /// `tyre_slide`).
+    /// Slip (as a ratio) up to which a tyre counts as gripping, front and rear (see
+    /// `tyre_slide`); 0 with the library.
     gripping_slip: [f32; 2],
 }
 
@@ -171,7 +182,7 @@ impl Vehicle {
     pub fn new(chassis: RigidBodyHandle, params: &CarParams) -> Self {
         let mut vehicle = Self {
             chassis,
-            model: Model::Own(own::OwnWheels::default()),
+            model: Model::Own(own::OwnWheels::new()),
             wheels: [WheelState::default(); WHEEL_COUNT],
             steering: 0.0,
             power: 1.0,
@@ -204,7 +215,7 @@ impl Vehicle {
                 self.place_mountings();
             }
             (Model::Own(_), WheelModel::Own) => {}
-            (_, WheelModel::Own) => self.model = Model::Own(own::OwnWheels::default()),
+            (_, WheelModel::Own) => self.model = Model::Own(own::OwnWheels::taking_over()),
             (_, WheelModel::Library) => {
                 self.model = Model::Library(library::LibraryWheels::new(
                     self.chassis,
@@ -213,6 +224,13 @@ impl Vehicle {
                     &self.wheels,
                 ));
             }
+        }
+    }
+
+    /// Lets the wheels roll with the car, which has been given a new speed.
+    pub fn roll_along(&mut self) {
+        if let Model::Own(own) = &mut self.model {
+            own.roll_along();
         }
     }
 
@@ -245,7 +263,15 @@ impl Vehicle {
         let body = &world.bodies[self.chassis];
         let speed = body.linvel().dot(*body.rotation() * RapierVec3::X);
         self.update_steering(input, speed, params);
-        let commands = self.commands(input, speed, params);
+        let pedal = pedal(input, speed, params);
+        let commands = self.commands(input, pedal, speed, params);
+        let demand = own::Demand {
+            pedal,
+            handbrake: input.handbrake,
+            steering: commands.map(|command| command.steering),
+            power: self.power,
+            scrub: self.damage.map(|damage| damage.scrub),
+        };
         let mountings = self.mountings();
         self.bump_stops = match &mut self.model {
             Model::Library(library) => {
@@ -261,7 +287,7 @@ impl Vehicle {
                 world,
                 self.chassis,
                 &mountings,
-                &commands,
+                &demand,
                 params,
                 &mut self.wheels,
             ),
@@ -290,27 +316,21 @@ impl Vehicle {
         self.steering = (self.steering + change).clamp(-limit, limit);
     }
 
-    /// Turns the pedals into engine force and brake of each wheel.
+    /// Engine force and brake of each wheel of the library's model.
     fn commands(
         &self,
         input: CarInput,
+        pedal: Pedal,
         speed: f32,
         params: &CarParams,
     ) -> [WheelCommand; WHEEL_COUNT] {
         let CarParams { engine, brakes, .. } = params;
-        let change_speed = brakes.direction_change_speed_mps;
         let fade = |top: f32| (1.0 - (speed / top) * (speed / top)).max(0.0);
-        let (mut drive, mut braking) = (0.0, false);
-        match (input.throttle, input.reverse) {
-            (true, true) => braking = true,
-            (true, false) if speed < -change_speed => braking = true,
-            (true, false) => drive = engine.drive_force_n * fade(engine.top_speed_mps),
-            (false, true) if speed > change_speed => braking = true,
-            (false, true) => {
-                drive = -engine.reverse_force_n * fade(engine.top_reverse_speed_mps);
-            }
-            (false, false) => {}
-        }
+        let drive = match pedal {
+            Pedal::Forwards => engine.drive_force_n * fade(engine.top_speed_mps),
+            Pedal::Backwards => -engine.reverse_force_n * fade(engine.top_reverse_speed_mps),
+            Pedal::Brake | Pedal::None => 0.0,
+        };
         std::array::from_fn(|index| {
             let front = is_front(index);
             let held = input.handbrake && !front;
@@ -322,7 +342,7 @@ impl Vehicle {
             }
             let brake = if held {
                 brakes.handbrake_impulse_ns_per_step
-            } else if braking {
+            } else if pedal == Pedal::Brake {
                 if front {
                     brakes.front_impulse_ns_per_step
                 } else {
@@ -359,14 +379,23 @@ impl Vehicle {
         let down = RapierVec3::from_array((car.rotation * -Vec3::Y).to_array());
         let mountings = self.mountings();
         let longest = self.suspension.rest_length_m;
-        let reach = longest + WHEEL_RADIUS;
+        let own = matches!(self.model, Model::Own(_));
+        let reach = longest + if own { own::MAX_RADIUS } else { WHEEL_RADIUS };
         for (shown, mounting) in self.shown_lengths.iter_mut().zip(mountings) {
             let upper = car.position + car.rotation * mounting;
             let ray = Ray::new(RapierVec3::from_array(upper.to_array()), down);
-            *shown = queries
-                .cast_ray(&ray, reach, true)
-                .map_or(longest, |(_, distance)| distance - WHEEL_RADIUS)
-                .max(longest - self.suspension.travel_m);
+            let hub =
+                queries
+                    .cast_ray_and_get_normal(&ray, reach, true)
+                    .map_or(longest, |(_, hit)| {
+                        let radius = if own {
+                            own::radius(hit.normal, down)
+                        } else {
+                            WHEEL_RADIUS
+                        };
+                        hit.time_of_impact - radius
+                    });
+            *shown = hub.clamp(longest - self.suspension.travel_m, longest);
         }
     }
 
@@ -411,9 +440,10 @@ impl Vehicle {
     }
 
     /// The wheels on the ground and the tyre that slides fastest over it, after the last
-    /// step. A tyre slides sideways; a rear wheel that the handbrake holds is taken as
-    /// locked, so it slides at its full ground speed. With the own model a tyre has to go
-    /// sideways to grip, so there only what is beyond its best slip counts. Reads only.
+    /// step. With the own model that is the speed of the tyre's surface over the ground, as
+    /// far as it is beyond the slip that the tyre needs for its best grip. The library knows
+    /// no spin: there a tyre slides sideways only, and a rear wheel that the handbrake holds
+    /// is taken as locked, so it slides at its full ground speed. Reads only.
     pub fn tyre_slide(&self, world: &PhysicsWorld, handbrake: bool) -> TyreSlide {
         let Some(body) = world.bodies.get(self.chassis) else {
             return TyreSlide::default();
@@ -428,19 +458,16 @@ impl Vehicle {
             let velocity = Vec3::from_array(body.velocity_at_point(point).to_array());
             let normal = Vec3::from_array(wheel.normal.to_array());
             let on_ground = velocity - normal * velocity.dot(normal);
-            let speed = if handbrake && !is_front(index) {
+            let axle = Vec3::from_array(wheel.axle.to_array());
+            let gripping = self.gripping_slip[usize::from(!is_front(index))];
+            let speed = if gripping > 0.0 {
+                let surface = wheel.spin * WHEEL_RADIUS;
+                let sliding = on_ground - normal.cross(axle).normalize_or_zero() * surface;
+                (sliding.length() - gripping * surface.abs()).max(0.0)
+            } else if handbrake && !is_front(index) {
                 on_ground.length()
             } else {
-                let sideways = on_ground.dot(Vec3::from_array(wheel.axle.to_array())).abs();
-                let gripping = self.gripping_slip[usize::from(!is_front(index))];
-                if gripping > 0.0 {
-                    let rolling = (on_ground.length_squared() - sideways * sideways)
-                        .max(0.0)
-                        .sqrt();
-                    (sideways - gripping * rolling).max(0.0)
-                } else {
-                    sideways
-                }
+                on_ground.dot(axle).abs()
             };
             if speed > slide.speed {
                 slide.speed = speed;
@@ -455,11 +482,35 @@ impl Vehicle {
         self.wheels.iter().filter(|wheel| wheel.on_ground).count()
     }
 
-    /// Suspension length, rolling angle and steering angle of each wheel, for the hash.
+    /// Suspension length, rolling angle and steering angle of each wheel, for the hash. The
+    /// own model adds the spin of each wheel, the bend of its rubber and the pedals.
     pub fn wheel_state(&self) -> impl Iterator<Item = f32> + '_ {
+        let own = match &self.model {
+            Model::Own(own) => Some(own),
+            Model::Library(_) => None,
+        };
+        let spins = self.wheels.iter().map(|wheel| wheel.spin);
         self.wheels
             .iter()
             .flat_map(|wheel| [wheel.length, wheel.rotation, wheel.steering])
+            .chain(
+                own.into_iter()
+                    .flat_map(move |own| spins.clone().chain(own.state())),
+            )
+    }
+}
+
+/// What the keys for driving ask for at `speed` (m/s, forwards): the one against the way
+/// the car goes brakes.
+fn pedal(input: CarInput, speed: f32, params: &CarParams) -> Pedal {
+    let change_speed = params.brakes.direction_change_speed_mps;
+    match (input.throttle, input.reverse) {
+        (true, true) => Pedal::Brake,
+        (true, false) if speed < -change_speed => Pedal::Brake,
+        (true, false) => Pedal::Forwards,
+        (false, true) if speed > change_speed => Pedal::Brake,
+        (false, true) => Pedal::Backwards,
+        (false, false) => Pedal::None,
     }
 }
 

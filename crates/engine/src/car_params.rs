@@ -26,7 +26,7 @@ use crate::debris::MAX_PIECES;
 use crate::vehicle::WHEEL_COUNT;
 
 /// The only version that can be read.
-pub const FORMAT_VERSION: u32 = 8;
+pub const FORMAT_VERSION: u32 = 9;
 /// Larger files are not read.
 const MAX_FILE_BYTES: u64 = 1 << 16;
 
@@ -42,6 +42,7 @@ pub struct CarParams {
     pub suspension: SuspensionParams,
     pub tyres: TyreParams,
     pub own_tyres: OwnTyreParams,
+    pub own_wheels: OwnWheelParams,
     pub damage_zones: ZoneSet,
     pub parts: PartsParams,
     pub driving_damage: DriveDamageParams,
@@ -111,6 +112,7 @@ pub struct BrakeParams {
     /// Brake limits per wheel, as impulse per step.
     pub front_impulse_ns_per_step: f32,
     pub rear_impulse_ns_per_step: f32,
+    /// Of the library's wheels; the own ones have theirs in `OwnWheelParams`.
     pub handbrake_impulse_ns_per_step: f32,
     /// Engine braking and rolling resistance when no pedal is pressed.
     pub coast_impulse_ns_per_step: f32,
@@ -185,6 +187,25 @@ pub struct OwnTyreParams {
     pub slide_share: f32,
     /// A tyre has two thirds of a new side force after rolling this far.
     pub relaxation_length_m: f32,
+}
+
+/// The wheels of `WheelModel::Own` as things that turn, and the pedals that turn and brake
+/// them (`vehicle/own.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnWheelParams {
+    /// Of one wheel about its axle, brake disc and tyre included.
+    pub inertia_kgm2: f32,
+    /// What the handbrake takes from each rear wheel per step, at the surface of the tyre.
+    /// It locks the wheel if that is more than the grip.
+    pub handbrake_impulse_ns_per_step: f32,
+    /// A pedal, and the handbrake, is all the way down or up this long after its key.
+    pub pedal_build_up_s: f32,
+    pub pedal_release_s: f32,
+    /// The most that the differential takes from the faster rear wheel for the slower one
+    /// per step, at the surface of the tyre. 0 is an open differential; more than the grip
+    /// locks both wheels together.
+    pub differential_impulse_ns_per_step: f32,
 }
 
 /// How one kind of structure gives way.
@@ -379,12 +400,21 @@ impl Default for CarParams {
             // with the library, and is straight again 0.2 to 0.4 s after a turn.
             own_tyres: OwnTyreParams {
                 front_grip: 1.05,
-                rear_grip: 1.3,
-                front_peak_slip: 0.11,
-                rear_peak_slip: 0.14,
+                rear_grip: 1.6,
+                front_peak_slip: 0.09,
+                rear_peak_slip: 0.15,
                 steepness: 1.6,
                 slide_share: 0.82,
-                relaxation_length_m: 0.6,
+                relaxation_length_m: 0.65,
+            },
+            // The handbrake is well above the grip of a rear tyre, so it locks the wheels. With
+            // an open differential the car follows the steering best.
+            own_wheels: OwnWheelParams {
+                inertia_kgm2: 1.2,
+                handbrake_impulse_ns_per_step: 150.0,
+                pedal_build_up_s: 0.15,
+                pedal_release_s: 0.1,
+                differential_impulse_ns_per_step: 0.0,
             },
             damage_zones: ZoneSet {
                 crumple: ZoneParams {
@@ -691,6 +721,23 @@ impl CarParams {
         check("steepness", t.steepness, 1.0, 10.0)?;
         check("slide_share", t.slide_share, 0.3, 0.98)?;
         check("relaxation_length_m", t.relaxation_length_m, 0.05, 2.0)?;
+
+        let w = &self.own_wheels;
+        check("inertia_kgm2", w.inertia_kgm2, 0.1, 20.0)?;
+        for (key, impulse) in [
+            (
+                "own_wheels handbrake_impulse_ns_per_step",
+                w.handbrake_impulse_ns_per_step,
+            ),
+            (
+                "differential_impulse_ns_per_step",
+                w.differential_impulse_ns_per_step,
+            ),
+        ] {
+            check(key, impulse, 0.0, 2000.0)?;
+        }
+        check("pedal_build_up_s", w.pedal_build_up_s, 0.0, 1.0)?;
+        check("pedal_release_s", w.pedal_release_s, 0.0, 1.0)?;
 
         let z = &self.damage_zones;
         for zone in [&z.crumple, &z.panel, &z.core] {
@@ -1080,8 +1127,8 @@ mod tests {
         assert!(matches!(error(""), ParamsError::Json(_)));
         assert!(matches!(error("{}"), ParamsError::Json(_)));
         assert!(matches!(
-            error(&edited("\"version\": 8", "\"version\": 9")),
-            ParamsError::UnsupportedVersion(9)
+            error(&edited("\"version\": 9", "\"version\": 10")),
+            ParamsError::UnsupportedVersion(10)
         ));
         assert!(matches!(
             error(&edited("\"mass_kg\": 1500.0", "\"mass\": 1500.0")),
@@ -1103,8 +1150,10 @@ mod tests {
             ("\"halving_speed_mps\": 6.5", "\"halving_speed_mps\": 0.0"),
             ("\"rate_radps\": 1.2", "\"rate_radps\": -1.2"),
             ("\"bump_stop_give_m\": 0.02", "\"bump_stop_give_m\": -0.02"),
-            ("\"rear_peak_slip\": 0.14", "\"rear_peak_slip\": 0.0"),
+            ("\"rear_peak_slip\": 0.15", "\"rear_peak_slip\": 0.0"),
             ("\"slide_share\": 0.82", "\"slide_share\": 1.0"),
+            ("\"inertia_kgm2\": 1.2", "\"inertia_kgm2\": 0.0"),
+            ("\"pedal_release_s\": 0.1", "\"pedal_release_s\": -0.1"),
         ] {
             let error = error(&edited(from, to));
             assert!(
@@ -1402,6 +1451,13 @@ mod tests {
             slide_share: 0.98,
             relaxation_length_m: 0.05,
         };
+        sharp.own_wheels = OwnWheelParams {
+            inertia_kgm2: 0.1,
+            handbrake_impulse_ns_per_step: 2000.0,
+            pedal_build_up_s: 0.0,
+            pedal_release_s: 0.0,
+            differential_impulse_ns_per_step: 2000.0,
+        };
         let mut soft = high;
         soft.wheel_model = WheelModel::Own;
         soft.own_tyres = OwnTyreParams {
@@ -1412,6 +1468,13 @@ mod tests {
             steepness: 1.0,
             slide_share: 0.3,
             relaxation_length_m: 2.0,
+        };
+        soft.own_wheels = OwnWheelParams {
+            inertia_kgm2: 20.0,
+            handbrake_impulse_ns_per_step: 0.0,
+            pedal_build_up_s: 1.0,
+            pedal_release_s: 1.0,
+            differential_impulse_ns_per_step: 0.0,
         };
         for params in [low, high, sharp, soft] {
             params.validate().expect("in range");

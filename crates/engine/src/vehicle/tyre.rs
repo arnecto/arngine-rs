@@ -7,26 +7,36 @@
 //! short distance (the relaxation length), a locked one the sliding force against the way
 //! it slides, and a parked one is held by its bent rubber without creeping.
 //!
-//! The force of a step is worked out from the speeds at the end of that step, which it
-//! changes itself (an implicit step), and the four wheels, which hold one body, are solved
-//! together. So a tyre never does more than stop its own slip, however stiff it is.
+//! What slides over the ground is the surface of the tyre, so the spin of the wheel counts:
+//! engine and brake turn the wheel, and only the slip that comes of it moves the car. A
+//! brake is dry friction: it takes off spin up to its limit and then holds the wheel.
+//!
+//! The force of a step is worked out from the speeds at the end of that step, those of the
+//! car and of the wheel, which it changes itself (an implicit step), and the four wheels,
+//! which hold one body, are solved together. So a tyre never does more than stop its own
+//! slip, however stiff it is and however light the wheel.
 //!
 //! Only `+ - * /` and square roots, in a fixed order.
 
 use rapier3d::prelude::{RigidBody, Vector};
 
-use super::{WHEEL_COUNT, WheelCommand, WheelState, is_front};
+use super::{WHEEL_COUNT, WheelState, is_front};
 use crate::car_params::{CarParams, OwnTyreParams};
 use crate::sim::DT;
 
 /// Rounds over the wheels. The rubber gives way, so few are needed.
 const ROUNDS: usize = 10;
-/// The most of the grip that engine and brakes may take, as a careful driver would: the
-/// rest is left for the side force.
-const PEDAL_SHARE: f32 = 0.95;
 /// A tyre that hardly rolls keeps its best grip until it slides at about this speed (m/s),
 /// times the peak slip.
 const LETTING_GO: f32 = 2.0;
+
+/// The rubber of a wheel that stands still is this much stiffer than the relaxation length
+/// says, which also stands for the slip of a rolling tyre. Without that a car would swing
+/// back further after a stop.
+const STANDING: f32 = 3.0;
+/// It also resists the speed at which it bends, as if it were bent by this much time (s)
+/// more of it, so that the car does not swing on.
+const DAMPING: f32 = 0.07;
 
 /// Indices of the two directions of a tyre: forwards and to the right.
 const ALONG: usize = 0;
@@ -64,6 +74,43 @@ impl SlipCurve {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct TyreState {
     bend: [f32; 2],
+}
+
+impl TyreState {
+    /// For the state hash.
+    pub(super) fn values(&self) -> [f32; 2] {
+        self.bend
+    }
+}
+
+/// What turns a wheel in a step, as impulses at the surface of its tyre (N s).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Torques {
+    /// Of the engine, positive forwards.
+    pub(super) drive: f32,
+    /// The most that the brakes take.
+    pub(super) brake: f32,
+}
+
+/// The wheels as things that turn. Speeds are those of the surface of the tyre against the
+/// axle (m/s), positive forwards.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Spinning {
+    pub(super) speeds: [f32; WHEEL_COUNT],
+    /// Inertia over the square of the radius: what the surface of the tyre seems to weigh
+    /// (kg).
+    pub(super) mass: f32,
+    pub(super) torques: [Torques; WHEEL_COUNT],
+    /// The most that the differential passes from the faster rear wheel to the slower one
+    /// (N s at the surface of the tyres).
+    pub(super) differential: f32,
+}
+
+/// One of the wheels of `Spinning`.
+struct Turning {
+    speed: f32,
+    mass: f32,
+    torques: Torques,
 }
 
 /// One direction in which a tyre pushes the body.
@@ -142,9 +189,15 @@ impl Rubber {
         };
         1.0 / (1.0 + per_slip * DT / (self.full_bend * self.curve.over_slip(slip)))
     }
+
+    /// The share of the grip that a tyre has left which stands still and slides at `sliding`.
+    fn standing_share(&self, sliding: f32) -> f32 {
+        let slip = 1.0 + sliding / (LETTING_GO * self.peak_slip);
+        slip * self.curve.over_slip(slip)
+    }
 }
 
-/// One tyre on the ground during the solving.
+/// One wheel and its tyre during the solving. In the air it has no grip.
 struct Patch {
     rubber: Rubber,
     along: Axis,
@@ -153,20 +206,38 @@ struct Patch {
     grip: f32,
     /// Given impulses, forwards and to the right (N s).
     impulse: [f32; 2],
+    /// Before the step and after it.
     bend: [f32; 2],
-    command: WheelCommand,
+    new_bend: [f32; 2],
+    /// The grip that the tyre has as it slides at the end of the step (N s).
+    most: f32,
+    /// `Spinning::mass`.
+    mass: f32,
+    /// Surface speed of the wheel at the end of the step without tyre and brake.
+    free: f32,
+    /// The most that the brake takes (N s).
+    brake: f32,
+    /// Surface speed at the end of the step, and what a unit impulse on the wheel adds to
+    /// it.
+    surface: f32,
+    give: f32,
 }
 
 impl Patch {
     fn new(
         body: &RigidBody,
         wheel: &WheelState,
-        command: WheelCommand,
         grip: f32,
         rubber: Rubber,
         roll_influence: f32,
         state: &TyreState,
+        turning: Turning,
     ) -> Self {
+        let Turning {
+            speed,
+            mass,
+            torques,
+        } = turning;
         let across = (wheel.axle - wheel.normal * wheel.axle.dot(wheel.normal)).normalize_or_zero();
         let along = wheel.normal.cross(across);
         let arm = wheel.contact - body.center_of_mass();
@@ -182,58 +253,96 @@ impl Patch {
             grip,
             impulse: [0.0; 2],
             bend: state.bend,
-            command,
+            new_bend: [0.0; 2],
+            most: grip,
+            mass,
+            free: speed + torques.drive / mass,
+            brake: torques.brake,
+            surface: speed,
+            give: 1.0 / mass,
         }
     }
 
-    /// One round: sets both impulses to what fits the present speeds of the body.
+    /// One round: sets both impulses and the spin to what fits the present speeds of the
+    /// body.
     fn solve(&mut self, motion: &mut Motion) {
-        let rubber = self.rubber;
-        let spring = self.grip / rubber.full_bend;
-        if self.command.held {
-            // It does not roll: all its motion over the ground is sliding.
-            let (x, y) = (motion.along(&self.along), motion.along(&self.across));
-            let spring = spring * rubber.kept((x * x + y * y).sqrt(), 0.0);
-            let x = self.wanted(ALONG, spring, motion);
-            self.set(ALONG, x, motion);
-            let y = self.wanted(ACROSS, spring, motion);
-            let size = (x * x + y * y).sqrt();
-            let share = if size > self.grip {
-                self.grip / size
-            } else {
-                1.0
-            };
-            self.set(ALONG, x * share, motion);
-            self.set(ACROSS, y * share, motion);
-            return;
-        }
-        // The pedals. The wheel has no spin of its own yet: it always takes their force up,
-        // as far as there is grip.
-        let most = self.grip * PEDAL_SHARE;
-        let x = if self.command.drive_n != 0.0 {
-            (self.command.drive_n * DT).clamp(-most, most)
+        let along = motion.along(&self.along) - self.surface;
+        let across = motion.along(&self.across);
+        let sliding = (along * along + across * across).sqrt();
+        let kept = self.rubber.kept(sliding, self.surface.abs());
+        // Of the rubber (N s per m).
+        let spring = self.grip / self.rubber.full_bend * kept;
+        let standing_grip = self.grip * self.rubber.standing_share(sliding);
+        let (x, stands) = self.wanted_along(spring, standing_grip, motion);
+        let y_free = self.without(ACROSS, motion);
+        let (y, most) = if stands {
+            (self.standing_pull(ACROSS, spring, y_free), standing_grip)
         } else {
-            // A brake holds the wheel until its limit, from where on the wheel turns.
-            let most = most.min(self.command.brake_ns);
-            self.wanted(ALONG, spring, motion).clamp(-most, most)
+            let step = spring * DT;
+            let y = -spring * (self.bend[ACROSS] + y_free * DT);
+            (y / (1.0 + step * self.across.response), self.grip)
         };
-        self.set(ALONG, x, motion);
-        let left = self.left_for_the_side();
-        let sliding = motion.along(&self.across).abs();
-        let kept = rubber.kept(sliding, motion.along(&self.along).abs());
-        let y = self.wanted(ACROSS, spring * left * kept, motion);
-        let most = self.grip * left;
-        self.set(ACROSS, y.clamp(-most, most), motion);
+        self.most = most;
+        // One limit for both directions together.
+        let size = (x * x + y * y).sqrt();
+        let share = if size > most { most / size } else { 1.0 };
+        for (side, impulse) in [(ALONG, x), (ACROSS, y)] {
+            // The bend that goes with it, without what the damping adds.
+            let mut speed = self.without(side, motion) + self.axis(side).response * impulse;
+            if stands {
+                speed *= STANDING;
+            } else if side == ALONG {
+                speed -= self.turning(x);
+            }
+            self.new_bend[side] = (self.bend[side] + speed * DT) * kept;
+            self.set(side, impulse * share, motion);
+        }
+        self.surface = self.turning(self.impulse[ALONG]);
     }
 
-    /// The share of the grip that the force along the wheel leaves for the side force, so
-    /// that both together never exceed the grip.
-    fn left_for_the_side(&self) -> f32 {
-        if self.command.held || self.grip <= 0.0 {
-            return 1.0;
+    /// Surface speed of the wheel at the end of the step when the tyre gives the car
+    /// `impulse` along the wheel. The brake holds the wheel if it can, or else is against
+    /// its spin with all it has.
+    fn turning(&self, impulse: f32) -> f32 {
+        let turned = self.mass * self.free - impulse;
+        (turned - turned.clamp(-self.brake, self.brake)) / self.mass
+    }
+
+    /// Speed of the car over the ground along an axis at the end of the step without the
+    /// impulse of this tyre.
+    fn without(&self, side: usize, motion: &Motion) -> f32 {
+        let axis = self.axis(side);
+        motion.along(axis) - axis.response * self.impulse[side]
+    }
+
+    /// The impulse along an axis from the rubber of a wheel that stands still, with the car
+    /// at `speed` without it.
+    fn standing_pull(&self, side: usize, stiffness: f32, speed: f32) -> f32 {
+        let time = STANDING * (DT + DAMPING);
+        let response = self.axis(side).response;
+        -stiffness * (self.bend[side] + speed * time) / (1.0 + stiffness * time * response)
+    }
+
+    /// The impulse along the wheel for a spring of `stiffness`, and whether the wheel stands
+    /// still at the end of the step, where its tyre has `standing_grip`.
+    fn wanted_along(&mut self, stiffness: f32, standing_grip: f32, motion: &Motion) -> (f32, bool) {
+        let speed = self.without(ALONG, motion);
+        let standing = self.standing_pull(ALONG, stiffness, speed);
+        if self.turning(standing.clamp(-standing_grip, standing_grip)) == 0.0 {
+            self.give = 0.0;
+            return (standing, true);
         }
-        let used = self.impulse[ALONG] / self.grip;
-        (1.0 - used * used).max(0.0).sqrt()
+        // It turns, with all of the brake against it.
+        let needed = self.mass * self.free - standing;
+        let free = self.free - needed.clamp(-self.brake, self.brake) / self.mass;
+        let step = stiffness * DT;
+        let held = 1.0 + step * self.along.response;
+        let all = held + step / self.mass;
+        self.give = held / (all * self.mass);
+        (
+            -stiffness * (self.bend[ALONG] + (speed - free) * DT) / all,
+            false,
+        )
     }
 
     fn axis(&self, side: usize) -> &Axis {
@@ -244,54 +353,45 @@ impl Patch {
         }
     }
 
-    /// The impulse along one axis that a spring of `stiffness` (N s per m) gives at the end
-    /// of the step, whose speed the impulse itself changes.
-    fn wanted(&self, side: usize, stiffness: f32, motion: &Motion) -> f32 {
-        let axis = self.axis(side);
-        let without = motion.along(axis) - axis.response * self.impulse[side];
-        -stiffness * (self.bend[side] + without * DT) / (1.0 + stiffness * DT * axis.response)
-    }
-
     fn set(&mut self, side: usize, impulse: f32, motion: &mut Motion) {
         motion.push(self.axis(side), impulse - self.impulse[side]);
         self.impulse[side] = impulse;
     }
 
-    /// The bend at the end of the step: the one that gives the impulses.
+    /// The bend at the end of the step, no more than the grip can hold. In the air the
+    /// rubber springs back.
     fn state(&self) -> TyreState {
         if self.grip <= 0.0 {
             return TyreState::default();
         }
-        let per_impulse = self.rubber.full_bend / self.grip;
+        let [x, y] = self.new_bend;
+        let size = (x * x + y * y).sqrt();
+        let most = self.rubber.full_bend * (self.most / self.grip);
+        let share = if size > most { most / size } else { 1.0 };
         TyreState {
-            bend: [
-                -self.impulse[ALONG] * per_impulse,
-                -self.impulse[ACROSS] * per_impulse / self.left_for_the_side(),
-            ],
+            bend: [x * share, y * share],
         }
     }
 }
 
-/// Gives `body` the forces of the tyres for one step. `loads` are the pushes of the ground
-/// on the wheels (N s) and `gravity` the speed that gravity adds on average over the step.
+/// Gives `body` the forces of the tyres for one step and `spinning` the new speeds. `loads`
+/// are the pushes of the ground on the wheels (N s) and `gravity` the speed that gravity
+/// adds on average over the step.
 pub(super) fn apply(
     body: &mut RigidBody,
     wheels: &[WheelState; WHEEL_COUNT],
     loads: &[f32; WHEEL_COUNT],
-    commands: &[WheelCommand; WHEEL_COUNT],
     gravity: Vector,
     params: &CarParams,
     tyres: &mut [TyreState; WHEEL_COUNT],
+    spinning: &mut Spinning,
 ) {
-    let patches = solve(body, wheels, loads, commands, gravity, params, tyres);
+    let patches = solve(body, wheels, loads, gravity, params, tyres, spinning);
     let (mut push, mut turn) = (Vector::ZERO, Vector::ZERO);
-    for (patch, tyre) in patches.iter().zip(tyres) {
-        let Some(patch) = patch else {
-            // In the air it springs back.
-            *tyre = TyreState::default();
-            continue;
-        };
-        *tyre = patch.state();
+    for (index, patch) in patches.iter().enumerate() {
+        // In the air it springs back.
+        tyres[index] = patch.state();
+        spinning.speeds[index] = patch.surface;
         for side in [ALONG, ACROSS] {
             let axis = patch.axis(side);
             let force = axis.direction * patch.impulse[side];
@@ -303,43 +403,56 @@ pub(super) fn apply(
     body.apply_torque_impulse(turn, false);
 }
 
-/// The impulses of the tyres on the ground, for `apply`.
+/// The impulses of the tyres on the ground and the spin of the wheels, for `apply`.
 fn solve(
     body: &RigidBody,
     wheels: &[WheelState; WHEEL_COUNT],
     loads: &[f32; WHEEL_COUNT],
-    commands: &[WheelCommand; WHEEL_COUNT],
     gravity: Vector,
     params: &CarParams,
     tyres: &[TyreState; WHEEL_COUNT],
-) -> [Option<Patch>; WHEEL_COUNT] {
+    spinning: &Spinning,
+) -> [Patch; WHEEL_COUNT] {
     let data = &params.own_tyres;
-    let mut patches: [Option<Patch>; WHEEL_COUNT] = std::array::from_fn(|i| {
+    let mut patches: [Patch; WHEEL_COUNT] = std::array::from_fn(|i| {
         let (grip, peak_slip) = if is_front(i) {
             (data.front_grip, data.front_peak_slip)
         } else {
             (data.rear_grip, data.rear_peak_slip)
         };
-        wheels[i].on_ground.then(|| {
-            Patch::new(
-                body,
-                &wheels[i],
-                commands[i],
-                grip * loads[i],
-                Rubber::new(data, peak_slip),
-                params.tyres.roll_influence,
-                &tyres[i],
-            )
-        })
+        let load = if wheels[i].on_ground { loads[i] } else { 0.0 };
+        Patch::new(
+            body,
+            &wheels[i],
+            grip * load,
+            Rubber::new(data, peak_slip),
+            params.tyres.roll_influence,
+            &tyres[i],
+            Turning {
+                speed: spinning.speeds[i],
+                mass: spinning.mass,
+                torques: spinning.torques[i],
+            },
+        )
     });
     let mut motion = Motion {
         linear: body.linvel() + gravity,
         angular: body.angvel(),
         inverse_mass: body.mass_properties().local_mprops.inv_mass,
     };
+    let mut passed = 0.0;
     for _ in 0..ROUNDS {
-        for patch in patches.iter_mut().flatten() {
+        for patch in &mut patches {
             patch.solve(&mut motion);
+        }
+        let [.., left, right] = &mut patches;
+        let give = left.give + right.give;
+        if spinning.differential > 0.0 && give > 0.0 {
+            let most = spinning.differential;
+            let sum = (passed + (left.surface - right.surface) / give).clamp(-most, most);
+            left.free -= (sum - passed) / left.mass;
+            right.free += (sum - passed) / right.mass;
+            passed = sum;
         }
     }
     patches
@@ -379,9 +492,9 @@ mod tests {
                 assert!(down < 1.0 && down > slide_share, "{i}: {down}");
             }
         }
-        // As shipped: best at 6 to 8 degrees, a tenth to a quarter less when only sliding.
+        // As shipped: best at 5 to 9 degrees, a tenth to a quarter less when only sliding.
         for slip in [shipped.front_peak_slip, shipped.rear_peak_slip] {
-            assert!((5.0..=8.0).contains(&slip.atan().to_degrees()), "{slip}");
+            assert!((5.0..=9.0).contains(&slip.atan().to_degrees()), "{slip}");
         }
         assert!((0.75..=0.9).contains(&shipped.slide_share));
     }
@@ -459,13 +572,31 @@ mod tests {
         })
     }
 
-    fn energy(body: &RigidBody) -> f32 {
+    /// Of the car and its turning wheels.
+    fn energy(body: &RigidBody, spinning: &Spinning) -> f32 {
         let mass = CarParams::default().mass;
         let (v, w) = (body.linvel(), body.angvel());
-        0.5 * (mass.mass_kg * v.length_squared()
+        let wheels = spinning.speeds.map(|speed| spinning.mass * speed * speed);
+        0.5 * (wheels.iter().sum::<f32>()
+            + mass.mass_kg * v.length_squared()
             + mass.inertia_roll_kgm2 * w.x * w.x
             + mass.inertia_yaw_kgm2 * w.y * w.y
             + mass.inertia_pitch_kgm2 * w.z * w.z)
+    }
+
+    /// The mass of the wheels at the surface of their tyres.
+    fn mass() -> f32 {
+        CarParams::default().own_wheels.inertia_kgm2 / (WHEEL_RADIUS * WHEEL_RADIUS)
+    }
+
+    /// All wheels rolling at `speed` with the same torques, and an open differential.
+    fn spinning(speed: f32, torques: Torques) -> Spinning {
+        Spinning {
+            speeds: [speed; WHEEL_COUNT],
+            mass: mass(),
+            torques: [torques; WHEEL_COUNT],
+            differential: 0.0,
+        }
     }
 
     #[test]
@@ -475,46 +606,57 @@ mod tests {
         // One wheel bears nothing, one a lot.
         let loads = [60.0, 100.0, 0.0, 700.0];
         let speeds = [0.0, 0.01, 0.3, 3.0, 40.0];
-        let mut commands = Vec::new();
-        for held in [false, true] {
-            for (drive_n, brake_ns) in [(0.0, 0.0), (0.0, 60.0), (0.0, 2000.0), (3000.0, 4.0)] {
-                let command = WheelCommand {
-                    steering: 0.0,
-                    drive_n: if held { 0.0 } else { drive_n },
-                    brake_ns,
-                    held,
-                };
-                commands.push([command; WHEEL_COUNT]);
-            }
-        }
-        for commands in commands {
+        for (drive, brake) in [
+            (0.0, 0.0),
+            (0.0, 60.0),
+            (0.0, 2000.0),
+            (50.0, 4.0),
+            (50.0, 60.0),
+        ] {
             for forward in speeds {
                 for (sideways, spin) in
                     [(0.0, 0.0), (0.2, 0.0), (5.0, 0.0), (20.0, 0.0), (0.5, 3.0)]
                 {
-                    let (mut world, handle) = body(
-                        Vector::new(forward, 0.0, sideways),
-                        Vector::new(0.0, spin, 0.0),
-                    );
-                    let body = &mut world.bodies[handle];
-                    let mut tyres = [TyreState::default(); WHEEL_COUNT];
-                    let (none, name) = (Vector::ZERO, format!("{commands:?} {forward} {sideways}"));
-                    let patches = solve(body, &wheels, &loads, &commands, none, &params, &tyres);
-                    for patch in patches.iter().flatten() {
-                        let [x, y] = patch.impulse;
-                        let size = (x * x + y * y).sqrt();
-                        assert!(size <= patch.grip * 1.0001, "{size} {} {name}", patch.grip);
-                        let bend = patch.state().bend;
-                        assert!(
-                            bend.iter()
-                                .all(|b| b.abs() <= patch.rubber.full_bend * 1.0001)
+                    for surface in [0.0, forward, 2.0 * forward] {
+                        let (mut world, handle) = body(
+                            Vector::new(forward, 0.0, sideways),
+                            Vector::new(0.0, spin, 0.0),
                         );
-                    }
-                    let before = energy(body);
-                    apply(body, &wheels, &loads, &commands, none, &params, &mut tyres);
-                    if commands[0].drive_n == 0.0 {
-                        let after = energy(body);
-                        assert!(after <= before * 1.00001 + 1e-6, "{before} {after} {name}");
+                        let body = &mut world.bodies[handle];
+                        let mut turning = spinning(surface, Torques { drive, brake });
+                        let mut tyres = [TyreState::default(); WHEEL_COUNT];
+                        let none = Vector::ZERO;
+                        let name = format!("{drive} {brake} {forward} {sideways} {surface}");
+                        let before = energy(body, &turning);
+                        for _ in 0..3 {
+                            let patches =
+                                solve(body, &wheels, &loads, none, &params, &tyres, &turning);
+                            for patch in &patches {
+                                let [x, y] = patch.impulse;
+                                let size = (x * x + y * y).sqrt();
+                                assert!(size <= patch.grip * 1.0001, "{size} {name}");
+                                let [x, y] = patch.state().bend;
+                                let bend = (x * x + y * y).sqrt();
+                                let most = patch.rubber.full_bend * 1.0001;
+                                assert!(bend <= most, "{bend} {most} {name}");
+                            }
+                            apply(
+                                body,
+                                &wheels,
+                                &loads,
+                                none,
+                                &params,
+                                &mut tyres,
+                                &mut turning,
+                            );
+                            if drive == 0.0 {
+                                let after = energy(body, &turning);
+                                assert!(
+                                    after <= before * 1.00001 + 1e-6,
+                                    "{before} {after} {name}"
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -527,24 +669,115 @@ mod tests {
         let params = CarParams::default();
         let sideways = |load: f32| {
             let (world, body) = body(Vector::new(20.0, 0.0, 10.0), Vector::ZERO);
-            let commands = [WheelCommand::default(); WHEEL_COUNT];
-            let tyres = [TyreState::default(); WHEEL_COUNT];
             let patches = solve(
                 &world.bodies[body],
                 &level_wheels(),
                 &[load; WHEEL_COUNT],
-                &commands,
                 Vector::ZERO,
                 &params,
-                &tyres,
+                &[TyreState::default(); WHEEL_COUNT],
+                &spinning(20.0, Torques::default()),
             );
-            patches
-                .iter()
-                .flatten()
-                .map(|p| -p.impulse[ACROSS])
-                .sum::<f32>()
+            patches.iter().map(|p| -p.impulse[ACROSS]).sum::<f32>()
         };
         let (light, heavy) = (sideways(20.0), sideways(60.0));
         assert!((heavy / light - 3.0).abs() < 0.1, "{light} {heavy}");
+    }
+
+    /// The body stays at `speed` for `steps`, with `torques` at the rear wheels only. Gives
+    /// the wheels and the last forwards impulses.
+    fn held_at(
+        speed: f32,
+        rear_loads: [f32; 2],
+        torques: Torques,
+        differential: f32,
+        steps: usize,
+    ) -> (Spinning, [f32; WHEEL_COUNT]) {
+        let params = CarParams::default();
+        let loads = [60.0, 60.0, rear_loads[0], rear_loads[1]];
+        let mut turning = spinning(speed, Torques::default());
+        turning.torques[2] = torques;
+        turning.torques[3] = torques;
+        turning.differential = differential;
+        let mut tyres = [TyreState::default(); WHEEL_COUNT];
+        let mut impulses = [0.0; WHEEL_COUNT];
+        for _ in 0..steps {
+            let (mut world, handle) = body(Vector::new(speed, 0.0, 0.0), Vector::ZERO);
+            let body = &mut world.bodies[handle];
+            let wheels = level_wheels();
+            let none = Vector::ZERO;
+            let patches = solve(body, &wheels, &loads, none, &params, &tyres, &turning);
+            impulses = patches.each_ref().map(|patch| patch.impulse[ALONG]);
+            apply(
+                body,
+                &wheels,
+                &loads,
+                none,
+                &params,
+                &mut tyres,
+                &mut turning,
+            );
+        }
+        (turning, impulses)
+    }
+
+    #[test]
+    fn a_driven_wheel_spins_only_where_it_has_too_little_load() {
+        let params = CarParams::default();
+        let grip = params.own_tyres.rear_grip;
+        let drive = Torques {
+            drive: 50.0,
+            brake: 0.0,
+        };
+        let (wheels, impulses) = held_at(10.0, [60.0, 10.0], drive, 0.0, 30);
+        // The loaded one takes the drive up with a little slip.
+        assert!((0.05..1.0).contains(&(wheels.speeds[2] - 10.0)));
+        assert!((impulses[2] - 50.0).abs() < 1.0, "{impulses:?}");
+        // The other one runs away, and slides with what is left of its grip.
+        assert!(wheels.speeds[3] > 40.0, "{:?}", wheels.speeds);
+        let share = impulses[3] / (grip * 10.0);
+        let slide = params.own_tyres.slide_share;
+        assert!((slide - 0.01..0.9).contains(&share), "{share}");
+        // In the air it only turns up.
+        let (wheels, impulses) = held_at(10.0, [60.0, 0.0], drive, 0.0, 6);
+        let free = 10.0 + 6.0 * 50.0 / mass();
+        assert!(
+            (wheels.speeds[3] - free).abs() < 0.01,
+            "{:?}",
+            wheels.speeds
+        );
+        assert_eq!(impulses[3], 0.0);
+    }
+
+    #[test]
+    fn the_differential_passes_no_more_than_its_limit() {
+        let drive = Torques {
+            drive: 50.0,
+            brake: 0.0,
+        };
+        let run = |differential| held_at(10.0, [100.0, 0.0], drive, differential, 60);
+        let (open, impulses) = run(0.0);
+        assert!(open.speeds[3] > 100.0 && (impulses[2] - 50.0).abs() < 1.0);
+        // With some friction the wheel on the ground gets that much more.
+        let (_, impulses) = run(20.0);
+        assert!((impulses[2] - 70.0).abs() < 1.0, "{impulses:?}");
+        // With a lot of it both wheels turn alike and one drives with all there is.
+        let (locked, impulses) = run(2000.0);
+        assert!((locked.speeds[2] - locked.speeds[3]).abs() < 0.05);
+        assert!((impulses[2] - 100.0).abs() < 2.0, "{impulses:?}");
+    }
+
+    #[test]
+    fn a_brake_locks_the_wheel_if_it_is_stronger_than_the_grip() {
+        let grip = CarParams::default().own_tyres.rear_grip * 60.0;
+        let brake = |brake: f32| held_at(20.0, [60.0; 2], Torques { drive: 0.0, brake }, 0.0, 60);
+        let (wheels, impulses) = brake(0.8 * grip);
+        assert!(wheels.speeds[2] > 18.0, "{:?}", wheels.speeds);
+        assert!((impulses[2] + 0.8 * grip).abs() < 0.5, "{impulses:?}");
+        let (wheels, impulses) = brake(1.2 * grip);
+        assert_eq!(wheels.speeds[2], 0.0);
+        // Then it slides, with less grip than before.
+        let share = -impulses[2] / grip;
+        assert!((0.80..0.86).contains(&share), "{share}");
     }
 }
