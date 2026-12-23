@@ -1,6 +1,6 @@
 # Plan: from scene editor to an editor a game is built with
 
-Status: written 2026-12-23 from `main` at `b98c642`, with `docs/PLAN_ENGINE_SPLIT.md` read on branch `claude/mystifying-cerf-75f279` at `08c70c3` (split steps 1 to 3 done, step 4 in progress). No code was changed or built. Nothing here is approved yet; the open decisions are in section 8.
+Status: written 2026-12-23 from `main` at `b98c642`, with `docs/PLAN_ENGINE_SPLIT.md` read on branch `claude/mystifying-cerf-75f279` at `08c70c3` (split steps 1 to 3 done, step 4 in progress). No code was changed or built. The owner accepted decisions 1, 3, 4 and 7 of section 8 on 2026-12-23; the others are open. No editor code starts until the engine split, up to its step 7, is merged into `main`.
 
 Goal (owner): "also upgrade the editor itself, for now there are a few tabs, and I want a full engine one could work with". Read as: a person can import their own content, build a level, set up its rules' inputs (zones, properties), play it and hand the game to someone else, without touching engine code.
 
@@ -10,7 +10,7 @@ Goal (owner): "also upgrade the editor itself, for now there are a few tabs, and
 
 - Today the editor places two car types and six fixed boxes on a flat ground, moves the sun and saves the result. It cannot use a single file the author made.
 - The largest gap is not a panel. It is that the engine cannot draw, collide or save an arbitrary model (a car model must follow fixed node and material names, and the sphere demo's loader reads only the first primitive of the first mesh). The split plan has no step that adds this either; it is steps M1 to M3 here.
-- Order: **A** what can start before split step 6 (console, model loading, asset list), **B** selection, copy and imported models, **C** level building (zones, properties, play, light, ground), **D** handing a game over (export, scripts).
+- Order, all of it after the split's step 7: **A** console, model loading and asset list, **B** selection, copy and imported models, **C** level building (zones, properties, play, light, ground), **D** handing a game over (export, scripts).
 - No new crate is required by any step. Optional ones are in section 7.
 
 ## 2. The editor today
@@ -91,12 +91,14 @@ Sizes: S under half a session, M one session, L two or more. One subsystem per s
 
 Checks of **every** step: `cargo fmt --check`, clippy `-D warnings`, `cargo test --workspace`, all headless hashes unchanged, `--frames 120` exit 0, resize, minimize and close, journal entry, one commit. A visible step also updates the spec (`EXPERIMENT.md` 3.12) and is shown to the owner.
 
-### A. Can start before split step 6
+### A. Console, model loading, asset list
+
+All of part A starts after split step 7 is merged into `main` (owner, 2026-12-23), so paths named elsewhere in this plan may have moved to `crates/cars`. "Waits for" below lists what else a step needs.
 
 | # | Step | Size | Risk | Waits for | Acceptance |
 |---|---|---|---|---|---|
-| A1 | **Console**: an engine log (level, source, text, count of repeats, bounded memory) that still writes to stderr; a bottom panel with level filters, search, copy, clear, "clear on play"; error and warning counts in the status bar | M | low to medium (touches many files) | split step 4 merged | Every former `eprintln!` of the engine reaches the panel and stderr with the same text; a broken shader, car data file or scene shows as an error; the same line each tick is one line with a count; no allocation per frame when nothing is logged |
-| A2 | **Model loading** (no UI, no drawing): a whole glTF or GLB into engine data: nodes, meshes, primitives, base colour, textures, bounds | M | low | nothing (new files) | Tests with shipped and hand-made files; broken, huge or external-path files give errors; limits on triangles and texture size are stated; the same file gives the same data on Windows and Linux |
+| A1 | **Console**: an engine log (level, source, text, count of repeats, bounded memory) that still writes to stderr; a bottom panel with level filters, search, copy, clear, "clear on play"; error and warning counts in the status bar | M | low to medium (touches many files) | nothing else | Every former `eprintln!` of the engine reaches the panel and stderr with the same text; a broken shader, car data file or scene shows as an error; the same line each tick is one line with a count; no allocation per frame when nothing is logged |
+| A2 | **Model loading** (no UI, no drawing): a whole glTF or GLB into engine data: nodes, meshes, primitives, base colour, textures, bounds | M | low | nothing else (new files) | Tests with shipped and hand-made files; broken, huge or external-path files give errors; limits on triangles and texture size are stated; the same file gives the same data on Windows and Linux |
 | A3 | **Asset list**: an index of the game's folders (models, textures, sounds, levels), updated when files change; a read-only browser panel with search and folders; sounds can be played; a level opens with a double click | M | low | A2 for model facts (triangles, size) | Add, rename and remove of a file shows without restart; a folder of 1,000 files does not slow a frame; a broken file is marked |
 
 ### B. Selection, copy and own models
@@ -137,8 +139,8 @@ Also worth a small step when levels become valuable: autosave to a recovery file
 
 ### Suggested order
 
-1. A2, then A1 (after split step 4), then A3.
-2. After split step 6: S1, S2.
+1. After split step 7 is merged into `main`: A2, A1, A3.
+2. S1, S2.
 3. M1, M2, M3, then S3.
 4. C1, C5, C2, C3, C4.
 5. D1.
@@ -159,15 +161,15 @@ None is required. `gltf`, `egui`, `rapier3d` (colliders, height fields), `notify
 
 ## 8. Decisions for the owner
 
-| # | Question | Recommendation |
+| # | Question | Recommendation or decision |
 |---|---|---|
-| 1 | Editor inside the game's program, or a separate program? | Inside the game's program; a stock editor program later, with Lua |
-| 2 | Start part A now, beside the split? | Yes, A2 first: new files only. A1 after split step 4 is merged |
-| 3 | After A: copy and multi-select first, or own models first? | Copy and multi-select (S1, S2): small, useful at once, and models need them |
-| 4 | Model formats | glTF and GLB only; other formats are converted in Blender |
+| 1 | Editor inside the game's program, or a separate program? | **Decided:** inside the game's program (owner, 2026-12-23). A stock editor program for Lua games stays a later proposal |
+| 2 | When does part A start? | **Decided:** after split step 7 is merged into `main` (owner, 2026-12-23); not beside the split, as first proposed |
+| 3 | After A: copy and multi-select first, or own models first? | **Decided:** multi-select and copy (S1, S2) first (owner, 2026-12-23) |
+| 4 | Model formats | **Decided:** glTF and GLB only (owner, 2026-12-23) |
 | 5 | How files are brought in | Drop on the window; add `rfd` only if that proves awkward |
 | 6 | Capture library messages with `log`? | Yes |
-| 7 | Terrain | Roads on flat ground first; terrain only after the trial C8 |
+| 7 | Roads or terrain first? | **Decided:** roads before terrain (owner, 2026-12-23); terrain only after the trial C8 (proposed) |
 | 8 | Export needs the Rust toolchain: acceptable? | Yes for Rust games; Lua games later get a ready-built player |
 | 9 | Are movable props (crates, barriers that fly) wanted early? | Yes in a destruction game, but as their own commit after still props (M2) |
 

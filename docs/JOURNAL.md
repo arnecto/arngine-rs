@@ -1164,3 +1164,6 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
 - AI-agent mistakes (metric 9): none found.
 - Verification: claims about the current code were read or searched in `main` at `b98c642`; nothing was built or run. See section 9 of the plan.
+
+### 2026-12-23 - owner decisions on the full editor plan - planning session
+- Done: recorded in `docs/PLAN_EDITOR_FULL.md` (relayed by the coordinating session): the editor stays inside the game program; after part A, multi-select comes before own models; models are glTF/GLB only; roads before terrain. Editor code is put off until engine split step 7 is merged into `main`. No code changes.
