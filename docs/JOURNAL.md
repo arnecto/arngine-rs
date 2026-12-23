@@ -1416,3 +1416,15 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 ### 2026-12-23 - design of the engine scene (G1, G2) - side session
 - Done: `docs/PLAN_SCENE.md` (7 commits for G1, 11 for G2). The owner approved G1 and G2; the questions in its section 5 are followed as recommended unless the owner says otherwise.
 - Delegated: the design, to a `deep-worker` (Opus). No code.
+
+### 2026-12-23 - engine scene G1, commits 1 to 4 - coder agent
+- Done: `docs/PLAN_SCENE.md` G1 rows 1 to 4. The camera of the car scene is `ViewCamera` in the engine; the Add menu and how a new object stands are catalog data (`Addition`, `Stands`, `obstacle::CATALOG`, `World::prop`, no more `car_objects::Added`); `scene::Scene` holds a level of obstacles without a window and is an `EditScene`. `cars` takes the ground from the engine. Nothing runs on `Scene` yet.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): a call to a method that does not exist (`clone_flags`) was written and removed before it was compiled; three compile errors of one round each (two missing or private imports, one constant left unused).
+- Choices beyond the plan's text: with no subject `ViewCamera` looks from the player's orbit (the default one until it is moved) with no chase side angle; it snaps when the subject's id changes, where `CarRenderer` snapped when the followed id or the driven index changed.
+- Verification (Windows): fmt and clippy `-D warnings` with and without default features clean, 570 release tests pass (1 ignored), `--frames 120` with and without `--car` exit 0; no recorded hash edited. 45 screenshots (11 scenes at ticks 1, 60, 200, 400 and one without shadows) are byte for byte those of the commit before, after commit 1 and after commit 4. Resize, minimize and close by script after commit 1.
+- Not verified: the posted-key script of split step 3 (no file of it), a real mouse and keys in the window, Linux.

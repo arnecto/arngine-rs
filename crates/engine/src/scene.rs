@@ -15,6 +15,8 @@ use crate::obstacle;
 use crate::placement::{clamped, free_spot};
 use crate::world::{Events, ObjectId, PropLook, PropSpec, System, World};
 
+#[cfg(feature = "editor")]
+mod edit;
 mod objects;
 
 pub use objects::{Layout, SceneObject};
