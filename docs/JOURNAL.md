@@ -927,3 +927,25 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Verification: fmt, clippy `--all-targets -- -D warnings`, `cargo test --release` 320 engine and 15 binary; the recorded hashes of `--car` and five scenes unchanged. The window was not opened.
 - Time spent: not timed. Blockers: none (waited once for another session's build). Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none. AI-agent mistakes: the temporary timers gave an `unused_assignments` warning (removed with them).
 - Main session afterwards: fmt, clippy, 320 + 15 tests and ten car hashes (all the recorded ones for `--car`, crossover and the scenes) as before; window smoke test on `test-two-tbone` (resize, maximize, minimize, restore, close: exit 0); R not tried by hand. O2b needed no work: `main` already makes the cut surface once per model and type (`CarModel::creased`).
+
+### 2026-12-23 - cheaper crash rebuild on one core (optimization O3a) - Sonnet coder agent (delegated)
+- Done: `car_renderer.rs` keeps what the body's meshes were made from (`BodyInputs`) and makes again only the sections whose inputs changed; the paint's undamaged positions are written only when a part leaves the body; parts that are attached or off are skipped. `parts.rs` got a read-only `Part::drawn_for`. The rebuild trigger, the simulation and the picture are unchanged.
+- Where one rebuild went before (temporary timers, i3-N305, first hit and later ones, ms): body normals 4 to 19 (incremental already, high on the first hit), looks 2.4 to 7.5, parts 0.4 to 3.9, gear 1.2 to 2.7, underbody 0.8 to 2.2, bay 0 (hood closed) to 5, inner, lining, seats and panes under 1 each; of all that, vertex buffer writes 1 to 6 and normal turns 2 to 3.
+- How often inputs changed (13 crash rebuilds in `test-two-tbone`, `test-two-head-on`, `test-thin-side`, `test-offset-front`): damage and bend 13, panes 8, parts 9. No rebuild came without a dent.
+- Stale-mesh check (temporary, removed): every frame rebuilt with the skipping, then fully, and all vertex data, paint positions and creases compared bit for bit: 0 differences over 8 scenes, 600 frames each; with the bend's skip forced the check did report differences. Not met in any run: a dent without a bend, a change without a dent (hinge torn later), a reset; these are covered by the unit test only.
+- Time spent: not timed. Blockers: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none. Crates: none.
+- AI-agent mistakes: wrapping sections in `if` blocks hid two local bindings used later (caught by the compiler); the first before/after series ran the old executable always first.
+- Surprises: the step aimed at more than there was: `Shading` and `NormalTurns` already skip unchanged work.
+- Metrics recorded (`--car --no-vsync --frames 600 --profile`, mesh rebuild per car, ms, median of 8 runs before / after, random order, no cargo, rustc or game process at the start of a run; average, then max):
+
+  | Scene, car | Average | Max |
+  |---|---|---|
+  | `test-two-tbone`, sedan | 18.7 / 18.7 | 19.5 / 19.7 |
+  | `test-two-tbone`, crossover | 11.3 / 10.7 | 11.3 / 10.7 |
+  | `test-two-head-on`, sedan | 16.4 / 16.2 | 17.0 / 17.1 |
+  | `test-two-head-on`, crossover | 15.5 / 14.5 | 15.5 / 14.5 |
+  | `test-thin-side`, sedan | 11.3 / 10.8 | 13.4 / 13.4 |
+
+  Single runs spread by 1 to 3 ms (more in outliers), so these differences are close to the noise. With section timers in both builds (30 rebuilds of the two-car scenes) the mean was 16.7 before and 15.5 after.
+
+Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged; window smoke test on `test-two-tbone` (resize, maximize, minimize, restore, close: exit 0); R not tried by hand, the picture not looked at. The gain does not justify much for itself; keeping or reverting the commit is the owner's choice.
