@@ -1428,3 +1428,15 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Choices beyond the plan's text: with no subject `ViewCamera` looks from the player's orbit (the default one until it is moved) with no chase side angle; it snaps when the subject's id changes, where `CarRenderer` snapped when the followed id or the driven index changed.
 - Verification (Windows): fmt and clippy `-D warnings` with and without default features clean, 570 release tests pass (1 ignored), `--frames 120` with and without `--car` exit 0; no recorded hash edited. 45 screenshots (11 scenes at ticks 1, 60, 200, 400 and one without shadows) are byte for byte those of the commit before, after commit 1 and after commit 4. Resize, minimize and close by script after commit 1.
 - Not verified: the posted-key script of split step 3 (no file of it), a real mouse and keys in the window, Linux.
+
+### 2026-12-23 - engine scene G1, commits 5 to 7 - coder agent
+- Done: `docs/PLAN_SCENE.md` G1 rows 5 to 7, so G1 is done. `scene::SceneApp` is the window program of `Scene` (renderer, `ViewCamera`, editor, level files, a game's stage). `Program::new(title)` takes no module and `.module(..)` adds one (one at most until G2). `Tick::place(id, pose) -> bool` moves an object in the running level; it refuses a position that is not finite and a rotation that is not of length 1, and keeps the pose within the placement limits. Acceptance: `crates/engine/tests/game.rs` and the examples `empty` and `gate` share one small game (`examples/shared/gate_game.rs`, levels in `examples/levels/`).
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): the first example levels put the zones lower than the editor's limits allow, so the three new tests failed once at load; one unused import with default features, one compile round.
+- Choices beyond the plan's text: the move of `Tick::place` goes through a new `Stage::put`, which does nothing unless a stage says otherwise, so the car module cannot move objects yet; a rotation that is not of length 1 is refused, not normalised (as `add_car` does).
+- Verification (Windows): fmt and clippy `-D warnings` with and without default features clean, 578 release tests pass (1 ignored), `--frames 120` with and without `--car` exit 0; no recorded hash edited; the 45 reference pictures of the car scene are unchanged. `gate --shot` twice at tick 120 gives the same bytes, also the same as a build without the editor; `gate --frames 120` exits 0; `empty` and `gate` were resized, minimized, restored and closed by script, with and without default features.
+- Not verified, needs a person: F1, adding and dragging objects, saving and loading in the panels, undo by keys in the window, the Esc menu and R and N in `gate`, sound; Linux.

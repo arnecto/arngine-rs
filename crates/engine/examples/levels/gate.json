@@ -1,0 +1,12 @@
+{
+  "version": 3,
+  "sun": null,
+  "objects": [
+    { "kind": "wall", "number": 1, "position": [6.0, 1.5, -12.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
+    { "kind": "pillar", "number": 1, "position": [10.0, 2.0, 5.0], "rotation": [0.0, 0.0, 0.0, 1.0] }
+  ],
+  "zones": [
+    { "name": "gate", "shape": "box", "half_extents": [1.0, 2.0, 2.0],
+      "position": [6.0, 2.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] }
+  ]
+}

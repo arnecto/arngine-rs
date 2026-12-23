@@ -1,6 +1,6 @@
 # Plan: what the engine lacks to be an engine for making games
 
-Status: written 2026-12-23 from `main` at `f125542` (engine split steps 1 to 9, editor part A). No code was changed, built or run. Nothing here is approved yet; the decisions are in section 6.
+Status: written 2026-12-23 from `main` at `f125542` (engine split steps 1 to 9, editor part A). No code was changed, built or run. Nothing here is approved yet; the decisions are in section 6. Since then **G1 is done** (2026-12-23, `PLAN_SCENE.md`), so what section 2 and 4 say of it is history.
 
 Question (owner, translated): "what functionality is the engine itself missing? I want it to be professional, like Unity, Unreal and Godot".
 
