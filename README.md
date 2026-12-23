@@ -53,6 +53,16 @@ All options: `cargo run --release -p slice -- --help`.
 
 The editor keys are listed in `--help`.
 
+## Adding a car
+
+The cars are listed in `assets/car_list.json`. Add an entry with a `name` (a-z, 0-9, `-`, `_`; level files and `--car-type` use it), a `label`, a `model` file of `assets/models/`, a `data` file of `assets/cars/` and a `shape`, one of the built-in shape sets `sedan` and `crossover`:
+
+```json
+{ "name": "taxi", "label": "Taxi", "model": "sedan.glb", "data": "taxi.json", "shape": "sedan" }
+```
+
+Start the program again: the list is read once, at start (the car data files still hot reload). A list holds 1 to 16 cars, the first is the car of the default scene. If the file is missing or wrong, the program says why and uses the built-in list of the sedan and the crossover. A new body shape still needs code.
+
 ## Layout
 
 | Path | Contents |
@@ -60,7 +70,7 @@ The editor keys are listed in `--help`.
 | `crates/engine` | the engine library: window, input, assets, audio, cameras, world, renderer, levels, editor; it knows no cars |
 | `crates/cars` | the cars, a module on top of the engine: simulation, deformation, drawing, car data and the car scene |
 | `crates/slice` | the program: arguments and the sphere demo (simulation, physics, renderer) |
-| `assets` | meshes, shaders, car data and sounds, loaded at run time |
+| `assets` | meshes, shaders, the car list, car data and sounds, loaded at run time |
 | `scenes` | saved crash scenes of the car scene |
 | `docs` | design notes and the development journal |
 

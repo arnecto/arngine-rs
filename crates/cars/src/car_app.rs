@@ -177,7 +177,7 @@ impl CarApp {
     /// and bring back cars. Each model is read once.
     fn provide_assets(&mut self) {
         self.library
-            .provide(&mut self.sim, CarType::ALL, &self.car_files);
+            .provide(&mut self.sim, CarType::all(), &self.car_files);
     }
 
     /// Handles a key that the car scene adds to the editor's. Returns the new status line if
@@ -204,13 +204,13 @@ impl App for CarApp {
     }
 
     /// The scene and the car shader and the data files of all car types, whatever is driven, in the
-    /// order of `CarType::ALL`.
+    /// order of the car list.
     fn watch_list(&self) -> WatchList {
         WatchList {
             shaders: &[render::SHADER_FILE, car_renderer::SHADER_FILE],
-            files: CarType::ALL
+            files: CarType::all()
                 .map(|car_type| PathBuf::from(car_type.data_file()))
-                .to_vec(),
+                .collect(),
         }
     }
 
@@ -428,7 +428,7 @@ impl App for CarApp {
     }
 
     fn files_changed(&mut self, files: FileSet, ready: ReadyChanges) {
-        for (index, car_type) in CarType::ALL.into_iter().enumerate() {
+        for (index, car_type) in CarType::all().enumerate() {
             if files.contains(index) {
                 self.car_files.reload(car_type, &mut self.sim);
                 log_car_reload(&self.car_files, car_type, ready.first_change);
@@ -614,7 +614,7 @@ mod tests {
         let list = app().watch_list();
         assert_eq!(list.shaders, ["scene.wgsl", "car.wgsl"]);
         let files = WatchedFiles::new(Path::new("assets"), &list);
-        for (index, car_type) in CarType::ALL.into_iter().enumerate() {
+        for (index, car_type) in CarType::all().enumerate() {
             let path = Path::new("assets").join(car_type.data_file());
             assert_eq!(files.classify_path(&path).files, FileSet::one(index));
         }

@@ -72,7 +72,7 @@ pub(super) mod tests {
 
     use super::super::*;
     use crate::car_model::{self, CarModel};
-    use crate::car_type::CarType::{self, Crossover, Sedan};
+    use crate::car_type::CarType;
     use crate::parts::PartState;
     use engine::module::base::GRAVITY;
 
@@ -88,7 +88,7 @@ pub(super) mod tests {
         static MODELS: OnceLock<Vec<Arc<CarModel>>> = OnceLock::new();
         let models = MODELS.get_or_init(|| {
             let load = |t| car_model::load(&car_model::shipped_for(t), t).expect("loads");
-            CarType::ALL.map(|t| Arc::new(load(t))).into()
+            CarType::all().map(|t| Arc::new(load(t))).collect()
         });
         Arc::clone(&models[car_type.index()])
     }
@@ -178,16 +178,22 @@ pub(super) mod tests {
             |car_type, angle, kmh| towards(car_type, ObstacleKind::Wall, [angle, 0.0], 0.0, kmh);
         let mut faults = Vec::new();
         for (name, mut sim) in [
-            ("50 at 30 degrees", wall(Sedan, 30.0, 50.0)),
-            ("50 at 45 degrees", wall(Sedan, 45.0, 50.0)),
-            ("80 at -45 degrees", wall(Sedan, -45.0, 80.0)),
-            ("80 at 60 degrees", wall(Crossover, 60.0, 80.0)),
-            ("roof from 1 m at 10 m/s", thrown(Sedan, 180.0, 1.0, 10.0)),
+            ("50 at 30 degrees", wall(CarType::SEDAN, 30.0, 50.0)),
+            ("50 at 45 degrees", wall(CarType::SEDAN, 45.0, 50.0)),
+            ("80 at -45 degrees", wall(CarType::SEDAN, -45.0, 80.0)),
+            ("80 at 60 degrees", wall(CarType::CROSSOVER, 60.0, 80.0)),
+            (
+                "roof from 1 m at 10 m/s",
+                thrown(CarType::SEDAN, 180.0, 1.0, 10.0),
+            ),
             (
                 "roof from 2 m at 20 m/s",
-                thrown(Crossover, 180.0, 2.0, 20.0),
+                thrown(CarType::CROSSOVER, 180.0, 2.0, 20.0),
             ),
-            ("side from 1 m at 20 m/s", thrown(Sedan, 90.0, 1.0, 20.0)),
+            (
+                "side from 1 m at 20 m/s",
+                thrown(CarType::SEDAN, 90.0, 1.0, 20.0),
+            ),
         ] {
             let mut slid = 0;
             for step in 0..180 {
@@ -220,12 +226,12 @@ pub(super) mod tests {
         use ObstacleKind::{NarrowBarrier, Pillar, ThinPillar};
         let mut faults = Vec::new();
         for (car_type, kind, yaw, kmh) in [
-            (Crossover, NarrowBarrier, 0.0, 30.0),
-            (Crossover, NarrowBarrier, 180.0, 45.0),
-            (Crossover, NarrowBarrier, 180.0, 50.0),
-            (Sedan, NarrowBarrier, 180.0, 45.0),
-            (Sedan, Pillar, 0.0, 80.0),
-            (Crossover, ThinPillar, 0.0, 130.0),
+            (CarType::CROSSOVER, NarrowBarrier, 0.0, 30.0),
+            (CarType::CROSSOVER, NarrowBarrier, 180.0, 45.0),
+            (CarType::CROSSOVER, NarrowBarrier, 180.0, 50.0),
+            (CarType::SEDAN, NarrowBarrier, 180.0, 45.0),
+            (CarType::SEDAN, Pillar, 0.0, 80.0),
+            (CarType::CROSSOVER, ThinPillar, 0.0, 130.0),
         ] {
             let mut sim = towards(car_type, kind, [0.0, yaw], 0.0, kmh);
             let came = sim.car_velocity().0.length();

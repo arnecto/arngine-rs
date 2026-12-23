@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::car::CarSim;
 use crate::car::launch::Launch;
-use crate::car_objects::{self, CATALOG};
+use crate::car_objects;
 use crate::car_type::CarType;
 use engine::module::base::Pose;
 use engine::module::level::{
@@ -384,18 +384,18 @@ impl SceneData {
 
     /// Reads and checks file text of any version.
     pub fn from_json(text: &str) -> Result<Self, LevelError> {
-        Level::from_json(text, &CATALOG).map(Self::from)
+        Level::from_json(text, car_objects::catalog()).map(Self::from)
     }
 }
 
 /// Reads and checks a level file.
 pub fn load_file(path: &Path) -> Result<SceneData, LevelError> {
-    level::load_file(path, &CATALOG).map(SceneData::from)
+    level::load_file(path, car_objects::catalog()).map(SceneData::from)
 }
 
 /// Writes a level file (`level::save_file`).
 pub fn save_file(path: &Path, scene: &SceneData) -> Result<(), LevelError> {
-    level::save_file(path, &scene.to_level(), &CATALOG)
+    level::save_file(path, &scene.to_level(), car_objects::catalog())
 }
 
 #[cfg(test)]
@@ -611,7 +611,7 @@ mod tests {
 
     fn crossover_scene() -> SceneData {
         let mut scene = edited_scene();
-        scene.cars[0].car_type = CarType::Crossover;
+        scene.cars[0].car_type = CarType::CROSSOVER;
         scene
     }
 
@@ -619,7 +619,7 @@ mod tests {
     fn two_car_scene() -> SceneData {
         let mut scene = edited_scene();
         scene.cars.push(SceneCar {
-            car_type: CarType::Crossover,
+            car_type: CarType::CROSSOVER,
             number: 3,
             pose: Pose {
                 // Clear of the ground, so that no rounding of the turn can lift it.
@@ -650,13 +650,13 @@ mod tests {
         let scene = crossover_scene();
         let text = scene.to_json().expect("serializes");
         let back = SceneData::from_json(&text).expect("loads");
-        assert_eq!(back.driven_type(), CarType::Crossover);
+        assert_eq!(back.driven_type(), CarType::CROSSOVER);
         assert_bits_equal(&scene, &back);
         assert_eq!(back.to_json().expect("serializes"), text);
         // The layout of a sim built from it, and the scene captured from that, keep the type.
-        let mut sim = CarSim::for_type(CarType::Crossover, None);
+        let mut sim = CarSim::for_type(CarType::CROSSOVER, None);
         back.apply(&mut sim);
-        assert_eq!(sim.car_type(), CarType::Crossover);
+        assert_eq!(sim.car_type(), CarType::CROSSOVER);
         assert_eq!(SceneData::capture(&sim, back.sun), back);
     }
 
@@ -678,9 +678,9 @@ mod tests {
     #[test]
     fn a_version_1_file_is_one_driven_car() {
         for (car, car_type) in [
-            ("", CarType::Sedan),
-            ("\"type\": \"sedan\", ", CarType::Sedan),
-            ("\"type\": \"crossover\", ", CarType::Crossover),
+            ("", CarType::SEDAN),
+            ("\"type\": \"sedan\", ", CarType::SEDAN),
+            ("\"type\": \"crossover\", ", CarType::CROSSOVER),
         ] {
             let scene = SceneData::from_json(&version_1(car)).expect("loads");
             assert_eq!((scene.cars.len(), scene.driven), (1, 0));
@@ -732,7 +732,7 @@ mod tests {
         assert_eq!((scene.cars.len(), scene.driven), (2, 1));
         assert_eq!(scene.sun.custom_angles(), Some((10.0, 20.0)));
         let car = scene.cars[1];
-        assert_eq!((car.car_type, car.number), (CarType::Crossover, 3));
+        assert_eq!((car.car_type, car.number), (CarType::CROSSOVER, 3));
         let launch = Launch {
             speed_kmh: 30,
             direction: Direction::Back,
@@ -1290,7 +1290,7 @@ mod tests {
         // `--car --scene scenes/default.json --ticks 1000 --headless-hash` must print the
         // same hash as `--car` alone: the same run with the shipped model.
         let model = || {
-            let model = crate::car_model::load(&crate::car_model::shipped(), CarType::Sedan)
+            let model = crate::car_model::load(&crate::car_model::shipped(), CarType::SEDAN)
                 .expect("loads");
             std::sync::Arc::new(model)
         };

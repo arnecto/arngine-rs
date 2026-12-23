@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn a_falling_car_is_drawn_with_its_tyres_on_the_ground() {
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             // Too low to reach the stops: only the drawing could put a tyre in the ground.
             let mut sim = scene(car_type, 0.3, Quat::IDENTITY, &[]);
             let landing = land(&mut sim);
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn tyres_stay_out_of_the_ground_after_drops_and_the_car_does_not_bounce() {
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             for (height, most_load) in [(0.8, 5.0), (1.0, 5.0), (1.5, 8.0), (2.0, 10.0)] {
                 let mut sim = scene(car_type, height, Quat::IDENTITY, &[]);
                 let landing = land(&mut sim);
@@ -306,7 +306,7 @@ mod tests {
     /// Above what the stops bear, the wheels go deeper and the body takes the rest.
     #[test]
     fn a_stop_never_pushes_harder_than_it_bears() {
-        let mut sim = scene(CarType::Sedan, 8.0, Quat::IDENTITY, &[]);
+        let mut sim = scene(CarType::SEDAN, 8.0, Quat::IDENTITY, &[]);
         let most = sim.params().suspension.bump_stop_max_force_n * DT;
         let mut hardest = 0.0_f32;
         for _ in 0..300 {
@@ -328,7 +328,7 @@ mod tests {
             ("front left", 12.0, -12.0),
             ("rear right", -12.0, 12.0),
         ];
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             for (name, roll, pitch) in tilts {
                 let rotation = Quat::from_rotation_z(f32::to_radians(pitch))
                     * Quat::from_rotation_x(f32::to_radians(roll));
@@ -351,7 +351,7 @@ mod tests {
             throttle: true,
             ..NONE
         };
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             let west = Quat::from_rotation_y(std::f32::consts::PI);
             let plank = (
                 ObstacleKind::Ramp,

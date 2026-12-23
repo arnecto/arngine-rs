@@ -461,7 +461,7 @@ mod tests {
     /// Which points each line of the crossover moves on the loaded model.
     #[test]
     fn the_crossover_lines_land_on_its_hood_and_roof_only() {
-        let crossover = crate::car_type::CarType::Crossover;
+        let crossover = crate::car_type::CarType::CROSSOVER;
         let model = crate::car_model::load(&crate::car_model::shipped_for(crossover), crossover)
             .expect("the crossover model loads");
         let surface = &model.surface;

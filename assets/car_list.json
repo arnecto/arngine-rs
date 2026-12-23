@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "cars": [
+    {
+      "name": "sedan",
+      "label": "Sedan",
+      "model": "sedan.glb",
+      "data": "sedan.json",
+      "shape": "sedan"
+    },
+    {
+      "name": "crossover",
+      "label": "Crossover",
+      "model": "crossover.glb",
+      "data": "crossover.json",
+      "shape": "crossover"
+    }
+  ]
+}

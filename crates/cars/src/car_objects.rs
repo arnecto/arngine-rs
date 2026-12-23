@@ -1,6 +1,8 @@
 //! What the car scene brings into levels and the editor (`object::Catalog`): the car and the
 //! obstacles, with their properties and limits.
 
+use std::sync::OnceLock;
+
 use crate::car::MAX_CARS;
 use crate::car::launch::{Direction, Launch, MAX_SPEED_KMH, MAX_SPIN_DPS};
 use crate::car_type::CarType;
@@ -18,50 +20,74 @@ pub const SPEED: &str = "speed_kmh";
 pub const DIRECTION: &str = "direction";
 pub const SPIN: &str = "spin_dps";
 
-/// Indices into `CATALOG.groups`.
+/// Indices into the groups of `catalog`.
 const CARS: usize = 0;
 const OBSTACLES: usize = 1;
 
-/// The groups, kinds and entries of the Add menu of the car scene.
-pub static CATALOG: Catalog = Catalog {
-    groups: &[
-        Group {
-            title: "CARS",
-            many: "cars",
-            icon: &[
-                Mark::Closed(&[
-                    [4.0, 16.0],
-                    [4.0, 12.0],
-                    [6.0, 7.0],
-                    [18.0, 7.0],
-                    [20.0, 12.0],
-                    [20.0, 16.0],
-                ]),
-                Mark::Line(&[[4.0, 12.0], [20.0, 12.0]]),
-                Mark::Line(&[[7.0, 16.0], [7.0, 18.0]]),
-                Mark::Line(&[[17.0, 16.0], [17.0, 18.0]]),
-            ],
-            least: 1,
-            most: MAX_CARS,
-            needed: "The last car cannot be deleted.",
-        },
-        obstacle::GROUP,
+const CAR_GROUP: Group = Group {
+    title: "CARS",
+    many: "cars",
+    icon: &[
+        Mark::Closed(&[
+            [4.0, 16.0],
+            [4.0, 12.0],
+            [6.0, 7.0],
+            [18.0, 7.0],
+            [20.0, 12.0],
+            [20.0, 16.0],
+        ]),
+        Mark::Line(&[[4.0, 12.0], [20.0, 12.0]]),
+        Mark::Line(&[[7.0, 16.0], [7.0, 18.0]]),
+        Mark::Line(&[[17.0, 16.0], [17.0, 18.0]]),
     ],
-    kinds: &KINDS,
-    additions: &[
-        adds_car("Sedan"),
-        adds_car("Crossover"),
-        ObstacleKind::Wall.addition(OBSTACLES),
-        ObstacleKind::Pillar.addition(OBSTACLES),
-        ObstacleKind::Ramp.addition(OBSTACLES),
-        ObstacleKind::ThinPillar.addition(OBSTACLES),
-        ObstacleKind::NarrowBarrier.addition(OBSTACLES),
-        ObstacleKind::LowBlock.addition(OBSTACLES),
-    ],
-    older: Some(scene_file::read_older),
-    objects: "obstacle or car",
-    keys: KEYS,
+    least: 1,
+    most: MAX_CARS,
+    needed: "The last car cannot be deleted.",
 };
+
+/// The groups, kinds and entries of the Add menu of the car scene, with a type and an
+/// entry for each car of the list. Made at the first call and kept.
+pub fn catalog() -> &'static Catalog {
+    static CATALOG: OnceLock<Catalog> = OnceLock::new();
+    CATALOG.get_or_init(build_catalog)
+}
+
+/// `build_catalog` runs once, so what it leaks is bounded.
+fn leaked<T>(items: Vec<T>) -> &'static [T] {
+    Box::leak(items.into_boxed_slice())
+}
+
+fn build_catalog() -> Catalog {
+    let choices = CarType::all().map(|car_type| Choice {
+        name: car_type.name(),
+        label: car_type.label(),
+        hint: car_type.label(),
+    });
+    let additions = CarType::all()
+        .map(|car_type| adds_car(car_type.label()))
+        .chain(ObstacleKind::ALL.map(|kind| kind.addition(OBSTACLES)));
+    // The car, then the obstacles in the order of `ObstacleKind::ALL`.
+    let car = ObjectKind {
+        name: "cars.car",
+        group: CARS,
+        turns: Turns::Free,
+        sections: leaked(vec![
+            vehicle_section(leaked(choices.collect())),
+            LAUNCH_SECTION,
+        ]),
+        called: |values| car_type(values).name(),
+        bounds: |values| car_type(values).bounds(),
+    };
+    let obstacles = ObstacleKind::ALL.map(|kind| kind.object_kind(OBSTACLES));
+    Catalog {
+        groups: leaked(vec![CAR_GROUP, obstacle::GROUP]),
+        kinds: leaked(std::iter::once(car).chain(obstacles).collect()),
+        additions: leaked(additions.collect()),
+        older: Some(scene_file::read_older),
+        objects: "obstacle or car",
+        keys: KEYS,
+    }
+}
 
 /// The keys that the car scene adds to the editor's.
 const KEYS: &str = "Tab next car (run mode, several cars), +/- launch speed, \
@@ -79,155 +105,127 @@ pub enum Added {
 }
 
 impl Added {
-    /// By the index into `CATALOG.additions`: the car types, then the kinds of obstacle.
+    /// By the index into the additions of `catalog`: the car types, then the kinds of obstacle.
     pub fn from_index(index: usize) -> Option<Self> {
-        let types = CarType::ALL.len();
-        match index.checked_sub(types) {
-            None => CarType::ALL.get(index).copied().map(Self::Car),
+        match index.checked_sub(CarType::count()) {
+            None => CarType::from_index(index).map(Self::Car),
             Some(index) => ObstacleKind::ALL.get(index).copied().map(Self::Obstacle),
         }
     }
 }
 
-/// The car, then the obstacles in the order of `ObstacleKind::ALL`.
-static KINDS: [ObjectKind; 1 + ObstacleKind::ALL.len()] = [
-    ObjectKind {
-        name: "cars.car",
-        group: CARS,
-        turns: Turns::Free,
-        sections: CAR_SECTIONS,
-        called: |values| car_type(values).name(),
-        bounds: |values| car_type(values).bounds(),
-    },
-    ObstacleKind::Wall.object_kind(OBSTACLES),
-    ObstacleKind::Pillar.object_kind(OBSTACLES),
-    ObstacleKind::Ramp.object_kind(OBSTACLES),
-    ObstacleKind::ThinPillar.object_kind(OBSTACLES),
-    ObstacleKind::NarrowBarrier.object_kind(OBSTACLES),
-    ObstacleKind::LowBlock.object_kind(OBSTACLES),
-];
-
-const CAR_SECTIONS: &[Section] = &[
+/// `types` are in the order of the car list.
+fn vehicle_section(types: &'static [Choice]) -> Section {
+    let properties = vec![
+        Property {
+            name: TYPE,
+            label: "Type",
+            hint: "Car type",
+            kind: PropertyKind::Choice(types),
+            default: Value::Choice(0),
+        },
+        Property {
+            name: DRIVEN,
+            label: "",
+            hint: "",
+            kind: PropertyKind::OnlyOne {
+                take: "Drive this car",
+                taken: "This is the driven car",
+                tag: "driven",
+            },
+            default: Value::Flag(false),
+        },
+    ];
     Section {
         title: "Vehicle",
-        properties: &[
-            // In the order of `CarType::ALL`.
-            Property {
-                name: TYPE,
-                label: "Type",
-                hint: "Car type",
-                kind: PropertyKind::Choice(&[
-                    Choice {
-                        name: "sedan",
-                        label: "Sedan",
-                        hint: "Sedan",
-                    },
-                    Choice {
-                        name: "crossover",
-                        label: "Crossover",
-                        hint: "Crossover",
-                    },
-                ]),
-                default: Value::Choice(0),
+        properties: leaked(properties),
+    }
+}
+
+const LAUNCH_SECTION: Section = Section {
+    title: "Launch",
+    properties: &[
+        Property {
+            name: SPEED,
+            label: "Speed, km/h",
+            hint: "Launch speed",
+            kind: PropertyKind::Integer {
+                least: 0,
+                most: MAX_SPEED_KMH as i32,
+                drag: 1.0,
             },
-            Property {
-                name: DRIVEN,
-                label: "",
-                hint: "",
-                kind: PropertyKind::OnlyOne {
-                    take: "Drive this car",
-                    taken: "This is the driven car",
-                    tag: "driven",
+            default: Value::Integer(0),
+        },
+        // In the order of `Direction::ALL`.
+        Property {
+            name: DIRECTION,
+            label: "Direction",
+            hint: "Launch direction",
+            kind: PropertyKind::Choice(&[
+                Choice {
+                    name: "forward",
+                    label: "Fwd",
+                    hint: "forward",
                 },
-                default: Value::Flag(false),
-            },
-        ],
-    },
-    Section {
-        title: "Launch",
-        properties: &[
-            Property {
-                name: SPEED,
-                label: "Speed, km/h",
-                hint: "Launch speed",
-                kind: PropertyKind::Integer {
-                    least: 0,
-                    most: MAX_SPEED_KMH as i32,
-                    drag: 1.0,
+                Choice {
+                    name: "right",
+                    label: "Right",
+                    hint: "to its right",
                 },
-                default: Value::Integer(0),
-            },
-            // In the order of `Direction::ALL`.
-            Property {
-                name: DIRECTION,
-                label: "Direction",
-                hint: "Launch direction",
-                kind: PropertyKind::Choice(&[
-                    Choice {
-                        name: "forward",
-                        label: "Fwd",
-                        hint: "forward",
-                    },
-                    Choice {
-                        name: "right",
-                        label: "Right",
-                        hint: "to its right",
-                    },
-                    Choice {
-                        name: "back",
-                        label: "Back",
-                        hint: "backwards",
-                    },
-                    Choice {
-                        name: "left",
-                        label: "Left",
-                        hint: "to its left",
-                    },
-                ]),
-                default: Value::Choice(0),
-            },
-            // As in `launch::Spin`.
-            Property {
-                name: SPIN,
-                label: "Spin, \u{b0}/s",
-                hint: "Launch spin, degrees per second",
-                kind: PropertyKind::Integers {
-                    least: -MAX_SPIN_DPS,
-                    most: MAX_SPIN_DPS,
-                    drag: 5.0,
-                    parts: [
-                        Part {
-                            letter: "P",
-                            hint: "Spin pitch, \u{b0}/s: launch spin about the car's side axis; \
+                Choice {
+                    name: "back",
+                    label: "Back",
+                    hint: "backwards",
+                },
+                Choice {
+                    name: "left",
+                    label: "Left",
+                    hint: "to its left",
+                },
+            ]),
+            default: Value::Choice(0),
+        },
+        // As in `launch::Spin`.
+        Property {
+            name: SPIN,
+            label: "Spin, \u{b0}/s",
+            hint: "Launch spin, degrees per second",
+            kind: PropertyKind::Integers {
+                least: -MAX_SPIN_DPS,
+                most: MAX_SPIN_DPS,
+                drag: 5.0,
+                parts: [
+                    Part {
+                        letter: "P",
+                        hint: "Spin pitch, \u{b0}/s: launch spin about the car's side axis; \
                                    + raises the nose",
-                        },
-                        Part {
-                            letter: "R",
-                            hint: "Spin roll, \u{b0}/s: launch spin about the car's length; \
+                    },
+                    Part {
+                        letter: "R",
+                        hint: "Spin roll, \u{b0}/s: launch spin about the car's length; \
                                    + rolls to the right",
-                        },
-                        Part {
-                            letter: "Y",
-                            hint: "Spin yaw, \u{b0}/s: launch spin about the car's vertical; \
+                    },
+                    Part {
+                        letter: "Y",
+                        hint: "Spin yaw, \u{b0}/s: launch spin about the car's vertical; \
                                    + turns to the left",
-                        },
-                    ],
-                },
-                default: Value::Integers([0; 3]),
+                    },
+                ],
             },
-        ],
-    },
-];
+            default: Value::Integers([0; 3]),
+        },
+    ],
+};
 
 /// The kind of a car.
 pub fn car_kind() -> &'static ObjectKind {
-    &KINDS[0]
+    &catalog().kinds[0]
 }
 
 /// The kind of an obstacle.
 pub fn kind_of(kind: ObstacleKind) -> &'static ObjectKind {
     let index = ObstacleKind::ALL.iter().position(|&k| k == kind);
-    &KINDS[1 + index.unwrap_or(0)]
+    &catalog().kinds[1 + index.unwrap_or(0)]
 }
 
 /// The values of a car.
@@ -253,7 +251,7 @@ pub fn car_value(name: &str, car_type: CarType, driven: bool, launch: Launch) ->
 
 pub fn car_type(values: &Values) -> CarType {
     let index = values.choice(TYPE);
-    CarType::ALL.get(index).copied().unwrap_or_default()
+    CarType::from_index(index).unwrap_or_default()
 }
 
 pub fn launch(values: &Values) -> Launch {
@@ -277,8 +275,8 @@ mod tests {
             _ => panic!("{name} is a choice"),
         };
         let types = choices(TYPE);
-        assert_eq!(types.len(), CarType::ALL.len());
-        for (option, car_type) in types.iter().zip(CarType::ALL) {
+        assert_eq!(types.len(), CarType::count());
+        for (option, car_type) in types.iter().zip(CarType::all()) {
             assert_eq!(
                 (option.name, option.label),
                 (car_type.name(), car_type.label())
@@ -297,7 +295,7 @@ mod tests {
         }
         assert_eq!(ObstacleKind::of(car_kind()), None);
         // The Add menu has every type and kind, under its name.
-        for (index, addition) in CATALOG.additions.iter().enumerate() {
+        for (index, addition) in catalog().additions.iter().enumerate() {
             let (group, name) = match Added::from_index(index) {
                 Some(Added::Car(car_type)) => (CARS, car_type.name()),
                 Some(Added::Obstacle(kind)) => (OBSTACLES, kind.name()),
@@ -306,8 +304,8 @@ mod tests {
             assert_eq!(addition.group, group);
             assert_eq!(addition.label.to_lowercase(), name);
         }
-        let count = CarType::ALL.len() + ObstacleKind::ALL.len();
-        assert_eq!(CATALOG.additions.len(), count);
+        let count = CarType::count() + ObstacleKind::ALL.len();
+        assert_eq!(catalog().additions.len(), count);
         assert_eq!(Added::from_index(count), None);
     }
 
@@ -318,8 +316,8 @@ mod tests {
             direction: Direction::Back,
             spin_dps: [1, -2, 3],
         };
-        let values = car_values(CarType::Crossover, true, thrown);
-        assert_eq!(car_type(&values), CarType::Crossover);
+        let values = car_values(CarType::CROSSOVER, true, thrown);
+        assert_eq!(car_type(&values), CarType::CROSSOVER);
         assert_eq!(launch(&values), thrown);
         assert!(values.flag(DRIVEN));
         for property in car_kind().properties() {

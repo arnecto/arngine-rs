@@ -812,8 +812,8 @@ pub struct CarFiles {
     /// The assets directory, if there is one.
     assets: Option<PathBuf>,
     /// The last good values of each type; the built-in defaults before there are any.
-    params: [CarParams; CarType::ALL.len()],
-    statuses: [Message; CarType::ALL.len()],
+    params: Vec<CarParams>,
+    statuses: Vec<Message>,
 }
 
 impl CarFiles {
@@ -824,11 +824,11 @@ impl CarFiles {
     pub fn start(assets: Option<PathBuf>, sim: &mut CarSim) -> Self {
         let mut files = Self {
             assets,
-            params: [CarParams::default(); CarType::ALL.len()],
-            statuses: Default::default(),
+            params: vec![CarParams::default(); CarType::count()],
+            statuses: vec![Message::default(); CarType::count()],
         };
         let mut rebuild = false;
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             files.statuses[car_type.index()] = match files.read(car_type) {
                 Ok(params) => {
                     files.params[car_type.index()] = params;
@@ -857,7 +857,7 @@ impl CarFiles {
         &self.statuses[car_type.index()]
     }
 
-    /// What the last reading of each file gave, in the order of `CarType::ALL`.
+    /// What the last reading of each file gave, in the order of the car list.
     pub fn statuses(&self) -> &[Message] {
         &self.statuses
     }
@@ -926,7 +926,7 @@ mod tests {
     }
 
     fn shipped() -> PathBuf {
-        assets().join(CarType::Sedan.data_file())
+        assets().join(CarType::SEDAN.data_file())
     }
 
     fn text() -> String {
@@ -955,7 +955,7 @@ mod tests {
         assert_eq!(CarParams::from_json(&marked).expect("loads"), loaded);
         let mut sim = CarSim::new();
         let files = CarFiles::start(Some(assets()), &mut sim);
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             let status = files.status(car_type);
             assert!(!status.error, "{}", status.text);
         }
@@ -964,7 +964,7 @@ mod tests {
 
     #[test]
     fn the_crossover_file_is_the_sedans_with_its_own_mass_and_drag() {
-        let path = assets().join(CarType::Crossover.data_file());
+        let path = assets().join(CarType::CROSSOVER.data_file());
         let loaded = CarParams::load(&path).expect("loads");
         let mut expected = CarParams {
             mass: MassParams {
@@ -994,14 +994,14 @@ mod tests {
     fn every_types_file_is_read_at_the_start() {
         let mut sim = CarSim::new();
         let files = CarFiles::start(Some(assets()), &mut sim);
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             assert_eq!(
                 files.status(car_type).text,
                 format!("Loaded {}.", car_type.data_file())
             );
         }
-        assert_eq!(files.params(CarType::Crossover).mass.mass_kg, 1600.0);
-        assert_eq!(*sim.params(), files.params(CarType::Sedan));
+        assert_eq!(files.params(CarType::CROSSOVER).mass.mass_kg, 1600.0);
+        assert_eq!(*sim.params(), files.params(CarType::SEDAN));
     }
 
     #[test]
@@ -1009,7 +1009,7 @@ mod tests {
         let mut sim = CarSim::new();
         for dir in [None, Some(PathBuf::from("no/such"))] {
             let files = CarFiles::start(dir, &mut sim);
-            for car_type in CarType::ALL {
+            for car_type in CarType::all() {
                 let status = files.status(car_type);
                 assert!(status.error && status.text.contains(car_type.name()));
                 assert!(!status.text.contains('\n'));
@@ -1072,7 +1072,7 @@ mod tests {
     fn temp_assets(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("arngine-car-{name}-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("cars")).expect("temp dir");
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             std::fs::copy(
                 assets().join(car_type.data_file()),
                 dir.join(car_type.data_file()),
@@ -1085,7 +1085,7 @@ mod tests {
     #[test]
     fn reload_keeps_the_last_good_values() {
         let dir = temp_assets("reload");
-        let path = dir.join(CarType::Sedan.data_file());
+        let path = dir.join(CarType::SEDAN.data_file());
         std::fs::write(
             &path,
             edited("\"drive_force_n\": 6000.0", "\"drive_force_n\": 9000.0"),
@@ -1094,29 +1094,29 @@ mod tests {
         let mut sim = CarSim::new();
         let mut files = CarFiles::start(Some(dir.clone()), &mut sim);
         assert_eq!(sim.params().engine.drive_force_n, 9000.0);
-        let other = files.status(CarType::Crossover).clone();
+        let other = files.status(CarType::CROSSOVER).clone();
         let kept = |files: &CarFiles, sim: &CarSim| {
-            let status = files.status(CarType::Sedan);
+            let status = files.status(CarType::SEDAN);
             assert!(status.error && status.text.starts_with("cars/sedan.json"));
             assert!(!status.text.contains('\n'));
-            assert_eq!(files.params(CarType::Sedan).engine.drive_force_n, 9000.0);
+            assert_eq!(files.params(CarType::SEDAN).engine.drive_force_n, 9000.0);
             assert_eq!(sim.params().engine.drive_force_n, 9000.0);
-            assert_eq!(files.status(CarType::Crossover), &other);
+            assert_eq!(files.status(CarType::CROSSOVER), &other);
         };
         for bad in [
             "{ not json".to_string(),
             edited("\"mass_kg\": 1500.0", "\"mass_kg\": -5.0"),
         ] {
             std::fs::write(&path, bad).expect("write");
-            files.reload(CarType::Sedan, &mut sim);
+            files.reload(CarType::SEDAN, &mut sim);
             kept(&files, &sim);
         }
         std::fs::remove_file(&path).expect("remove");
-        files.reload(CarType::Sedan, &mut sim);
+        files.reload(CarType::SEDAN, &mut sim);
         kept(&files, &sim);
         std::fs::write(&path, text()).expect("write");
-        files.reload(CarType::Sedan, &mut sim);
-        assert!(!files.status(CarType::Sedan).error);
+        files.reload(CarType::SEDAN, &mut sim);
+        assert!(!files.status(CarType::SEDAN).error);
         assert_eq!(*sim.params(), CarParams::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1129,24 +1129,24 @@ mod tests {
         let pose = sim.layout().cars[0].pose;
         let mut beside = pose;
         beside.position.z += 4.0;
-        let path = dir.join(CarType::Crossover.data_file());
+        let path = dir.join(CarType::CROSSOVER.data_file());
         let text = std::fs::read_to_string(&path).expect("read");
         let heavier = |kg: &str| text.replacen("\"mass_kg\": 1600.0", kg, 1);
         // Before there is a car of the type or assets for one.
         std::fs::write(&path, heavier("\"mass_kg\": 1700.0")).expect("write");
-        files.reload(CarType::Crossover, &mut sim);
-        assert_eq!(files.params(CarType::Crossover).mass.mass_kg, 1700.0);
-        sim.set_kit(CarType::Crossover, None, files.params(CarType::Crossover));
-        assert_eq!(sim.add_car(CarType::Crossover, beside), Ok(1));
+        files.reload(CarType::CROSSOVER, &mut sim);
+        assert_eq!(files.params(CarType::CROSSOVER).mass.mass_kg, 1700.0);
+        sim.set_kit(CarType::CROSSOVER, None, files.params(CarType::CROSSOVER));
+        assert_eq!(sim.add_car(CarType::CROSSOVER, beside), Ok(1));
         std::fs::write(&path, heavier("\"mass_kg\": 1800.0")).expect("write");
-        files.reload(CarType::Crossover, &mut sim);
+        files.reload(CarType::CROSSOVER, &mut sim);
         let mass =
             |sim: &CarSim, index: usize| sim.cars().nth(index).expect("car").params().mass.mass_kg;
         assert_eq!(sim.driven_index(), 0);
         assert_eq!((mass(&sim, 0), mass(&sim, 1)), (1500.0, 1800.0));
         // A car added later gets them too.
         beside.position.z += 4.0;
-        assert_eq!(sim.add_car(CarType::Crossover, beside), Ok(2));
+        assert_eq!(sim.add_car(CarType::CROSSOVER, beside), Ok(2));
         assert_eq!(mass(&sim, 2), 1800.0);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -231,7 +231,7 @@ impl Default for Layout {
         Self {
             cars: vec![CarSpawn {
                 id: DEFAULT_CAR,
-                car_type: CarType::Sedan,
+                car_type: CarType::default(),
                 number: 1,
                 pose: Pose {
                     position: CAR_START,
@@ -596,7 +596,7 @@ pub struct CarSim {
     profile: Option<Box<Profile>>,
     /// The model and car data last used for each type: what a car of that type is built
     /// from when none of its type is in the scene.
-    kits: [Option<Kit>; CarType::ALL.len()],
+    kits: Vec<Option<Kit>>,
 }
 
 /// The assets a car of one type is built from.
@@ -641,9 +641,9 @@ impl CarSim {
         Self::with_start(CAR_START, Vec3::ZERO)
     }
 
-    /// Same scene with the car's surface taken from a loaded model of the sedan.
+    /// Same scene with the car's surface taken from a loaded model of the list's first car.
     pub fn with_model(model: Arc<CarModel>) -> Self {
-        Self::for_type(CarType::Sedan, Some(model))
+        Self::for_type(CarType::default(), Some(model))
     }
 
     /// Same scene with a car of `car_type`, whose surface is taken from `model` if there
@@ -696,9 +696,10 @@ impl CarSim {
     fn build_reusing(
         mut layout: Layout,
         builds: Vec<CarBuild>,
-        mut kits: [Option<Kit>; CarType::ALL.len()],
+        mut kits: Vec<Option<Kit>>,
     ) -> Self {
         layout.cars.truncate(builds.len().min(MAX_CARS));
+        kits.resize_with(CarType::count(), || None);
         let mut world = World::new(GROUND_PROP, GROUND.centre);
         // The default scene can come back at any time (`restore_default`).
         for id in [DEFAULT_WALL.0, DEFAULT_PILLAR.0, DEFAULT_CAR.0] {
@@ -2932,7 +2933,7 @@ mod tests {
             position: Vec3::new(20.0, CAR_REST_HEIGHT, 20.0),
             rotation: Quat::IDENTITY,
         };
-        sim.add_car(CarType::Sedan, beside).expect("room");
+        sim.add_car(CarType::SEDAN, beside).expect("room");
         sim.launch(Vec3::NEG_X * 10.0);
         for _ in 0..30 {
             sim.step(CarInput::default());
@@ -2941,12 +2942,12 @@ mod tests {
         assert_ne!(driven.position, sim.layout().cars[0].pose.position);
         let restarts = sim.restarts();
         let id = sim.layout().cars[1].id;
-        sim.set_car_type(id, CarType::Crossover);
+        sim.set_car_type(id, CarType::CROSSOVER);
         sim.switch_type(None, CarParams::default());
         assert_eq!(sim.wanted_type(), None);
         assert_eq!(
             sim.cars().nth(1).expect("car").car_type(),
-            CarType::Crossover
+            CarType::CROSSOVER
         );
         assert_eq!(sim.car_pose(), driven);
         assert_eq!(sim.restarts(), restarts);
@@ -3152,7 +3153,7 @@ mod tests {
 
     fn model() -> Arc<CarModel> {
         let model =
-            crate::car_model::load(&crate::car_model::shipped(), CarType::Sedan).expect("loads");
+            crate::car_model::load(&crate::car_model::shipped(), CarType::SEDAN).expect("loads");
         Arc::new(model)
     }
 
@@ -3166,20 +3167,20 @@ mod tests {
             ..pose
         };
         sim.add_car_built(
-            CarType::Sedan,
+            CarType::SEDAN,
             beside,
             Some(Arc::clone(&shared)),
             CarParams::default(),
         )
         .expect("room");
-        let body = shared.creased(CarType::Sedan);
+        let body = shared.creased(CarType::SEDAN);
         for car in &sim.system.cars {
             assert!(Arc::ptr_eq(&car.paint.topology(), &body.paint));
             assert_eq!(car.surface.points, body.surface.points);
         }
         // The kept body is what cutting the model's surface gives, and a reset uses it.
         let mut fresh = shared.surface.clone();
-        crate::crease::cut(&mut fresh, CarType::Sedan.folds());
+        crate::crease::cut(&mut fresh, CarType::SEDAN.folds());
         fresh.unweld(PartKind::Hood);
         assert_eq!(body.surface.points, fresh.points);
         sim.reset();
@@ -3255,7 +3256,7 @@ mod tests {
                 position: Vec3::new(2.6, CAR_REST_HEIGHT, 0.0),
                 rotation,
             };
-            let layout = layout_with(CarType::Sedan, car);
+            let layout = layout_with(CarType::SEDAN, car);
             let velocity = Vec3::NEG_X * (50.0 / 3.6);
             let mut sim = CarSim::build(layout, velocity, Some(model()), CarParams::default());
             run(&mut sim, NONE, 120);
@@ -3490,8 +3491,8 @@ mod tests {
     fn the_scripted_runs_keep_their_recorded_hashes() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let recorded = [
-            (CarType::Sedan, 0x6916_208d_230b_9d39_u64),
-            (CarType::Crossover, 0x55d5_8826_0d45_1570),
+            (CarType::SEDAN, 0x6916_208d_230b_9d39_u64),
+            (CarType::CROSSOVER, 0x55d5_8826_0d45_1570),
         ];
         for (car_type, hash) in recorded {
             let model = assets.join(car_type.model_file());
@@ -3549,7 +3550,7 @@ mod tests {
             (ObstacleKind::Ramp, 1, pose(15.0)),
         ];
         let first = sim.layout().cars[0];
-        let car = (CarType::Sedan, first.number, first.pose, first.launch);
+        let car = (CarType::SEDAN, first.number, first.pose, first.launch);
         sim.load([car], 0, obstacles);
         check(&sim);
         assert_eq!(sim.world.props().len(), 4);
@@ -3578,7 +3579,7 @@ mod tests {
         let block = sim.add_obstacle(ObstacleKind::LowBlock, pose(10.0, 0.175, 5.0));
         assert!(block.is_some());
         let beside = pose(16.0, CAR_REST_HEIGHT, -2.0);
-        assert_eq!(sim.add_car(CarType::Crossover, beside), Ok(1));
+        assert_eq!(sim.add_car(CarType::CROSSOVER, beside), Ok(1));
         run(&mut sim, NONE, 90);
         assert!(sim.damage_version() > 0, "it missed the pole");
         note(&sim);
@@ -4196,7 +4197,7 @@ mod tests {
     /// the height of its centre when it just touches the ground.
     fn dropped(roll: f32, floor: f32, height: f32, model: Option<Arc<CarModel>>) -> CarSim {
         let layout = layout_with(
-            CarType::Sedan,
+            CarType::SEDAN,
             Pose {
                 position: Vec3::new(30.0, floor + height, 0.0),
                 rotation: CAR_START_ROTATION * Quat::from_rotation_x(roll.to_radians()),
@@ -4242,15 +4243,15 @@ mod tests {
     }
 
     fn crossover_model() -> Arc<CarModel> {
-        let path = crate::car_model::shipped_for(CarType::Crossover);
-        Arc::new(crate::car_model::load(&path, CarType::Crossover).expect("loads"))
+        let path = crate::car_model::shipped_for(CarType::CROSSOVER);
+        Arc::new(crate::car_model::load(&path, CarType::CROSSOVER).expect("loads"))
     }
 
     /// A crossover with its own hulls, dropped from `height` above where it just touches
     /// the ground with its body rolled by `roll` degrees, and let to settle.
     fn dropped_crossover(roll: f32, floor: f32, height: f32) -> CarSim {
         let layout = layout_with(
-            CarType::Crossover,
+            CarType::CROSSOVER,
             Pose {
                 position: Vec3::new(30.0, floor + height, 0.0),
                 rotation: CAR_START_ROTATION * Quat::from_rotation_x(roll.to_radians()),
@@ -4321,22 +4322,22 @@ mod tests {
     #[test]
     fn a_crossover_has_its_own_folds_and_keeps_the_hood_buckle() {
         let sedan = CarSim::with_model(model());
-        let crossover = CarSim::for_type(CarType::Crossover, Some(crossover_model()));
-        assert_eq!(crossover.car_type(), CarType::Crossover);
-        assert_eq!(crossover.layout().cars[0].car_type, CarType::Crossover);
+        let crossover = CarSim::for_type(CarType::CROSSOVER, Some(crossover_model()));
+        assert_eq!(crossover.car_type(), CarType::CROSSOVER);
+        assert_eq!(crossover.layout().cars[0].car_type, CarType::CROSSOVER);
         assert_eq!(sedan.system.cars[0].creases.folds_count(), 9);
         assert_eq!(crossover.system.cars[0].creases.folds_count(), 6);
         // The cut along the buckle's crease adds points to both bodies.
         let plain = crossover_model().surface.points.len();
         assert!(crossover.body().points.len() > plain);
-        assert_eq!(sedan.system.cars[0].model_type, CarType::Sedan);
+        assert_eq!(sedan.system.cars[0].model_type, CarType::SEDAN);
     }
 
     /// A crossover driving at `speed` (m/s) from `start`, along `velocity`'s direction, let
     /// run for 1.5 s.
     fn crossover_run(start: Vec3, velocity: Vec3) -> CarSim {
         let mut layout = Layout::default();
-        layout.cars[0].car_type = CarType::Crossover;
+        layout.cars[0].car_type = CarType::CROSSOVER;
         layout.cars[0].pose.position = start;
         let mut sim = CarSim::build(
             layout,
@@ -4406,7 +4407,7 @@ mod tests {
     fn a_crossover_pillar_hit_folds_its_hood_and_no_roof() {
         let start = Vec3::new(6.2, CAR_REST_HEIGHT, PILLAR.centre.z);
         let mut sim = crossover_run(start, Vec3::NEG_X * (50.0 / 3.6));
-        let bands = CarType::Crossover.side_bands();
+        let bands = CarType::CROSSOVER.side_bands();
         // The car turns a little as it hits, and the pillar may then dent a corner of the
         // nose just enough for a trace of a ridge on that side: 1.0 mm with the engine's own
         // wheels, and the same with the library's once the pillar stood 1 cm off the middle.
@@ -4439,7 +4440,7 @@ mod tests {
 
     #[test]
     fn a_crossover_side_hit_folds_its_side_between_the_bands() {
-        let bands = CarType::Crossover.side_bands();
+        let bands = CarType::CROSSOVER.side_bands();
         let start = Vec3::new(PILLAR.centre.x, CAR_REST_HEIGHT, -2.8);
         let mut sim = crossover_run(start, Vec3::NEG_Z * (50.0 / 3.6));
         let ridges: Vec<_> = sim.driven_car().side_ridges().collect();
@@ -4734,7 +4735,7 @@ mod tests {
     #[test]
     fn a_car_sliding_on_its_roof_scrapes_and_lands_with_an_impact() {
         let layout = layout_with(
-            CarType::Sedan,
+            CarType::SEDAN,
             Pose {
                 position: Vec3::new(30.0, 0.64 + 0.3, 0.0),
                 rotation: CAR_START_ROTATION * Quat::from_rotation_x(std::f32::consts::PI),
@@ -4775,7 +4776,7 @@ mod tests {
     /// the side `side` (+1 right, -1 left), with or without the whole-body bending.
     fn side_pole(speed: f32, side: f32, bending: bool) -> CarSim {
         let mut layout = layout_with(
-            CarType::Sedan,
+            CarType::SEDAN,
             Pose {
                 position: Vec3::new(10.0, CAR_REST_HEIGHT, 0.0),
                 rotation: Quat::IDENTITY,
@@ -5116,7 +5117,7 @@ mod tests {
     /// The loaded model driven at `speed` km/h into the pillar standing ahead of it.
     fn front_pole(speed: f32) -> CarSim {
         let mut layout = layout_with(
-            CarType::Sedan,
+            CarType::SEDAN,
             Pose {
                 position: Vec3::new(10.0, CAR_REST_HEIGHT, 0.0),
                 rotation: Quat::IDENTITY,
@@ -5377,7 +5378,7 @@ mod tests {
     #[test]
     fn a_car_sliding_on_its_roof_scratches_the_roof_along_the_slide() {
         let layout = layout_with(
-            CarType::Sedan,
+            CarType::SEDAN,
             Pose {
                 position: Vec3::new(30.0, 0.64 + 0.3, 0.0),
                 rotation: CAR_START_ROTATION * Quat::from_rotation_x(std::f32::consts::PI),
@@ -5524,7 +5525,7 @@ mod tests {
     fn two_cars() -> CarSim {
         let mut sim = CarSim::with_model(model());
         let added = sim.add_car_built(
-            CarType::Crossover,
+            CarType::CROSSOVER,
             spot(CAR_START.x, 10.0),
             Some(crossover_model()),
             CarParams::default(),
@@ -5565,14 +5566,14 @@ mod tests {
         assert_eq!(index(sim.system.cars[1].car), boxes + 1 + 4);
         assert_eq!(sim.system.hulls.len(), 28);
         assert_eq!(sim.layout().cars.len(), 2);
-        assert_eq!(sim.layout().cars[1].car_type, CarType::Crossover);
+        assert_eq!(sim.layout().cars[1].car_type, CarType::CROSSOVER);
         assert_eq!(sim.layout().cars[1].number, 1);
         assert_eq!(sim.car_name(0), "sedan 1");
         assert_eq!(sim.car_name(1), "crossover 1");
         assert_eq!(sim.cars().map(|c| c.index()).collect::<Vec<_>>(), [0, 1]);
         assert_eq!(
             sim.cars().nth(1).map(|c| c.car_type()),
-            Some(CarType::Crossover)
+            Some(CarType::CROSSOVER)
         );
     }
 
@@ -5618,7 +5619,7 @@ mod tests {
         // A second sedan right ahead of the first, parked.
         let ahead = spot(CAR_START.x - 7.0, 0.0);
         assert_eq!(
-            sim.add_car_built(CarType::Sedan, ahead, Some(model()), CarParams::default()),
+            sim.add_car_built(CarType::SEDAN, ahead, Some(model()), CarParams::default()),
             Ok(1)
         );
         let mut touched = false;
@@ -5660,7 +5661,7 @@ mod tests {
             rotation: CAR_START_ROTATION,
         };
         assert_eq!(
-            sim.add_car_built(CarType::Sedan, pose, Some(model()), CarParams::default()),
+            sim.add_car_built(CarType::SEDAN, pose, Some(model()), CarParams::default()),
             Ok(1)
         );
         let mut recorded = false;
@@ -5681,11 +5682,11 @@ mod tests {
     #[test]
     fn the_driven_car_gets_the_input_and_tab_cycles_through_the_cars() {
         let mut sim = two_cars();
-        assert!(sim.add_car(CarType::Sedan, spot(CAR_START.x, 20.0)).is_ok());
+        assert!(sim.add_car(CarType::SEDAN, spot(CAR_START.x, 20.0)).is_ok());
         assert_eq!(sim.car_name(2), "sedan 2");
         sim.cycle_driven();
         assert_eq!(sim.driven_index(), 1);
-        assert_eq!(sim.car_type(), CarType::Crossover);
+        assert_eq!(sim.car_type(), CarType::CROSSOVER);
         let before: Vec<Vec3> = (0..3).map(|i| pose_of(&sim, i).position).collect();
         for _ in 0..120 {
             sim.step(THROTTLE);
@@ -5724,13 +5725,13 @@ mod tests {
         let mut sim = CarSim::new();
         for i in 1..MAX_CARS {
             assert_eq!(
-                sim.add_car(CarType::Sedan, spot(CAR_START.x, 10.0 * i as f32)),
+                sim.add_car(CarType::SEDAN, spot(CAR_START.x, 10.0 * i as f32)),
                 Ok(i)
             );
         }
         assert_eq!(sim.car_count(), MAX_CARS);
         assert_eq!(
-            sim.add_car(CarType::Crossover, spot(CAR_START.x, 50.0)),
+            sim.add_car(CarType::CROSSOVER, spot(CAR_START.x, 50.0)),
             Err(TooManyCars)
         );
         assert_eq!(sim.car_count(), MAX_CARS);
@@ -5746,10 +5747,10 @@ mod tests {
         let mut sim = CarSim::new();
         assert!(!sim.remove_car(0));
         assert!(
-            sim.add_car(CarType::Crossover, spot(CAR_START.x, 10.0))
+            sim.add_car(CarType::CROSSOVER, spot(CAR_START.x, 10.0))
                 .is_ok()
         );
-        assert!(sim.add_car(CarType::Sedan, spot(CAR_START.x, 20.0)).is_ok());
+        assert!(sim.add_car(CarType::SEDAN, spot(CAR_START.x, 20.0)).is_ok());
         let bodies = sim.world.physics.bodies.len();
         assert!(sim.set_driven(2));
         let (roster, last) = (sim.roster(), pose_of(&sim, 2));
@@ -5761,7 +5762,7 @@ mod tests {
         assert_eq!(sim.world.physics.bodies.len(), bodies - 5);
         assert_eq!(sim.car_pose(), last);
         assert_eq!(sim.layout().cars.len(), 2);
-        assert_eq!(sim.layout().cars[1].car_type, CarType::Sedan);
+        assert_eq!(sim.layout().cars[1].car_type, CarType::SEDAN);
         assert_eq!(sim.car_name(1), "sedan 2");
         assert_eq!(sim.cars().map(|c| c.index()).collect::<Vec<_>>(), [0, 1]);
         for _ in 0..60 {
@@ -5771,7 +5772,7 @@ mod tests {
         assert!(sim.remove_car(0));
         assert_eq!((sim.car_count(), sim.driven_index()), (1, 0));
         assert_eq!(sim.layout().cars.len(), 1);
-        assert_eq!(sim.layout().cars[0].car_type, CarType::Sedan);
+        assert_eq!(sim.layout().cars[0].car_type, CarType::SEDAN);
         assert_eq!(sim.car_name(0), "sedan 2");
         assert!(!sim.remove_car(0));
         sim.step(NONE);
@@ -5804,7 +5805,7 @@ mod tests {
         assert!(sim.cars().all(|c| c.damage_version() == 0));
         assert_eq!(
             sim.cars().nth(1).map(|c| c.car_type()),
-            Some(CarType::Crossover)
+            Some(CarType::CROSSOVER)
         );
         assert!(sim.cars().all(|c| c.model().is_some()));
         // The scene is as a freshly built one: the same hash after the same steps.
@@ -5826,7 +5827,7 @@ mod tests {
         let mut with_extra = Layout::default();
         with_extra.cars.push(CarSpawn {
             id: CarId(ObjectId::from_raw(9)),
-            car_type: CarType::Crossover,
+            car_type: CarType::CROSSOVER,
             number: 1,
             pose: spot(CAR_START.x, 10.0),
             launch: Launch::default(),
@@ -5835,7 +5836,7 @@ mod tests {
         assert_eq!(sim.car_count(), 2);
         assert_eq!(
             sim.cars().nth(1).map(|c| c.car_type()),
-            Some(CarType::Crossover)
+            Some(CarType::CROSSOVER)
         );
         assert!(sim.cars().nth(1).is_some_and(|c| c.model().is_some()));
         assert_eq!(sim.layout(), &with_extra);
@@ -5849,7 +5850,7 @@ mod tests {
         // A second sedan sent into the wall at the side of the first, which stays parked.
         let pose = spot(2.6, 3.0);
         assert!(
-            sim.add_car_built(CarType::Sedan, pose, Some(model()), CarParams::default())
+            sim.add_car_built(CarType::SEDAN, pose, Some(model()), CarParams::default())
                 .is_ok()
         );
         launch_car(&mut sim, 1, Vec3::NEG_X * (50.0 / 3.6));
@@ -5879,8 +5880,8 @@ mod tests {
             let mut sim = CarSim::with_model(model());
             if let Some(car_type) = extra {
                 let kit = match car_type {
-                    CarType::Sedan => model(),
-                    CarType::Crossover => crossover_model(),
+                    CarType::SEDAN => model(),
+                    _ => crossover_model(),
                 };
                 let pose = spot(CAR_START.x, 10.0);
                 assert!(
@@ -5895,12 +5896,12 @@ mod tests {
         };
         let one = run(None);
         assert_eq!(one, run(None));
-        for extra in [CarType::Sedan, CarType::Crossover] {
+        for extra in [CarType::SEDAN, CarType::CROSSOVER] {
             let two = run(Some(extra));
             assert_ne!(one, two);
             assert_eq!(two, run(Some(extra)));
         }
-        assert_ne!(run(Some(CarType::Sedan)), run(Some(CarType::Crossover)));
+        assert_ne!(run(Some(CarType::SEDAN)), run(Some(CarType::CROSSOVER)));
     }
 
     /// The scripted 1,000 ticks of `--car --scene scenes/<name>.json --headless-hash`,
@@ -5970,7 +5971,7 @@ mod tests {
                 crate::car_model::sim_with_model_or_fallback(driven, Some(&model));
             assert_eq!(error, None);
             let files = crate::car_params::CarFiles::start(Some(assets.clone()), &mut sim);
-            for car_type in CarType::ALL {
+            for car_type in CarType::all() {
                 let status = files.status(car_type);
                 assert!(!status.error, "{}", status.text);
             }
@@ -6000,11 +6001,11 @@ mod tests {
         assert!((speed_of(&sim, 0) - 10.0).abs() < 1e-4);
         assert!((speed_of(&sim, 1) - 150.0 / 3.6).abs() < 1e-3);
         // Numbers count per type and deleting does not rename; ids are never used again.
-        assert!(sim.add_car(CarType::Sedan, spot(CAR_START.x, 20.0)).is_ok());
+        assert!(sim.add_car(CarType::SEDAN, spot(CAR_START.x, 20.0)).is_ok());
         let third = sim.layout().cars[2].id;
         assert!(sim.remove_car(0));
         assert_eq!(sim.car_name(1), "sedan 2");
-        assert!(sim.add_car(CarType::Sedan, spot(CAR_START.x, 30.0)).is_ok());
+        assert!(sim.add_car(CarType::SEDAN, spot(CAR_START.x, 30.0)).is_ok());
         assert_eq!(sim.car_name(2), "sedan 3");
         assert!(![first, second, third].contains(&sim.layout().cars[2].id));
     }

@@ -1,119 +1,193 @@
-//! The types of car (spec section 3.12): a code table of what differs between them. A type
-//! has one name, used as the scene file's `"type"`, the `--car-type` value and the stem of
-//! its files (`assets/models/<name>.glb`, `assets/cars/<name>.json`). No window, GPU or
-//! physics library.
+//! The types of car (spec section 3.12). Which there are is the car list (`car_list`):
+//! each has a name, used as the scene file's `"type"` and the `--car-type` value, a label,
+//! a model file, a car data file and one of the shape sets here, which hold what differs
+//! between cars in code. No window, GPU or physics library.
+
+use std::fmt;
 
 use glam::Vec3;
 
 use crate::car::CAR_REST_HEIGHT;
 use crate::car_body::{self, Profile};
+use crate::car_list::{self, CarEntry};
 use crate::crease::{CROSSOVER_FOLDS, CreaseSet, SEDAN_FOLDS};
 use crate::panels::Bands;
 use crate::side_crease::SideBands;
 
-/// A kind of car that can be put in the scene.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum CarType {
-    #[default]
-    Sedan,
-    Crossover,
+/// A built-in shape set, chosen by name in the car list.
+pub struct Shape {
+    name: &'static str,
+    /// Its place in `ALL`.
+    index: usize,
+    profile: &'static Profile,
+    panels: &'static Bands,
+    folds: &'static CreaseSet,
+    side_bands: SideBands,
+    bounds: [Vec3; 2],
+}
+
+impl fmt::Debug for Shape {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Shape({})", self.name)
+    }
+}
+
+/// Shape sets are the same if they have the same name.
+impl PartialEq for Shape {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Shape {
+    pub(crate) const SEDAN: Self = Self {
+        name: "sedan",
+        index: 0,
+        profile: &car_body::SEDAN,
+        panels: &SEDAN_PANELS,
+        folds: &SEDAN_FOLDS,
+        side_bands: SideBands::SEDAN,
+        bounds: [
+            Vec3::new(-2.25, -CAR_REST_HEIGHT, -0.93),
+            Vec3::new(2.25, 0.65, 0.93),
+        ],
+    };
+    pub(crate) const CROSSOVER: Self = Self {
+        name: "crossover",
+        index: 1,
+        profile: &car_body::CROSSOVER,
+        panels: &CROSSOVER_PANELS,
+        folds: &CROSSOVER_FOLDS,
+        side_bands: SideBands::CROSSOVER,
+        // The top is the roof rails, the front the nose.
+        bounds: [
+            Vec3::new(-2.25, -CAR_REST_HEIGHT, -0.93),
+            Vec3::new(2.31, 0.85, 0.93),
+        ],
+    };
+    const ALL: [&'static Self; 2] = [&Self::SEDAN, &Self::CROSSOVER];
+    pub(crate) const COUNT: usize = Self::ALL.len();
+
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<&'static Self> {
+        Self::ALL.into_iter().find(|shape| shape.name == name)
+    }
+
+    pub(crate) fn names() -> String {
+        Self::ALL.map(|shape| shape.name).join(", ")
+    }
+}
+
+/// A kind of car that can be put in the scene: a place in the car list. The default is
+/// the first.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct CarType(u8);
+
+impl fmt::Debug for CarType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
 }
 
 impl CarType {
-    /// Every type, in the order of the type selector.
-    pub const ALL: [Self; 2] = [Self::Sedan, Self::Crossover];
+    /// The first two of the built-in list.
+    #[cfg(test)]
+    pub(crate) const SEDAN: Self = Self(0);
+    #[cfg(test)]
+    pub(crate) const CROSSOVER: Self = Self(1);
 
-    /// The scene key, the command-line value and the file stem: lower-case ASCII.
+    /// Every type, in the order of the list.
+    pub fn all() -> impl ExactSizeIterator<Item = Self> + Clone {
+        // At most `MAX_CAR_TYPES`.
+        (0..Self::count() as u8).map(Self)
+    }
+
+    pub fn count() -> usize {
+        car_list::list().cars().len()
+    }
+
+    /// The type at `index` of the list, if there is one.
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::all().nth(index)
+    }
+
+    /// Position in the list.
+    pub fn index(self) -> usize {
+        usize::from(self.0)
+    }
+
+    /// A `CarType` is only made for a place that the list has, and the list never changes.
+    fn entry(self) -> &'static CarEntry {
+        &car_list::list().cars()[self.index()]
+    }
+
+    /// The scene key and the command-line value: lower-case ASCII.
     pub fn name(self) -> &'static str {
-        match self {
-            Self::Sedan => "sedan",
-            Self::Crossover => "crossover",
-        }
+        &self.entry().name
     }
 
     /// The name for the user interface.
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Sedan => "Sedan",
-            Self::Crossover => "Crossover",
-        }
+        &self.entry().label
     }
 
     /// The type called `name` (as `name` returns it), if there is one.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|t| t.name() == name)
+        Self::all().find(|t| t.name() == name)
     }
 
     /// The names of all types, for messages: `sedan, crossover`.
     pub fn names() -> String {
-        let names: Vec<&str> = Self::ALL.iter().map(|t| t.name()).collect();
+        let names: Vec<&str> = Self::all().map(Self::name).collect();
         names.join(", ")
     }
 
-    /// Position in `ALL`.
-    pub fn index(self) -> usize {
-        match self {
-            Self::Sedan => 0,
-            Self::Crossover => 1,
-        }
-    }
-
     /// Path of the model below the assets directory.
-    pub fn model_file(self) -> String {
-        format!("models/{}.glb", self.name())
+    pub fn model_file(self) -> &'static str {
+        &self.entry().model_file
     }
 
     /// Path of the car data file below the assets directory.
-    pub fn data_file(self) -> String {
-        format!("cars/{}.json", self.name())
+    pub fn data_file(self) -> &'static str {
+        &self.entry().data_file
+    }
+
+    fn shape(self) -> &'static Shape {
+        self.entry().shape
+    }
+
+    /// The place of the type's shape set among the sets; below `Shape::COUNT`.
+    pub(crate) fn shape_index(self) -> usize {
+        self.shape().index
     }
 
     /// The shape the collision hulls are cut from when the type's model is loaded.
     pub fn profile(self) -> &'static Profile {
-        match self {
-            Self::Sedan => &car_body::SEDAN,
-            Self::Crossover => &car_body::CROSSOVER,
-        }
+        self.shape().profile
     }
 
     /// Where the panels of the type's `Body` node lie (`panels`).
     pub fn panels(self) -> &'static Bands {
-        match self {
-            Self::Sedan => &SEDAN_PANELS,
-            Self::Crossover => &CROSSOVER_PANELS,
-        }
+        self.shape().panels
     }
 
     /// The authored fold lines of the hood, boot lid and roof (`crease`) of this type's body.
     pub fn folds(self) -> &'static CreaseSet {
-        match self {
-            Self::Sedan => &SEDAN_FOLDS,
-            Self::Crossover => &CROSSOVER_FOLDS,
-        }
+        self.shape().folds
     }
 
     /// The heights that bound the folds of this type's sides (`side_crease`).
     pub fn side_bands(self) -> SideBands {
-        match self {
-            Self::Sedan => SideBands::SEDAN,
-            Self::Crossover => SideBands::CROSSOVER,
-        }
+        self.shape().side_bands
     }
 
     /// The box used to pick the car and to keep it above the ground, as minimum and
     /// maximum corner in the car frame: the body and its wheels as they stand at rest.
     pub fn bounds(self) -> [Vec3; 2] {
-        match self {
-            Self::Sedan => [
-                Vec3::new(-2.25, -CAR_REST_HEIGHT, -0.93),
-                Vec3::new(2.25, 0.65, 0.93),
-            ],
-            // The top is the roof rails, the front the nose.
-            Self::Crossover => [
-                Vec3::new(-2.25, -CAR_REST_HEIGHT, -0.93),
-                Vec3::new(2.31, 0.85, 0.93),
-            ],
-        }
+        self.shape().bounds
     }
 }
 
@@ -263,17 +337,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_round_trip_and_files_follow_the_name() {
-        for t in CarType::ALL {
+    fn names_round_trip_and_the_built_in_list_has_two_cars() {
+        for t in CarType::all() {
             assert_eq!(CarType::from_name(t.name()), Some(t));
-            assert_eq!(CarType::ALL[t.index()], t);
+            assert_eq!(CarType::from_index(t.index()), Some(t));
             assert_eq!(t.model_file(), format!("models/{}.glb", t.name()));
             assert_eq!(t.data_file(), format!("cars/{}.json", t.name()));
-            assert!(t.name().chars().all(|c| c.is_ascii_lowercase()));
         }
         assert_eq!(CarType::from_name("Sedan"), None);
         assert_eq!(CarType::from_name("suv"), None);
-        assert_eq!(CarType::default(), CarType::Sedan);
+        assert_eq!(CarType::from_index(2), None);
+        assert_eq!(CarType::default(), CarType::SEDAN);
         assert_eq!(CarType::names(), "sedan, crossover");
+        assert_eq!(CarType::CROSSOVER.label(), "Crossover");
+        for (index, shape) in Shape::ALL.into_iter().enumerate() {
+            assert_eq!(shape.index, index);
+        }
     }
 }

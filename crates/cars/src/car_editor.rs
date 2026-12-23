@@ -5,7 +5,7 @@ use glam::Vec3;
 
 use crate::car::launch::Launch;
 use crate::car::{CarId, CarSim, CarSpawn, Layout, Obstacle};
-use crate::car_objects::{self, Added, CATALOG, DIRECTION, DRIVEN, SPEED, TYPE};
+use crate::car_objects::{self, Added, DIRECTION, DRIVEN, SPEED, TYPE};
 use crate::car_type::CarType;
 use crate::scene_file::SceneData;
 use engine::module::base::Pose;
@@ -31,7 +31,7 @@ fn view<'a>(
     ObjectView {
         id,
         name,
-        group: &CATALOG.groups[kind.group],
+        group: &car_objects::catalog().groups[kind.group],
         turns: kind.turns,
         sections: kind.sections,
         pose,
@@ -60,7 +60,7 @@ impl EditScene for CarSim {
     type Layout = Layout;
 
     fn catalog(&self) -> &'static Catalog {
-        &CATALOG
+        car_objects::catalog()
     }
 
     fn world(&self) -> &World {
@@ -120,7 +120,7 @@ impl EditScene for CarSim {
         };
         match (property, value) {
             (TYPE, Value::Choice(index)) => {
-                let new = CarType::ALL.get(index).copied().unwrap_or(car_type);
+                let new = CarType::from_index(index).unwrap_or(car_type);
                 self.set_car_type(car_id, new);
                 let lifted = clamped(pose, new.bounds());
                 if lifted != pose {
@@ -315,7 +315,8 @@ pub fn summary(editor: &Editor, sim: &CarSim) -> Summary {
 /// Adds as the Add menu does.
 #[cfg(test)]
 pub(crate) fn add(editor: &mut Editor, sim: &mut CarSim, what: Added, at: Vec3, facing: Vec3) {
-    let index = (0..CATALOG.additions.len()).find(|&i| Added::from_index(i) == Some(what));
+    let index =
+        (0..car_objects::catalog().additions.len()).find(|&i| Added::from_index(i) == Some(what));
     editor.add(sim, index.expect("an entry"), Spawn { at, facing });
 }
 
@@ -531,23 +532,23 @@ mod tests {
         let mut sun = Sun::default();
         let mut editor = Editor::default();
         // Outside edit mode nothing changes.
-        set_type(&mut editor, &mut sim, CarType::Crossover);
-        assert_eq!(sim.layout().cars[0].car_type, CarType::Sedan);
+        set_type(&mut editor, &mut sim, CarType::CROSSOVER);
+        assert_eq!(sim.layout().cars[0].car_type, CarType::SEDAN);
         editor.toggle();
         editor.select(Some(CAR_OBJECT));
-        set_type(&mut editor, &mut sim, CarType::Crossover);
-        assert_eq!(sim.layout().cars[0].car_type, CarType::Crossover);
-        assert_eq!(sim.wanted_type(), Some(CarType::Crossover));
+        set_type(&mut editor, &mut sim, CarType::CROSSOVER);
+        assert_eq!(sim.layout().cars[0].car_type, CarType::CROSSOVER);
+        assert_eq!(sim.wanted_type(), Some(CarType::CROSSOVER));
         assert_eq!(names(&sim)[0], "crossover 1");
         assert!(editor.status(&sim).contains("selected: crossover 1"));
         // Asking again for the same type is not a step.
-        set_type(&mut editor, &mut sim, CarType::Crossover);
+        set_type(&mut editor, &mut sim, CarType::CROSSOVER);
         editor.undo(&mut sim, &mut sun);
-        assert_eq!(sim.layout().cars[0].car_type, CarType::Sedan);
+        assert_eq!(sim.layout().cars[0].car_type, CarType::SEDAN);
         assert_eq!(sim.wanted_type(), None);
         assert!(!editor.can_undo());
         editor.redo(&mut sim, &mut sun);
-        assert_eq!(sim.layout().cars[0].car_type, CarType::Crossover);
+        assert_eq!(sim.layout().cars[0].car_type, CarType::CROSSOVER);
         // The limits that keep the car above the ground are those of its type: turned
         // onto its roof, the crossover's is higher.
         let roof_height = |sim: &CarSim| sim.layout().cars[0].pose.position.y;
@@ -559,7 +560,7 @@ mod tests {
             "{}",
             roof_height(&sim)
         );
-        set_type(&mut editor, &mut sim, CarType::Sedan);
+        set_type(&mut editor, &mut sim, CarType::SEDAN);
         editor.set_position(&mut sim, low);
         assert!(
             (roof_height(&sim) - 0.65).abs() < 1e-4,
@@ -567,7 +568,7 @@ mod tests {
             roof_height(&sim)
         );
         // Going to a taller type lifts a car that would then be in the ground.
-        set_type(&mut editor, &mut sim, CarType::Crossover);
+        set_type(&mut editor, &mut sim, CarType::CROSSOVER);
         assert!(
             (roof_height(&sim) - 0.85).abs() < 1e-4,
             "{}",
@@ -575,7 +576,7 @@ mod tests {
         );
         // Loading the default scene brings the sedan back.
         editor.restore_default(&mut sim);
-        assert_eq!(sim.layout().cars[0].car_type, CarType::Sedan);
+        assert_eq!(sim.layout().cars[0].car_type, CarType::SEDAN);
     }
 
     #[test]
@@ -718,7 +719,7 @@ mod tests {
         add(
             &mut editor,
             &mut sim,
-            Added::Car(CarType::Sedan),
+            Added::Car(CarType::SEDAN),
             Vec3::ZERO,
             facing,
         );
@@ -728,7 +729,7 @@ mod tests {
         add(
             &mut editor,
             &mut sim,
-            Added::Car(CarType::Crossover),
+            Added::Car(CarType::CROSSOVER),
             Vec3::new(20.0, 3.0, 12.0),
             facing,
         );
@@ -764,7 +765,7 @@ mod tests {
             add(
                 &mut editor,
                 &mut sim,
-                Added::Car(CarType::Sedan),
+                Added::Car(CarType::SEDAN),
                 Vec3::new(30.0, 0.0, 30.0),
                 facing,
             );
@@ -797,7 +798,7 @@ mod tests {
             add(
                 &mut editor,
                 &mut sim,
-                Added::Car(CarType::Crossover),
+                Added::Car(CarType::CROSSOVER),
                 first,
                 Vec3::X,
             );
@@ -822,7 +823,7 @@ mod tests {
         add(
             &mut editor,
             &mut sim,
-            Added::Car(CarType::Sedan),
+            Added::Car(CarType::SEDAN),
             Vec3::new(20.0, 0.0, 20.0),
             Vec3::X,
         );
@@ -996,7 +997,7 @@ mod tests {
         let mut sim = CarSim::new();
         let mut editor = editing();
         let mut sun = Sun::default();
-        let car = Added::Car(CarType::Crossover);
+        let car = Added::Car(CarType::CROSSOVER);
         add(&mut editor, &mut sim, car, Vec3::ZERO, Vec3::X);
         let added = editor.selected().expect("selected");
         let launch = Value::Integers([-181, 7, 33]);

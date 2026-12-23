@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use cars::car::{self, CarSim};
 use cars::car_app::{CarApp, CarMeasurements};
+use cars::car_list;
 use cars::car_model::{self, CarLibrary};
 use cars::car_params::CarFiles;
 use cars::car_profile::{Phase, Profile};
@@ -55,8 +56,8 @@ usage: slice [options]
                               speed, T launch direction, Enter start, R restore edited
                               layout, Backspace default, Ctrl+Z/Ctrl+Y undo/redo, Ctrl+S
                               save the scene file named in the panel (scenes/<name>.json)
-  --car-type <sedan|crossover>
-                              the type of the car (default sedan; needs --car; not with
+  --car-type <name>           a car of assets/car_list.json (sedan, crossover; default
+                              the first; needs --car; not with
                               --scene, whose file names the type)
   --scene <path>              start the car scene from a scene file (needs --car; also
                               with --ticks/--headless-hash); a launch speed in the file
@@ -222,7 +223,7 @@ fn car_simulation(
         eprintln!("error: {error}; using the generated car body");
     }
     let car_files = CarFiles::start(dir, &mut sim);
-    for status in CarType::ALL.map(|car_type| car_files.status(car_type)) {
+    for status in car_files.statuses() {
         if status.error {
             eprintln!("error: {}", status.text);
         }
@@ -252,7 +253,15 @@ fn car_scene(
 }
 
 fn main() -> ExitCode {
-    let args = match parse_args(std::env::args().skip(1)) {
+    let folders = Folders::find();
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    // Before the arguments and the scene file, which name cars of the list.
+    if words.iter().any(|word| word == "--car")
+        && let Some(error) = car_list::install_from(folders.assets.as_deref())
+    {
+        eprintln!("error: {error}");
+    }
+    let args = match parse_args(words) {
         Ok(args) => args,
         Err(err) => {
             eprintln!("error: {err}\n{USAGE}");
@@ -285,7 +294,6 @@ fn main() -> ExitCode {
         .map(SceneData::driven_type)
         .or(args.car_type)
         .unwrap_or_default();
-    let folders = Folders::find();
     if args.headless_hash {
         // No window and no GPU: only the simulation runs.
         let ticks = args.ticks.unwrap_or(0);
@@ -481,7 +489,7 @@ mod tests {
     fn car_type_option() {
         assert_eq!(parse(&["--car"]).expect("valid").car_type, None);
         let crossover = parse(&["--car", "--car-type", "crossover"]).expect("valid");
-        assert_eq!(crossover.car_type, Some(CarType::Crossover));
+        assert_eq!(crossover.car_type, CarType::from_name("crossover"));
         let sedan = parse(&[
             "--car-type",
             "sedan",
@@ -490,7 +498,7 @@ mod tests {
             "5",
             "--headless-hash",
         ]);
-        assert_eq!(sedan.expect("valid").car_type, Some(CarType::Sedan));
+        assert_eq!(sedan.expect("valid").car_type, CarType::from_name("sedan"));
         // Needs --car and a value, and the value must be a type.
         assert!(parse(&["--car-type", "crossover"]).is_err());
         assert!(parse(&["--car", "--car-type"]).is_err());

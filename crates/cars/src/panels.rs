@@ -249,7 +249,7 @@ mod tests {
     fn sedan_bands_split_the_body() {
         let at = |x: f32, height: f32, z: f32| {
             let p = Vec3::new(x, height - GROUND, z);
-            CarType::Sedan.panels().body([p; 3])
+            CarType::SEDAN.panels().body([p; 3])
         };
         // The front face above the bumper and the strip ahead of the hood.
         assert_eq!(at(2.2, 0.7, 0.2), Panel::FrontEnd);
@@ -267,7 +267,7 @@ mod tests {
     fn crossover_bands_split_the_body() {
         let at = |x: f32, height: f32, z: f32| {
             let p = Vec3::new(x, height - GROUND, z);
-            CarType::Crossover.panels().body([p; 3])
+            CarType::CROSSOVER.panels().body([p; 3])
         };
         assert_eq!(at(2.25, 0.8, 0.2), Panel::FrontEnd);
         assert_eq!(at(2.15, 0.95, 0.0), Panel::FrontEnd);

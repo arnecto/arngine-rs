@@ -432,7 +432,7 @@ mod tests {
     #[test]
     fn a_car_held_by_its_brakes_does_not_creep_down_a_slope() {
         let degrees = 15.0_f32;
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             // Nose up, nose down and across.
             for heading in [0.0, 180.0, 90.0_f32] {
                 let tilt = Quat::from_rotation_z(degrees.to_radians());
@@ -460,7 +460,7 @@ mod tests {
 
     #[test]
     fn a_car_stays_put_at_rest_and_is_calm_at_walking_speed() {
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             let mut sim = in_the_open(car_type);
             run(&mut sim, NONE, 300);
             let start = sim.car_pose().position;
@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn full_steering_alone_never_spins_the_car_and_the_turn_ends_softly() {
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             for kmh in [20.0, 40.0, 60.0, 80.0, 100.0, 120.0] {
                 for pedal in [NONE, THROTTLE] {
                     let mut sim = in_the_open(car_type);
@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn quick_steering_both_ways_does_not_roll_the_car_over() {
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             for kmh in [50.0, 90.0, 130.0] {
                 for steps in [15, 30, 45] {
                     let mut sim = in_the_open(car_type);
@@ -552,7 +552,7 @@ mod tests {
     /// keys and steers where the car is going. The longer pull is 0.8 s.
     #[test]
     fn a_slide_can_be_caught_from_the_keyboard() {
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             for held in [30, 48] {
                 let mut sim = in_the_open(car_type);
                 launch(&mut sim, 60.0);
@@ -601,7 +601,7 @@ mod tests {
 
     #[test]
     fn the_handbrake_locks_the_rear_wheels_until_it_is_let_go() {
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             let mut sim = in_the_open(car_type);
             launch(&mut sim, 50.0);
             run(&mut sim, NONE, 10);
@@ -633,8 +633,8 @@ mod tests {
     #[test]
     fn the_foot_brake_locks_a_wheel_only_if_it_is_too_strong() {
         for (strength, locks) in [(1.0, false), (3.0, true)] {
-            let mut sim = in_the_open(CarType::Sedan);
-            let mut params = params(CarType::Sedan);
+            let mut sim = in_the_open(CarType::SEDAN);
+            let mut params = params(CarType::SEDAN);
             params.brakes.front_impulse_ns_per_step *= strength;
             sim.set_params(params);
             launch(&mut sim, 80.0);
@@ -654,7 +654,7 @@ mod tests {
     /// (the sound starts at 1.5 m/s).
     #[test]
     fn normal_driving_is_silent() {
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             let mut sim = in_the_open(car_type);
             let mut loudest = 0.0_f32;
             for (input, steps) in [(THROTTLE, 240), (LEFT, 60), (NONE, 60), (BRAKE, 90)] {
@@ -713,7 +713,7 @@ mod tests {
     /// body rocking on its springs), and stands.
     #[test]
     fn braking_ends_in_a_calm_stop() {
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             for input in [HANDBRAKE, BOTH] {
                 for kmh in [5.0, 50.0] {
                     let mut sim = in_the_open(car_type);
@@ -751,7 +751,7 @@ mod tests {
             position: Vec3::new(70.0, CAR_REST_HEIGHT, 0.0),
             rotation: Quat::from_rotation_y(PI),
         };
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             for kmh in [35.0, 40.0, 50.0, 60.0, 70.0] {
                 let mut sim = scene(car_type, start, &[(ObstacleKind::Ramp, ramp)]);
                 run(&mut sim, NONE, 60);

@@ -248,7 +248,7 @@ Notes on the risky steps:
 - **Step 5.** Keep today's draw order: scene, then per pipeline every car, debris, sky, glass last. Do not share or merge buffers in the same step.
 
 
-### Step 7a: tunables in data files (planned, no code yet)
+### Step 7a: tunables in data files (car list done; the rest is not approved yet)
 
 Goal: change a game without rewriting the engine or recompiling it.
 
@@ -308,6 +308,13 @@ missing, broken and out-of-range file of each kind; the fingerprint changes when
 
 Not checked: whether any value of the `.glb` models affects the simulation, and how a missing sound file
 is handled.
+
+Done in step 7a, first part (the car list only; the table above shows the state before it):
+
+- `assets/car_list.json` (version 1) with 1 to 16 cars: `name`, `label`, `model`, `data` (plain file names in `assets/models/` and `assets/cars/`) and `shape` (`sedan` or `crossover`). `cars::car_list` reads and checks it; a missing or wrong file is reported and the built-in list of the two cars is used. The shape sets (hull profile, panel bands, folds, side bands, bounds) stay Rust tables (`car_type::Shape`).
+- `CarType` is a place in the list. The list is one per process, installed by the program before anything asks for a car (`car_list::install_from`; `slice` does it for `--car`), and is not read again. The editor's type choice and Add menu are made from it (`car_objects::catalog`). The engine is unchanged.
+- `CarList::fingerprint` covers each car's name, model file, data file and shape, in order, not the labels, the files' contents or the shape tables. Nothing compares it yet: there is no shared run. It is not part of the state hashes. A shared run must also refuse to start instead of falling back to the built-in list.
+- **Not done, not approved:** bindings, camera, light and colours, the sound table, damage constants, texts.
 
 ## 6. Other plans and branches
 

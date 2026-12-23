@@ -528,7 +528,7 @@ mod tests {
     use crate::car::{CAR_REST_HEIGHT, CarSim, CarSpawn, FRICTION, Layout, WALL};
     use crate::car_model::{self, CarModel};
     use crate::car_params::CarParams;
-    use crate::car_type::CarType::{self, Crossover, Sedan};
+    use crate::car_type::CarType;
     use crate::vehicle::CarInput;
     use engine::module::base::GRAVITY;
     use engine::module::obstacle::ObstacleKind;
@@ -550,10 +550,9 @@ mod tests {
     fn kit(car_type: CarType) -> (Arc<CarModel>, CarParams) {
         static KITS: OnceLock<Vec<(Arc<CarModel>, CarParams)>> = OnceLock::new();
         let kits = KITS.get_or_init(|| {
-            CarType::ALL
-                .iter()
+            CarType::all()
                 .map(|car_type| {
-                    let model = car_model::load(&assets().join(car_type.model_file()), *car_type);
+                    let model = car_model::load(&assets().join(car_type.model_file()), car_type);
                     let params = CarParams::load(&assets().join(car_type.data_file()));
                     (
                         Arc::new(model.expect("the model loads")),
@@ -722,7 +721,7 @@ mod tests {
 
     #[test]
     fn a_side_hit_at_50_crushes_the_nose_and_the_doors() {
-        let mut sim = side_hit(Sedan, Crossover, 50.0);
+        let mut sim = side_hit(CarType::SEDAN, CarType::CROSSOVER, 50.0);
         let out = run(&mut sim, 240, NONE, "side");
         let [nose, side, _] = out.dent;
         assert!((0.08..0.30).contains(&nose), "{out:?}");
@@ -751,12 +750,12 @@ mod tests {
     #[test]
     fn a_head_on_hit_crushes_both_noses_about_as_a_wall_does() {
         let mut sim = scene(&[
-            (Sedan, [5.0, 0.0], 180.0, 30.0),
-            (Crossover, [-4.0, 0.5], 0.0, 30.0),
+            (CarType::SEDAN, [5.0, 0.0], 180.0, 30.0),
+            (CarType::CROSSOVER, [-4.0, 0.5], 0.0, 30.0),
         ]);
         let both = run(&mut sim, 200, NONE, "head-on");
         assert_on_wheels(&both, "head-on");
-        for (i, car_type) in [Sedan, Crossover].into_iter().enumerate() {
+        for (i, car_type) in [CarType::SEDAN, CarType::CROSSOVER].into_iter().enumerate() {
             let wall = run(&mut against_wall(car_type, 30.0), 200, NONE, "wall");
             let ratio = both.dent[i] / wall.dent[0];
             assert!((0.7..1.6).contains(&ratio), "{both:?} {wall:?}");
@@ -774,8 +773,8 @@ mod tests {
         ] {
             for speed in [5.0, 10.0] {
                 let mut sim = scene(&[
-                    (Sedan, [from, 0.0], 180.0, speed),
-                    (Crossover, [0.0, 0.0], heading, 0.0),
+                    (CarType::SEDAN, [from, 0.0], 180.0, speed),
+                    (CarType::CROSSOVER, [0.0, 0.0], heading, 0.0),
                 ]);
                 let out = run(&mut sim, 240, NONE, name);
                 assert_eq!(out.dent, [0.0; 3], "{name} at {speed}");
@@ -791,7 +790,7 @@ mod tests {
     #[test]
     fn cars_that_rest_against_each_other_are_not_crushed_on() {
         // Crashed, then pushed on by the engine for five seconds.
-        let mut sim = side_hit(Sedan, Crossover, 50.0);
+        let mut sim = side_hit(CarType::SEDAN, CarType::CROSSOVER, 50.0);
         run(&mut sim, 120, NONE, "crash");
         let versions = |sim: &CarSim| [0, 1].map(|i| sim.system.cars[i].damage_version);
         let before = versions(&sim);
@@ -805,8 +804,8 @@ mod tests {
 
         // One falls on the roof of the other, dents it, and stays lying there.
         let mut sim = scene(&[
-            (Sedan, [0.0, 0.0], 0.0, 0.0),
-            (Crossover, [30.0, 0.0], 0.0, 0.0),
+            (CarType::SEDAN, [0.0, 0.0], 0.0, 0.0),
+            (CarType::CROSSOVER, [30.0, 0.0], 0.0, 0.0),
         ]);
         let upper = sim.system.cars[1].car;
         let above = to_rapier(Vec3::Y * (CAR_REST_HEIGHT + 2.4));
@@ -828,7 +827,10 @@ mod tests {
     fn crashes_of_all_directions_and_speeds_stay_sound() {
         let mut faster = [[0.0; 2]; 3];
         for speed in [20.0, 50.0, 80.0] {
-            for (first, second) in [(Sedan, Crossover), (Crossover, Sedan)] {
+            for (first, second) in [
+                (CarType::SEDAN, CarType::CROSSOVER),
+                (CarType::CROSSOVER, CarType::SEDAN),
+            ] {
                 for (k, heading) in [-90.0, 0.0, 180.0].into_iter().enumerate() {
                     let name = format!("{} at {speed}, {heading}", first.name());
                     let mut sim = scene(&[
@@ -841,7 +843,7 @@ mod tests {
                     // No deeper than the zones give, and deeper the faster.
                     assert!(out.dent.iter().all(|d| *d < 0.8), "{name}: {out:?}");
                     let sum = out.dent[0] + out.dent[1];
-                    let slot = &mut faster[k][usize::from(first == Crossover)];
+                    let slot = &mut faster[k][usize::from(first == CarType::CROSSOVER)];
                     assert!(sum >= *slot, "{name}: {sum} after {slot}");
                     *slot = sum;
                 }
@@ -854,7 +856,7 @@ mod tests {
     fn a_struck_car_slides_on_when_its_sill_touches_the_ground() {
         // The library gave this contact a sideways direction (see `car::ground`): the pair
         // stopped at once, the crossover rose by 0.48 m and both were crushed again.
-        let mut sim = side_hit(Crossover, Sedan, 80.0);
+        let mut sim = side_hit(CarType::CROSSOVER, CarType::SEDAN, 80.0);
         let out = run(&mut sim, 200, NONE, "sill");
         assert_on_wheels(&out, "sill");
         assert!(out.last_crush < 30, "{out:?}");
@@ -862,7 +864,7 @@ mod tests {
 
     #[test]
     fn a_crash_gives_an_event_and_a_report_for_each_car() {
-        let mut sim = side_hit(Sedan, Crossover, 50.0);
+        let mut sim = side_hit(CarType::SEDAN, CarType::CROSSOVER, 50.0);
         let (mut events, mut reports) = (Vec::new(), Vec::new());
         for step in 0..120 {
             sim.step(NONE);
@@ -898,9 +900,9 @@ mod tests {
     #[test]
     fn three_cars_in_a_row_all_take_part() {
         let mut sim = scene(&[
-            (Sedan, [6.0, 0.0], 180.0, 80.0),
-            (Crossover, [0.0, 0.0], 180.0, 0.0),
-            (Sedan, [-5.2, 0.0], 180.0, 0.0),
+            (CarType::SEDAN, [6.0, 0.0], 180.0, 80.0),
+            (CarType::CROSSOVER, [0.0, 0.0], 180.0, 0.0),
+            (CarType::SEDAN, [-5.2, 0.0], 180.0, 0.0),
         ]);
         let out = run(&mut sim, 240, NONE, "row");
         assert_on_wheels(&out, "row");
@@ -968,36 +970,36 @@ mod tests {
         (
             "50 into the side of a car at 30",
             [
-                (Sedan, [6.0, 0.0], 180.0, 50.0),
-                (Crossover, [0.0, -3.0], -90.0, 30.0),
+                (CarType::SEDAN, [6.0, 0.0], 180.0, 50.0),
+                (CarType::CROSSOVER, [0.0, -3.0], -90.0, 30.0),
             ],
         ),
         (
             "50 into the side of a car at 50",
             [
-                (Sedan, [6.0, 0.0], 180.0, 50.0),
-                (Crossover, [0.0, -5.0], -90.0, 50.0),
+                (CarType::SEDAN, [6.0, 0.0], 180.0, 50.0),
+                (CarType::CROSSOVER, [0.0, -5.0], -90.0, 50.0),
             ],
         ),
         (
             "80 into the side of a car at 50",
             [
-                (Crossover, [6.0, 0.0], 180.0, 80.0),
-                (Sedan, [0.0, -3.0], -90.0, 50.0),
+                (CarType::CROSSOVER, [6.0, 0.0], 180.0, 80.0),
+                (CarType::SEDAN, [0.0, -3.0], -90.0, 50.0),
             ],
         ),
         (
             "50 at 45 degrees",
             [
-                (Sedan, [5.0, 5.0], 135.0, 50.0),
-                (Crossover, [0.0, 0.0], -90.0, 0.0),
+                (CarType::SEDAN, [5.0, 5.0], 135.0, 50.0),
+                (CarType::CROSSOVER, [0.0, 0.0], -90.0, 0.0),
             ],
         ),
         (
             "80 at 30 degrees",
             [
-                (Sedan, [4.0, 6.0], 120.0, 80.0),
-                (Crossover, [0.0, 0.0], -90.0, 0.0),
+                (CarType::SEDAN, [4.0, 6.0], 120.0, 80.0),
+                (CarType::CROSSOVER, [0.0, 0.0], -90.0, 0.0),
             ],
         ),
     ];

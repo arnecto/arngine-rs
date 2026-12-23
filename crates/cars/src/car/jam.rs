@@ -109,7 +109,7 @@ mod tests {
 
     use super::super::friction::tests::{NONE, towards};
     use super::super::*;
-    use crate::car_type::CarType::{Crossover, Sedan};
+    use crate::car_type::CarType;
 
     /// Whether the physics step asks about the contacts of the only obstacle.
     fn is_hooked(sim: &CarSim) -> bool {
@@ -123,12 +123,12 @@ mod tests {
     fn a_car_jammed_on_a_pole_is_not_thrown_out() {
         let mut faults = Vec::new();
         for (car_type, yaw, aside, kmh) in [
-            (Crossover, 0.0, 0.2, 55.0),
-            (Crossover, 0.0, 0.4, 115.0),
-            (Crossover, 0.0, 0.0, 130.0),
-            (Sedan, 0.0, 0.6, 115.0),
-            (Sedan, 180.0, 0.4, 90.0),
-            (Sedan, 180.0, 0.2, 120.0),
+            (CarType::CROSSOVER, 0.0, 0.2, 55.0),
+            (CarType::CROSSOVER, 0.0, 0.4, 115.0),
+            (CarType::CROSSOVER, 0.0, 0.0, 130.0),
+            (CarType::SEDAN, 0.0, 0.6, 115.0),
+            (CarType::SEDAN, 180.0, 0.4, 90.0),
+            (CarType::SEDAN, 180.0, 0.2, 120.0),
         ] {
             let name = format!("{car_type:?}, turned {yaw}, {aside} m aside, {kmh} km/h");
             let mut sim = towards(car_type, ObstacleKind::ThinPillar, [0.0, yaw], aside, kmh);
@@ -156,7 +156,10 @@ mod tests {
     /// as it would without this module.
     #[test]
     fn a_hit_on_a_wall_is_left_alone() {
-        for (car_type, angle, kmh) in [(Sedan, 0.0, 50.0), (Crossover, 30.0, 80.0)] {
+        for (car_type, angle, kmh) in [
+            (CarType::SEDAN, 0.0, 50.0),
+            (CarType::CROSSOVER, 30.0, 80.0),
+        ] {
             let mut sim = towards(car_type, ObstacleKind::Wall, [angle, 0.0], 0.0, kmh);
             for step in 0..180 {
                 sim.step(NONE);

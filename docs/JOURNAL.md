@@ -1281,3 +1281,15 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Verification (Windows, one GPU): fmt and clippy `-D warnings` clean; 284 cars, 163 engine and 29 slice release tests pass; three hashes unchanged; 10 reference pictures byte-identical; key trace equals the one from before step 3; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close exit 0 (car scene twice, sphere once); `cargo tree -p engine` lists no `cars`.
 - Not verified: Linux, other GPUs, the editor with a real mouse after this step (the owner checked it before this step).
 - Leftovers outside the repository that the agent created and did not remove: `C:\tmpw` (one draft file) and helper scripts in the user's temp folder.
+
+### 2026-12-23 - engine split step 7a, the car list - delegated to a Sonnet coder agent (standard-worker)
+- Done: the cars come from `assets/car_list.json` instead of `enum CarType`, so a variant of a built-in shape needs no recompiling (`car_list.rs`; plan, step 7a). Only the car list. No behaviour change. No engine file changed.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. One design forced by types: a catalog names and bounds an object through plain function pointers, which cannot capture a list read at run time, so the list is one per process instead of a value handed to the scene (that would have changed `engine::object`, which another branch is working near).
+- `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): a `Debug` derive on the shape sets whose fields have none; test constants `CarType::SEDAN`, made test-only, used by the physics probe; a needless borrow in a test. All found by clippy before the commit.
+- Surprises: the model's cache of creased bodies was keyed by car type, but depends on the shape set only, so two cars of one shape now share it.
+- Metrics recorded: none.
+

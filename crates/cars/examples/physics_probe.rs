@@ -57,12 +57,12 @@ const SECTIONS: &[Section] = &[
     (
         "straight",
         "acceleration, braking, handbrake and coasting on a straight line, both cars",
-        |bench| CarType::ALL.into_iter().for_each(|t| straight(bench, t)),
+        |bench| CarType::all().for_each(|t| straight(bench, t)),
     ),
     (
         "corner",
         "steady cornering, letting go of the steering, slides, both cars",
-        |bench| CarType::ALL.into_iter().for_each(|t| corner(bench, t)),
+        |bench| CarType::all().for_each(|t| corner(bench, t)),
     ),
     (
         "slip",
@@ -72,28 +72,28 @@ const SECTIONS: &[Section] = &[
     (
         "lock",
         "full steering held at 20 to 120 km/h, with and without throttle, both cars",
-        |bench| CarType::ALL.into_iter().for_each(|t| lock(bench, t)),
+        |bench| CarType::all().for_each(|t| lock(bench, t)),
     ),
     (
         "catch",
         "a slide begun with the handbrake: hands off and caught from the keyboard, both cars",
-        |bench| CarType::ALL.into_iter().for_each(|t| catch(bench, t)),
+        |bench| CarType::all().for_each(|t| catch(bench, t)),
     ),
     (
         "wheels",
         "speed of the tyres against the car: starting off, braking, handbrake, both cars",
-        |bench| CarType::ALL.into_iter().for_each(|t| wheels(bench, t)),
+        |bench| CarType::all().for_each(|t| wheels(bench, t)),
     ),
     (
         "rest",
         "creep on flat ground and on slopes with the handbrake, both cars",
-        |bench| CarType::ALL.into_iter().for_each(|t| rest(bench, t)),
+        |bench| CarType::all().for_each(|t| rest(bench, t)),
     ),
     ("bumps", "driving over a 6 cm high plank", bumps),
     (
         "drops",
         "falls onto the wheels: tyre depth in the ground, rebound, load, both cars",
-        |bench| CarType::ALL.into_iter().for_each(|t| drops(bench, t)),
+        |bench| CarType::all().for_each(|t| drops(bench, t)),
     ),
     (
         "ramp",
@@ -161,7 +161,7 @@ impl Bench {
     fn new() -> Self {
         let mut sim = CarSim::new();
         let files = CarFiles::start(assets::find_assets_dir(), &mut sim);
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             println!("{}", files.status(car_type).text);
         }
         let library = CarLibrary::new(assets::find_assets_dir(), &sim);
@@ -679,7 +679,7 @@ fn slip(bench: &mut Bench) {
         for degrees in [
             0.5_f32, 1.0, 2.0, 3.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 20.0, 45.0, 90.0,
         ] {
-            bench.load_settled(CarType::Sedan, 60.0, &[]);
+            bench.load_settled(CarType::default(), 60.0, &[]);
             let ahead = bench.forward();
             let travel = Quat::from_rotation_y(degrees.to_radians()) * ahead;
             let side = Quat::from_rotation_y(FRAC_PI_2) * ahead;
@@ -797,7 +797,7 @@ fn bumps(bench: &mut Bench) {
     println!("\n## 6 cm plank step (5 m long) Sedan");
     for kmh in [20.0, 50.0, 80.0] {
         let plank = (ObstacleKind::Ramp, at(35.0, 0.03, 0.0, Quat::IDENTITY));
-        bench.load_settled(CarType::Sedan, 60.0, &[plank]);
+        bench.load_settled(CarType::default(), 60.0, &[plank]);
         bench.launch_forward(kmh);
         let (mut lowest, mut highest, mut load) = (0_f32, 0_f32, 0_f32);
         let (mut jump, mut loss, mut impact) = (0_f32, 0_f32, 0_f32);
@@ -874,7 +874,11 @@ fn drops(bench: &mut Bench, car_type: CarType) {
 fn ramp(bench: &mut Bench) {
     println!("\n## ramp jump Sedan");
     for kmh in [40.0, 60.0, 80.0] {
-        bench.load_settled(CarType::Sedan, 70.0, &[slope(55.0, 15.0, heading_west())]);
+        bench.load_settled(
+            CarType::default(),
+            70.0,
+            &[slope(55.0, 15.0, heading_west())],
+        );
         bench.launch_forward(kmh);
         let (mut top, mut impact, mut loss) = (0_f32, 0_f32, 0_f32);
         let (mut lowest, mut highest) = (0_f32, 0_f32);
@@ -919,7 +923,7 @@ fn walls(bench: &mut Bench) {
     println!("\n## wall, straight Sedan");
     for kmh in [10.0, 15.0, 20.0, 30.0, 50.0, 80.0, 120.0] {
         // Far enough away for a few steps before the hit.
-        bench.load_settled(CarType::Sedan, 6.0 + kmh * 0.05, &wall());
+        bench.load_settled(CarType::default(), 6.0 + kmh * 0.05, &wall());
         bench.launch_forward(kmh);
         let start = bench.velocity().x.abs();
         let mut speeds = vec![bench.velocity().x];
@@ -949,7 +953,7 @@ fn walls(bench: &mut Bench) {
 
 fn taps(bench: &mut Bench) {
     println!("\n## taps on the wall: start 0.1 m away");
-    for car_type in CarType::ALL {
+    for car_type in CarType::all() {
         for kmh in [3.0, 5.0, 8.0, 12.0, 20.0, 40.0, 56.0, 64.0] {
             bench.load_settled(car_type, 2.45, &wall());
             bench.launch_forward(kmh);
@@ -988,7 +992,7 @@ fn glance(bench: &mut Bench) {
             position: start.position - path * 3.0,
             ..start
         };
-        bench.load_one(CarType::Sedan, start, &wall());
+        bench.load_one(CarType::default(), start, &wall());
         bench.run(IDLE, 30);
         bench.launch_forward(60.0);
         let mut hit = None;
@@ -1050,7 +1054,7 @@ fn pillar(bench: &mut Bench) {
             ObstacleKind::ThinPillar,
             at(0.0, 2.0, offset, Quat::IDENTITY),
         );
-        bench.load_settled(CarType::Sedan, 6.0, &[pillar]);
+        bench.load_settled(CarType::default(), 6.0, &[pillar]);
         bench.launch_forward(50.0);
         let (mut turned, mut most, mut fastest) = (0.0, 0.0_f32, 0.0_f32);
         let mut turning = 0;
@@ -1077,7 +1081,7 @@ fn spin(bench: &mut Bench) {
     println!("\n## yaw spin given to a rolling car, wheels free");
     for kmh in [0.0, 30.0, 60.0] {
         for rate in [2.0, 4.0] {
-            bench.load_settled(CarType::Sedan, 60.0, &[]);
+            bench.load_settled(CarType::default(), 60.0, &[]);
             let velocity = bench.forward() * kmh / 3.6;
             bench
                 .sim
@@ -1102,7 +1106,7 @@ fn slides(bench: &mut Bench) {
     println!("\n## roof / side slides and rollovers Sedan");
     for (name, roll, y) in [("roof", PI, 0.95), ("side", FRAC_PI_2, 1.05)] {
         let lying = at(60.0, y, 0.0, heading_west() * Quat::from_rotation_x(roll));
-        bench.load_one(CarType::Sedan, lying, &[]);
+        bench.load_one(CarType::default(), lying, &[]);
         bench.run(IDLE, 120);
         let upright = bench.upright();
         bench.sim.launch(Vec3::new(-50.0 / 3.6, 0.0, 0.0));
@@ -1123,7 +1127,7 @@ fn slides(bench: &mut Bench) {
     }
     for rate in [200.0_f32, 400.0] {
         let across = heading_west() * Quat::from_rotation_y(FRAC_PI_2);
-        bench.load_one(CarType::Sedan, at(80.0, 1.6, 0.0, across), &[]);
+        bench.load_one(CarType::default(), at(80.0, 1.6, 0.0, across), &[]);
         bench.sim.launch_spinning(
             Vec3::new(-70.0 / 3.6, 0.0, 0.0),
             Vec3::new(-rate.to_radians(), 0.0, 0.0),
@@ -1166,13 +1170,13 @@ struct Flight {
 fn parts(bench: &mut Bench) {
     println!("\n## parts that came off Sedan");
     for kmh in [80.0, 100.0, 120.0, 150.0] {
-        bench.load_settled(CarType::Sedan, 12.0, &wall());
+        bench.load_settled(CarType::default(), 12.0, &wall());
         bench.launch_forward(kmh);
         follow_parts(bench, &format!("{kmh} front"));
     }
     let across = standing(5.0, 0.0, Quat::from_rotation_y(FRAC_PI_2));
     let pillar = (ObstacleKind::ThinPillar, at(0.0, 2.0, -0.5, Quat::IDENTITY));
-    bench.load_one(CarType::Sedan, across, &[pillar]);
+    bench.load_one(CarType::default(), across, &[pillar]);
     bench.run(IDLE, 30);
     bench.sim.launch(Vec3::new(-60.0 / 3.6, 0.0, 0.0));
     follow_parts(bench, "60 side");
@@ -1255,7 +1259,7 @@ fn follow_parts(bench: &mut Bench, name: &str) {
 
 fn debris(bench: &mut Bench) {
     println!("\n## debris settle time (120 km/h wall)");
-    bench.load_settled(CarType::Sedan, 12.0, &wall());
+    bench.load_settled(CarType::default(), 12.0, &wall());
     bench.launch_forward(120.0);
     for step in 0..300 {
         bench.sim.step(IDLE);
@@ -1283,7 +1287,10 @@ fn cars(bench: &mut Bench) {
         let struck = standing(0.0, 0.0, heading);
         let striker = standing(12.0, 0.0, heading_west());
         bench.load(
-            &[(CarType::Sedan, striker), (CarType::Crossover, struck)],
+            &[
+                (CarType::default(), striker),
+                (CarType::from_name("crossover").unwrap_or_default(), struck),
+            ],
             &[],
         );
         bench.run(IDLE, 60);
@@ -1315,7 +1322,7 @@ fn cost(bench: &mut Bench) {
         for _ in 0..200 {
             let mut start = standing(40.0, 0.0, heading_west());
             start.position.y += height;
-            bench.load_one(CarType::Sedan, start, &[]);
+            bench.load_one(CarType::default(), start, &[]);
             let clock = Instant::now();
             bench.run(THROTTLE, steps);
             best = best.min(clock.elapsed().as_secs_f64());

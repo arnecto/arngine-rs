@@ -67,7 +67,7 @@ mod tests {
             for roll in [0.0, 60.0, 90.0, 120.0, 180.0] {
                 for speed in [10.0, 20.0, 35.0] {
                     for spin in [0.0, 3.0] {
-                        let mut sim = thrown(CarType::Sedan, [yaw, roll], 0.6, speed, spin);
+                        let mut sim = thrown(CarType::SEDAN, [yaw, roll], 0.6, speed, spin);
                         let ground = sim.world.props()[0].collider();
                         let mass = sim.system.cars[0].params.mass.mass_kg;
                         let mut worst = (0.0, 0, Vec3::ZERO);
@@ -108,7 +108,7 @@ mod tests {
     /// hold it as well as the library's own.
     #[test]
     fn a_car_on_its_roof_or_side_lies_still() {
-        for car_type in CarType::ALL {
+        for car_type in CarType::all() {
             for roll in [90.0, -90.0, 180.0] {
                 let mut sim = thrown(car_type, [20.0, roll], 0.4, 2.0, 0.0);
                 for _ in 0..480 {
@@ -137,7 +137,7 @@ mod tests {
     /// The correction ends before the edge: a car that slides over it falls off.
     #[test]
     fn a_car_still_falls_off_the_edge_of_the_ground() {
-        let mut sim = thrown(CarType::Sedan, [0.0, 180.0], 0.0, 15.0, 0.0);
+        let mut sim = thrown(CarType::SEDAN, [0.0, 180.0], 0.0, 15.0, 0.0);
         let start = Vec3::new(5.0 - GROUND.half_extents.x, CAR_REST_HEIGHT, 0.0);
         let body = &mut sim.world.physics.bodies[sim.system.cars[0].car];
         body.set_translation(to_rapier(start), true);
