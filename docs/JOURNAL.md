@@ -1412,3 +1412,7 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Borrow-checker redesigns (metric 7): none. `unsafe` added: none.
 - AI-agent mistakes (metric 9): the list given to the owner from memory said there is no Ukrainian UI; the default UI font has every Ukrainian letter, and what is missing is translation.
 - Verification: nothing built or run; section 7 of the plan lists what was not checked.
+
+### 2026-12-23 - design of the engine scene (G1, G2) - side session
+- Done: `docs/PLAN_SCENE.md` (7 commits for G1, 11 for G2). The owner approved G1 and G2; the questions in its section 5 are followed as recommended unless the owner says otherwise.
+- Delegated: the design, to a `deep-worker` (Opus). No code.
