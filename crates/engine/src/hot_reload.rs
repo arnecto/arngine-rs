@@ -15,11 +15,44 @@ use std::time::{Duration, Instant};
 use notify::event::{AccessKind, AccessMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::car_type::CarType;
-
 /// Quiet period after the last change event before a reload runs. Editors often emit
 /// several events per save (truncate, write, rename); they are merged into one reload.
 pub const DEBOUNCE: Duration = Duration::from_millis(120);
+
+/// The files a program watches, besides the meshes and textures in `meshes/`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WatchList {
+    /// Name of its shader file in `shaders/`.
+    pub shader: Option<&'static str>,
+    /// Data files of its own, relative to the assets directory; at most `FileSet::MAX`.
+    pub files: Vec<PathBuf>,
+}
+
+/// A set of `WatchList::files`, by index.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileSet(u32);
+
+impl FileSet {
+    /// How many files a program can watch.
+    pub const MAX: usize = u32::BITS as usize;
+
+    /// The set of the one file at `index`; empty from `MAX` on.
+    pub fn one(index: usize) -> Self {
+        Self(1_u32.checked_shl(index as u32).unwrap_or(0))
+    }
+
+    pub fn contains(self, index: usize) -> bool {
+        self.0 & Self::one(index).0 != 0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    fn merge(&mut self, other: FileSet) {
+        self.0 |= other.0;
+    }
+}
 
 /// Which assets a set of events touched.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,41 +61,45 @@ pub struct Changes {
     pub mesh: bool,
     /// An image file next to the meshes (a texture the glTF references).
     pub texture: bool,
-    /// The car data file of each type, by `CarType::index`.
-    pub cars: [bool; CarType::ALL.len()],
+    /// The program's own files, by their place in `WatchList::files`.
+    pub files: FileSet,
 }
 
 impl Changes {
     pub fn any(self) -> bool {
-        self.shader || self.mesh || self.texture || self.cars.contains(&true)
+        self.shader || self.mesh || self.texture || !self.files.is_empty()
     }
 
     fn merge(&mut self, other: Changes) {
         self.shader |= other.shader;
         self.mesh |= other.mesh;
         self.texture |= other.texture;
-        for (car, other) in self.cars.iter_mut().zip(other.cars) {
-            *car |= other;
-        }
+        self.files.merge(other.files);
     }
 }
 
 /// The files that matter for hot reload, derived from the assets directory.
 #[derive(Clone, Debug)]
 pub struct WatchedFiles {
-    shader_file: PathBuf,
+    shader_file: Option<PathBuf>,
     meshes_dir: PathBuf,
-    car_files: [PathBuf; CarType::ALL.len()],
+    files: Vec<PathBuf>,
 }
 
 impl WatchedFiles {
-    /// The files of a scene that uses the shader `shader_name`; the data files of all car
-    /// types count, whatever is driven.
-    pub fn new(assets_dir: &Path, shader_name: &str) -> Self {
+    /// The files of `list` in `assets_dir`, and the meshes there.
+    pub fn new(assets_dir: &Path, list: &WatchList) -> Self {
+        debug_assert!(list.files.len() <= FileSet::MAX);
         Self {
-            shader_file: assets_dir.join("shaders").join(shader_name),
+            shader_file: list
+                .shader
+                .map(|name| assets_dir.join("shaders").join(name)),
             meshes_dir: assets_dir.join("meshes"),
-            car_files: CarType::ALL.map(|car_type| assets_dir.join(car_type.data_file())),
+            files: list
+                .files
+                .iter()
+                .map(|file| assets_dir.join(file))
+                .collect(),
         }
     }
 
@@ -70,10 +107,10 @@ impl WatchedFiles {
     /// any glTF, binary buffer or GLB file directly in the meshes directory (a mesh
     /// edit may touch the `.gltf`, its `.bin`, or both). A texture is any PNG or JPEG
     /// file directly in the meshes directory (the images a glTF there references).
-    /// The car data is exactly the data file of each car type. Other files, such as
-    /// editor temporary files, are ignored.
+    /// A program's data file is exactly the listed path. Other files, such as editor
+    /// temporary files, are ignored.
     pub fn classify_path(&self, path: &Path) -> Changes {
-        let shader = path == self.shader_file;
+        let shader = self.shader_file.as_deref() == Some(path);
         let in_meshes_dir = path.parent() == Some(self.meshes_dir.as_path());
         let has_extension = |names: &[&str]| {
             path.extension()
@@ -82,11 +119,17 @@ impl WatchedFiles {
         };
         let mesh = in_meshes_dir && has_extension(&["gltf", "bin", "glb"]);
         let texture = in_meshes_dir && has_extension(&["png", "jpg", "jpeg"]);
+        let mut files = FileSet::default();
+        for (index, file) in self.files.iter().enumerate() {
+            if path == file {
+                files.merge(FileSet::one(index));
+            }
+        }
         Changes {
             shader,
             mesh,
             texture,
-            cars: std::array::from_fn(|i| path == self.car_files[i]),
+            files,
         }
     }
 
@@ -163,9 +206,8 @@ pub struct AssetWatcher {
 }
 
 impl AssetWatcher {
-    /// Starts a recursive watch on `assets_dir`. `shader_name` is the file in its
-    /// `shaders` directory that the running scene uses.
-    pub fn start(assets_dir: &Path, shader_name: &str) -> Result<Self, String> {
+    /// Starts a recursive watch on `assets_dir` for the files of the running program.
+    pub fn start(assets_dir: &Path, list: &WatchList) -> Result<Self, String> {
         let (sender, events) = mpsc::channel();
         // Runs on the watcher thread. A send fails only after the receiver is gone,
         // i.e. while shutting down, so the result is ignored.
@@ -180,7 +222,7 @@ impl AssetWatcher {
         Ok(Self {
             _watcher: watcher,
             events,
-            files: WatchedFiles::new(assets_dir, shader_name),
+            files: WatchedFiles::new(assets_dir, list),
             debouncer: Debouncer::default(),
             disconnected: false,
         })
@@ -213,7 +255,13 @@ mod tests {
     use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
 
     fn files() -> WatchedFiles {
-        WatchedFiles::new(&Path::new("root").join("assets"), "mesh.wgsl")
+        let list = WatchList {
+            shader: Some("mesh.wgsl"),
+            files: ["one.json", "two.json"]
+                .map(|name| Path::new("data").join(name))
+                .to_vec(),
+        };
+        WatchedFiles::new(&Path::new("root").join("assets"), &list)
     }
 
     fn path(parts: &[&str]) -> PathBuf {
@@ -228,13 +276,13 @@ mod tests {
         shader: true,
         mesh: false,
         texture: false,
-        cars: [false; 2],
+        files: FileSet(0),
     };
     const MESH: Changes = Changes {
         shader: false,
         mesh: true,
         texture: false,
-        cars: [false; 2],
+        files: FileSet(0),
     };
 
     #[test]
@@ -258,7 +306,7 @@ mod tests {
         shader: false,
         mesh: false,
         texture: true,
-        cars: [false; 2],
+        files: FileSet(0),
     };
 
     #[test]
@@ -311,7 +359,7 @@ mod tests {
                 shader: false,
                 mesh: true,
                 texture: true,
-                cars: [false; 2]
+                files: FileSet(0)
             }
         );
     }
@@ -353,34 +401,43 @@ mod tests {
                 shader: true,
                 mesh: true,
                 texture: false,
-                cars: [false; 2]
+                files: FileSet(0)
             }
         );
     }
 
     #[test]
-    fn classify_the_car_files() {
+    fn classify_the_program_files() {
         let f = files();
-        for car_type in CarType::ALL {
-            let name = format!("{}.json", car_type.name());
-            let changes = f.classify_path(&path(&["cars", &name]));
-            assert_eq!(changes.cars, CarType::ALL.map(|t| t == car_type));
+        for (index, name) in ["one.json", "two.json"].into_iter().enumerate() {
+            let changes = f.classify_path(&path(&["data", name]));
+            assert_eq!(changes.files, FileSet::one(index));
+            assert!(changes.files.contains(index) && !changes.files.contains(1 - index));
             assert!(changes.any());
             assert!(!changes.shader && !changes.mesh && !changes.texture);
         }
-        assert!(!f.classify_path(&path(&["cars", "sedan.json.tmp"])).any());
-        assert!(!f.classify_path(&path(&["cars", "other.json"])).any());
+        assert!(!f.classify_path(&path(&["data", "one.json.tmp"])).any());
+        assert!(!f.classify_path(&path(&["data", "other.json"])).any());
+        assert!(!f.classify_path(&path(&["one.json"])).any());
+        assert!(FileSet::one(FileSet::MAX).is_empty());
     }
 
     #[test]
-    fn changes_to_both_car_files_are_released_together() {
+    fn a_program_without_a_shader_watches_none() {
+        let f = WatchedFiles::new(&Path::new("root").join("assets"), &WatchList::default());
+        assert!(!f.classify_path(&path(&["shaders", "mesh.wgsl"])).any());
+        assert_eq!(f.classify_path(&path(&["meshes", "slice.gltf"])), MESH);
+    }
+
+    #[test]
+    fn changes_to_both_program_files_are_released_together() {
         let f = files();
         let t0 = Instant::now();
         let mut d = Debouncer::default();
-        d.record(f.classify_path(&path(&["cars", "sedan.json"])), t0);
-        d.record(f.classify_path(&path(&["cars", "crossover.json"])), t0);
+        d.record(f.classify_path(&path(&["data", "one.json"])), t0);
+        d.record(f.classify_path(&path(&["data", "two.json"])), t0);
         let ready = d.poll(t0 + DEBOUNCE).expect("ready");
-        assert_eq!(ready.changes.cars, [true; 2]);
+        assert!(ready.changes.files.contains(0) && ready.changes.files.contains(1));
     }
 
     #[test]
@@ -401,7 +458,7 @@ mod tests {
                 shader: true,
                 mesh: true,
                 texture: false,
-                cars: [false; 2]
+                files: FileSet(0)
             }
         );
         // Latency is measured from the first change, not the last.

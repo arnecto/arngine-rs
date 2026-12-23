@@ -284,19 +284,6 @@ impl RenderStats {
     }
 }
 
-/// What a closed window leaves behind.
-#[derive(Debug, Default)]
-pub struct RunReport {
-    /// Wall-clock time between consecutive rendered frames (`--frames`), in milliseconds.
-    pub frame_ms: Vec<f64>,
-    /// Of the car renderer, if it was asked to measure.
-    pub render: Option<Box<RenderStats>>,
-    /// Of the car simulation, if it was asked to measure.
-    pub sim: Option<Box<Profile>>,
-    /// Names of the cars at the end, by index.
-    pub car_names: Vec<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

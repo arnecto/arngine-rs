@@ -1,6 +1,6 @@
 # Plan: separate the engine from the game
 
-Status: written 2026-12-23 from `main` at `41dcd57`, updated the same day for `b98c642` (optimization and physics steps 0 to 3 merged; the library's wheel model is gone). The owner approved starting the split; steps 1 and 2 are approved, the rest and the decisions of section 7 except the first are open. Line numbers in section 2 are those of `41dcd57`.
+Status: written 2026-12-23 from `main` at `41dcd57`, updated the same day for `b98c642` (optimization and physics steps 0 to 3 merged; the library's wheel model is gone). The owner approved starting the split; steps 1 to 3 are done, the rest and the decisions of section 7 marked neither done nor decided are open. Line numbers in section 2 are those of `41dcd57`.
 
 Goal: a game is written without touching the engine, and other people can use the engine for their own games. Games are written in Rust, later also in Lua (decision on branch `docs/languages`, commit `6f57211`); Lua itself is out of scope.
 
@@ -181,6 +181,13 @@ Checks of **every** step: `cargo fmt --check`, clippy `-D warnings`, `cargo test
 
 Expected friction (borrow checker, metric 7): the game context must lend the world and a module's state at the same time (steps 4 and 8). The plan is separate fields lent separately, not one shared object.
 
+Done in step 3:
+
+- `engine::app::App` (module-author level; it may use `wgpu`, `winit` and `egui` types) replaces `window::Program` and `enum Scene`; `window::run` takes a `Box<dyn App>`. `engine::input` has the held keys and named actions; `assets::Folders` is what a program says about its folders; a program lists its watched files (`hot_reload::WatchList`).
+- `car_app.rs` is the car scene. `hooks::CarHooks` is unchanged.
+- `app`, `input`, `window`, `hot_reload` and `ui_layer` are on the boundary test's list. `profile.rs` stays off: it sizes the rebuild times by `car::MAX_CARS` and its phases name car work. The window therefore returns a program's measurements as `Any` (`car_app::CarMeasurements`); step 4 or 7, where modules register their phases, can give them a type. `hooks.rs` is car code.
+- Not moved: `examples/physics_probe.rs` still searches for `assets` itself.
+
 Notes on the risky steps:
 
 - **Step 4.** Do it in two commits: first move the fields into a world struct that `CarSim` holds, then invert who calls whom. Rapier takes one hook object per step, so the engine must compose its ground fix with the module's jam hook; a body that today has no hook must keep none, because a hook turns off contact recycling and changes the last bits (spec 3.12, "Ground contacts").
@@ -207,7 +214,7 @@ Notes on the risky steps:
 | 4 | Crate names | `engine` and `cars` while private; a distinctive engine name (for example `arngine`) only if published to crates.io |
 | 5 | Where does the owner's game live? | In this repository until step 11, then its own repository that depends on the engine |
 | 6 | Game UI: raw `egui`, or an engine wrapper? | A small wrapper (text, button, bar, panel), which Lua can call; raw `egui` as a Rust-only escape |
-| 7 | May games see `rapier` and `wgpu` types? | No; only module authors |
+| 7 | May games see `rapier` and `wgpu` types? | **Decided:** no; only module authors (owner, 2026-12-23) |
 | 8 | Level format | A new version 3 with typed objects; keep reading versions 1 and 2 |
 | 9 | Is the editor part of a shipped game? | A Cargo feature `editor`, on by default, off in a release game |
 | 10 | Licence (there is no `LICENSE` file, so others may not use the code today) | `MIT OR Apache-2.0`, after checking the licences of the sounds and models |

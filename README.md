@@ -57,7 +57,7 @@ The editor keys are listed in `--help`.
 
 | Path | Contents |
 |---|---|
-| `crates/engine` | the engine library: window, assets, audio, cameras, and for now the car scene |
+| `crates/engine` | the engine library: window, input, assets, audio, cameras, and for now the car scene |
 | `crates/slice` | the program: arguments and the sphere demo (simulation, physics, renderer) |
 | `assets` | meshes, shaders, car data and sounds, loaded at run time |
 | `scenes` | saved crash scenes |

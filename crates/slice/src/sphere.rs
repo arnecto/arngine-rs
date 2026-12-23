@@ -1,10 +1,13 @@
-//! The sphere demo as a program of the engine's window.
+//! The sphere demo as a program of the engine's window. It has no keys and no UI.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use engine::app::App;
 use engine::gpu::{Gpu, RenderOptions};
-use engine::window::Program;
+use engine::hot_reload::WatchList;
+use engine::input::Input;
+use engine::ui_layer::UiLayer;
 use winit::window::Window;
 
 use crate::renderer::Renderer;
@@ -31,9 +34,12 @@ impl SphereDemo {
     }
 }
 
-impl Program for SphereDemo {
-    fn shader_name(&self) -> &'static str {
-        "mesh.wgsl"
+impl App for SphereDemo {
+    fn watch_list(&self) -> WatchList {
+        WatchList {
+            shader: Some("mesh.wgsl"),
+            files: Vec::new(),
+        }
     }
 
     fn create_renderer(
@@ -41,17 +47,18 @@ impl Program for SphereDemo {
         window: Arc<Window>,
         options: RenderOptions,
         assets_dir: Option<PathBuf>,
+        _measure: bool,
     ) -> Result<(), String> {
         let capacity = self.sim.entity_count() as usize;
         self.renderer = Some(Renderer::new(window, options, capacity, assets_dir)?);
         Ok(())
     }
 
-    fn step(&mut self) {
+    fn step(&mut self, _input: &Input) {
         self.sim.step();
     }
 
-    fn render(&mut self) {
+    fn render(&mut self, _ui: Option<&mut UiLayer>) {
         if let Some(renderer) = &mut self.renderer {
             renderer.render(&self.sim);
         }
@@ -75,11 +82,11 @@ impl Program for SphereDemo {
         self.renderer_mut()?.reload_shader()
     }
 
-    fn reload_mesh(&mut self) -> Result<Option<String>, String> {
-        self.renderer_mut()?.reload_mesh()
+    fn reload_mesh(&mut self) -> Option<Result<Option<String>, String>> {
+        Some(self.renderer_mut().and_then(Renderer::reload_mesh))
     }
 
-    fn reload_texture(&mut self) -> Result<bool, String> {
-        self.renderer_mut()?.reload_texture()
+    fn reload_texture(&mut self) -> Option<Result<bool, String>> {
+        Some(self.renderer_mut().and_then(Renderer::reload_texture))
     }
 }

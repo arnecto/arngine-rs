@@ -18,9 +18,10 @@ pub struct UiLayer {
 }
 
 impl UiLayer {
-    pub fn new(window: &Window, gpu: &Gpu) -> Self {
+    /// `theme` sets up the look of the program's UI.
+    pub fn new(window: &Window, gpu: &Gpu, theme: fn(&egui::Context)) -> Self {
         let context = egui::Context::default();
-        crate::editor_ui::install_theme(&context);
+        theme(&context);
         let state = egui_winit::State::new(
             context.clone(),
             egui::ViewportId::ROOT,

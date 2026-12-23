@@ -1188,3 +1188,14 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Done: merged `main` (b98c642) into the branch, updated the plan for it; steps 1 and 2 delegated to one Sonnet coder agent (about 6 and 7 minutes); diffs reviewed.
 - Verification (Windows): fmt and clippy `-D warnings` clean; `cargo test --release` 374 engine and 29 slice pass; sphere, `--physics` and `--car` hashes unchanged; the four step 1 pictures byte-identical; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close of both scenes by posted window messages, exit 0.
 - Not verified: Linux (CI has not run), resize with a real mouse.
+
+### 2026-12-23 - engine split step 3: the window runs any program - delegated to a Sonnet coder agent
+- Done: `engine::app::App` replaces `window::Program` and `enum Scene`; new `engine::input` (held keys, named actions, Ctrl as a modifier); the car scene moved from `window.rs` to `car_app.rs`; `assets::Folders` and `hot_reload::WatchList` are stated by the program; `app`, `input`, `window`, `hot_reload` and `ui_layer` joined the boundary test. Owner decision 7 recorded (games see no `rapier` or `wgpu` types).
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns (metric 7): none.
+- `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): a test assumed `CarFiles: Default`; removing `editor_settings::default_path` also removed an import its tests used; one needless `&mut`. All caught by the compiler or clippy.
+- Verification (agent, Windows): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 383 engine and 29 slice pass (before 374 and 29); sphere, `--physics` and `--car` hashes and the four pictures unchanged; the posted-key title trace and log lines equal to the old build's; `--frames 120` exit 0 with and without `--car`; `--car --no-vsync --frames 600` average 5.90 and 6.29 ms (old, alternated: 5.99 and 6.50); car shader, both car data files, sphere shader and mesh hot reload logged after touching the files.
+- Not verified: Linux; mouse orbit, drag and wheel (the code path changed, no automated check); the panels' look on screen; resize and close by hand.

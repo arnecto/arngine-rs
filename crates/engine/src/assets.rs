@@ -4,6 +4,39 @@ use std::path::{Path, PathBuf};
 
 use crate::texture::{ImageRgba8, PixelFormat, to_rgba8};
 
+/// Name of the scene files' directory, next to `assets`.
+pub const SCENES_DIR_NAME: &str = "scenes";
+
+/// Where a program keeps its files. The program states them and hands them to the window
+/// and to whatever else reads or writes files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Folders {
+    /// Meshes, shaders, sounds and data files; `None` if there is no such directory.
+    pub assets: Option<PathBuf>,
+    /// Saved scenes; the directory may not exist yet.
+    pub scenes: Option<PathBuf>,
+    /// The editor's settings file.
+    pub editor_settings: Option<PathBuf>,
+}
+
+impl Folders {
+    /// The default: the `assets` directory that `find_assets_dir` finds, with `scenes` and
+    /// the editor's settings file next to it.
+    pub fn find() -> Self {
+        find_assets_dir().map_or_else(Self::default, Self::beside)
+    }
+
+    /// The default layout around `assets`.
+    pub fn beside(assets: PathBuf) -> Self {
+        let root = assets.parent();
+        Self {
+            scenes: root.map(|root| root.join(SCENES_DIR_NAME)),
+            editor_settings: root.map(|root| root.join(crate::editor_settings::FILE_NAME)),
+            assets: Some(assets),
+        }
+    }
+}
+
 /// Finds the `assets` directory.
 ///
 /// Strategy: walk upward from the executable's directory (so `target/debug/slice.exe`

@@ -1,6 +1,7 @@
 //! Vertical-slice binary: parses the command line and runs either the windowed
 //! slice or the headless determinism check (spec sections 3.5 and 3.7). The sphere demo
-//! lives here (`sim`, `physics`, `renderer`, `sphere`); the car scene is in the engine.
+//! lives here (`sim`, `physics`, `renderer`, `sphere`); the car scene is in the engine
+//! (`car_app`).
 
 mod physics;
 mod renderer;
@@ -12,14 +13,16 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use engine::assets;
+use engine::app::RunReport;
+use engine::assets::Folders;
 use engine::car::{self, CarSim};
+use engine::car_app::{CarApp, CarMeasurements};
 use engine::car_model::{self, CarLibrary};
 use engine::car_params::CarFiles;
 use engine::car_type::CarType;
 use engine::gpu::RenderOptions;
 use engine::hooks::{CarHooks, NoHooks};
-use engine::profile::{Phase, Profile, RunReport};
+use engine::profile::{Phase, Profile};
 use engine::scene_file::{self, SceneData};
 use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::stats::{WARM_UP_FRAMES, after_warm_up, frame_stats};
@@ -205,8 +208,11 @@ fn simulation(args: &Args) -> Simulation {
 /// The car scene with a car of `car_type` and its model from the assets; without one, with
 /// the generated body and one error line. The car data of every type comes from its file
 /// there, or else from the built-in defaults with one error line each.
-fn car_simulation(car_type: CarType, load: &mut Profile) -> (CarSim, CarFiles) {
-    let dir = assets::find_assets_dir();
+fn car_simulation(
+    car_type: CarType,
+    dir: Option<PathBuf>,
+    load: &mut Profile,
+) -> (CarSim, CarFiles) {
     let model = dir.as_ref().map(|dir| dir.join(car_type.model_file()));
     let (mut sim, error, [model_time, build_time]) =
         car_model::sim_with_model_or_fallback_timed(car_type, model.as_deref());
@@ -229,13 +235,14 @@ fn car_simulation(car_type: CarType, load: &mut Profile) -> (CarSim, CarFiles) {
 fn car_scene(
     car_type: CarType,
     scene: Option<&SceneData>,
+    dir: Option<PathBuf>,
     load: &mut Profile,
 ) -> (CarSim, CarFiles) {
-    let (mut sim, car_files) = car_simulation(car_type, load);
+    let (mut sim, car_files) = car_simulation(car_type, dir.clone(), load);
     if let Some(scene) = scene {
         let types = scene.cars.iter().map(|car| car.car_type);
         let start = Instant::now();
-        CarLibrary::new(assets::find_assets_dir(), &sim).provide(&mut sim, types, &car_files);
+        CarLibrary::new(dir, &sim).provide(&mut sim, types, &car_files);
         load.record(Phase::ModelLoad, start.elapsed());
         let start = Instant::now();
         scene.start(&mut sim);
@@ -273,12 +280,14 @@ fn main() -> ExitCode {
         .map(SceneData::driven_type)
         .or(args.car_type)
         .unwrap_or_default();
+    let folders = Folders::find();
     if args.headless_hash {
         // No window and no GPU: only the simulation runs.
         let ticks = args.ticks.unwrap_or(0);
         let mut profile = Profile::default();
         let hash = if args.car {
-            let (mut sim, _) = car_scene(car_type, scene.as_ref(), &mut profile);
+            let dir = folders.assets.clone();
+            let (mut sim, _) = car_scene(car_type, scene.as_ref(), dir, &mut profile);
             if args.profile {
                 sim.enable_profile();
             }
@@ -313,6 +322,7 @@ fn main() -> ExitCode {
             shadow_size: args.shadow_size.unwrap_or(DEFAULT_SHADOW_MAP_SIZE),
             no_textures: args.no_textures,
         },
+        folders: folders.clone(),
         frame_limit: args.frames,
         measure: args.frames.is_some() || args.profile,
         screenshot: args
@@ -323,7 +333,8 @@ fn main() -> ExitCode {
     };
     let mut load = Profile::default();
     let result = if args.car {
-        let (mut sim, car_files) = car_scene(car_type, scene.as_ref(), &mut load);
+        let dir = folders.assets.clone();
+        let (mut sim, car_files) = car_scene(car_type, scene.as_ref(), dir, &mut load);
         if args.profile {
             sim.enable_profile();
         }
@@ -331,22 +342,27 @@ fn main() -> ExitCode {
         // Temporary: the game layer will decide which sounds play.
         let sounds: Box<dyn CarHooks> = match args.screenshot {
             Some(_) => Box::new(NoHooks),
-            None => Box::new(sound_binding::SoundBinding::new()),
+            None => Box::new(sound_binding::SoundBinding::new(folders.assets.as_deref())),
         };
-        window::run_car(config, sim, started, car_files, sounds)
+        let app = CarApp::new(sim, started, car_files, sounds, &folders);
+        window::run(config, Box::new(app))
     } else {
         window::run(config, Box::new(SphereDemo::new(simulation(&args))))
     };
     match result {
-        Ok(report) => {
+        Ok(mut report) => {
+            // Only the car scene measures anything of its own.
+            let car = CarMeasurements::take(&mut report);
             if args.frames.is_some() {
-                print_frames(&report);
+                print_frames(&report, car.as_ref());
             }
-            if args.profile {
-                if let Some(sim) = &report.sim {
+            if args.profile
+                && let Some(car) = &car
+            {
+                if let Some(sim) = &car.sim {
                     load.add(sim);
                 }
-                if let Some(render) = &report.render {
+                if let Some(render) = &car.render {
                     load.add(&render.profile);
                 }
                 println!("{}", load.report());
@@ -362,7 +378,7 @@ fn main() -> ExitCode {
 
 /// The lines of `--frames`: all frame times, then those after the warm-up, then what the
 /// car renderer drew and rebuilt.
-fn print_frames(report: &RunReport) {
+fn print_frames(report: &RunReport, car: Option<&CarMeasurements>) {
     let line = |label: &str, frame_ms: &[f64]| match frame_stats(frame_ms) {
         Some(stats) => println!(
             "{label}: {} intervals, frame time ms: average {:.3}, median {:.3}, p95 {:.3}, p99 {:.3}, max {:.3}",
@@ -379,8 +395,10 @@ fn print_frames(report: &RunReport) {
     if let Some(rest) = after_warm_up(&report.frame_ms) {
         line(&format!("frames without the first {WARM_UP_FRAMES}"), rest);
     }
-    if let Some(render) = &report.render {
-        println!("{}", render.report(&report.car_names));
+    if let Some(car) = car
+        && let Some(render) = &car.render
+    {
+        println!("{}", render.report(&car.car_names));
     }
 }
 

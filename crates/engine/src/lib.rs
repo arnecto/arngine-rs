@@ -1,5 +1,7 @@
-//! Engine library: window, GPU setup, assets, audio, cameras, shadows, the fixed step
-//! and, for now, the car scene (being separated, `docs/PLAN_ENGINE_SPLIT.md`).
+//! Engine library: window and the programs it runs, input, GPU setup, assets, audio,
+//! cameras, shadows, the fixed step and, for now, the car scene (being separated,
+//! `docs/PLAN_ENGINE_SPLIT.md`).
+pub mod app;
 pub mod assets;
 pub mod audio;
 pub mod base;
@@ -8,6 +10,7 @@ mod bmp;
 mod boundary;
 pub mod breakage;
 pub mod car;
+pub mod car_app;
 pub mod car_body;
 pub mod car_model;
 pub mod car_params;
@@ -25,6 +28,7 @@ pub mod gpu;
 pub mod hash;
 pub mod hooks;
 pub mod hot_reload;
+pub mod input;
 mod lattice;
 pub mod orbit_camera;
 pub mod paint_damage;

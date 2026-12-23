@@ -5,11 +5,9 @@
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-
-use crate::assets;
 
 /// The file's name.
 pub const FILE_NAME: &str = "editor_settings.json";
@@ -76,12 +74,6 @@ impl fmt::Display for SettingsError {
     }
 }
 
-/// Where the file is; `None` without an `assets` directory.
-pub fn default_path() -> Option<PathBuf> {
-    let assets = assets::find_assets_dir()?;
-    Some(assets.parent()?.join(FILE_NAME))
-}
-
 /// Reads the settings. A missing file gives the defaults.
 pub fn load(path: &Path) -> Result<Settings, SettingsError> {
     let text = match fs::read_to_string(path) {
@@ -129,6 +121,8 @@ pub fn save(path: &Path, settings: Settings) -> Result<(), SettingsError> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     /// A fresh, empty directory outside the repository for one test.

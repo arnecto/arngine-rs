@@ -35,7 +35,7 @@ use crate::sun::{self, Sun};
 /// The version written into new files; version 1 can also be read.
 pub const FORMAT_VERSION: u32 = 2;
 /// The directory of scene files, next to `assets` (the repository root).
-pub const DIR_NAME: &str = "scenes";
+pub const DIR_NAME: &str = assets::SCENES_DIR_NAME;
 /// The longest file name the panel accepts, without `.json`.
 pub const MAX_NAME_LEN: usize = 64;
 /// Larger files are not read.
@@ -764,13 +764,6 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), SceneError> {
     let mut file = File::create(path).map_err(io_error(step))?;
     file.write_all(bytes).map_err(io_error(step))?;
     file.sync_all().map_err(io_error(step))
-}
-
-/// The `scenes` directory next to `assets`; `None` without an `assets` directory. It may
-/// not exist yet.
-pub fn scenes_dir() -> Option<PathBuf> {
-    let assets = assets::find_assets_dir()?;
-    Some(assets.parent()?.join(DIR_NAME))
 }
 
 /// The plain scene name of what was typed: surrounding spaces and one `.json` at the end
