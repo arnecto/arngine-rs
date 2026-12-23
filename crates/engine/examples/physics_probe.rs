@@ -243,18 +243,13 @@ impl Bench {
         (self.rotation() * Vec3::Z).y.asin().to_degrees()
     }
 
-    /// How far the lowest tyre is below flat ground (m), as drawn, and as it was before the
-    /// step, in which the car was at `before`. The suspension is measured before the car
-    /// moves, so the drawn wheels also show how far the car fell in the step.
-    fn tyre_depths(&self, before: Pose) -> (f32, f32) {
-        let now = self.sim.car_pose();
-        let hubs = self.sim.hub_poses().map(|hub| hub.position);
-        let drawn = hubs.map(|hub| WHEEL_RADIUS - hub.y);
-        let measured = hubs.map(|hub| {
-            let local = now.rotation.inverse() * (hub - now.position);
-            WHEEL_RADIUS - (before.position + before.rotation * local).y
-        });
-        (largest(drawn), largest(measured))
+    /// How far the lowest tyre is drawn below flat ground (m).
+    fn tyre_depth(&self) -> f32 {
+        largest(
+            self.sim
+                .hub_poses()
+                .map(|hub| WHEEL_RADIUS - hub.position.y),
+        )
     }
 
     /// Speed of the hardest impact reported in the last step, 0 without one.
@@ -276,24 +271,22 @@ impl Bench {
 /// How deep the lowest tyre was in flat ground, and for how many steps deeper than `SUNK`.
 #[derive(Default)]
 struct Depth {
-    drawn: (f32, u32),
-    measured: (f32, u32),
+    most: f32,
+    steps: u32,
 }
 
 impl Depth {
-    /// To be called after a step, in which the car was at `before`.
-    fn add(&mut self, bench: &Bench, before: Pose) {
-        let (drawn, measured) = bench.tyre_depths(before);
-        for (most, now) in [(&mut self.drawn, drawn), (&mut self.measured, measured)] {
-            most.0 = most.0.max(now);
-            most.1 += u32::from(now > SUNK);
-        }
+    /// To be called after a step.
+    fn add(&mut self, bench: &Bench) {
+        let depth = bench.tyre_depth();
+        self.most = self.most.max(depth);
+        self.steps += u32::from(depth > SUNK);
     }
 
     fn text(&self) -> String {
-        let ((drawn, drawn_steps), (measured, steps)) = (self.drawn, self.measured);
         format!(
-            "tyres {measured:.3} m in the ground, {steps} steps below {SUNK} (as drawn {drawn:.3}, {drawn_steps})"
+            "tyres {:.3} m in the ground, {} steps below {SUNK}",
+            self.most, self.steps
         )
     }
 }
@@ -625,17 +618,14 @@ fn drops(bench: &mut Bench, car_type: CarType) {
         let mut depth = Depth::default();
         let (mut landed, mut in_air) = (false, 0);
         let (mut lowest, mut load_at_lowest) = (f32::MAX, 0.0);
-        for step in 0..360 {
-            let (pose, before) = (bench.sim.car_pose(), bench.velocity().y);
+        for _ in 0..360 {
+            let before = bench.velocity().y;
             bench.sim.step(IDLE);
             let push = (bench.velocity().y - before) / DT;
             load = load.max(push);
             up = up.max(bench.velocity().y);
             impact = impact.max(bench.impact());
-            // In the first step the wheels cannot feel the ground yet and hang down.
-            if step > 0 {
-                depth.add(bench, pose);
-            }
+            depth.add(bench);
             let y = bench.position().y;
             heights.push(y);
             if bench.sim.drive_status().wheels_on_ground == 4 {
@@ -677,7 +667,7 @@ fn ramp(bench: &mut Bench) {
         let (mut in_air, mut up, mut load) = (0, 0_f32, 0_f32);
         let mut flights = Vec::new();
         for _ in 0..300 {
-            let (pose, before) = (bench.sim.car_pose(), bench.velocity());
+            let before = bench.velocity();
             bench.sim.step(IDLE);
             loss = loss.max(before.length() - bench.speed());
             top = top.max(bench.position().y);
@@ -696,7 +686,7 @@ fn ramp(bench: &mut Bench) {
             }
             // Past the ramp, where the ground is flat again.
             if bench.position().x < 50.0 {
-                depth.add(bench, pose);
+                depth.add(bench);
             }
         }
         println!(

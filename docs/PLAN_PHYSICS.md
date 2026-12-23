@@ -139,8 +139,8 @@ Result: done in the multi-car work (`car/friction.rs`). Measured again: at 30 de
 - Expect: at 30 degrees and 60 km/h the car keeps at least 7 m/s along the wall and scrapes on; effective friction at most 0.65. Straight wall hits change little.
 - Risk: rapier's default friction model solves friction per group of contacts, not per point, so the share may have to come from the car's change in velocity. Off-centre hits will turn the car differently; dents and test limits move slightly.
 
-### Step 2. Bump stop (S to M) - done, one part open
-Result: spec 3.12 "Bump stop". The tyre is at most 0.02 m in the ground after a 1.5 m drop and the 60 km/h ramp jump, 0.034 m after the ramp at 40 km/h. Open: the wheels are drawn with the suspension length from before the step, so on screen they still dip 0.08 to 0.13 m for about 0.1 to 0.2 s. Hard landings make no sound now, as the body no longer touches the ground.
+### Step 2. Bump stop (S to M) - done
+Result: spec 3.12 "Bump stop". The tyre is at most 0.02 m in the ground after a 1.5 m drop and the 60 km/h ramp jump, 0.034 m after the ramp at 40 km/h. The wheels are drawn where they stand after the step, so this is also what the player sees. Open: hard landings make no sound now, as the body no longer touches the ground.
 
 - Do: past the end of travel, add a stiff, damped push per wheel, computed from the real ray distance (rapier's clamped length hides it).
 - Expect: a tyre at most 3 cm in the ground after a 1.5 m drop or a 60 km/h ramp jump; a short, firm landing.

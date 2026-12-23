@@ -1474,6 +1474,10 @@ impl CarSim {
         for car in &self.cars {
             self.step_events.extend_from_slice(&car.step_events);
         }
+        for car in &mut self.cars {
+            let pose = car.pose(&self.world);
+            car.vehicle.measure_shown(pose, &self.world);
+        }
         self.move_debris();
     }
 
@@ -2098,7 +2102,7 @@ impl Car {
                 centre + from_rapier(body.linvel()) * DT + turn * (car.position - centre);
             car.rotation = (turn * car.rotation).normalize();
         }
-        let hubs = self.vehicle.hub_poses(car);
+        let hubs = self.vehicle.simulated_hub_poses(car);
         let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
         for (hub, &handle) in hubs.iter().zip(&self.wheel_shapes) {
             let Some(wheel) = world.bodies.get_mut(handle) else {

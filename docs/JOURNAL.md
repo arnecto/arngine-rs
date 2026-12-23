@@ -1024,3 +1024,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Done: reviewed both commits, marked the steps in the plan, moved the waiting entry of the plan into this journal.
 - Verification (main session, Windows): fmt and clippy clean, 355 engine and 14 binary tests pass; 8 of the 13 hashes run again, all as recorded; landing numbers measured again, as reported. `default` and `test-two-tbone` open, resize, maximize, minimize, restore and close with exit code 0.
 - Not verified: Linux, hand driving, landings on screen, frame time.
+
+### 2026-12-23 - wheels drawn where they stand - main session
+- Done, asked for by the owner: `Vehicle::measure_shown` measures the suspension again after the physics step, for drawing only; the simulation and the wheel cylinders keep the length from before the step (`simulated_hub_poses`). In fast landings the drawn tyres dipped 0.08 to 0.13 m into the ground, now they are as deep as the simulation has them: 0.019 m after a drop of 1.5 m, 0.020 m after the ramp at 60 km/h, 0.034 m at 40 km/h, 0 after a drop of 0.3 m. Not delegated: small, and it depended on the review just done.
+- Hashes: all 13 as after the bump stop, no recorded value changed. Cost: about 0.6 us per step (one run, near the noise).
+- `physics_probe` prints one tyre depth instead of two, as they are the same now.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the script of the window check took the window handle before the window of the game was there, so its first pictures were black and the game was not closed; repeated with the right window.
+- Verification (Windows): fmt and clippy clean, 356 engine (1 new) and 14 binary tests pass. Window: a drop from 2 m photographed during the landing, the wheels stay on the ground; resize, maximize, minimize, restore, close with exit code 0.
+- Not verified: Linux, hand driving, frame time.

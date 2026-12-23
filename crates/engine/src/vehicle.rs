@@ -7,7 +7,7 @@
 
 use glam::{Quat, Vec3};
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
-use rapier3d::prelude::{PhysicsWorld, QueryFilter, RigidBodyHandle, Vector as RapierVec3};
+use rapier3d::prelude::{PhysicsWorld, QueryFilter, Ray, RigidBodyHandle, Vector as RapierVec3};
 
 use crate::car::{CAR_REST_HEIGHT, GRAVITY, Pose};
 use crate::car_params::{CarParams, SuspensionParams};
@@ -107,6 +107,9 @@ pub struct Vehicle {
     connection_y: f32,
     /// See `bump_stop_impulses`.
     bump_stops: [f32; WHEEL_COUNT],
+    /// Length of each suspension where the car stands after the last step, for drawing only
+    /// (see `measure_shown`); 0 before the first step.
+    shown_lengths: [f32; WHEEL_COUNT],
 }
 
 impl Vehicle {
@@ -138,6 +141,7 @@ impl Vehicle {
             damage: [WheelDamage::default(); WHEEL_COUNT],
             connection_y,
             bump_stops: [0.0; WHEEL_COUNT],
+            shown_lengths: [0.0; WHEEL_COUNT],
         }
     }
 
@@ -299,7 +303,34 @@ impl Vehicle {
         body.apply_torque_impulse(torque, false);
     }
 
-    /// World poses of the wheels on a car body at `car`. A wheel's local z is its axle;
+    /// Measures how far down the wheels hang with the car at `car`, where the last step has
+    /// brought it. The controller measured before that step; drawn with its lengths, the
+    /// wheels of a falling car would dip into the ground. Looks only: the simulation goes on
+    /// with the lengths of the controller.
+    pub fn measure_shown(&mut self, car: Pose, world: &PhysicsWorld) {
+        // What the wheels stand on, as in `update`.
+        let queries = world.broad_phase.as_query_pipeline(
+            world.narrow_phase.query_dispatcher(),
+            &world.bodies,
+            &world.colliders,
+            QueryFilter::only_fixed(),
+        );
+        let down = RapierVec3::from_array((car.rotation * -Vec3::Y).to_array());
+        let mountings: [Vec3; WHEEL_COUNT] = std::array::from_fn(|i| self.mounting(i));
+        let wheels = self.controller.wheels().iter().zip(mountings);
+        for (shown, (wheel, mounting)) in self.shown_lengths.iter_mut().zip(wheels) {
+            let upper = car.position + car.rotation * mounting;
+            let ray = Ray::new(RapierVec3::from_array(upper.to_array()), down);
+            let longest = wheel.suspension_rest_length;
+            let reach = longest + wheel.radius;
+            *shown = queries
+                .cast_ray(&ray, reach, true)
+                .map_or(longest, |(_, distance)| distance - wheel.radius)
+                .max(longest - wheel.max_suspension_travel);
+        }
+    }
+
+    /// World poses of the wheels on a car body at `car`, as drawn. A wheel's local z is its axle;
     /// it includes steering and rolling.
     pub fn wheel_poses(&self, car: Pose) -> [Pose; WHEEL_COUNT] {
         let mut poses = self.hub_poses(car);
@@ -312,11 +343,22 @@ impl Vehicle {
     /// The same without the rolling: the poses of what turns and travels with a wheel but
     /// stands still while it spins, as a brake caliper.
     pub fn hub_poses(&self, car: Pose) -> [Pose; WHEEL_COUNT] {
+        self.hubs_at(car, self.shown_lengths)
+    }
+
+    /// `hub_poses` with the lengths that the simulation uses, measured before the last step.
+    pub(crate) fn simulated_hub_poses(&self, car: Pose) -> [Pose; WHEEL_COUNT] {
+        let wheels = self.controller.wheels();
+        let lengths = std::array::from_fn(|i| wheels[i].raycast_info().suspension_length);
+        self.hubs_at(car, lengths)
+    }
+
+    fn hubs_at(&self, car: Pose, lengths: [f32; WHEEL_COUNT]) -> [Pose; WHEEL_COUNT] {
         let wheels = self.controller.wheels();
         std::array::from_fn(|i| {
             let wheel = &wheels[i];
             // Before the first step (an edited or reset scene) the wheels hang as at rest.
-            let length = match wheel.raycast_info().suspension_length {
+            let length = match lengths[i] {
                 length if length > 0.0 => length,
                 _ => self.connection_y + CAR_REST_HEIGHT - WHEEL_RADIUS,
             };

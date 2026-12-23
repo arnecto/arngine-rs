@@ -208,8 +208,7 @@ mod tests {
 
     #[derive(Debug, Default)]
     struct Landing {
-        /// Deepest that a tyre was in the ground before a step (m). The drawn wheels lag
-        /// one step behind the body, which is not what the stops are about.
+        /// Deepest that a tyre was drawn in the ground (m).
         depth: f32,
         /// Highest speed upwards (m/s).
         up: f32,
@@ -225,17 +224,12 @@ mod tests {
     fn land(sim: &mut CarSim) -> Landing {
         let mut landing = Landing::default();
         let mut landed = false;
-        for step in 0..300 {
-            let (before, fall) = (sim.car_pose(), sim.car_velocity().0.y);
+        for _ in 0..300 {
+            let fall = sim.car_velocity().0.y;
             sim.step(NONE);
-            let (now, (velocity, spin)) = (sim.car_pose(), sim.car_velocity());
-            // In the first step the wheels cannot feel the ground yet and hang down.
-            if step > 0 {
-                for hub in sim.hub_poses() {
-                    let local = now.rotation.inverse() * (hub.position - now.position);
-                    let hub = before.position + before.rotation * local;
-                    landing.depth = landing.depth.max(WHEEL_RADIUS - hub.y);
-                }
+            let (velocity, spin) = sim.car_velocity();
+            for hub in sim.hub_poses() {
+                landing.depth = landing.depth.max(WHEEL_RADIUS - hub.position.y);
             }
             landing.up = landing.up.max(velocity.y);
             landing.load = landing.load.max((velocity.y - fall) / DT / GRAVITY);
@@ -254,6 +248,20 @@ mod tests {
         let up = sim.car_pose().rotation * Vec3::Y;
         assert!(up.y > 0.999, "{name}: {up}");
         assert!((sim.car_pose().position.y - CAR_REST_HEIGHT).abs() < 0.03);
+    }
+
+    #[test]
+    fn a_falling_car_is_drawn_with_its_tyres_on_the_ground() {
+        for car_type in CarType::ALL {
+            // Too low to reach the stops: only the drawing could put a tyre in the ground.
+            let mut sim = scene(car_type, 0.3, Quat::IDENTITY, &[]);
+            let landing = land(&mut sim);
+            assert_eq!(landing.pushes, 0, "{car_type:?}");
+            assert!(landing.depth < 0.001, "{car_type:?}: {}", landing.depth);
+            for hub in sim.hub_poses() {
+                assert!((hub.position.y - WHEEL_RADIUS).abs() < 0.001, "at rest");
+            }
+        }
     }
 
     #[test]
