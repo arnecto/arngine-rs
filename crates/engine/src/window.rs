@@ -300,7 +300,7 @@ impl Scene {
         }
     }
 
-    /// Whether the editor is in edit mode; only then does the UI take input.
+    /// Whether the editor is in edit mode; only then does the UI take the keys.
     fn editing(&self) -> bool {
         matches!(self, Scene::Car { editor, .. } if editor.active())
     }
@@ -778,11 +778,18 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         // What egui takes for itself must not reach the game. Releases always do, so that
-        // no key or button stays held.
+        // no key or button stays held. While the scene is played the keys are the game's,
+        // and only the pointer can be egui's (over the Stop chip).
+        let pointer = matches!(
+            event,
+            WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorMoved { .. }
+        );
         let consumed = match (&mut self.ui, &self.window) {
             (Some(ui), Some(window)) => ui.on_event(window, &event),
             _ => false,
-        } && self.scene.editing();
+        } && (pointer || self.scene.editing());
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput {

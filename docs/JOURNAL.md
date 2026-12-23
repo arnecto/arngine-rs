@@ -978,3 +978,11 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
 - Open: simulated clicks on the floating bar cleared the selection (seen twice before too). The code drops a press that egui consumes, so the likely cause is posted input to a background window (no pointer over it), not the editor; not confirmed with a real mouse.
 - Not verified: real mouse, snap on screen, obstacle yaw field and rings, gizmo in the docked layout.
+
+### 2026-12-23 - editor step E5: Stop chip and frame while playing - Sonnet coder agent (delegated)
+- Done: in run mode a green frame and a "Stop (E)" chip (`editor_ui/play.rs`). `window.rs` now lets egui take pointer events in run mode too (keys still only in edit mode). No new crate. Spec 3.12 updated.
+- Choices not in the plan: run mode includes the start of the program, so the chip is there from the first frame; chip at the top centre; `H` (edit mode) hides chip and frame too.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none found by the checks.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 346 engine and 14 binary pass (3 new: chip and frame in both layouts and three sizes, keys leave it alone, pointer taken over the chip only; hidden UI; theme while playing); the three hashes unchanged; `slice --car --frames 120` exit code 0.
+- Not verified: Linux, the chip and frame on screen, a real mouse on the chip, the pointer rule in `window.rs` (winit events, no test).

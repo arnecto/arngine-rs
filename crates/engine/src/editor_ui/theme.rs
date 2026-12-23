@@ -12,6 +12,7 @@ pub(super) const RADIUS: u8 = 5;
 
 /// Colours that are the same in every theme.
 const PLAY: Color32 = Color32::from_rgb(0x2e, 0x9e, 0x5b);
+const STOP: Color32 = Color32::from_rgb(0xd9, 0x53, 0x4f);
 const AXIS_X: Color32 = Color32::from_rgb(0xc9, 0x4b, 0x4b);
 const AXIS_Y: Color32 = Color32::from_rgb(0x5a, 0x9e, 0x3f);
 const AXIS_Z: Color32 = Color32::from_rgb(0x3f, 0x74, 0xc9);
@@ -33,8 +34,10 @@ pub(super) struct Theme {
     pub accent: Color32,
     /// Text on the accent colour.
     pub on_accent: Color32,
-    /// The Play button.
+    /// The Play button and the frame while playing.
     pub play: Color32,
+    /// The Stop button.
+    pub stop: Color32,
     pub axis_x: Color32,
     pub axis_y: Color32,
     pub axis_z: Color32,
@@ -54,6 +57,7 @@ const GRAPHITE: Theme = Theme {
     accent: Color32::from_rgb(0x3d, 0x8b, 0xfd),
     on_accent: Color32::WHITE,
     play: PLAY,
+    stop: STOP,
     axis_x: AXIS_X,
     axis_y: AXIS_Y,
     axis_z: AXIS_Z,
@@ -73,6 +77,7 @@ const SLATE: Theme = Theme {
     accent: Color32::from_rgb(0xf0, 0x8c, 0x3a),
     on_accent: Color32::from_rgb(0x16, 0x18, 0x1d),
     play: PLAY,
+    stop: STOP,
     axis_x: AXIS_X,
     axis_y: AXIS_Y,
     axis_z: AXIS_Z,
@@ -91,6 +96,7 @@ const LIGHT: Theme = Theme {
     accent: Color32::from_rgb(0x25, 0x63, 0xeb),
     on_accent: Color32::WHITE,
     play: PLAY,
+    stop: STOP,
     axis_x: AXIS_X,
     axis_y: AXIS_Y,
     axis_z: AXIS_Z,

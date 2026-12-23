@@ -7,6 +7,7 @@ mod gizmo;
 mod icons;
 mod inspector;
 mod outliner;
+mod play;
 mod settings;
 mod status;
 mod theme;
@@ -106,15 +107,20 @@ impl EditorUi {
         }
     }
 
-    /// Draws the panels of one frame; nothing outside edit mode.
+    /// Draws the panels of one frame; while the scene is played, only the way back to the
+    /// editor.
     pub fn show(&mut self, root: &mut Ui, model: Model<'_>, frame: FrameContext) -> Actions {
         let mut actions = Actions::default();
-        if !model.editor.active() {
-            return actions;
-        }
         if theme::installed(root.ctx()) != self.settings.theme {
             theme::install(root.ctx(), self.settings.theme);
             root.set_style(root.ctx().global_style());
+        }
+        if !model.editor.active() {
+            // H hides this too: E still goes back.
+            if !self.hidden {
+                play::show(root, model.editor);
+            }
+            return actions;
         }
         if key_pressed(root, Key::H) {
             self.hidden = !self.hidden;
@@ -521,6 +527,20 @@ mod tests {
 
         /// One frame with `events`; returns the texts drawn and their places.
         fn frame(&mut self, events: Vec<Event>) -> Vec<(String, egui::Pos2)> {
+            self.shapes(events)
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => {
+                        let centre = text.galley.rect.center().to_vec2();
+                        Some((text.galley.text().to_owned(), text.pos + centre))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// One frame with `events`; returns what was drawn.
+        fn shapes(&mut self, events: Vec<Event>) -> Vec<egui::epaint::ClippedShape> {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)),
                 events,
@@ -545,17 +565,7 @@ mod tests {
                 let _ = self.panels.show(ui, model, frame);
             });
             output.textures_delta.clear();
-            output
-                .shapes
-                .iter()
-                .filter_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) => {
-                        let centre = text.galley.rect.center().to_vec2();
-                        Some((text.galley.text().to_owned(), text.pos + centre))
-                    }
-                    _ => None,
-                })
-                .collect()
+            std::mem::take(&mut output.shapes)
         }
 
         fn place_of(&mut self, label: &str) -> egui::Pos2 {
@@ -744,6 +754,72 @@ mod tests {
         let hide = harness.place_of("Hide UI");
         harness.click(hide);
         assert!(harness.panels.hidden);
+    }
+
+    #[test]
+    fn playing_shows_a_stop_chip_and_a_frame_that_leave_the_keys_to_the_game() {
+        for layout in [PanelLayout::Docked, PanelLayout::Float] {
+            for size in [(853.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
+                let mut harness = Harness::new();
+                harness.panels.settings.layout = layout;
+                harness.size = egui::vec2(size.0, size.1);
+                harness.settle();
+                harness.editor.start(&mut harness.sim);
+                harness.settle();
+                let hash = harness.sim.state_hash();
+                let texts = harness.frame(Vec::new());
+                assert_eq!(texts.len(), 1, "{texts:?}");
+                let chip = harness.place_of("Stop (E)");
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, harness.size);
+                let play = theme::of(&harness.context).play;
+                let framed = harness.shapes(Vec::new()).iter().any(|clipped| {
+                    matches!(&clipped.shape, egui::Shape::Rect(rect)
+                        if rect.rect == screen
+                            && rect.stroke.color == play
+                            && rect.stroke.width == play::FRAME_WIDTH)
+                });
+                assert!(framed, "{layout:?} at {size:?}");
+                assert!(harness.takes(chip), "{layout:?} at {size:?}");
+                for view in [screen.center(), egui::pos2(1.0, 1.0)] {
+                    assert!(!harness.takes(view), "{view:?}");
+                }
+                for key in [Key::Tab, Key::Tab, Key::Space, Key::Enter, Key::H] {
+                    harness.press(key);
+                    assert!(!harness.editor.active(), "{key:?}");
+                    assert_eq!(harness.context.memory(|memory| memory.focused()), None);
+                }
+                assert!(!harness.panels.hidden, "H is for edit mode");
+                harness.click(chip);
+                assert!(harness.editor.active());
+                assert_eq!(harness.sim.state_hash(), hash);
+                harness.settle();
+                harness.place_of("Outliner");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_ui_stays_hidden_while_playing() {
+        let mut harness = Harness::new();
+        harness.press_h();
+        harness.editor.start(&mut harness.sim);
+        harness.settle();
+        assert!(
+            harness
+                .shapes(Vec::new())
+                .iter()
+                .all(|clipped| { matches!(clipped.shape, egui::Shape::Noop) })
+        );
+        assert!(!harness.takes(egui::pos2(640.0, 24.0)));
+    }
+
+    #[test]
+    fn the_theme_is_given_while_playing_too() {
+        let mut harness = Harness::new();
+        harness.editor.start(&mut harness.sim);
+        harness.panels.settings.theme = ThemeName::Light;
+        harness.frame(Vec::new());
+        assert_eq!(theme::installed(&harness.context), ThemeName::Light);
     }
 
     #[test]

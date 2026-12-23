@@ -33,6 +33,7 @@ pub(super) struct IconButton {
     left: bool,
     /// Shown with the accent colour: the tool or option in use.
     on: bool,
+    sense: Sense,
 }
 
 impl IconButton {
@@ -45,7 +46,14 @@ impl IconButton {
             fill: None,
             left: false,
             on: false,
+            sense: Sense::click(),
         }
+    }
+
+    /// Clicked with the pointer only: Tab does not reach it.
+    pub(super) fn unfocusable(mut self) -> Self {
+        self.sense = Sense::CLICK;
+        self
     }
 
     pub(super) fn boxed(mut self) -> Self {
@@ -84,7 +92,7 @@ impl Widget for IconButton {
         let text_width = text.as_ref().map_or(0.0, |text| GAP + text.size().x);
         let content = icons::SIZE + text_width;
         let width = (content + 2.0 * GAP).max(self.min_width);
-        let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_HEIGHT), self.sense);
         let enabled = ui.is_enabled();
         response
             .widget_info(|| WidgetInfo::selected(egui::Role::Button, enabled, self.on, self.label));

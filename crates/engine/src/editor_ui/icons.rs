@@ -24,6 +24,7 @@ pub(super) enum Icon {
     Undo,
     Redo,
     Play,
+    Stop,
     More,
     Check,
     Gear,
@@ -195,6 +196,12 @@ impl Icon {
                     [4.0, 18.0],
                 ]),
             ],
+            Self::Stop => &[Closed(&[
+                [6.0, 6.0],
+                [18.0, 6.0],
+                [18.0, 18.0],
+                [6.0, 18.0],
+            ])],
             Self::Play => &[Closed(&[[7.0, 4.0], [20.0, 12.0], [7.0, 20.0]])],
             Self::More => &[
                 Circle([5.0, 12.0], 1.0),
