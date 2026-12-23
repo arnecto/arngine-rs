@@ -1309,3 +1309,13 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Done: the console (step A1) delegated to a Sonnet coder agent (about 27 minutes); log, panel and wiring reviewed. The console was moved ahead of model loading so that the owner sees a result first.
 - Verification (Windows): fmt and clippy `-D warnings` clean; 284 cars, 172 engine and 29 slice release tests pass; `--car`, sphere and `--physics` hashes unchanged; `--frames 120` exit 0; in the window, by posted key messages, edit mode and the console opened and showed two info lines; resize, minimize, restore and close exit 0.
 - Not verified: Linux; the console with a real mouse (filters, search, copy, clear); the floating layout on screen; an error line from a broken file shown live.
+
+### 2026-12-23 - editor step A2, model loading - coder agent
+- Done: `engine::model` (`module::model`): a whole `.gltf` or `.glb` as nodes, meshes, triangle primitives, materials, base colour textures and bounds, with limits and typed errors; no UI, no drawing, no user yet. Normals that a file lacks are area-weighted. The `gltf` crate only splits the GLB, reads the JSON and decodes data URIs and images; indices, ranges and files are checked by the engine, because the library panics on some broken files (read in its source: the validation of a `POSITION` number out of range, an image without data, a URI that is not UTF-8 once percent-decoded). The loader opens files itself and only inside the model's folder. `load_gltf` behaves as before; its pixel format conversion is now a function of its own.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none. Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): a test expected the loader's own transform error for a number that the JSON reader already refuses; two clippy findings (`chunks_exact`, byte characters).
+- Verification (Windows): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 284 cars, 186 engine and 29 slice pass, 499 (before 485). Release load of the two shipped car models, not committed: about 124,000 triangles each, 14 to 17 ms (warm file cache, no textures in them).
+- Not verified: Linux, including that JPEG textures decode to the same bytes there; files from other exporters than the shipped ones; memory use near the limits. Known limit: a vertex accessor shared by several primitives is copied into each.

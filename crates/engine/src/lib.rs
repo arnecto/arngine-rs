@@ -28,6 +28,7 @@ mod hot_reload;
 mod input;
 mod level;
 mod log;
+mod model;
 pub mod module;
 mod object;
 mod obstacle;
