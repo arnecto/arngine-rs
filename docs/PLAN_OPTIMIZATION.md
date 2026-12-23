@@ -151,6 +151,16 @@ smoke test, journal) and is compared with the step before by alternated runs.
 0 to 1 ms of a 10 to 20 ms rebuild (every crash rebuild bends the car), and `write_buffer_with`
 was no faster than `write_buffer`. The estimate of 3 to 8 ms was wrong. Details in the journal.
 
+**O3b probe (2026-12-23, throwaway copy, `std` threads, nothing in the repository):** on the
+two-car crash scenes 4 threads rebuild a car in 9 to 15 ms against 11 to 18 ms today, about
+1.5 to 3 ms less; on the one-car scene about 1 ms more; 8 threads are worse than 4. The 8 to
+12 ms estimate was not reached. Against its own one-thread time 4 threads save only 2 to 5 ms,
+and the split itself cost about 3 ms (cause not established). Starting scoped threads cost a
+median 0.8 ms a scope (4 threads, 3 scopes a rebuild); a persistent pool (`rayon`) might save
+1 to 1.5 ms of that (estimate, not measured in the game). Uploads and part normals, a quarter
+to a third, stay sequential. Production effort 300 to 400 lines. Recommendation: do not adopt
+`rayon` for O3b on this evidence.
+
 **Later option, noted 2026-12-23 at the owner's earlier suggestion (not approved, not to be
 built now):** on strong PCs, compute the visible deformation (bent positions and normals) on
 the GPU. It is picture only: the simulation state, its hashes and the collision hulls stay on

@@ -1055,3 +1055,10 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 
 ### 2026-12-23 - optimization O3a reverted - main session
 - Done: the owner chose to revert the code of O3a (commit `c48d001`): 0 to 1 ms of gain did not justify the added logic and the risk of a stale mesh. The entry above stays as the record of the measurements.
+
+### 2026-12-23 - parallel rebuild probe (optimization O3b) - Sonnet coder agent (delegated)
+- Done: measured a throwaway parallel rebuild outside the repository; numbers and recommendation in `docs/PLAN_OPTIMIZATION.md`. No engine code changed.
+- Time spent: several series of game runs over about 1.5 h; series were repeated after a false-sharing bug and because of load from other processes.
+- AI-agent mistakes: the first probe had threads pushing into neighbouring `Vec` headers (false sharing), which invalidated its first timings.
+- Surprises: the plan's estimate for this step was also too optimistic; more threads were slower than four.
+- Not verified: `rayon` itself, a persistent pool in the game, the picture on screen.
