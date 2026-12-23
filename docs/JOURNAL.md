@@ -999,3 +999,12 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Done: E5 and E8 delegated to a new Sonnet coder agent (about 11 minutes); looked at the window in the docked layout: green frame and Stop chip in run mode, the chip stops the scene, the Open menu lists the scenes, picking one loads it.
 - Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
 - Not verified: real mouse, the chip and the list in the floating layout and other themes.
+
+### 2026-12-23 - plan: separate the engine from the game - planning session (not delegated)
+- Done: audited `crates/engine` and `crates/slice` and wrote `docs/PLAN_ENGINE_SPLIT.md` (car couplings with file references, crate layout, game API sketch, ordered steps, decisions for the owner). No code changes, no new crates.
+- Time spent: not timed.
+- Blockers: none. Waiting for the owner's decisions (section 7 of the plan).
+- Crates used: none new. Borrow-checker redesigns: n/a. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none known.
+- Surprises: the engine has no generic world, object renderer or editor of its own; all three are the car scene, so the split is mostly untangling, not moving files.
+- Not verified: see section 8 of the plan; nothing was built or run.

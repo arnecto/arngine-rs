@@ -1,0 +1,224 @@
+# Plan: separate the engine from the game
+
+Status: proposal for the owner, 2026-12-23, written from `main` at `41dcd57`. Nothing here is implemented.
+
+Goal: a game is written without touching the engine, and other people can use the engine for their own games. Games are written in Rust, later also in Lua (decision on branch `docs/languages`, commit `6f57211`); Lua itself is out of scope.
+
+"Ready for games" means: the split; the game reacts to events (car entered a zone, part detached, time ran out); the game draws its own UI; it changes levels and saves progress; a small example game uses only the public API.
+
+## 1. Summary
+
+- The crate move is the easy part. Today the engine has **no generic world, no generic renderer for a game's objects and no generic editor**: all three are the car scene. They have to be made before anything can move.
+- About 20,000 of the engine's roughly 36,000 lines (tests included, an estimate from module sizes) are car code. Audio, assets, textures, GPU setup, fly and orbit cameras, sun, shadow math, statistics, UI layer and editor widgets are already car-free or nearly so.
+- Order: untangle inside the one `engine` crate (steps 1 to 6), then move files (step 7), then add what games need (steps 8 to 11). Each step leaves `slice --car` working.
+- The two risks are the physics world (step 4, pinned hashes) and the renderer (step 5, identical pictures).
+
+## 2. Where the engine knows about cars
+
+Paths are under `crates/engine/src/` unless noted.
+
+| Place | What it knows | What has to happen |
+|---|---|---|
+| `window.rs:163` `enum Scene { Slice, Car }` | The only two programs the window can run | An application trait |
+| `window.rs:117-161`, `464` | `HeldKeys` produces `CarInput`; Tab cycles the driven car; R, Enter, Backspace | Input actions bound by the program |
+| `window.rs:223-270` | Fixed step drives `CarSim`, logs hits, rebuilds a car whose type changed | Module hooks |
+| `window.rs:416-495`, `567`, `621`, `939` | Editor keys, `log_car_event`, reload of car data files, `run_car` | Move to the car module |
+| `hooks.rs` | `CarHooks` receives `&CarSim` | Replaced by the game trait |
+| `hot_reload.rs:18-89` | Watches `CarType` data files; one shader file name | Modules register the files they watch |
+| `car.rs:613` `CarSim` | Owns the rapier world, the static boxes, the obstacles, the layout, the tick **and** the cars and debris | Split: world (engine), cars (module) |
+| `car.rs:89-200`, `227` | Ground, wall, pillar, ramp as constants and a closed `ObstacleKind`; `Layout` of cars and obstacles | Engine static props; content in levels |
+| `car/ground.rs` | The fix for flat ground throwing bodies is generic, but sits in the car code | Engine world |
+| `car_renderer.rs` (2,668 lines) | Camera, sun, shadows, sky, ground, obstacles, debris **and** car meshes, paint, glass | Split: scene renderer (engine), car layer (module) |
+| `car_renderer.rs:351`, `1784`, `2102` | Chase camera, uniform block with lamp colours and the shade under cars | Follow camera (engine); per-car data to the module |
+| `assets/shaders/car.wgsl` | Lighting and shadows mixed with paint wear, creases, glass, contact shade | Engine shader file plus car shader file |
+| `renderer.rs`, `sim.rs`, `physics.rs` | The sphere slice: demo content inside the engine. `sim.rs` also holds `DT`, `Accumulator`, the hash and the random generator, which are generic | Demo to `slice`; the generic items stay |
+| `sun.rs:6` | Takes `LIGHT_DIRECTION` from the sphere renderer | Own constant |
+| `editor.rs:44`, `130-190`, `470` | `Object::Car` or `Obstacle`, `Direction`, `Launch`, spin; `add_car`, `drive`, `set_car_type`; undo stores `Layout`; works on `CarSim` | Editor over a trait of editable objects |
+| `editor/gizmo.rs` | Takes `CarSim`; full rotation rings only for cars | Object says which axes turn |
+| `editor_ui/toolbar.rs`, `outliner.rs`, `inspector.rs`, `status.rs`, `gizmo.rs` | Add menu with Sedan and Crossover, CARS / OBSTACLES groups, Vehicle, Launch and Car data sections | Lists and sections supplied by modules |
+| `scene_file.rs` | The format is cars, driven car, obstacle kinds, sun | Level format with typed objects |
+| `debris.rs:8`, `lattice.rs:17`, `vehicle.rs:12` | Take `GRAVITY`, `Pose`, `CAR_REST_HEIGHT` from `car.rs` | Generic ones to an engine module |
+| `assets.rs:18`, `scene_file.rs:770`, `editor_settings.rs:80` | Folders are found by searching upwards for `assets` from the executable | The game states its asset and data folders |
+| `orbit_camera.rs` | Distances and heights sized for a car | Settings of the follow camera |
+| `crates/slice/src/sound_binding.rs` | Already outside the engine; it is game code | Moves to the game |
+
+`audio.rs` and `stats.rs` have no car references.
+
+## 3. Target layout
+
+```
+crates/engine      world, physics, renderer, shadows, audio, assets, input, UI, editor base, levels, saves
+crates/cars        suspension, deformation, parts, debris, glass, paint, car data, car renderer layer, car editor section
+crates/game        the owner's game: concrete cars, levels, rules, menus, sounds
+crates/slice       the experiment's binary: sphere slice (spec 3.1 to 3.11) and the car sandbox, flags unchanged
+examples/wreck-minute   example game using only the public API
+```
+
+Dependencies go one way: `engine` <- `cars` <- games. Cargo enforces it from step 7 on; until then a unit test fails if an engine-side module names a car module.
+
+- `engine` has no knowledge of cars, and no `rapier`, `wgpu`, `winit` or `hecs` type in what a game sees. Module authors get a lower-level `engine::module` API that may expose `rapier` and `wgpu`; it is versioned with the engine and makes no promise to games.
+- `cars` is optional: a game without cars does not depend on it.
+- Car models, car data files and the car shader stay in `assets/`; who owns which file is written down at step 7.
+
+### What a module plugs into
+
+| Plug | Used by cars for |
+|---|---|
+| Simulation system: `before_step`, contact hook, `after_step`, `hash` | The phases of `CarSim::step` (A, B, C per pair, D, debris) stay inside one system, in today's order |
+| Render layer: shadow, opaque, transparent passes, own shader file | Bodies, paint, cracks, windows |
+| Object kinds: spawn from level data, pose, bounds, rotation axes, editor section | `cars.car` |
+| Watched files | Car data hot reload |
+| Events | Impact, pane broke, part off, wheel bent, engine damaged (one channel instead of today's `step_events`, `take_event`, `take_hit_report`) |
+
+### Determinism rules for the public API (needed for LAN lockstep and later Lua)
+
+- Game logic that touches the simulation runs in `tick` only. It gets no wall clock and no frame time.
+- Random numbers come from the engine's seeded generator; math functions from `engine::math` (the `libm` implementations, not `std`).
+- Events come in a fixed order. Objects are named by plain ids, never iterated from a hash map.
+- Input reaches the game as per-player actions (the input stream of `PLAN_NETWORK.md`), never as key codes in `tick`.
+- A game may add its own state to the state hash.
+- `ui` and `frame` may only read the simulation; the signatures enforce it (`&`, not `&mut`).
+
+### Shaped so that Lua stays easy
+
+Ids are small copyable numbers, names are strings, values are plain numbers and vectors. Calls take and return owned values, with no lifetimes or generics in the game-facing API. Commands and queries are methods on a context. A script binding is then one function per method.
+
+## 4. Sketch of the example game
+
+"Wreck as much as you can in one minute." Names are proposals.
+
+```rust
+use cars::{CarCommands, CarEvent, Cars};
+use engine::prelude::*;
+
+#[derive(Default)]
+struct WreckMinute {
+    player: ObjectId,
+    time: Timer,
+    score: u32,
+    best: u32,
+}
+
+impl Game for WreckMinute {
+    fn load(&mut self, cx: &mut Setup) -> Result<(), Error> {
+        cx.level("levels/yard.json")?; // walls, parked cars, a zone named "ramp"
+        self.player = cx.object("player")?;
+        self.best = cx.save().get("best").unwrap_or(0);
+        self.time = cx.timer(60.0);
+        cx.camera().follow(self.player);
+        Ok(())
+    }
+
+    // Fixed step: everything here is deterministic.
+    fn tick(&mut self, cx: &mut Tick) {
+        let pad = cx.input(PlayerId::FIRST);
+        cx.cars().drive(self.player, pad.axis("steer"), pad.axis("gas"), pad.down("handbrake"));
+
+        for event in cx.events() {
+            match event {
+                Event::Module(e) => match CarEvent::from(e) {
+                    Some(CarEvent::Impact { car, speed, .. }) if car == self.player => {
+                        self.score += (speed * 10.0) as u32;
+                    }
+                    Some(CarEvent::PartOff { .. }) => self.score += 50,
+                    _ => {}
+                },
+                Event::ZoneEntered { zone, object } if zone == "ramp" && object == self.player => {
+                    self.score += 100;
+                }
+                Event::TimerDone(t) if t == self.time => {
+                    self.best = self.best.max(self.score);
+                    cx.save_set("best", self.best);
+                    cx.pause(true);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Every frame: reads the simulation, draws, never changes it.
+    fn ui(&mut self, cx: &mut Ui) {
+        cx.label(Corner::TopLeft, format_args!("{:.0} s", cx.time_left(self.time)));
+        cx.label(Corner::TopRight, format_args!("{}  best {}", self.score, self.best));
+        if cx.paused() && cx.button("Again") {
+            cx.restart_level();
+        }
+    }
+}
+
+fn main() -> Result<(), engine::Error> {
+    engine::App::new("Wreck minute")
+        .assets("assets")
+        .module(Cars::new())
+        .run(WreckMinute::default())
+}
+```
+
+`restart_level` and `pause` asked from `ui` are queued and applied before the next tick.
+
+## 5. Steps
+
+Sizes: S under half a session, M one session, L two or more. One subsystem per session; Sonnet coder agents implement, the main session reviews and checks.
+
+Checks of **every** step: `cargo fmt --check`, clippy `-D warnings`, `cargo test --workspace`, CI green on both systems when pushed, `slice --car --frames 120` exits 0, resize and close by hand. "Hashes" below means all recorded headless hashes (sphere, `--physics`, both car types, every file in `scenes/`) unchanged.
+
+| # | Step | Size | Risk | Extra acceptance |
+|---|---|---|---|---|
+| 0 | Settle open branches (decision 1) | S | low | `main` holds what will be kept |
+| 1 | Safety net: one test locks **all** hashes in process; a permanent developer flag saves a picture at tick N | S | low | Test fails if any hash changes; two runs give the same picture |
+| 2 | Untangle leaves: `Pose`, `GRAVITY`, `DT`, hash, random generator, light direction to engine-side modules; sphere demo (`sim`, `physics`, `renderer`) to `slice`; boundary test | M | low | Hashes; sphere slice flags work as before |
+| 3 | Application trait: `window.rs` runs any program; car keys, logging, reload and editor keys move to a car app; input actions; the game states its folders | L | medium | Hashes; every key in the usage text still works; frame time within run-to-run spread |
+| 4 | World: the engine owns the rapier world, static props, ground fix, step, hook chain, object ids, events; cars become a simulation system | L | **high** | Hashes, with bodies added in today's order (ground, props, cars) |
+| 5 | Renderer: scene renderer with render layers; `car.wgsl` split into engine and car files | L | **high** | Pictures of step 1 identical pixel for pixel; shader hot reload of both files; frame time |
+| 6 | Levels and editor base: level format with typed objects and named zones; editor, gizmo and panels over object kinds and module sections | L | medium | Old scene files load and give the same hashes; save and load round trip; editor tests pass |
+| 7 | Move: `git mv` into `crates/cars`; engine public API reduced to what is meant | M | low | Hashes and pictures; `cargo tree -p engine` shows no `cars`; a pure move in its own commit |
+| 8 | Game API: `Game`, events (zones, timers, module events), camera follow, audio access | M | medium | Headless test: a small game in a test counts a zone entry and a part off, same result twice |
+| 9 | Game UI, level change, restart, saved progress (written atomically; a broken save never panics) | M | low | Tests for broken and missing saves; a level change frees the old world |
+| 10 | `examples/wreck-minute`; `crates/game` with `sound_binding` | M | low | The example imports only `engine` and `cars`; CI builds it |
+| 11 | For other users: licence, rustdoc on public items, a "first game" page | S | low | `cargo doc` without warnings; a fresh clone builds the example by the page |
+
+Expected friction (borrow checker, metric 7): the game context must lend the world and a module's state at the same time (steps 4 and 8). The plan is separate fields lent separately, not one shared object.
+
+Notes on the risky steps:
+
+- **Step 4.** Do it in two commits: first move the fields into a world struct that `CarSim` holds, then invert who calls whom. Rapier takes one hook object per step, so the engine must compose its ground fix with the module's jam hook; a body that today has no hook must keep none, because a hook turns off contact recycling and changes the last bits (spec 3.12, "Ground contacts").
+- **Step 5.** Keep today's draw order: scene, then per pipeline every car, debris, sky, glass last. Do not share or merge buffers in the same step.
+
+## 6. Other plans and branches
+
+| Work | Overlap | Proposed order |
+|---|---|---|
+| `claude/engine-optimization-0cfc33` (12 commits ahead) | `car.rs`, `car_model.rs`, `car_renderer.rs`, `window.rs`, `slice`, new `profile.rs` | Merge before step 2; `profile.rs` is engine code |
+| `feature/physics-steps` (9 ahead) | `car.rs`, `car_params.rs`, `vehicle.rs`, `slice`, an example | Merge before step 2 (the own tyres stay optional), or accept a manual rebase |
+| `feature/lod-select`, `feature/lod-simplify` | New files only (`lod.rs`, `simplify.rs`) | Any time; drawing with LOD (renderer changes) after step 5 |
+| `docs/PLAN_NETWORK.md` | Step 1 changes `CarSim::step`; step 5 changes `window.rs`, `editor.rs` | Its steps 1 to 4 after step 4 here, on the input actions of step 3; step 5 after step 6 |
+| `docs/PLAN_EDITOR.md` | Editor files | Finish open editor work before step 6 |
+| `feature/sheet-*`, `feature/body-split`, `feature/panel-cage-plan` | Car deformation, renderer, model | Owner says whether they are still live (decision 2) |
+
+## 7. Decisions for the owner
+
+| # | Question | Recommendation |
+|---|---|---|
+| 1 | Merge optimization and physics branches before the split? | Yes, both first. Moving files under open branches costs more than merging |
+| 2 | Are the sheet, body-split and panel-cage branches still wanted? | Merge or drop them before step 7 |
+| 3 | Start now, or after more gameplay physics work? | Now: every feature added to the car scene first is moved twice |
+| 4 | Crate names | `engine` and `cars` while private; a distinctive engine name (for example `arngine`) only if published to crates.io |
+| 5 | Where does the owner's game live? | In this repository until step 11, then its own repository that depends on the engine |
+| 6 | Game UI: raw `egui`, or an engine wrapper? | A small wrapper (text, button, bar, panel), which Lua can call; raw `egui` as a Rust-only escape |
+| 7 | May games see `rapier` and `wgpu` types? | No; only module authors |
+| 8 | Level format | A new version 3 with typed objects; keep reading versions 1 and 2 |
+| 9 | Is the editor part of a shipped game? | A Cargo feature `editor`, on by default, off in a release game |
+| 10 | Licence (there is no `LICENSE` file, so others may not use the code today) | `MIT OR Apache-2.0`, after checking the licences of the sounds and models |
+| 11 | What happens to `slice`? | Stays as the experiment's binary with its flags and hashes, so the C++ comparison spec stays valid |
+| 12 | The experiment spec calls the car scene "3.12" of one program | Keep the spec text; add one line there that the code is now split |
+
+## 8. Not verified
+
+- Nothing was built or run for this plan; hashes, frame times and test counts are from the documents and journal.
+- Not every file was read in full. `car.rs`, `car_renderer.rs`, `editor.rs`, `scene_file.rs` and `editor_ui/` were read by outline and search; some car couplings may be missing from the table.
+- That the ground fix, the jam hook and future module hooks compose without changing results is reasoned, not tried (step 4).
+- That `car.wgsl` splits into two files (joined as text, as WGSL has no imports) with identical pictures is not tried.
+- The state of the unmerged branches beyond their names, commit counts and changed files.
+- The licences of the assets for publishing.
+- The sketch in section 4 does not compile; names and signatures will change when steps 3 to 9 are built.
+- No session estimate beyond the S/M/L sizes.
