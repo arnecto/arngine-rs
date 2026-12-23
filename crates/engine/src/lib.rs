@@ -1,10 +1,11 @@
 //! Engine library: the window and the programs it runs, input, GPU setup, assets, audio,
 //! cameras, the world and its fixed step, the scene renderer, levels and the editor.
 //!
-//! - `module` is what authors of modules and programs get: `crates/cars` and
-//!   `crates/slice` use nothing else. It shows types of rapier, wgpu, winit and egui.
-//! - The root of the crate stays empty. It is kept for what games get, which shows none of
-//!   those types (`docs/PLAN_ENGINE_SPLIT.md`, step 8).
+//! - The root of the crate is the game API: what a game is written with. It shows no type of
+//!   rapier, wgpu, winit or egui. A game implements `Game`, and `Program` runs it on a
+//!   module, such as the one of `crates/cars`.
+//! - `module` is what authors of modules and programs get. It shows those types and makes no
+//!   promise to games.
 //! - Everything else is internal. An item is `pub` only if `module` lists it (or its type);
 //!   the lint below reports the others.
 
@@ -25,6 +26,7 @@ mod editor_settings;
 mod editor_ui;
 mod fly_camera;
 mod follow_camera;
+mod game;
 mod gpu;
 mod hash;
 mod hot_reload;
@@ -48,3 +50,12 @@ mod ui_layer;
 mod window;
 mod world;
 mod zone;
+
+pub use audio::{LoopId, PlayParams, SoundId};
+pub use base::Pose;
+pub use game::{
+    Error, Event, Game, Headless, ModuleEvent, Panel, Place, PlayerId, Program, Setup, Tick,
+    TimerId, Ui,
+};
+pub use glam::{Quat, Vec3};
+pub use world::ObjectId;

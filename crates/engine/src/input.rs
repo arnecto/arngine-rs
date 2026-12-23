@@ -54,6 +54,11 @@ impl Input {
         }
     }
 
+    /// Whether this key is held.
+    pub(crate) fn held(&self, key: KeyCode) -> bool {
+        self.held.contains(&key)
+    }
+
     /// Releases everything.
     pub fn clear(&mut self) {
         self.held.clear();

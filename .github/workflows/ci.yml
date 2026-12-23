@@ -45,5 +45,8 @@ jobs:
       - name: Clippy (warnings are errors)
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Clippy without the editor
+        run: cargo clippy --all-targets --no-default-features -- -D warnings
+
       - name: Tests (no GPU needed)
         run: cargo test --workspace

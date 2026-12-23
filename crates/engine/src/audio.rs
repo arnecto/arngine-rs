@@ -345,6 +345,18 @@ impl Audio {
         }
     }
 
+    /// Pauses every loop, or lets them go on.
+    pub(crate) fn pause_loops(&mut self, paused: bool) {
+        for index in 0..self.loops.len() {
+            let id = LoopId(index as u8);
+            if paused {
+                self.pause_loop(id);
+            } else {
+                self.resume_loop(id);
+            }
+        }
+    }
+
     /// Stops a loop for good; its id stays used.
     pub fn stop_loop(&mut self, id: LoopId) {
         if let Some(slot) = self.loops.get_mut(usize::from(id.0))

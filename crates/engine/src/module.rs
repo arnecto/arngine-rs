@@ -4,9 +4,8 @@
 //!
 //! This level shows types of `rapier3d`, `wgpu`, `winit` and `egui` where a module has to
 //! work with them (a module depends on the versions of the workspace). It changes with the
-//! engine and makes no promise. **A game does not use it.** What games get comes later and
-//! separately, at the root of the crate, without any of those types
-//! (`docs/PLAN_ENGINE_SPLIT.md`, step 8).
+//! engine and makes no promise. **A game does not use it.** What games get is at the root of
+//! the crate, without any of those types.
 //!
 //! | A module | implements | and gives it to |
 //! |---|---|---|
@@ -15,6 +14,7 @@
 //! | draws things | [`render::RenderLayer`] | [`render::SceneRenderer::render`] |
 //! | describes objects of levels | an [`object::Catalog`] | [`level::load_file`] |
 //! | lets the editor change them | [`editor::EditScene`] | [`editor::Editor`], [`editor_ui::EditorUi`] |
+//! | has games played on it | [`game::Module`], [`game::Stage`] | [`crate::Program::new`] |
 //! | measures itself | [`profile::Phases`] | [`profile::Profile`] |
 
 // Programs: the window, its input and the files.
@@ -43,6 +43,12 @@ pub mod ui_layer {
 
 pub mod window {
     pub use crate::window::{Screenshot, WindowConfig, run};
+}
+
+// Games: what a module does for them. The game API itself is at the root of the crate.
+
+pub mod game {
+    pub use crate::game::{Context, ContextMut, Module, Stage, into_app, raw_ui, stage, stage_mut};
 }
 
 // The simulation.

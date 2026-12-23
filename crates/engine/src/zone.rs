@@ -1,7 +1,7 @@
 //! Named zones of a level: places without a body, for rules to ask about ("is the player on
 //! the ramp?"). They are part of a level's layout and of nothing else: no step reads them
-//! and no hash covers them. The events of a zone come with the game API
-//! (`docs/PLAN_ENGINE_SPLIT.md`, step 8).
+//! and no hash covers them. A game hears of who comes into one and leaves it
+//! (`game::Event`).
 
 use glam::Vec3;
 
@@ -91,6 +91,11 @@ impl Zones {
         self.iter()
             .map(|(_, zone)| zone)
             .find(|zone| zone.name == name)
+    }
+
+    pub(crate) fn id_of(&self, name: &str) -> Option<ObjectId> {
+        let found = self.iter().find(|(_, zone)| zone.name == name);
+        found.map(|(id, _)| id)
     }
 
     /// Puts a zone somewhere else. Returns whether there is one with this id.

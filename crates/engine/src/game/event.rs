@@ -1,0 +1,43 @@
+//! What happens in a game, as plain values.
+
+use glam::Vec3;
+
+use crate::world::ObjectId;
+
+/// Something that happened in one step of the simulation. The events of a step and their
+/// order are the same in every run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Event {
+    /// The middle of an object that moves came into a zone. An object that is in one when
+    /// the level begins enters it in the first step.
+    ZoneEntered { zone: ObjectId, object: ObjectId },
+    /// It left the zone, or one of the two is gone.
+    ZoneLeft { zone: ObjectId, object: ObjectId },
+    /// The time of a timer is over; the timer is gone.
+    TimerDone(TimerId),
+    /// Something that the module reports, for example that a part came off.
+    Module(ModuleEvent),
+}
+
+/// An event of a module. The module says which names it has and may offer a type of its own
+/// to read them with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModuleEvent {
+    /// What happened, with the name of the module before a dot: `toys.wheel_lost`.
+    pub name: &'static str,
+    /// To what.
+    pub object: ObjectId,
+    /// The other object that had to do with it, if the module knows one.
+    pub other: Option<ObjectId>,
+    /// Which part of the object, empty for the whole.
+    pub part: &'static str,
+    /// Where, in the world.
+    pub position: Vec3,
+    /// How much, in the unit that the module names for this event; 0 if it has none.
+    pub amount: f32,
+}
+
+/// A timer that a game has started. No two timers of a run have the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TimerId(pub(super) u32);

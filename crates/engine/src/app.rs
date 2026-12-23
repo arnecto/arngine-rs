@@ -2,8 +2,8 @@
 //! renderer, UI and keys.
 //!
 //! This is the module-author level of the engine: it may use `wgpu`, `winit` and `egui`
-//! types and makes no promise to games. The game-facing API comes later
-//! (`docs/PLAN_ENGINE_SPLIT.md`, step 8), and games will see no `wgpu` or `rapier` types.
+//! types and makes no promise to games. A game is run by the program that `game::window`
+//! makes of it and its module, and sees no `wgpu` or `rapier` types.
 
 use std::any::Any;
 use std::path::PathBuf;

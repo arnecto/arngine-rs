@@ -1,0 +1,131 @@
+//! How a program runs a game.
+
+use std::path::PathBuf;
+
+use super::actions::{Actions, Players};
+use super::headless::Headless;
+use super::run::Run;
+use super::stage::Module;
+use super::state::{Presence, State, Timers};
+use super::window::GameApp;
+use super::{Error, Game};
+use crate::app::App;
+use crate::assets::Folders;
+use crate::audio::{Audio, SOUNDS_DIR};
+use crate::gpu::RenderOptions;
+use crate::window::{self, WindowConfig};
+
+/// A game's program: its title, the module it is played on, its folders and its keys. `run`
+/// opens the window and returns when it is closed.
+pub struct Program {
+    title: String,
+    module: Box<dyn Module>,
+    assets: Option<PathBuf>,
+    levels: Option<PathBuf>,
+    actions: Actions,
+    /// The first thing that was wrong with what the program was told.
+    error: Option<String>,
+}
+
+impl Program {
+    pub fn new(title: &str, module: impl Module + 'static) -> Self {
+        Self {
+            title: title.to_string(),
+            module: Box::new(module),
+            assets: None,
+            levels: None,
+            actions: Actions::default(),
+            error: None,
+        }
+    }
+
+    /// The folder of the assets. Without this it is the first folder `assets` that is found
+    /// from the program's own folder, and then from the current one, upwards.
+    pub fn assets(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.assets = Some(folder.into());
+        self
+    }
+
+    /// The folder of the levels. Without this it is the folder `scenes` beside the assets.
+    pub fn levels(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.levels = Some(folder.into());
+        self
+    }
+
+    /// An action of the game and the keys that hold it: `A` to `Z`, `0` to `9`, `Up`,
+    /// `Down`, `Left`, `Right`, `Space`, `Enter`, `Tab`, `Backspace`, `Shift` and `Ctrl`.
+    /// Letters mean the place on a US keyboard. An action without keys is for a button of
+    /// the game's UI. There can be 32 actions. A mistake here is reported by `run`.
+    pub fn action(mut self, name: &str, keys: &[&str]) -> Self {
+        let added = self.actions.add(name, keys);
+        self.error = self.error.or(added.err());
+        self
+    }
+
+    /// Runs the game in a window until the player closes it.
+    pub fn run(self, game: impl Game) -> Result<(), Error> {
+        let (config, app) = into_app(self, game)?;
+        window::run(config, app)?;
+        Ok(())
+    }
+
+    /// The game without a window. It is loaded and started.
+    pub fn headless<G: Game>(self, game: G) -> Result<Headless<G>, Error> {
+        let (_, run) = self.open(game, false)?;
+        Ok(Headless {
+            run,
+            players: Players::default(),
+        })
+    }
+
+    fn open<G: Game>(self, game: G, heard: bool) -> Result<(Folders, Run<G>), Error> {
+        if let Some(error) = self.error {
+            return Err(Error::new(error));
+        }
+        let mut folders = match self.assets {
+            Some(assets) => Folders::beside(assets),
+            None => Folders::find(),
+        };
+        if self.levels.is_some() {
+            folders.scenes = self.levels;
+        }
+        if !heard {
+            // Without a window nothing of the editor is remembered.
+            folders.editor_settings = None;
+        }
+        let stage = self.module.open(&folders)?;
+        let state = State {
+            actions: self.actions,
+            players: Players::default(),
+            steps: 0,
+            timers: Timers::default(),
+            presence: Presence::default(),
+            followed: None,
+            audio: if heard && folders.assets.is_some() {
+                Audio::new()
+            } else {
+                Audio::silent()
+            },
+            levels: folders.scenes.clone(),
+            sounds: folders.assets.as_ref().map(|dir| dir.join(SOUNDS_DIR)),
+        };
+        Ok((folders, Run::new(game, stage, state)?))
+    }
+}
+
+/// The game as a program for `window::run`, for whoever has options of the window to set.
+pub fn into_app(program: Program, game: impl Game) -> Result<(WindowConfig, Box<dyn App>), Error> {
+    let title = program.title.clone();
+    let (folders, run) = program.open(game, true)?;
+    let config = WindowConfig {
+        title,
+        width: 1280,
+        height: 720,
+        render: RenderOptions::default(),
+        folders,
+        frame_limit: None,
+        measure: false,
+        screenshot: None,
+    };
+    Ok((config, Box::new(GameApp::new(run))))
+}

@@ -1,0 +1,11 @@
+{
+  "version": 3,
+  "sun": null,
+  "objects": [
+    { "kind": "wall", "number": 2, "position": [9.0, 1.5, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] }
+  ],
+  "zones": [
+    { "name": "goal", "shape": "box", "half_extents": [1.0, 1.0, 1.0],
+      "position": [3.0, 1.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] }
+  ]
+}

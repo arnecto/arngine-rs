@@ -88,6 +88,21 @@ impl Obstacles {
         self.get(ObstacleId(id)).map(|o| o.id)
     }
 
+    /// The obstacle that the user calls `name`, for example "wall 2".
+    pub fn find(&self, name: &str) -> Option<ObjectId> {
+        let called = |o: &&Obstacle| {
+            let rest = name.strip_prefix(o.kind.name());
+            let number = rest.and_then(|rest| rest.strip_prefix(' '));
+            number.and_then(|number| number.parse().ok()) == Some(o.number)
+        };
+        self.iter().find(called).map(|o| o.id.0)
+    }
+
+    /// Where the obstacle that is the object `id` stands.
+    pub fn pose(&self, id: ObjectId) -> Option<Pose> {
+        self.get(ObstacleId(id)).map(|o| o.pose)
+    }
+
     /// Puts all of them into a world that has none yet.
     pub fn build(&self, world: &mut World) {
         for obstacle in self.iter() {
@@ -223,6 +238,11 @@ mod tests {
         assert!(!obstacles.place(&mut world, wall, at(1.0)));
         assert_eq!(obstacles.id_of(second.object()), Some(second));
         assert_eq!(obstacles.id_of(ObjectId::GROUND), None);
+        assert_eq!(obstacles.find("wall 5"), Some(second.object()));
+        assert_eq!(obstacles.pose(second.object()), Some(at(9.0)));
+        for name in ["wall 4", "wall", "wall5", "wall five", "pillar 5"] {
+            assert_eq!(obstacles.find(name), None, "{name}");
+        }
 
         let edited = obstacles.clone();
         obstacles.change_to(&mut world, &start);

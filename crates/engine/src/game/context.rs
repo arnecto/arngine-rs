@@ -1,0 +1,172 @@
+//! What a game is given to ask and to command with.
+
+use glam::Vec3;
+
+use super::Error;
+use super::actions::PlayerId;
+use super::event::TimerId;
+use super::stage::{Context, ContextMut, Stage};
+use super::state::State;
+use crate::audio::{LoopId, PlayParams, SoundId};
+use crate::base::Pose;
+use crate::level;
+use crate::world::ObjectId;
+
+/// What a game can do before anything runs. A module may add to it.
+pub struct Setup<'a> {
+    pub(super) stage: &'a mut dyn Stage,
+    pub(super) state: &'a mut State,
+}
+
+/// What a game can ask and command in a step. A module may add to it.
+pub struct Tick<'a> {
+    pub(super) stage: &'a mut dyn Stage,
+    pub(super) state: &'a mut State,
+}
+
+impl Context for Setup<'_> {
+    fn stage(&self) -> &dyn Stage {
+        self.stage
+    }
+}
+
+impl ContextMut for Setup<'_> {
+    fn stage_mut(&mut self) -> &mut dyn Stage {
+        self.stage
+    }
+}
+
+impl Context for Tick<'_> {
+    fn stage(&self) -> &dyn Stage {
+        self.stage
+    }
+}
+
+impl ContextMut for Tick<'_> {
+    fn stage_mut(&mut self) -> &mut dyn Stage {
+        self.stage
+    }
+}
+
+impl Setup<'_> {
+    /// Loads the level called `name`: a file of the folder of levels, without `.json`. A
+    /// game that loads none has the scene that the module begins with.
+    pub fn level(&mut self, name: &str) -> Result<(), Error> {
+        let failed = |why: String| Error::new(format!("level \"{}\": {why}", level::quoted(name)));
+        let folder = self.state.levels.as_ref();
+        let folder = folder.ok_or_else(|| failed("there is no folder of levels".to_string()))?;
+        let plain = level::plain_name(name).map_err(|error| failed(error.to_string()))?;
+        self.stage
+            .load(&level::path_in(folder, plain))
+            .map_err(failed)
+    }
+
+    /// Reads a sound of the folder `sounds` in the assets, for example `horn.wav`. One that
+    /// is missing or broken is reported and stays silent.
+    pub fn sound(&mut self, file: &str) -> SoundId {
+        let folder = self.state.sounds.as_deref();
+        let path = folder.unwrap_or(std::path::Path::new("")).join(file);
+        self.state.audio.load(&path)
+    }
+
+    /// Reads a sound that plays over and over for as long as the program runs. It is not
+    /// heard until `Tick::set_loop` gives it a volume. There can be 8 of them.
+    pub fn sound_loop(&mut self, file: &str) -> LoopId {
+        let sound = self.sound(file);
+        let silent = PlayParams::new(0.0, 1.0);
+        self.state.audio.start_loop(sound, silent)
+    }
+}
+
+/// The questions that a game can ask in a step and while it draws.
+macro_rules! queries {
+    ($context:ident) => {
+        impl $context<'_> {
+            /// The object with this name in the editor's list, for example "wall 2".
+            pub fn object(&self, name: &str) -> Option<ObjectId> {
+                self.stage.object(name)
+            }
+
+            /// The zone with this name.
+            pub fn zone(&self, name: &str) -> Option<ObjectId> {
+                self.stage.world().passive.zones.id_of(name)
+            }
+
+            /// Where an object or a zone is and how it is turned.
+            pub fn pose(&self, id: ObjectId) -> Option<Pose> {
+                let zones = &self.stage.world().passive.zones;
+                self.stage
+                    .pose(id)
+                    .or_else(|| zones.get(id).map(|zone| zone.pose))
+            }
+
+            /// Whether an object is in a zone, by the events there have been.
+            pub fn is_inside(&self, zone: ObjectId, object: ObjectId) -> bool {
+                self.state.presence.is_inside(zone, object)
+            }
+
+            /// Seconds of the simulation since the level began.
+            pub fn time(&self) -> f32 {
+                self.state.time()
+            }
+
+            /// How long a timer still runs, in seconds; 0 when it is done or stopped.
+            pub fn time_left(&self, timer: TimerId) -> f32 {
+                self.state.timers.left(self.state.steps, timer)
+            }
+        }
+    };
+}
+pub(super) use queries;
+
+queries!(Tick);
+
+impl Tick<'_> {
+    /// Whether a player holds an action. One that the program does not have is never held.
+    pub fn down(&self, player: PlayerId, action: &str) -> bool {
+        self.state.held(player).down & self.state.actions.bit(action) != 0
+    }
+
+    /// Whether a player has begun an action since the last step.
+    pub fn pressed(&self, player: PlayerId, action: &str) -> bool {
+        self.state.held(player).pressed & self.state.actions.bit(action) != 0
+    }
+
+    /// -1 while a player holds `negative`, 1 for `positive`, 0 for both or neither.
+    pub fn axis(&self, player: PlayerId, negative: &str, positive: &str) -> f32 {
+        let down = |action| i8::from(self.down(player, action));
+        f32::from(down(positive) - down(negative))
+    }
+
+    /// Starts a timer of so many seconds of the simulation; `Event::TimerDone` tells when
+    /// they are over.
+    pub fn start_timer(&mut self, seconds: f32) -> TimerId {
+        self.state.timers.start(self.state.steps, seconds)
+    }
+
+    /// Stops a timer; there is no event of it.
+    pub fn stop_timer(&mut self, timer: TimerId) {
+        self.state.timers.stop(timer);
+    }
+
+    /// Lets the camera follow an object from behind.
+    pub fn follow(&mut self, object: ObjectId) {
+        self.state.followed = Some(object);
+    }
+
+    /// Plays a sound once. Nothing comes back, because what can be heard may differ from
+    /// player to player.
+    pub fn play(&mut self, sound: SoundId, params: PlayParams) {
+        self.state.audio.play(sound, params);
+    }
+
+    /// Plays a sound once at a place in the world, as loud and as high as it was recorded.
+    pub fn play_at(&mut self, sound: SoundId, position: Vec3) {
+        self.play(sound, PlayParams::new(1.0, 1.0).at(position));
+    }
+
+    /// Changes how a loop sounds.
+    pub fn set_loop(&mut self, id: LoopId, params: PlayParams) {
+        self.state.audio.set_loop(id, params);
+    }
+}

@@ -4,6 +4,9 @@
 //!
 //! The rule is simple: no identifier or string of the code has one of `CAR_WORDS` as one of
 //! its words. Comments may name the cars as an example.
+//!
+//! The second boundary is the game API at the root of the crate: what it declares names no
+//! type that only modules and programs may see.
 
 use std::path::Path;
 
@@ -76,6 +79,92 @@ fn the_scene_shader_does_not_name_cars() {
     let mut words = source.split(|c: char| !c.is_alphanumeric());
     let found = words.find(|word| ["car", "cars"].contains(&word.to_lowercase().as_str()));
     assert_eq!(found, None);
+}
+
+/// What the game API must not show: the libraries below the engine and the engine's own
+/// types that carry theirs.
+const NOT_FOR_GAMES: [&str; 13] = [
+    "egui",
+    "wgpu",
+    "winit",
+    "rapier3d",
+    "KeyCode",
+    "Input",
+    "Window",
+    "WindowConfig",
+    "Gpu",
+    "World",
+    "App",
+    "Stage",
+    "Folders",
+];
+
+/// Items of those files that `module::game` shows and the root of the crate does not.
+const FOR_MODULES: [&str; 2] = ["raw_ui", "into_app"];
+
+/// The public declarations of `source`, each up to its body or end.
+fn declarations(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut open: Option<String> = None;
+    for line in source.lines() {
+        let code = line.split("//").next().unwrap_or_default().trim();
+        if open.is_none() && code.starts_with("pub ") && !code.starts_with("pub use ") {
+            open = Some(String::new());
+        }
+        if let Some(text) = &mut open {
+            text.push_str(code);
+            text.push(' ');
+            if code.ends_with(['{', ';', ',']) && !code.ends_with("(,") {
+                // The arguments of a function may be on lines of their own.
+                let count = |c| text.matches(c).count();
+                if count('(') == count(')') {
+                    found.extend(open.take());
+                }
+            }
+        }
+    }
+    found
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+}
+
+#[test]
+fn the_game_api_shows_no_type_of_a_library() {
+    let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/game");
+    let mut checked = 0;
+    for file in [
+        "actions", "context", "event", "headless", "program", "ui", "../game",
+    ] {
+        let path = game.join(format!("{file}.rs"));
+        let source = std::fs::read_to_string(&path).expect("a file of the game API");
+        for declared in declarations(&source) {
+            let mut names = words(&declared);
+            if names.any(|word| FOR_MODULES.contains(&word)) {
+                continue;
+            }
+            let shown = words(&declared).find(|word| NOT_FOR_GAMES.contains(word));
+            assert_eq!(shown, None, "{file}: {declared}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 40, "only {checked} declarations");
+}
+
+#[test]
+fn declarations_are_read_whole() {
+    let source = "pub fn a(&self) -> u32 { 1 }\n    pub fn b(\n        &mut self,\n        \
+                  ui: egui::Ui,\n    ) {\npub(super) fn c() {\npub x: f32,\npub struct D {";
+    let found = declarations(source);
+    // One on a single line goes on to the end of the next.
+    assert!(
+        found
+            .iter()
+            .any(|text| words(text).any(|word| word == "egui"))
+    );
+    assert!(found.iter().any(|text| text.trim() == "pub struct D {"));
+    assert!(!found.iter().any(|text| text.contains("c()")), "{found:?}");
 }
 
 #[test]

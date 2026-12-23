@@ -1,0 +1,50 @@
+//! A game without a window, for tests and for whoever computes a run.
+
+use super::Game;
+use super::actions::{PlayerId, Players};
+use super::run::Run;
+
+/// A game that runs without a window, picture or sound, as fast as it is told to
+/// (`Program::headless`). The same input gives the same run as in a window.
+pub struct Headless<G> {
+    pub(super) run: Run<G>,
+    pub(super) players: Players,
+}
+
+impl<G: Game> Headless<G> {
+    /// Lets a player hold an action, or let go of it, from the next step on. Returns whether
+    /// there are such a player and such an action.
+    pub fn hold(&mut self, player: PlayerId, action: &str, down: bool) -> bool {
+        let bit = self.run.state.actions.bit(action);
+        let Some(held) = self.players.get_mut(player.index()).filter(|_| bit != 0) else {
+            return false;
+        };
+        if !down {
+            held.down &= !bit;
+        } else if held.down & bit == 0 {
+            held.down |= bit;
+            held.pressed |= bit;
+        }
+        true
+    }
+
+    /// Runs `count` steps of 1/60 s.
+    pub fn steps(&mut self, count: u32) {
+        for _ in 0..count {
+            self.run.step(self.players);
+            for held in &mut self.players {
+                held.pressed = 0;
+            }
+        }
+    }
+
+    pub fn game(&self) -> &G {
+        &self.run.game
+    }
+
+    /// The hash of the simulation's state, to compare two runs. What the game itself keeps
+    /// is not in it.
+    pub fn state_hash(&self) -> u64 {
+        self.run.stage.state_hash()
+    }
+}

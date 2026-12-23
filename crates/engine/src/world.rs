@@ -8,7 +8,7 @@
 //! headless.
 //!
 //! This is the module-author level of the engine: it shows `rapier` types and makes no
-//! promise to games, which will see none (`docs/PLAN_ENGINE_SPLIT.md`, step 8).
+//! promise to games, which see none.
 
 use std::time::{Duration, Instant};
 
@@ -52,7 +52,7 @@ impl ObjectId {
 }
 
 /// Hands out the ids of a world in rising order.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ObjectIds {
     next: u32,
 }
@@ -230,7 +230,7 @@ impl World {
                 },
                 ..PhysicsWorld::default()
             },
-            ids: ObjectIds { next: 0 },
+            ids: ObjectIds::default(),
             passive: Passive::default(),
             props: Vec::new(),
             ticks: 0,

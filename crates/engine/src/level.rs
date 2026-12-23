@@ -44,7 +44,7 @@
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use glam::{Quat, Vec3};
@@ -1005,8 +1005,7 @@ pub fn list_levels(dir: &Path) -> Result<Vec<String>, LevelError> {
 }
 
 /// The path of the level called `name` (see `plain_name`) in `dir`.
-#[cfg(feature = "editor")]
-pub(crate) fn path_in(dir: &Path, name: &str) -> std::path::PathBuf {
+pub(crate) fn path_in(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.json"))
 }
 
