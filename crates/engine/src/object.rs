@@ -22,6 +22,8 @@ pub struct Catalog {
     /// Reads level files of the versions the module wrote before the present format, by
     /// version and text; `None` for a version it does not know.
     pub older: Option<OlderReader>,
+    /// The keys of the program in one line, for the log.
+    pub keys: &'static str,
 }
 
 /// See `Catalog::older`.
@@ -196,6 +198,15 @@ impl Property {
         found.map(Value::Choice)
     }
 
+    /// The option after `index`, the first after the last.
+    pub fn next_option(&self, index: usize) -> Value {
+        let count = match &self.kind {
+            PropertyKind::Choice(options) => options.len(),
+            _ => 0,
+        };
+        Value::Choice(if index + 1 < count { index + 1 } else { 0 })
+    }
+
     /// `value` brought within the limits; the default if it is of another type.
     pub fn limited(&self, value: Value) -> Value {
         match (&self.kind, value) {
@@ -224,6 +235,13 @@ impl Values {
     pub fn get(&self, name: &str) -> Option<Value> {
         let found = self.0.iter().find(|(known, _)| *known == name);
         found.map(|&(_, value)| value)
+    }
+
+    /// Changes the value called `name`, if there is one.
+    pub fn set(&mut self, name: &str, value: Value) {
+        if let Some((_, old)) = self.0.iter_mut().find(|(known, _)| *known == name) {
+            *old = value;
+        }
     }
 
     /// The chosen option of `name`, the first if there is no such choice.

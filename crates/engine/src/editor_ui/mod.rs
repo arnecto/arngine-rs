@@ -1,6 +1,7 @@
 //! The panels of the editor (spec section 3.12): a toolbar, the object list, the
-//! inspector and a status bar. It only reads and calls `Editor`, `CarSim`, `Sun` and
-//! `SceneFiles`; the rules (limits, what moves, file checks) stay in those.
+//! inspector and a status bar, for any `EditScene`. What they list and which fields they show
+//! follows from the scene's `object::Catalog`. They only read and call `Editor`, the scene,
+//! `Sun` and `LevelFiles`; the rules (limits, what moves, file checks) stay in those.
 
 mod floating;
 mod gizmo;
@@ -17,14 +18,11 @@ mod widgets;
 use std::path::PathBuf;
 
 use egui::{Align2, Area, Event, Frame, Key, Margin, Panel, ScrollArea, Ui, vec2};
-use glam::Vec3;
 
-use crate::car::CarSim;
-use crate::car_params::CarFiles;
-use crate::editor::Editor;
 use crate::editor::gizmo::{Camera, GizmoView, Tool};
+use crate::editor::{EditScene, Editor, Spawn};
 use crate::editor_settings::{self, PanelLayout, Settings, ThemeName};
-use crate::scene_file::SceneFiles;
+use crate::level::files::{LevelFiles, Message};
 use crate::sun::Sun;
 use icons::Icon;
 use widgets::IconButton;
@@ -34,13 +32,12 @@ const SIDE_WIDTHS: std::ops::RangeInclusive<f32> = 200.0..=360.0;
 const OUTLINER_WIDTH: f32 = 220.0;
 const INSPECTOR_WIDTH: f32 = 310.0;
 
-/// Where the add buttons put things.
-#[derive(Clone, Copy, Debug)]
-pub struct Spawn {
-    /// New objects are placed here.
-    pub at: Vec3,
-    /// New cars head along this, the camera's view.
-    pub facing: Vec3,
+/// What became of the data files of the scene's module, for the inspector and the status bar.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DataReport<'a> {
+    pub title: &'static str,
+    /// One of each file; without any, nothing is shown.
+    pub lines: &'a [Message],
 }
 
 /// What the panels need to know about the frame they are drawn in.
@@ -67,12 +64,12 @@ pub fn install_theme(context: &egui::Context) {
 }
 
 /// What the panels show and change.
-pub struct Model<'a> {
-    pub editor: &'a mut Editor,
-    pub sim: &'a mut CarSim,
+pub struct Model<'a, S: EditScene> {
+    pub editor: &'a mut Editor<S>,
+    pub scene: &'a mut S,
     pub sun: &'a mut Sun,
-    pub files: &'a mut SceneFiles,
-    pub car_data: &'a CarFiles,
+    pub files: &'a mut LevelFiles<S>,
+    pub data: DataReport<'a>,
 }
 
 /// What the editor's UI keeps between frames.
@@ -109,7 +106,12 @@ impl EditorUi {
 
     /// Draws the panels of one frame; while the scene is played, only the way back to the
     /// editor.
-    pub fn show(&mut self, root: &mut Ui, model: Model<'_>, frame: FrameContext) -> Actions {
+    pub fn show<S: EditScene>(
+        &mut self,
+        root: &mut Ui,
+        model: Model<'_, S>,
+        frame: FrameContext,
+    ) -> Actions {
         let mut actions = Actions::default();
         if theme::installed(root.ctx()) != self.settings.theme {
             theme::install(root.ctx(), self.settings.theme);
@@ -118,7 +120,7 @@ impl EditorUi {
         if !model.editor.active() {
             // H hides this too: E still goes back.
             if !self.hidden {
-                play::show(root, model.editor);
+                play::show(root, model.editor, model.scene.catalog().keys);
             }
             return actions;
         }
@@ -138,17 +140,17 @@ impl EditorUi {
         }
         let Model {
             editor,
-            sim,
+            scene,
             sun,
             files,
-            car_data,
+            data,
         } = model;
         let model = Model {
             editor: &mut *editor,
-            sim: &mut *sim,
+            scene: &mut *scene,
             sun,
             files,
-            car_data,
+            data,
         };
         // The panels borrow the editor for a shorter time: it is needed below.
         if self.hidden {
@@ -166,7 +168,7 @@ impl EditorUi {
             snap: self.settings.snap,
             scale: root.ctx().pixels_per_point(),
         });
-        gizmo::draw(root, editor, sim, &frame.camera);
+        gizmo::draw(root, editor, scene, &frame.camera);
         // A field being dragged is one undo step; a new press starts the next one.
         if root.input(|i| !i.pointer.any_down() || i.pointer.any_pressed()) {
             editor.commit();
@@ -176,28 +178,36 @@ impl EditorUi {
     }
 
     /// Panels along the edges of the window.
-    fn docked(
+    fn docked<S: EditScene>(
         &mut self,
         root: &mut Ui,
-        model: Model<'_>,
+        model: Model<'_, S>,
         frame: FrameContext,
         actions: &mut Actions,
     ) {
         let Model {
             editor,
-            sim,
+            scene,
             sun,
             files,
-            car_data,
+            data,
         } = model;
         let fill = theme::of(root.ctx()).panel;
         let bar = Frame::NONE.fill(fill).inner_margin(Margin::symmetric(8, 5));
         let side = Frame::NONE.fill(fill);
         Panel::top("editor toolbar").frame(bar).show(root, |ui| {
-            toolbar::show(ui, editor, sim, sun, files, frame.spawn, &mut self.settings);
+            toolbar::show(
+                ui,
+                editor,
+                scene,
+                sun,
+                files,
+                frame.spawn,
+                &mut self.settings,
+            );
         });
         Panel::bottom("editor status").frame(bar).show(root, |ui| {
-            status::show(ui, editor, sim, files, car_data, frame.seconds);
+            status::show(ui, editor, scene, files, data, frame.seconds);
         });
         Panel::left("editor outliner")
             .resizable(true)
@@ -206,7 +216,7 @@ impl EditorUi {
             .frame(side)
             .show(root, |ui| {
                 panel_title(ui, "Outliner");
-                outliner::show(ui, editor, sim, true);
+                outliner::show(ui, editor, scene, true);
             });
         Panel::right("editor inspector")
             .resizable(true)
@@ -216,7 +226,7 @@ impl EditorUi {
             .show(root, |ui| {
                 panel_title(ui, "Inspector");
                 ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    inspector::show(ui, editor, sim, sun, car_data, actions);
+                    inspector::show(ui, editor, scene, sun, data, actions);
                 });
             });
     }
@@ -288,12 +298,47 @@ fn panel_title(ui: &mut Ui, title: &str) {
 
 #[cfg(test)]
 mod tests {
-    use glam::Quat;
+    use glam::{Quat, Vec3};
 
     use super::*;
-    use crate::car::{MAX_OBSTACLES, ObstacleKind};
-    use crate::car_type::CarType;
-    use crate::editor::Object;
+    use crate::base::Pose;
+    use crate::editor;
+    use crate::editor::toy::{ADD_BLOCK, ADD_LARGE, BLOCK, MOST_BLOCKS, ROBOT, Toy};
+    use crate::object::Value;
+    use crate::world::ObjectId;
+    use crate::zone::{Zone, ZoneShape};
+
+    const SPAWN: Spawn = Spawn {
+        at: Vec3::ZERO,
+        facing: Vec3::X,
+    };
+
+    const REPORT: DataReport = DataReport {
+        title: "Data",
+        lines: &[
+            Message {
+                text: String::new(),
+                error: false,
+            },
+            Message {
+                text: String::new(),
+                error: true,
+            },
+        ],
+    };
+
+    fn a_zone() -> Zone {
+        Zone {
+            name: "finish".to_string(),
+            pose: Pose {
+                position: Vec3::new(5.0, 1.0, 5.0),
+                rotation: Quat::IDENTITY,
+            },
+            shape: ZoneShape::Box {
+                half_extents: Vec3::ONE,
+            },
+        }
+    }
 
     /// Looking at the middle of the default scene from above.
     fn test_camera() -> Camera {
@@ -329,26 +374,27 @@ mod tests {
             install_theme(&context);
             let mut panels = EditorUi::open(None);
             panels.settings = settings;
-            let mut sim = CarSim::new();
+            let mut scene = Toy::default();
             let mut editor = Editor::default();
             editor.toggle();
             let mut sun = Sun::default();
-            let mut files = SceneFiles::new(None, None, &sim, sun);
-            let data = CarFiles::start(None, &mut sim);
-            let added = sim.add_car(CarType::Crossover, sim.layout().cars[0].pose);
-            assert_eq!(added, Ok(1));
-            let objects: Vec<Object> = Object::all(&sim).collect();
+            let mut files = LevelFiles::new(None, None, &scene, sun);
+            let added = scene.add(ADD_LARGE, SPAWN).expect("room for one");
+            scene.world.load_passive(&[a_zone()], Default::default());
+            let objects = scene.objects().chain(editor::zones(&scene));
+            let objects: Vec<ObjectId> = objects.map(|object| object.id).collect();
+            assert_eq!(objects.len(), 5);
             // Also with nothing selected, which shows the sun.
             for object in objects.into_iter().map(Some).chain([None]) {
                 // Values with more decimals than are shown, and outside the fields' ranges.
-                let mut pose = sim.layout().cars[0].pose;
+                let mut pose = scene.object(ROBOT).expect("a robot").pose;
                 pose.position = Vec3::new(10.123_456, 25.0, -0.000_123);
                 pose.rotation = Quat::from_euler(glam::EulerRot::YZX, 1.234_567, 0.3, 2.9);
-                sim.place_car(sim.layout().cars[1].id, pose);
+                scene.place(added, pose);
                 pose.position = Vec3::new(-3.000_111, 9.0, 4.0);
-                sim.place_obstacle(sim.layout().obstacles[0].id, pose);
+                scene.place(BLOCK, pose);
                 editor.select(object);
-                let hash = sim.state_hash();
+                let (layout, passive) = (scene.layout.clone(), scene.world.passive.clone());
                 for _ in 0..4 {
                     let input = egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -360,19 +406,16 @@ mod tests {
                     context
                         .run_ui(input, |ui| {
                             let frame = FrameContext {
-                                spawn: Spawn {
-                                    at: Vec3::ZERO,
-                                    facing: Vec3::X,
-                                },
+                                spawn: SPAWN,
                                 seconds: 1.0 / 60.0,
                                 camera: test_camera(),
                             };
                             let model = Model {
                                 editor: &mut editor,
-                                sim: &mut sim,
+                                scene: &mut scene,
                                 sun: &mut sun,
                                 files: &mut files,
-                                car_data: &data,
+                                data: REPORT,
                             };
                             let actions = panels.show(ui, model, frame);
                             assert_eq!(actions, Actions::default());
@@ -388,12 +431,9 @@ mod tests {
                         })
                         .drop_without_applying_deltas();
                 }
-                assert_eq!(
-                    sim.state_hash(),
-                    hash,
-                    "{object:?} at {size:?} with {settings:?}"
-                );
-                assert_eq!(sim.layout().obstacles.len(), 2);
+                let shown = format!("{object:?} at {size:?} with {settings:?}");
+                assert_eq!(scene.layout, layout, "{shown}");
+                assert_eq!(scene.world.passive, passive, "{shown}");
                 assert_eq!(sun, Sun::default());
                 assert_eq!(files.message(), None);
             }
@@ -405,13 +445,12 @@ mod tests {
         let context = egui::Context::default();
         install_theme(&context);
         let mut panels = EditorUi::open(None);
-        let mut sim = CarSim::new();
+        let mut scene = Toy::default();
         let mut editor = Editor::default();
         editor.toggle();
-        editor.select(Some(Object::Car(sim.layout().cars[0].id)));
+        editor.select(Some(ROBOT));
         let mut sun = Sun::default();
-        let mut files = SceneFiles::new(None, None, &sim, sun);
-        let data = CarFiles::start(None, &mut sim);
+        let mut files = LevelFiles::new(None, None, &scene, sun);
         // The first passes only measure the panels.
         let mut rows = Vec::new();
         for _ in 0..3 {
@@ -424,19 +463,16 @@ mod tests {
             };
             let mut output = context.run_ui(input, |ui| {
                 let frame = FrameContext {
-                    spawn: Spawn {
-                        at: Vec3::ZERO,
-                        facing: Vec3::X,
-                    },
+                    spawn: SPAWN,
                     seconds: 1.0 / 60.0,
                     camera: test_camera(),
                 };
                 let model = Model {
                     editor: &mut editor,
-                    sim: &mut sim,
+                    scene: &mut scene,
                     sun: &mut sun,
                     files: &mut files,
-                    car_data: &data,
+                    data: REPORT,
                 };
                 let _ = panels.show(ui, model, frame);
             });
@@ -462,11 +498,10 @@ mod tests {
     struct Harness {
         context: egui::Context,
         panels: EditorUi,
-        sim: CarSim,
-        editor: Editor,
+        scene: Toy,
+        editor: Editor<Toy>,
         sun: Sun,
-        files: SceneFiles,
-        data: CarFiles,
+        files: LevelFiles<Toy>,
         size: egui::Vec2,
     }
 
@@ -474,20 +509,18 @@ mod tests {
         fn new() -> Self {
             let context = egui::Context::default();
             install_theme(&context);
-            let mut sim = CarSim::new();
+            let scene = Toy::default();
             let mut editor = Editor::default();
             editor.toggle();
             let sun = Sun::default();
-            let files = SceneFiles::new(None, None, &sim, sun);
-            let data = CarFiles::start(None, &mut sim);
+            let files = LevelFiles::new(None, None, &scene, sun);
             let mut harness = Self {
                 context,
                 panels: EditorUi::open(None),
-                sim,
+                scene,
                 editor,
                 sun,
                 files,
-                data,
                 size: egui::vec2(1280.0, 720.0),
             };
             // The first passes only measure the panels.
@@ -548,19 +581,16 @@ mod tests {
             };
             let mut output = self.context.run_ui(input, |ui| {
                 let frame = FrameContext {
-                    spawn: Spawn {
-                        at: Vec3::ZERO,
-                        facing: Vec3::X,
-                    },
+                    spawn: SPAWN,
                     seconds: 1.0 / 60.0,
                     camera: test_camera(),
                 };
                 let model = Model {
                     editor: &mut self.editor,
-                    sim: &mut self.sim,
+                    scene: &mut self.scene,
                     sun: &mut self.sun,
                     files: &mut self.files,
-                    car_data: &self.data,
+                    data: REPORT,
                 };
                 let _ = self.panels.show(ui, model, frame);
             });
@@ -658,15 +688,12 @@ mod tests {
     fn the_floating_cards_keep_clear_of_each_other() {
         for size in [(853.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
             let mut harness = Harness::floating(size);
-            // A full scene, a selected car (the longest inspector) and a failed Save.
-            let car = harness.sim.layout().cars[0].id;
-            for _ in 0..MAX_OBSTACLES {
-                harness
-                    .editor
-                    .add(&mut harness.sim, ObstacleKind::Wall, Vec3::ZERO);
+            // A full scene, a selected robot (the longest inspector) and a failed Save.
+            for _ in 0..MOST_BLOCKS {
+                harness.editor.add(&mut harness.scene, ADD_BLOCK, SPAWN);
             }
-            harness.editor.select(Some(Object::Car(car)));
-            harness.files.save(&harness.sim, harness.sun);
+            harness.editor.select(Some(ROBOT));
+            harness.files.save(&harness.scene, harness.sun);
             harness.settle();
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, harness.size);
             let names = [
@@ -701,7 +728,7 @@ mod tests {
             floating::FILE,
             floating::OUTLINER,
             floating::INSPECTOR,
-            // Without an assets folder the car data reports errors.
+            // One of the data files could not be read.
             floating::ERRORS,
             floating::BAR,
         ] {
@@ -720,7 +747,7 @@ mod tests {
         // An open menu takes the pointer too.
         let add = harness.place_of("Add");
         harness.click(add);
-        let entry = harness.place_of("Low block");
+        let entry = harness.place_of("Post");
         assert!(harness.takes(entry));
     }
 
@@ -729,7 +756,7 @@ mod tests {
         let mut harness = Harness::floating((853.0, 480.0));
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, harness.size);
         for (button, entries) in [
-            ("Add", ["Sedan", "Low block"]),
+            ("Add", ["Small robot", "Post"]),
             ("Settings", ["Docked", "Light"]),
         ] {
             let at = harness.place_of(button);
@@ -764,9 +791,9 @@ mod tests {
                 harness.panels.settings.layout = layout;
                 harness.size = egui::vec2(size.0, size.1);
                 harness.settle();
-                harness.editor.start(&mut harness.sim);
+                harness.editor.start(&mut harness.scene);
                 harness.settle();
-                let hash = harness.sim.state_hash();
+                let layout = harness.scene.layout.clone();
                 let texts = harness.frame(Vec::new());
                 assert_eq!(texts.len(), 1, "{texts:?}");
                 let chip = harness.place_of("Stop (E)");
@@ -791,7 +818,7 @@ mod tests {
                 assert!(!harness.panels.hidden, "H is for edit mode");
                 harness.click(chip);
                 assert!(harness.editor.active());
-                assert_eq!(harness.sim.state_hash(), hash);
+                assert_eq!(harness.scene.layout, layout);
                 harness.settle();
                 harness.place_of("Outliner");
             }
@@ -802,7 +829,7 @@ mod tests {
     fn a_hidden_ui_stays_hidden_while_playing() {
         let mut harness = Harness::new();
         harness.press_h();
-        harness.editor.start(&mut harness.sim);
+        harness.editor.start(&mut harness.scene);
         harness.settle();
         assert!(
             harness
@@ -816,7 +843,7 @@ mod tests {
     #[test]
     fn the_theme_is_given_while_playing_too() {
         let mut harness = Harness::new();
-        harness.editor.start(&mut harness.sim);
+        harness.editor.start(&mut harness.scene);
         harness.panels.settings.theme = ThemeName::Light;
         harness.frame(Vec::new());
         assert_eq!(theme::installed(&harness.context), ThemeName::Light);
@@ -849,15 +876,13 @@ mod tests {
             let mut harness = Harness::new();
             harness.panels.settings.layout = layout;
             harness.size = egui::vec2(size.0, size.1);
-            harness.files = SceneFiles::new(Some(dir.clone()), None, &harness.sim, harness.sun);
+            harness.files = LevelFiles::new(Some(dir.clone()), None, &harness.scene, harness.sun);
             harness.files.name = "plain".to_string();
-            harness.files.save(&harness.sim, harness.sun);
-            let obstacles = harness.sim.layout().obstacles.len();
-            harness
-                .editor
-                .add(&mut harness.sim, ObstacleKind::Wall, Vec3::ZERO);
+            harness.files.save(&harness.scene, harness.sun);
+            let obstacles = harness.scene.layout.len();
+            harness.editor.add(&mut harness.scene, ADD_BLOCK, SPAWN);
             harness.files.name = "walled".to_string();
-            harness.files.save(&harness.sim, harness.sun);
+            harness.files.save(&harness.scene, harness.sun);
             std::fs::write(dir.join("broken.json"), "{").expect("writes");
             harness.settle();
             if layout == PanelLayout::Float {
@@ -881,7 +906,7 @@ mod tests {
 
             let plain = harness.place_of("plain");
             harness.click(plain);
-            assert_eq!(harness.sim.layout().obstacles.len(), obstacles);
+            assert_eq!(harness.scene.layout.len(), obstacles);
             assert_eq!(harness.files.name, "plain");
             let texts = harness.frame(Vec::new());
             assert!(!texts.iter().any(|(text, _)| text == "walled"), "closed");
@@ -893,11 +918,11 @@ mod tests {
             harness.settle();
             harness.place_of("later");
             let broken = harness.place_of("broken");
-            let hash = harness.sim.state_hash();
+            let layout = harness.scene.layout.clone();
             harness.click(broken);
             assert!(harness.files.message().is_some_and(|m| m.error));
             assert_eq!(harness.files.name, "plain");
-            assert_eq!(harness.sim.state_hash(), hash);
+            assert_eq!(harness.scene.layout, layout);
             std::fs::remove_dir_all(&dir).expect("cleans up");
         }
     }
@@ -912,7 +937,7 @@ mod tests {
         }
         let mut harness = Harness::new();
         harness.size = egui::vec2(853.0, 480.0);
-        harness.files = SceneFiles::new(Some(dir.clone()), None, &harness.sim, harness.sun);
+        harness.files = LevelFiles::new(Some(dir.clone()), None, &harness.scene, harness.sun);
         harness.settle();
         let open = open_button(&mut harness);
         harness.click(open);
@@ -939,5 +964,78 @@ mod tests {
         harness.click(search);
         harness.press(Key::Num1);
         assert_eq!(harness.editor.tool, Tool::Move);
+    }
+
+    #[test]
+    fn the_fields_of_a_kind_are_drawn_and_changed_by_its_description() {
+        let mut harness = Harness::new();
+        harness.editor.select(Some(ROBOT));
+        harness.settle();
+        for text in ["Body", "Size", "It leads", "Work", "Speed", "Arms", "M"] {
+            harness.place_of(text);
+        }
+        let large = harness.place_of("L");
+        harness.click(large);
+        let value = |harness: &Harness, name| harness.scene.value(ROBOT, name);
+        assert_eq!(value(&harness, "size"), Some(Value::Choice(1)));
+        harness.place_of("large robot 1");
+        // A number is dragged; the whole drag is one undo step.
+        let speed = harness.place_of("Speed") + vec2(100.0, 0.0);
+        let button = |at, pressed| Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        harness.frame(vec![Event::PointerMoved(speed)]);
+        harness.frame(vec![button(speed, true)]);
+        for step in 1..=5 {
+            let at = speed + vec2(8.0 * step as f32, 0.0);
+            harness.frame(vec![Event::PointerMoved(at)]);
+        }
+        harness.frame(vec![button(speed + vec2(40.0, 0.0), false)]);
+        harness.frame(Vec::new());
+        let Some(Value::Integer(dragged)) = value(&harness, "speed") else {
+            panic!("a number");
+        };
+        assert!(dragged > 10, "{dragged}");
+        let mut sun = harness.sun;
+        harness.editor.undo(&mut harness.scene, &mut sun);
+        assert_eq!(value(&harness, "speed"), Some(Value::Integer(0)));
+        harness.editor.undo(&mut harness.scene, &mut sun);
+        assert_eq!(value(&harness, "size"), Some(Value::Choice(0)));
+        assert!(!harness.editor.can_undo());
+        // Another robot can be made to lead instead; the list marks it.
+        harness.editor.add(&mut harness.scene, ADD_LARGE, SPAWN);
+        let added = harness.editor.selected().expect("selected");
+        harness.settle();
+        let lead = harness.place_of("Let it lead");
+        harness.click(lead);
+        assert_eq!(harness.scene.value(added, "leads"), Some(Value::Flag(true)));
+        assert_eq!(value(&harness, "leads"), Some(Value::Flag(false)));
+        let (tag, row) = (harness.place_of("leads"), harness.place_of("large robot 2"));
+        // The name is in the list and in the inspector's title; the list is drawn first.
+        assert!((tag.y - row.y).abs() < 3.0, "{tag:?} {row:?}");
+    }
+
+    #[test]
+    fn zones_are_listed_only_when_there_are_some_and_can_be_chosen() {
+        let mut harness = Harness::new();
+        let texts = harness.frame(Vec::new());
+        assert!(!texts.iter().any(|(text, _)| text.starts_with("ZONES")));
+        let zones = [a_zone()];
+        harness.scene.world.load_passive(&zones, Default::default());
+        harness.settle();
+        harness.place_of("ZONES  1 / 64");
+        let row = harness.place_of("finish");
+        harness.click(row);
+        let id = harness.editor.selected().expect("the zone");
+        assert_eq!(
+            editor::view(&harness.scene, id).map(|z| z.pose),
+            Some(zones[0].pose)
+        );
+        harness.place_of("Yaw");
+        harness.editor.delete(&mut harness.scene);
+        assert!(harness.scene.world.passive.zones.is_empty());
     }
 }

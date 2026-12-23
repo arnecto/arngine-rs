@@ -24,6 +24,7 @@ use crate::base::GRAVITY;
 use crate::car::CarSim;
 use crate::car_type::CarType;
 use crate::debris::MAX_PIECES;
+use crate::level::files::Message;
 use crate::vehicle::WHEEL_COUNT;
 
 /// The only version that can be read.
@@ -804,13 +805,6 @@ impl CarParams {
     }
 }
 
-/// A line for the editor panel.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Status {
-    pub text: String,
-    pub error: bool,
-}
-
 /// The car data files of all types: the values last read from each and what its last
 /// reading gave. The only reader of the files: cars are built from these values.
 #[derive(Debug)]
@@ -819,7 +813,7 @@ pub struct CarFiles {
     assets: Option<PathBuf>,
     /// The last good values of each type; the built-in defaults before there are any.
     params: [CarParams; CarType::ALL.len()],
-    statuses: [Status; CarType::ALL.len()],
+    statuses: [Message; CarType::ALL.len()],
 }
 
 impl CarFiles {
@@ -831,10 +825,7 @@ impl CarFiles {
         let mut files = Self {
             assets,
             params: [CarParams::default(); CarType::ALL.len()],
-            statuses: std::array::from_fn(|_| Status {
-                text: String::new(),
-                error: false,
-            }),
+            statuses: Default::default(),
         };
         let mut rebuild = false;
         for car_type in CarType::ALL {
@@ -845,7 +836,7 @@ impl CarFiles {
                     rebuild |= car_type == sim.car_type();
                     Self::loaded_status(car_type)
                 }
-                Err(error) => Status {
+                Err(error) => Message {
                     text: one_line(&format!("{error}; using the built-in defaults")),
                     error: true,
                 },
@@ -862,8 +853,13 @@ impl CarFiles {
         self.params[car_type.index()]
     }
 
-    pub fn status(&self, car_type: CarType) -> &Status {
+    pub fn status(&self, car_type: CarType) -> &Message {
         &self.statuses[car_type.index()]
+    }
+
+    /// What the last reading of each file gave, in the order of `CarType::ALL`.
+    pub fn statuses(&self) -> &[Message] {
+        &self.statuses
     }
 
     /// The path of a type's file, if there is an assets directory.
@@ -884,8 +880,8 @@ impl CarFiles {
         }
     }
 
-    fn loaded_status(car_type: CarType) -> Status {
-        Status {
+    fn loaded_status(car_type: CarType) -> Message {
+        Message {
             text: format!("Loaded {}.", car_type.data_file()),
             error: false,
         }
@@ -904,7 +900,7 @@ impl CarFiles {
                 sim.set_type_params(car_type, params);
                 Self::loaded_status(car_type)
             }
-            Err(error) => Status {
+            Err(error) => Message {
                 text: one_line(&format!(
                     "{} reload failed, keeping the last good values: {error}",
                     car_type.data_file()

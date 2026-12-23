@@ -1,4 +1,4 @@
-//! The object list: a search field, then cars, obstacles and the sun.
+//! The object list: a search field, then the groups of objects, the zones and the sun.
 
 use egui::{
     Align2, CornerRadius, Margin, Response, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
@@ -8,18 +8,13 @@ use egui::{
 use super::icons::{self, Icon};
 use super::theme::{self, ROW_HEIGHT};
 use super::widgets::IconButton;
-use crate::car::{CarSim, MAX_CARS, MAX_OBSTACLES};
-use crate::editor::{Editor, Object};
-
-/// The groups of objects in the list.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Group {
-    Cars,
-    Obstacles,
-}
+use crate::editor::{self, EditScene, Editor, ObjectView};
+use crate::object::{Group, PropertyKind, Value};
+use crate::world::ObjectId;
+use crate::zone;
 
 /// `fill`: the list takes all the room there is, as in a docked panel.
-pub(super) fn show(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, fill: bool) {
+pub(super) fn show<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mut S, fill: bool) {
     let search_id = egui::Id::unique("outliner search");
     // Taken out of the memory while it is edited, and put back, to copy nothing.
     let mut search =
@@ -34,67 +29,103 @@ pub(super) fn show(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, fill: boo
         });
     ScrollArea::vertical()
         .auto_shrink([false, !fill])
-        .show(ui, |ui| list(ui, editor, sim, search.trim()));
+        .show(ui, |ui| list(ui, editor, scene, search.trim()));
     ui.data_mut(|data| data.insert_temp(search_id, search));
 }
 
-fn list(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, query: &str) {
+/// What was asked for in the list; carried out when the list is drawn.
+#[derive(Default)]
+struct Asked {
+    select: Option<ObjectId>,
+    delete: bool,
+}
+
+fn list<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mut S, query: &str) {
     ui.spacing_mut().item_spacing.y = 1.0;
-    let cars = sim.car_count();
-    let obstacles = sim.layout().obstacles.len();
-    let mut delete = false;
-    for (group, title) in [
-        (Group::Cars, format!("CARS  {cars} / {MAX_CARS}")),
-        (
-            Group::Obstacles,
-            format!("OBSTACLES  {obstacles} / {MAX_OBSTACLES}"),
-        ),
-    ] {
-        heading(ui, &title);
-        for object in Object::all(sim) {
-            let (icon, of, driven) = match object {
-                Object::Car(id) => (Icon::Car, Group::Cars, sim.layout().driven == id),
-                Object::Obstacle(_) => (Icon::Cube, Group::Obstacles, false),
-            };
-            if of != group {
-                continue;
-            }
-            let name = object.name(sim);
-            if !matches(&name, query) {
-                continue;
-            }
-            let selected = editor.highlight() == Some(object);
-            let response = row(ui, icon, &name, selected, driven);
-            if response.clicked() || response.secondary_clicked() {
-                editor.select(Some(object));
-            }
-            response.context_menu(|ui| {
-                let entry = IconButton::new(Icon::Trash, "Delete (Del)")
-                    .align_left()
-                    .min_width(150.0);
-                let button = ui.add_enabled(editor.can_delete(sim), entry);
-                let button = button.on_disabled_hover_text("The last car cannot be deleted.");
-                if button.clicked() {
-                    delete = true;
-                }
-            });
-        }
+    let mut asked = Asked::default();
+    for group in scene.catalog().groups {
+        let objects = scene.objects();
+        list_group(ui, editor, scene, group, objects, query, &mut asked);
     }
-    if delete {
-        editor.delete(sim);
+    // They cannot be added here yet, so the heading is only shown when there are some.
+    if !scene.world().passive.zones.is_empty() {
+        let zones = editor::zones(scene);
+        list_group(ui, editor, scene, &zone::GROUP, zones, query, &mut asked);
+    }
+    if asked.select.is_some() {
+        editor.select(asked.select);
+    }
+    if asked.delete {
+        editor.delete(scene);
     }
     heading(ui, "ENVIRONMENT");
     sun_row(ui, editor, query);
 }
 
+/// A heading with the count, and those of `objects` that are of `group` and fit `query`.
+fn list_group<'a, S: EditScene>(
+    ui: &mut Ui,
+    editor: &Editor<S>,
+    scene: &S,
+    group: &'static Group,
+    objects: impl Iterator<Item = ObjectView<'a>>,
+    query: &str,
+    asked: &mut Asked,
+) {
+    let count = editor::count(scene, group);
+    heading(ui, &format!("{}  {count} / {}", group.title, group.most));
+    for object in objects.filter(|object| std::ptr::eq(object.group, group)) {
+        let name = object.name.to_string();
+        if !matches(&name, query) {
+            continue;
+        }
+        // The selection as this frame's clicks leave it.
+        let selected = match asked.select {
+            Some(chosen) => chosen == object.id,
+            None => editor.is_selected(object.id),
+        };
+        let response = row(
+            ui,
+            Icon::Marks(group.icon),
+            &name,
+            selected,
+            tag(scene, &object),
+        );
+        if response.clicked() || response.secondary_clicked() {
+            asked.select = Some(object.id);
+        }
+        response.context_menu(|ui| {
+            let entry = IconButton::new(Icon::Trash, "Delete (Del)")
+                .align_left()
+                .min_width(150.0);
+            let button = ui.add_enabled(editor.can_delete(scene), entry);
+            let button = button.on_disabled_hover_text(group.needed);
+            if button.clicked() {
+                asked.delete = true;
+            }
+        });
+    }
+}
+
+/// What marks an object that has something only one can have.
+fn tag<S: EditScene>(scene: &S, object: &ObjectView) -> Option<&'static str> {
+    let mut properties = object.sections.iter().flat_map(|s| s.properties);
+    properties.find_map(|property| match property.kind {
+        PropertyKind::OnlyOne { tag, .. } => {
+            (scene.value(object.id, property.name) == Some(Value::Flag(true))).then_some(tag)
+        }
+        _ => None,
+    })
+}
+
 /// The sun is not an object of the editor: choosing it selects nothing, which shows the
 /// sun in the inspector. The row is marked only if it was chosen itself.
-fn sun_row(ui: &mut Ui, editor: &mut Editor, query: &str) {
+fn sun_row<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, query: &str) {
     let id = egui::Id::unique("outliner sun chosen");
-    let nothing = editor.highlight().is_none();
+    let nothing = editor.selected().is_none();
     let chosen = nothing && ui.data(|data| data.get_temp(id).unwrap_or(false));
     let mut now = chosen;
-    if matches("sun", query) && row(ui, Icon::Sun, "Sun", chosen, false).clicked() {
+    if matches("sun", query) && row(ui, Icon::Sun, "Sun", chosen, None).clicked() {
         editor.select(None);
         now = true;
     } else if !nothing {
@@ -124,8 +155,8 @@ fn heading(ui: &mut Ui, title: &str) {
     );
 }
 
-/// One line of the list.
-fn row(ui: &mut Ui, icon: Icon, name: &str, selected: bool, driven: bool) -> Response {
+/// One line of the list, with `tag` in a frame at its end.
+fn row(ui: &mut Ui, icon: Icon, name: &str, selected: bool, tag: Option<&'static str>) -> Response {
     let theme = theme::of(ui.ctx());
     let size = vec2(ui.available_width(), ROW_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -151,9 +182,9 @@ fn row(ui: &mut Ui, icon: Icon, name: &str, selected: bool, driven: bool) -> Res
     );
     icons::paint(painter, icon_rect, icon, color);
     let mut right = rect.right() - 8.0;
-    if driven {
+    if let Some(tag) = tag {
         let font = TextStyle::Small.resolve(ui.style());
-        let tag = painter.layout_no_wrap("driven".to_owned(), font, color);
+        let tag = painter.layout_no_wrap(tag.to_owned(), font, color);
         let size = tag.size() + vec2(12.0, 2.0);
         let frame =
             egui::Rect::from_min_size(pos2(right - size.x, rect.center().y - size.y / 2.0), size);

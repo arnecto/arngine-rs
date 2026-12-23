@@ -10,7 +10,8 @@ use egui::{
 use super::icons::{self, Icon};
 use super::theme::{self, ROW_HEIGHT};
 use super::widgets::IconButton;
-use super::{Actions, EditorUi, Model, Spawn, inspector, outliner, settings, status, toolbar};
+use super::{Actions, EditorUi, Model, inspector, outliner, settings, status, toolbar};
+use crate::editor::{EditScene, Spawn};
 
 /// Distance of the cards from the edges of the window, in points.
 const MARGIN: f32 = 12.0;
@@ -38,19 +39,19 @@ pub(super) fn card_id(name: &'static str) -> Id {
     Id::unique(("editor card", name))
 }
 
-pub(super) fn show(
+pub(super) fn show<S: EditScene>(
     context: &Context,
     panels: &mut EditorUi,
-    model: Model<'_>,
+    model: Model<'_, S>,
     spawn: Spawn,
     actions: &mut Actions,
 ) {
     let Model {
         editor,
-        sim,
+        scene,
         sun,
         files,
-        car_data,
+        data,
     } = model;
     let screen = context.content_rect();
     let top = screen.top() + MARGIN;
@@ -62,7 +63,7 @@ pub(super) fn show(
         Frame::NONE.inner_margin(Margin::same(6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                toolbar::file_controls(ui, editor, sim, sun, files, true);
+                toolbar::file_controls(ui, editor, scene, sun, files, true);
             });
         });
     });
@@ -70,7 +71,7 @@ pub(super) fn show(
     card(context, OUTLINER, pos2(left, below), LEFT_WIDTH, |ui| {
         ui.set_max_height(bottom - below - 2.0);
         titled(ui, OUTLINER, "Outliner", |ui| {
-            outliner::show(ui, editor, sim, false);
+            outliner::show(ui, editor, scene, false);
         });
     });
     card(
@@ -84,12 +85,12 @@ pub(super) fn show(
                 ScrollArea::vertical()
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        inspector::show(ui, editor, sim, sun, car_data, actions);
+                        inspector::show(ui, editor, scene, sun, data, actions);
                     });
             });
         },
     );
-    if status::has_errors(files, car_data) {
+    if status::has_errors(files, data) {
         let from = left + LEFT_WIDTH + GAP;
         let width = (right - GAP - from).min(ERRORS_WIDTH);
         card(context, ERRORS, pos2(from, top), width, |ui| {
@@ -97,7 +98,7 @@ pub(super) fn show(
             Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
                 ScrollArea::vertical()
                     .auto_shrink([false, true])
-                    .show(ui, |ui| status::errors(ui, files, car_data));
+                    .show(ui, |ui| status::errors(ui, files, data));
             });
         });
     }
@@ -108,13 +109,13 @@ pub(super) fn show(
         .show(context, |ui| {
             card_frame(ui).inner_margin(Margin::same(6)).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    toolbar::history(ui, editor, sim, sun);
+                    toolbar::history(ui, editor, scene, sun);
                     ui.separator();
                     toolbar::tools(ui, editor, &mut panels.settings.snap);
                     ui.separator();
-                    toolbar::add_menu(ui, editor, sim, spawn);
+                    toolbar::add_menu(ui, editor, scene, spawn);
                     ui.separator();
-                    toolbar::play(ui, editor, sim);
+                    toolbar::play(ui, editor, scene);
                     ui.separator();
                     let gear = ui.add(IconButton::new(Icon::Gear, "Settings"));
                     settings::menu(&gear, &mut panels.settings);

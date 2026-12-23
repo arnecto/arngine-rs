@@ -14,8 +14,8 @@ pub const MAX_ZONES: usize = 64;
 /// The longest name of a zone, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
 
-/// How the object list shows zones.
-pub const GROUP: Group = Group {
+/// How the object list shows zones. A static: the editor knows a group by its address.
+pub static GROUP: Group = Group {
     title: "ZONES",
     many: "zones",
     // A dashed square.

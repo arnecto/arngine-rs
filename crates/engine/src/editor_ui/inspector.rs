@@ -1,49 +1,61 @@
-//! The inspector: the fields of the selected object, or else the light and the car data.
+//! The inspector: the fields of the selected object, as its kind describes them, or else the
+//! light and what became of the data files.
 
 use std::ops::RangeInclusive;
 
 use egui::{Align, DragValue, Layout, Sense, Slider, TextStyle, Ui, vec2};
 use glam::Vec3;
 
-use super::Actions;
 use super::icons::{self, Icon};
 use super::theme::{self, ROW_HEIGHT};
 use super::widgets::{IconButton, Tag, field, number_style, section, segmented, single, triple};
-use crate::car::launch::{Direction, MAX_SPEED_KMH, MAX_SPIN_DPS};
-use crate::car::{CarId, CarSim};
-use crate::car_params::CarFiles;
-use crate::car_type::CarType;
-use crate::editor::{Editor, Object};
+use super::{Actions, DataReport};
+use crate::base::Pose;
+use crate::editor::{self, EditScene, Editor, ObjectView};
+use crate::object::{Property, PropertyKind, Turns, Value};
 use crate::placement;
 use crate::sun::{self, Sun};
+use crate::world::ObjectId;
 
 /// Everything below the panel's title.
-pub(super) fn show(
+pub(super) fn show<S: EditScene>(
     ui: &mut Ui,
-    editor: &mut Editor,
-    sim: &mut CarSim,
+    editor: &mut Editor<S>,
+    scene: &mut S,
     sun: &mut Sun,
-    car_data: &CarFiles,
+    data: DataReport<'_>,
     actions: &mut Actions,
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
-    let selected = editor.highlight().and_then(|o| o.pose(sim).map(|_| o));
-    let Some(object) = selected else {
+    let selected = editor.selected();
+    let Some(id) = selected.filter(|&id| editor::view(scene, id).is_some()) else {
         title(ui, Icon::Sun, "Sun", |_| {});
         spaced(ui, "Light", |ui| sun_controls(ui, sun));
-        spaced(ui, "Car data", |ui| car_data_lines(ui, car_data));
+        if !data.lines.is_empty() {
+            spaced(ui, data.title, |ui| data_lines(ui, data));
+        }
         return;
     };
     // Widget identities depend on the object, so that text typed for one object is never
     // applied to another.
-    ui.push_id(object, |ui| {
-        if !header(ui, editor, sim, object, actions) {
+    ui.push_id(id, |ui| {
+        let Some(object) = editor::view(scene, id) else {
+            return;
+        };
+        let (pose, turns, sections) = (object.pose, object.turns, object.sections);
+        if header(ui, editor, scene, &object, actions) {
+            editor.delete(scene);
             return;
         }
-        spaced(ui, "Transform", |ui| transform(ui, editor, sim, object));
-        if let Object::Car(id) = object {
-            spaced(ui, "Vehicle", |ui| vehicle(ui, editor, sim, id));
-            spaced(ui, "Launch", |ui| launch(ui, editor, sim));
+        spaced(ui, "Transform", |ui| {
+            transform(ui, editor, scene, pose, turns);
+        });
+        for section in sections {
+            spaced(ui, section.title, |ui| {
+                for property in section.properties {
+                    property_field(ui, editor, scene, id, property);
+                }
+            });
         }
     });
 }
@@ -75,33 +87,27 @@ fn title(ui: &mut Ui, icon: Icon, name: &str, buttons: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// The title of an object with Focus and Delete. Returns `false` if it was deleted.
-fn header(
+/// The title of an object with Focus and Delete. Returns whether it is to be deleted.
+fn header<S: EditScene>(
     ui: &mut Ui,
-    editor: &mut Editor,
-    sim: &mut CarSim,
-    object: Object,
+    editor: &Editor<S>,
+    scene: &S,
+    object: &ObjectView,
     actions: &mut Actions,
 ) -> bool {
-    let icon = match object {
-        Object::Car(_) => Icon::Car,
-        Object::Obstacle(_) => Icon::Cube,
-    };
-    let deletable = editor.can_delete(sim);
+    let deletable = editor.can_delete(scene);
     let mut delete = false;
-    title(ui, icon, &object.name(sim), |ui| {
+    let icon = Icon::Marks(object.group.icon);
+    title(ui, icon, &object.name.to_string(), |ui| {
         let button = ui.add_enabled(deletable, IconButton::new(Icon::Trash, ""));
         delete = button
             .on_hover_text("Delete (Del)")
-            .on_disabled_hover_text("The last car cannot be deleted.")
+            .on_disabled_hover_text(object.group.needed)
             .clicked();
         let button = ui.add(IconButton::new(Icon::Focus, ""));
         actions.focus |= button.on_hover_text("Focus (C)").clicked();
     });
-    if delete {
-        editor.delete(sim);
-    }
-    !delete
+    delete
 }
 
 /// A number field. Returns the new value only when the user changed it.
@@ -128,12 +134,15 @@ fn number(
     response.changed().then_some(shown as f32)
 }
 
-/// Position, and for a car the rotation.
-fn transform(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object) {
+/// Position, and the rotation or the yaw alone.
+fn transform<S: EditScene>(
+    ui: &mut Ui,
+    editor: &mut Editor<S>,
+    scene: &mut S,
+    pose: Pose,
+    turns: Turns,
+) {
     let theme = theme::of(ui.ctx());
-    let Some(pose) = object.pose(sim) else {
-        return;
-    };
     let position = pose.position;
     field(ui, "Position", "Position, m", |ui| {
         let area = f64::from(placement::AREA);
@@ -163,23 +172,21 @@ fn transform(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object)
         });
         if new.iter().any(Option::is_some) {
             let edited = Vec3::from_array(std::array::from_fn(|i| new[i].unwrap_or(position[i])));
-            editor.set_position(sim, edited);
+            editor.set_position(scene, edited);
         }
     });
-    if matches!(object, Object::Car(_)) {
-        rotation(ui, editor, sim, object);
-    } else {
-        obstacle_yaw(ui, editor, sim, object);
+    // As it is now: a new position does not turn it.
+    let angles = placement::euler_degrees(pose.rotation);
+    match turns {
+        Turns::Free => rotation(ui, editor, scene, angles),
+        Turns::Yaw => yaw(ui, editor, scene, angles),
     }
 }
 
-/// An obstacle turns about the vertical only.
-fn obstacle_yaw(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object) {
+/// The field of an object that turns about the vertical only.
+fn yaw<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mut S, angles: [f32; 3]) {
     let theme = theme::of(ui.ctx());
-    let Some(pose) = object.pose(sim) else {
-        return;
-    };
-    let [yaw, ..] = placement::euler_degrees(pose.rotation);
+    let [yaw, pitch, roll] = angles;
     field(ui, "Yaw", "Yaw, degrees", |ui| {
         let tag = Tag {
             letter: "Y",
@@ -191,17 +198,13 @@ fn obstacle_yaw(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Obje
             new = number(ui, size, yaw, -360.0..=360.0, 0.5);
         });
         if let Some(new) = new {
-            editor.set_yaw(sim, new);
+            editor.set_angles(scene, [new, pitch, roll]);
         }
     });
 }
 
-fn rotation(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object) {
+fn rotation<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mut S, angles: [f32; 3]) {
     let theme = theme::of(ui.ctx());
-    let Some(pose) = object.pose(sim) else {
-        return;
-    };
-    let angles = placement::euler_degrees(pose.rotation);
     field(ui, "Rotation", "Rotation, degrees", |ui| {
         let ranges = [-360.0..=360.0, -90.0..=90.0, -360.0..=360.0];
         let tags = [
@@ -227,98 +230,89 @@ fn rotation(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object) 
         });
         if new.iter().any(Option::is_some) {
             let edited = std::array::from_fn(|i| new[i].unwrap_or(angles[i]));
-            editor.set_car_angles(sim, edited);
+            editor.set_angles(scene, edited);
         }
     });
 }
 
-/// The type of the car, and whether it is the driven one.
-fn vehicle(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, id: CarId) {
-    // A change only asks for the type; the window rebuilds the car for it.
-    let Some(mut car_type) = sim.layout().car(id).map(|c| c.car_type) else {
+/// The control of one property, by its description. A choice is an undo step of its own; a
+/// number that is dragged or typed ends its step as the other fields do.
+fn property_field<S: EditScene>(
+    ui: &mut Ui,
+    editor: &mut Editor<S>,
+    scene: &mut S,
+    id: ObjectId,
+    property: &'static Property,
+) {
+    let Some(value) = scene.value(id, property.name) else {
         return;
     };
-    field(ui, "Type", "Car type", |ui| {
-        segmented(
-            ui,
-            &mut car_type,
-            &CarType::ALL,
-            CarType::label,
-            CarType::label,
-        );
-    });
-    editor.set_car_type(sim, car_type);
-    let other = sim.layout().driven != id;
-    let label = if other {
-        "Drive this car"
-    } else {
-        "This is the driven car"
-    };
-    let drive = IconButton::new(Icon::Car, label)
-        .boxed()
-        .min_width(ui.available_width());
-    if ui.add_enabled(other, drive).clicked() {
-        editor.drive(sim);
-    }
-}
-
-/// The short names of the launch directions, which fit a narrow panel.
-fn short_name(direction: Direction) -> &'static str {
-    match direction {
-        Direction::Forward => "Fwd",
-        Direction::Right => "Right",
-        Direction::Back => "Back",
-        Direction::Left => "Left",
-    }
-}
-
-/// Speed, direction and spin the car is thrown with.
-fn launch(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
-    let theme = theme::of(ui.ctx());
-    field(ui, "Speed, km/h", "Launch speed", |ui| {
-        let mut speed = editor.launch(sim).speed_kmh;
-        let range = 0..=MAX_SPEED_KMH;
-        number_style(ui);
-        let size = vec2(ui.available_width(), ROW_HEIGHT);
-        let widget = DragValue::new(&mut speed).range(range).speed(1.0);
-        if ui.add_sized(size, widget).changed() {
-            editor.set_speed_kmh(sim, speed);
+    let Property {
+        name, label, hint, ..
+    } = *property;
+    match (&property.kind, value) {
+        (PropertyKind::Choice(options), Value::Choice(chosen)) => {
+            let mut new = chosen;
+            field(ui, label, hint, |ui| segmented(ui, &mut new, options));
+            if new != chosen {
+                editor.choose(scene, id, name, Value::Choice(new));
+            }
         }
-    });
-    field(ui, "Direction", "Launch direction", |ui| {
-        let mut direction = editor.launch(sim).direction;
-        segmented(
-            ui,
-            &mut direction,
-            &Direction::ALL,
-            short_name,
-            Direction::name,
-        );
-        editor.set_direction(sim, direction);
-    });
-    field(ui, "Spin, °/s", "Launch spin, degrees per second", |ui| {
-        // Pitch, roll and yaw, as in `launch::Spin`.
-        let mut spin = editor.launch(sim).spin_dps;
-        let hints = [
-            "Spin pitch, °/s: launch spin about the car's side axis; + raises the nose",
-            "Spin roll, °/s: launch spin about the car's length; + rolls to the right",
-            "Spin yaw, °/s: launch spin about the car's vertical; + turns to the left",
-        ];
-        let tags = [("P", hints[0]), ("R", hints[1]), ("Y", hints[2])].map(|(letter, hint)| Tag {
-            letter,
-            color: theme.dim,
-            hint,
-        });
-        let mut changed = false;
-        triple(ui, tags, |ui, i, size| {
-            let range = -MAX_SPIN_DPS..=MAX_SPIN_DPS;
-            let widget = DragValue::new(&mut spin[i]).range(range).speed(5.0);
-            changed |= ui.add_sized(size, widget).on_hover_text(hints[i]).changed();
-        });
-        if changed {
-            editor.set_spin_dps(sim, spin);
+        (PropertyKind::Integer { least, most, drag }, Value::Integer(mut number)) => {
+            field(ui, label, hint, |ui| {
+                number_style(ui);
+                let size = vec2(ui.available_width(), ROW_HEIGHT);
+                let widget = DragValue::new(&mut number)
+                    .range(*least..=*most)
+                    .speed(*drag);
+                if ui.add_sized(size, widget).changed() {
+                    editor.set_value(scene, id, name, Value::Integer(number));
+                }
+            });
         }
-    });
+        (
+            PropertyKind::Integers {
+                least,
+                most,
+                drag,
+                parts,
+            },
+            Value::Integers(mut numbers),
+        ) => {
+            let color = theme::of(ui.ctx()).dim;
+            field(ui, label, hint, |ui| {
+                let tags = parts.each_ref().map(|part| Tag {
+                    letter: part.letter,
+                    color,
+                    hint: part.hint,
+                });
+                let mut changed = false;
+                triple(ui, tags, |ui, i, size| {
+                    let widget = DragValue::new(&mut numbers[i])
+                        .range(*least..=*most)
+                        .speed(*drag);
+                    let response = ui.add_sized(size, widget);
+                    changed |= response.on_hover_text(parts[i].hint).changed();
+                });
+                if changed {
+                    editor.set_value(scene, id, name, Value::Integers(numbers));
+                }
+            });
+        }
+        (PropertyKind::OnlyOne { take, taken, .. }, Value::Flag(has)) => {
+            let Some(icon) = scene.object(id).map(|object| object.group.icon) else {
+                return;
+            };
+            let button = IconButton::new(Icon::Marks(icon), if has { taken } else { take })
+                .boxed()
+                .min_width(ui.available_width());
+            if ui.add_enabled(!has, button).clicked() {
+                editor.choose(scene, id, name, Value::Flag(true));
+            }
+        }
+        // A scene that gives a value of another type: there is nothing sensible to show.
+        _ => {}
+    }
 }
 
 /// Azimuth and elevation of the sun.
@@ -362,12 +356,11 @@ fn slider(ui: &mut Ui, value: &mut f64, range: RangeInclusive<f64>) -> bool {
         .changed()
 }
 
-/// What the last reading of each car type's data file gave.
-fn car_data_lines(ui: &mut Ui, files: &CarFiles) {
+/// What the last reading of each data file gave.
+fn data_lines(ui: &mut Ui, data: DataReport<'_>) {
     let theme = theme::of(ui.ctx());
-    for car_type in CarType::ALL {
-        let status = files.status(car_type);
-        let color = if status.error { theme.error } else { theme.dim };
-        ui.colored_label(color, status.text.as_str());
+    for line in data.lines {
+        let color = if line.error { theme.error } else { theme.dim };
+        ui.colored_label(color, line.text.as_str());
     }
 }

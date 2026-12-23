@@ -62,6 +62,8 @@ use crate::sun::{self, Sun};
 use crate::world::ObjectIds;
 use crate::zone::{self, MAX_NAME_CHARS, MAX_ZONES, Zone, ZoneShape, Zones};
 
+pub mod files;
+
 /// The version written into new files.
 pub const FORMAT_VERSION: u32 = 3;
 /// The directory of level files, next to `assets` (the repository root).
@@ -1050,6 +1052,7 @@ mod tests {
         ],
         additions: &[],
         older: None,
+        keys: "",
     };
     const BULB: PropertyKind = PropertyKind::Choice(&[
         Choice {

@@ -28,7 +28,7 @@ use crate::car_body::{
 use crate::car_type::CarType;
 use crate::debris::{MAX_PIECES, MAX_SPARKS, Material, Particle};
 use crate::editor::gizmo::Camera;
-use crate::editor::{self, Object, Ray};
+use crate::editor::{self, Ray};
 use crate::engine_bay::{self, BAY_COLOUR_COUNT, BayMesh, EngineBay};
 use crate::fly_camera::{FlyCamera, FlyInput};
 use crate::follow_camera::FollowCamera;
@@ -51,6 +51,7 @@ use crate::stats::DrawCount;
 use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
 use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
+use crate::world::ObjectId;
 
 /// File name of the cars' shader in `assets/shaders/`, joined after the engine's.
 pub const SHADER_FILE: &str = "car.wgsl";
@@ -739,7 +740,7 @@ pub struct CarRenderer {
     editing: bool,
     /// The free camera of edit mode, from its first frame on.
     fly: Option<FlyCamera>,
-    highlight: Option<Object>,
+    highlight: Option<ObjectId>,
     /// What is measured, if `enable_stats` was called.
     stats: Option<Box<RenderStats>>,
 }
@@ -1498,7 +1499,7 @@ impl CarRenderer {
 
     /// What the editor wants to see: the free camera (`editing`) instead of the chase
     /// camera, and the object to highlight.
-    pub fn set_edit_view(&mut self, editing: bool, highlight: Option<Object>) {
+    pub fn set_edit_view(&mut self, editing: bool, highlight: Option<ObjectId>) {
         self.editing = editing;
         self.highlight = highlight;
     }
@@ -1621,7 +1622,7 @@ impl CarRenderer {
         let mut rebuild_time = Duration::ZERO;
         let mut rebuild_parts = RebuildTimes::default();
         for (index, ((built, car), spawn)) in cars.zip(&sim.layout().cars).enumerate() {
-            let selected = self.highlight == Some(Object::Car(spawn.id));
+            let selected = self.highlight == Some(spawn.id.object());
             timed(&mut upload_time, || {
                 built.update_instances(gpu, car, selected)
             });
@@ -1652,10 +1653,8 @@ impl CarRenderer {
             // The shadow maps follow the driven car.
             focus: sim.car_pose().position,
             props: sim.world().props(),
-            highlight: match self.highlight {
-                Some(Object::Obstacle(id)) => Some(id.prop()),
-                _ => None,
-            },
+            // A car is no prop; its own instances show it.
+            highlight: self.highlight,
         };
         let cars = InFrame {
             layer: &self.layer,

@@ -13,12 +13,14 @@ use winit::window::Window;
 use crate::app::{App, KeyPress, RunReport};
 use crate::assets::Folders;
 use crate::car::{self, CarEvent, CarSim};
+use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
 use crate::car_model::CarLibrary;
+use crate::car_objects::CATALOG;
 use crate::car_params::CarFiles;
 use crate::car_renderer::{self, CarRenderer};
 use crate::car_type::CarType;
-use crate::editor::{self, Command, Editor};
-use crate::editor_ui;
+use crate::editor::{Command, Spawn};
+use crate::editor_ui::{self, DataReport};
 use crate::fly_camera::FlyInput;
 use crate::gpu::{Gpu, RenderOptions};
 use crate::hooks::{CarHooks, FrameInfo};
@@ -27,7 +29,7 @@ use crate::input::{Binding, Input, KeyCode};
 use crate::parts::PartState;
 use crate::profile::{Profile, RenderStats};
 use crate::render;
-use crate::scene_file::{SceneData, SceneFiles};
+use crate::scene_file::SceneData;
 use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
 use crate::vehicle::CarInput;
@@ -242,7 +244,7 @@ impl CarApp {
             KeyCode::KeyE if !repeat => {
                 editor.toggle();
                 if editor.active() {
-                    eprintln!("info: edit mode; {}", editor::KEYS);
+                    eprintln!("info: edit mode; {}", CATALOG.keys);
                 }
             }
             KeyCode::Enter | KeyCode::NumpadEnter if !repeat => {
@@ -264,8 +266,12 @@ impl CarApp {
             }
             _ => {
                 // In run mode the arrows drive; only the launch settings are editor keys.
-                let command = edit_command(key).filter(|&c| editor.accepts(c))?;
-                editor.command(sim, command);
+                if let Some(launch) = launch_key(key) {
+                    car_editor::launch_key(editor, sim, launch);
+                } else {
+                    let command = edit_command(key).filter(|_| editor.active())?;
+                    editor.command(sim, command);
+                }
             }
         }
         Some(editor.status(sim))
@@ -347,10 +353,10 @@ impl App for CarApp {
         else {
             return false;
         };
-        let before = editor.summary(sim);
+        let before = car_editor::summary(editor, sim);
         // The sun is edited on a copy, because the renderer also lends its device.
         let mut sun = *renderer.sun_mut();
-        let spawn = editor_ui::Spawn {
+        let spawn = Spawn {
             at: renderer.look_point(),
             facing: renderer
                 .last_view()
@@ -365,10 +371,13 @@ impl App for CarApp {
         layer.run(window, renderer.gpu(), |ui| {
             let model = editor_ui::Model {
                 editor,
-                sim,
+                scene: sim,
                 sun: &mut sun,
                 files,
-                car_data: car_files,
+                data: DataReport {
+                    title: "Car data",
+                    lines: car_files.statuses(),
+                },
             };
             focus |= panels.show(ui, model, frame).focus;
         });
@@ -376,7 +385,7 @@ impl App for CarApp {
         if focus {
             renderer.centre_view(editor.centre(sim));
         }
-        editor.summary(sim) != before
+        car_editor::summary(editor, sim) != before
     }
 
     /// Only in edit mode.
@@ -391,7 +400,7 @@ impl App for CarApp {
     fn render(&mut self, ui: Option<&mut UiLayer>) {
         self.sync_car_type();
         if let Some(renderer) = &mut self.renderer {
-            renderer.set_edit_view(self.editor.active(), self.editor.highlight());
+            renderer.set_edit_view(self.editor.active(), self.editor.selected());
             renderer.render(&self.sim, ui);
         }
     }
@@ -528,9 +537,16 @@ fn edit_command(key: KeyCode) -> Option<Command> {
         KeyCode::KeyX => Command::RollRight,
         KeyCode::KeyF => Command::PitchUp,
         KeyCode::KeyV => Command::PitchDown,
-        KeyCode::Equal | KeyCode::NumpadAdd => Command::Faster,
-        KeyCode::Minus | KeyCode::NumpadSubtract => Command::Slower,
-        KeyCode::KeyT => Command::TurnLaunch,
+        _ => return None,
+    })
+}
+
+/// The launch key that a key is, in every mode.
+fn launch_key(key: KeyCode) -> Option<LaunchKey> {
+    Some(match key {
+        KeyCode::Equal | KeyCode::NumpadAdd => LaunchKey::Faster,
+        KeyCode::Minus | KeyCode::NumpadSubtract => LaunchKey::Slower,
+        KeyCode::KeyT => LaunchKey::Turn,
         _ => return None,
     })
 }
@@ -704,6 +720,9 @@ mod tests {
         assert_eq!(tap(&mut app, &mut input, KeyCode::ArrowUp), None);
         assert_eq!(send(&mut app, &mut input, KeyCode::KeyE, false), None);
         assert!(!app.ui_takes_keys());
+        // The launch keys work in both.
+        let status = tap(&mut app, &mut input, KeyCode::Equal).expect("a status");
+        assert!(status.contains("launch 10 km/h"), "{status}");
     }
 
     #[test]

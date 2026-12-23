@@ -1,15 +1,12 @@
-//! The bar at the bottom: mode and selection, keys, car data, frame rate and the result
+//! The bar at the bottom: mode and selection, keys, data files, frame rate and the result
 //! of the last file action.
 
 use egui::{Sense, Ui, vec2};
 
 use super::icons::{self, Icon};
-use super::theme;
-use crate::car::CarSim;
-use crate::car_params::CarFiles;
-use crate::car_type::CarType;
-use crate::editor::Editor;
-use crate::scene_file::SceneFiles;
+use super::{DataReport, theme};
+use crate::editor::{EditScene, Editor};
+use crate::level::files::LevelFiles;
 
 /// The keys that have no button in the editor.
 const HINTS: &str = "RMB look · WASD fly · wheel forward/back · C focus · Del delete · H hide UI · 1 select · 2 move · 3 rotate";
@@ -38,12 +35,12 @@ impl FrameRate {
 }
 
 /// `seconds` is the length of the last frame.
-pub(super) fn show(
+pub(super) fn show<S: EditScene>(
     ui: &mut Ui,
-    editor: &Editor,
-    sim: &CarSim,
-    files: &SceneFiles,
-    car_data: &CarFiles,
+    editor: &Editor<S>,
+    scene: &S,
+    files: &LevelFiles<S>,
+    data: DataReport<'_>,
     seconds: f32,
 ) {
     let theme = theme::of(ui.ctx());
@@ -56,9 +53,9 @@ pub(super) fn show(
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
-        ui.label(editor.status(sim));
+        ui.label(editor.status(scene));
         ui.colored_label(theme.dim, HINTS);
-        car_data_result(ui, car_data);
+        data_result(ui, data);
         if let Some(rate) = rate.shown {
             ui.colored_label(theme.dim, format!("{rate:.0} fps"));
         }
@@ -73,49 +70,44 @@ pub(super) fn show(
     });
 }
 
-/// Whether the last file action or the reading of a car data file failed.
-pub(super) fn has_errors(files: &SceneFiles, car_data: &CarFiles) -> bool {
-    files.message().is_some_and(|message| message.error)
-        || CarType::ALL
-            .iter()
-            .any(|&car_type| car_data.status(car_type).error)
+/// Whether the last file action or the reading of a data file failed.
+pub(super) fn has_errors<S: EditScene>(files: &LevelFiles<S>, data: DataReport<'_>) -> bool {
+    files.message().is_some_and(|message| message.error) || data.lines.iter().any(|line| line.error)
 }
 
 /// What failed, one line each; where there is no status bar.
-pub(super) fn errors(ui: &mut Ui, files: &SceneFiles, car_data: &CarFiles) {
+pub(super) fn errors<S: EditScene>(ui: &mut Ui, files: &LevelFiles<S>, data: DataReport<'_>) {
     let color = theme::of(ui.ctx()).error;
-    if let Some(message) = files.message().filter(|message| message.error) {
-        ui.colored_label(color, message.text.as_str());
-    }
-    for car_type in CarType::ALL {
-        let status = car_data.status(car_type);
-        if status.error {
-            ui.colored_label(color, status.text.as_str());
+    for message in files.message().into_iter().chain(data.lines) {
+        if message.error {
+            ui.colored_label(color, message.text.as_str());
         }
     }
 }
 
-/// A tick if every car data file was read; else what was wrong.
-fn car_data_result(ui: &mut Ui, files: &CarFiles) {
+/// A tick if every data file was read; else what was wrong.
+fn data_result(ui: &mut Ui, data: DataReport<'_>) {
+    if data.lines.is_empty() {
+        return;
+    }
     let theme = theme::of(ui.ctx());
-    let statuses = CarType::ALL.map(|car_type| files.status(car_type));
-    if statuses.iter().any(|status| status.error) {
-        for status in statuses.iter().filter(|status| status.error) {
-            ui.colored_label(theme.error, status.text.as_str());
+    if data.lines.iter().any(|line| line.error) {
+        for line in data.lines.iter().filter(|line| line.error) {
+            ui.colored_label(theme.error, line.text.as_str());
         }
         return;
     }
     let response = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.colored_label(theme.dim, "Car data");
+            ui.colored_label(theme.dim, data.title);
             let (rect, _) = ui.allocate_exact_size(vec2(icons::SIZE, icons::SIZE), Sense::hover());
             icons::paint(ui.painter(), rect, Icon::Check, theme.dim);
         })
         .response;
     response.on_hover_ui(|ui| {
-        for status in statuses {
-            ui.label(status.text.as_str());
+        for line in data.lines {
+            ui.label(line.text.as_str());
         }
     });
 }

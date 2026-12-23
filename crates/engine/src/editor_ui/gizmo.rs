@@ -5,9 +5,8 @@
 use egui::{Color32, Pos2, Shape, Stroke, Ui, pos2};
 
 use super::theme::{self, Theme};
-use crate::car::CarSim;
-use crate::editor::Editor;
 use crate::editor::gizmo::{Axis, Camera, Handle, Ring};
+use crate::editor::{EditScene, Editor};
 
 /// Line widths, and the length of an arrow head, in points.
 const WIDTH: f32 = 3.0;
@@ -24,8 +23,8 @@ fn color(theme: &Theme, axis: Axis) -> Color32 {
 
 /// Call after the docked panels, so that `root` holds what is left for the 3D view; cards
 /// and menus lie above.
-pub(super) fn draw(root: &Ui, editor: &Editor, sim: &CarSim, camera: &Camera) {
-    let shapes = editor.handles(sim, camera);
+pub(super) fn draw<S: EditScene>(root: &Ui, editor: &Editor<S>, scene: &S, camera: &Camera) {
+    let shapes = editor.handles(scene, camera);
     if shapes.is_empty() {
         return;
     }
@@ -38,7 +37,7 @@ pub(super) fn draw(root: &Ui, editor: &Editor, sim: &CarSim, camera: &Camera) {
         .filter(|_| !context.is_pointer_over_egui());
     let hovered = pointer.and_then(|at| {
         let pixel = (f64::from(at.x * scale), f64::from(at.y * scale));
-        editor.handle_at(sim, camera, pixel)
+        editor.handle_at(scene, camera, pixel)
     });
     let active = editor.grabbed_handle().or(hovered);
     let painter = root.painter_at(root.available_rect_before_wrap());

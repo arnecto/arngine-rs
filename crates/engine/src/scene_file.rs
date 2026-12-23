@@ -2,20 +2,16 @@
 //! of a level that `CarSim` starts from, and the versions 1 and 2 of the format, which only
 //! the car scene wrote and which are only read. Version 3 and all checks are in `level`.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Deserialize;
 
 use crate::base::Pose;
 use crate::car::launch::Launch;
-use crate::car::{CarSim, Layout, ObstacleKind};
+use crate::car::{CarSim, ObstacleKind};
 use crate::car_objects::{self, CATALOG};
 use crate::car_type::CarType;
-use crate::editor::Editor;
-use crate::level::{
-    self, DIR_NAME, Draft, DraftObject, Level, LevelError, LevelObject, Passive, UnknownObjects,
-};
+use crate::level::{self, Draft, DraftObject, Level, LevelError, LevelObject, UnknownObjects};
 use crate::object::Value;
 use crate::sun::Sun;
 use crate::zone::Zone;
@@ -399,212 +395,21 @@ pub fn save_file(path: &Path, scene: &SceneData) -> Result<(), LevelError> {
     level::save_file(path, &scene.to_level(), &CATALOG)
 }
 
-// ---------------------------------------------------------------------------------------
-// The editor's file panel.
-
-/// A line for the panel.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Message {
-    pub text: String,
-    pub error: bool,
-}
-
-/// The scene as last loaded or saved, to tell unsaved changes.
-#[derive(Clone, Debug, PartialEq)]
-struct Baseline {
-    layout: Layout,
-    passive: Passive,
-    sun: Sun,
-}
-
-impl Baseline {
-    fn of(sim: &CarSim, sun: Sun) -> Self {
-        Self {
-            layout: sim.layout().clone(),
-            passive: sim.world().passive.clone(),
-            sun,
-        }
-    }
-}
-
-/// State of the editor's file panel: the name field, the last result, and what is needed
-/// to protect work (replacing another file needs a second Save; unsaved changes are
-/// shown; Load can be undone, see `Editor::load_scene`). No UI types.
-#[derive(Debug)]
-pub struct SceneFiles {
-    dir: Option<PathBuf>,
-    /// The text of the name field.
-    pub name: String,
-    message: Option<Message>,
-    /// The file that Save replaces without asking: the one last loaded or saved here.
-    current: Option<String>,
-    /// An existing file that Save asked about once; the next Save replaces it.
-    confirm: Option<String>,
-    baseline: Baseline,
-    /// The scenes as `refresh_list` last found them, or why it could not.
-    listed: Result<Vec<String>, String>,
-}
-
-impl SceneFiles {
-    /// The panel for a scene that started as `sim` and `sun` show it, with files
-    /// in `dir`. `started_from` is the file given with `--scene`: its name fills the
-    /// field, and if it is in `dir`, Save may replace it without asking.
-    pub fn new(dir: Option<PathBuf>, started_from: Option<&Path>, sim: &CarSim, sun: Sun) -> Self {
-        let name = started_from
-            .and_then(Path::file_stem)
-            .and_then(|stem| stem.to_str())
-            .and_then(|stem| level::plain_name(stem).ok())
-            .map(str::to_string);
-        let current = match (&dir, started_from, &name) {
-            (Some(dir), Some(path), Some(name)) => {
-                let given = fs::canonicalize(path).ok();
-                let in_dir = fs::canonicalize(dir.join(format!("{name}.json"))).ok();
-                (given.is_some() && given == in_dir).then(|| name.clone())
-            }
-            _ => None,
-        };
-        Self {
-            dir,
-            name: name.unwrap_or_else(|| "untitled".to_string()),
-            message: None,
-            current,
-            confirm: None,
-            baseline: Baseline::of(sim, sun),
-            listed: Ok(Vec::new()),
-        }
-    }
-
-    /// Looks up which scenes are saved; for when the list is about to be shown.
-    pub fn refresh_list(&mut self) {
-        self.listed = self
-            .dir
-            .as_deref()
-            .ok_or(LevelError::NoLevelsDir)
-            .and_then(level::list_levels)
-            .map_err(|error| {
-                eprintln!("error: cannot list the scenes: {error}");
-                error.to_string()
-            });
-    }
-
-    /// The names found by the last `refresh_list`, or why there are none to show.
-    pub fn listed(&self) -> Result<&[String], &str> {
-        self.listed.as_deref().map_err(String::as_str)
-    }
-
-    /// The name of the scene last loaded or saved here.
-    pub fn current(&self) -> Option<&str> {
-        self.current.as_deref()
-    }
-
-    pub fn message(&self) -> Option<&Message> {
-        self.message.as_ref()
-    }
-
-    /// The sun of the scene as last loaded or saved; at the start, the one to show.
-    pub fn baseline_sun(&self) -> Sun {
-        self.baseline.sun
-    }
-
-    /// Whether the scene differs from how it was last loaded or saved (or started).
-    pub fn unsaved(&self, sim: &CarSim, sun: Sun) -> bool {
-        self.baseline.layout != *sim.layout()
-            || self.baseline.passive != sim.world().passive
-            || self.baseline.sun != sun
-    }
-
-    fn report(&mut self, text: String, error: bool) {
-        if error {
-            eprintln!("error: {text}");
-        } else {
-            eprintln!("info: {text}");
-        }
-        self.message = Some(Message { text, error });
-    }
-
-    /// The plain name and the path of the scene file `typed` points at.
-    fn path_of(&self, typed: &str) -> Result<(String, PathBuf), LevelError> {
-        let name = level::plain_name(typed)?.to_string();
-        let dir = self.dir.as_ref().ok_or(LevelError::NoLevelsDir)?;
-        let path = dir.join(format!("{name}.json"));
-        Ok((name, path))
-    }
-
-    /// Saves the scene under the name in the field. An existing file other than the one
-    /// last loaded or saved here is only replaced by a second Save.
-    pub fn save(&mut self, sim: &CarSim, sun: Sun) {
-        let (name, path) = match self.path_of(&self.name) {
-            Ok(target) => target,
-            Err(error) => return self.report(format!("cannot save: {error}"), true),
-        };
-        let shown = format!("{DIR_NAME}/{name}.json");
-        let asked = self.confirm.take();
-        if path.exists() && self.current.as_ref() != Some(&name) && asked.as_ref() != Some(&name) {
-            self.confirm = Some(name);
-            return self.report(
-                format!("{shown} already exists: Save again to replace it"),
-                true,
-            );
-        }
-        let scene = SceneData::capture(sim, sun);
-        let saved = self
-            .dir
-            .as_ref()
-            .ok_or(LevelError::NoLevelsDir)
-            .and_then(|dir| {
-                fs::create_dir_all(dir).map_err(level::io_error("cannot create the directory"))
-            })
-            .and_then(|()| save_file(&path, &scene));
-        match saved {
-            Ok(()) => {
-                self.current = Some(name);
-                self.baseline = Baseline::of(sim, sun);
-                self.report(format!("saved {shown}"), false);
-            }
-            Err(error) => self.report(format!("cannot save {shown}: {error}"), true),
-        }
-    }
-
-    /// Loads the scene `name` and puts the name into the field; on any error both stay as
-    /// they are. Loading is one undo step (layout, launch and sun).
-    pub fn load(&mut self, name: &str, sim: &mut CarSim, editor: &mut Editor, sun: &mut Sun) {
-        self.confirm = None;
-        let (name, path) = match self.path_of(name) {
-            Ok(target) => target,
-            Err(error) => return self.report(format!("cannot load: {error}"), true),
-        };
-        let shown = format!("{DIR_NAME}/{name}.json");
-        match load_file(&path) {
-            Ok(scene) => {
-                let unsaved = self.unsaved(sim, *sun);
-                editor.load_scene(sim, &scene, sun);
-                self.name.clone_from(&name);
-                self.current = Some(name);
-                self.baseline = Baseline::of(sim, *sun);
-                let hint = if unsaved {
-                    " (Ctrl+Z brings back the unsaved scene)"
-                } else {
-                    ""
-                };
-                let warning = scene.unknown.warning();
-                let warning = warning.map_or_else(String::new, |text| format!("; {text}"));
-                self.report(format!("loaded {shown}{hint}{warning}"), false);
-            }
-            Err(error) => self.report(format!("cannot load {shown}: {error}"), true),
-        }
-    }
-}
 #[cfg(test)]
 mod tests {
     use std::f32::consts::PI;
+    use std::fs;
+    use std::path::PathBuf;
 
     use glam::{Quat, Vec3};
 
     use super::*;
     use crate::car::launch::Direction;
     use crate::car::{self, CAR_REST_HEIGHT, DEFAULT_CAR, MAX_CARS, MAX_OBSTACLES};
-    use crate::editor::{Command, Object};
-    use crate::level::{MAX_FILE_BYTES, list_levels};
+    use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
+    use crate::car_objects::{Added, SPEED, SPIN};
+    use crate::editor::Command;
+    use crate::level::{DIR_NAME, MAX_FILE_BYTES, list_levels};
     use crate::vehicle::CarInput;
 
     /// A fresh, empty directory for one test.
@@ -614,6 +419,10 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    fn add(editor: &mut Editor, sim: &mut CarSim, kind: ObstacleKind, at: Vec3) {
+        car_editor::add(editor, sim, Added::Obstacle(kind), at, Vec3::X);
     }
 
     fn default_scene() -> SceneData {
@@ -626,20 +435,34 @@ mod tests {
         let mut sim = CarSim::new();
         let mut editor = Editor::default();
         editor.toggle();
-        editor.select(Some(Object::Car(DEFAULT_CAR)));
+        editor.select(Some(DEFAULT_CAR.object()));
         editor.set_position(&mut sim, Vec3::new(12.345_678, 3.3, -7.1));
-        editor.set_car_angles(&mut sim, [33.3, -12.7, 101.1]);
-        editor.add(
+        editor.set_angles(&mut sim, [33.3, -12.7, 101.1]);
+        add(
+            &mut editor,
             &mut sim,
             ObstacleKind::Pillar,
             Vec3::new(-40.123, 0.0, 17.77),
         );
         editor.command(&mut sim, Command::YawLeft);
-        editor.add(&mut sim, ObstacleKind::Wall, Vec3::new(60.5, 0.0, -0.1));
-        editor.add(&mut sim, ObstacleKind::Ramp, Vec3::new(20.0, 0.0, 5.0));
-        editor.set_speed_kmh(&mut sim, 77);
-        editor.set_direction(&mut sim, Direction::Left);
-        editor.set_spin_dps(&mut sim, [-90, 45, 0]);
+        add(
+            &mut editor,
+            &mut sim,
+            ObstacleKind::Wall,
+            Vec3::new(60.5, 0.0, -0.1),
+        );
+        add(
+            &mut editor,
+            &mut sim,
+            ObstacleKind::Ramp,
+            Vec3::new(20.0, 0.0, 5.0),
+        );
+        let car = DEFAULT_CAR.object();
+        editor.set_value(&mut sim, car, SPEED, Value::Integer(77));
+        while sim.layout().cars[0].launch.direction != Direction::Left {
+            car_editor::launch_key(&mut editor, &mut sim, LaunchKey::Turn);
+        }
+        editor.set_value(&mut sim, car, SPIN, Value::Integers([-90, 45, 0]));
         let mut sun = Sun::default();
         sun.set_angles(123.456, 17.3);
         SceneData::capture(&sim, sun)
@@ -1329,8 +1152,13 @@ mod tests {
         let saved = SceneData::capture(&sim, sun);
         // Change everything, then load: the saved scene is back, and one undo brings
         // the changes back.
-        editor.add(&mut sim, ObstacleKind::Wall, Vec3::new(30.0, 0.0, 30.0));
-        editor.set_speed_kmh(&mut sim, 40);
+        add(
+            &mut editor,
+            &mut sim,
+            ObstacleKind::Wall,
+            Vec3::new(30.0, 0.0, 30.0),
+        );
+        editor.set_value(&mut sim, DEFAULT_CAR.object(), SPEED, Value::Integer(40));
         sun.set_angles(200.0, 30.0);
         assert!(files.unsaved(&sim, sun));
         let changed = SceneData::capture(&sim, sun);
@@ -1360,7 +1188,12 @@ mod tests {
         assert!(files.message().is_some_and(|m| m.error), "asks again");
         // A broken or missing file changes nothing.
         fs::write(dir.join("broken.json"), "{").expect("writes");
-        editor.add(&mut sim, ObstacleKind::Pillar, Vec3::new(-30.0, 0.0, 30.0));
+        add(
+            &mut editor,
+            &mut sim,
+            ObstacleKind::Pillar,
+            Vec3::new(-30.0, 0.0, 30.0),
+        );
         let before = now(&sim, sun);
         for name in ["broken", "missing", "a/b"] {
             files.load(name, &mut sim, &mut editor, &mut sun);
@@ -1412,10 +1245,10 @@ mod tests {
         let sim = CarSim::new();
         let files = SceneFiles::new(Some(dir.clone()), Some(&path), &sim, Sun::default());
         assert_eq!(files.name, "crash");
-        assert_eq!(files.current.as_deref(), Some("crash"));
+        assert_eq!(files.current(), Some("crash"));
         let elsewhere = SceneFiles::new(Some(dir.join("other")), Some(&path), &sim, Sun::default());
         assert_eq!(elsewhere.name, "crash");
-        assert_eq!(elsewhere.current, None);
+        assert_eq!(elsewhere.current(), None);
         let _ = fs::remove_dir_all(&dir);
     }
 

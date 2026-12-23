@@ -7,13 +7,28 @@
 //! reaches another module in another way is not seen.
 
 /// The modules that know nothing about cars, each a file `src/<name>.rs`.
-const ENGINE_SIDE: [&str; 33] = [
+const ENGINE_SIDE: [&str; 49] = [
     "app",
     "assets",
     "audio",
     "base",
     "bmp",
+    "editor",
+    "editor/gizmo",
+    "editor/toy",
     "editor_settings",
+    "editor_ui/floating",
+    "editor_ui/gizmo",
+    "editor_ui/icons",
+    "editor_ui/inspector",
+    "editor_ui/mod",
+    "editor_ui/outliner",
+    "editor_ui/play",
+    "editor_ui/settings",
+    "editor_ui/status",
+    "editor_ui/theme",
+    "editor_ui/toolbar",
+    "editor_ui/widgets",
     "fly_camera",
     "follow_camera",
     "gpu",
@@ -21,6 +36,7 @@ const ENGINE_SIDE: [&str; 33] = [
     "hot_reload",
     "input",
     "level",
+    "level/files",
     "object",
     "orbit_camera",
     "placement",

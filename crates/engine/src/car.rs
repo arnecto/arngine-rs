@@ -222,7 +222,7 @@ impl ObstacleKind {
 pub struct ObstacleId(ObjectId);
 
 impl ObstacleId {
-    pub fn prop(self) -> ObjectId {
+    pub const fn object(self) -> ObjectId {
         self.0
     }
 }
@@ -243,6 +243,12 @@ pub struct Obstacle {
 /// Identifies one car for as long as it exists, including through undo and redo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CarId(ObjectId);
+
+impl CarId {
+    pub const fn object(self) -> ObjectId {
+        self.0
+    }
+}
 
 /// The car of the default scene.
 pub const DEFAULT_CAR: CarId = CarId(ObjectId::from_raw(3));
@@ -275,6 +281,12 @@ pub struct Layout {
 impl Layout {
     pub fn obstacle(&self, id: ObstacleId) -> Option<&Obstacle> {
         self.obstacles.iter().find(|o| o.id == id)
+    }
+
+    /// The obstacle that is the object `id`.
+    pub fn obstacle_of(&self, id: ObjectId) -> Option<ObstacleId> {
+        let mut ids = self.obstacles.iter().map(|o| o.id);
+        ids.find(|obstacle| obstacle.object() == id)
     }
 
     pub fn car(&self, id: CarId) -> Option<&CarSpawn> {
