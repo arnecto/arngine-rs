@@ -1183,3 +1183,8 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes: none found beyond imports the compiler caught.
 - Verification (agent, Windows): fmt and clippy clean; `cargo test --release --workspace` passed (374 engine, 29 slice). Sphere, `--physics` and `--car` hashes and the four step 1 pictures unchanged; `--frames 120` with and without `--car` exit 0; shader, mesh and texture hot reload of the sphere demo logged after touching the files.
 - Not verified: Linux, resize and close by hand.
+
+### 2026-12-23 - engine split steps 1-2 reviewed - main session
+- Done: merged `main` (b98c642) into the branch, updated the plan for it; steps 1 and 2 delegated to one Sonnet coder agent (about 6 and 7 minutes); diffs reviewed.
+- Verification (Windows): fmt and clippy `-D warnings` clean; `cargo test --release` 374 engine and 29 slice pass; sphere, `--physics` and `--car` hashes unchanged; the four step 1 pictures byte-identical; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close of both scenes by posted window messages, exit 0.
+- Not verified: Linux (CI has not run), resize with a real mouse.
