@@ -994,3 +994,8 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: guessed the width of the name field in the floating card 4 points too wide (a test caught it); left the replaced menu's icon unused (clippy).
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 349 engine and 14 binary pass (3 new: the list's filtering and errors; menu in both layouts and two window sizes, loading, broken file, read on opening only; a long list); the three hashes unchanged; `slice --car --frames 120` exit code 0.
 - Not verified: Linux, the menu on screen, a real mouse, scrolling a long list with the wheel or its bar.
+
+### 2026-12-23 - editor steps E5 and E8 checked on screen - main session
+- Done: E5 and E8 delegated to a new Sonnet coder agent (about 11 minutes); looked at the window in the docked layout: green frame and Stop chip in run mode, the chip stops the scene, the Open menu lists the scenes, picking one loads it.
+- Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- Not verified: real mouse, the chip and the list in the floating layout and other themes.
