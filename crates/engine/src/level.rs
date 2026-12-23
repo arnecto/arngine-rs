@@ -44,7 +44,7 @@
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use glam::{Quat, Vec3};
@@ -62,7 +62,9 @@ use crate::sun::{self, Sun};
 use crate::world::ObjectIds;
 use crate::zone::{self, MAX_NAME_CHARS, MAX_ZONES, Zone, ZoneShape, Zones};
 
+#[cfg(feature = "editor")]
 pub(crate) mod files;
+pub(crate) mod message;
 
 /// The version written into new files.
 pub(crate) const FORMAT_VERSION: u32 = 3;
@@ -1003,7 +1005,8 @@ pub fn list_levels(dir: &Path) -> Result<Vec<String>, LevelError> {
 }
 
 /// The path of the level called `name` (see `plain_name`) in `dir`.
-pub(crate) fn path_in(dir: &Path, name: &str) -> PathBuf {
+#[cfg(feature = "editor")]
+pub(crate) fn path_in(dir: &Path, name: &str) -> std::path::PathBuf {
     dir.join(format!("{name}.json"))
 }
 

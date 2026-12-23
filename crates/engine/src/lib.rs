@@ -17,8 +17,11 @@ mod base;
 mod bmp;
 #[cfg(test)]
 mod boundary;
+#[cfg(feature = "editor")]
 mod editor;
+#[cfg(feature = "editor")]
 mod editor_settings;
+#[cfg(feature = "editor")]
 mod editor_ui;
 mod fly_camera;
 mod follow_camera;

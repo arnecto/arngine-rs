@@ -22,7 +22,8 @@ use egui::{Align2, Area, Event, Frame, Key, Margin, Panel, ScrollArea, Ui, vec2}
 use crate::editor::gizmo::{Camera, GizmoView, Tool};
 use crate::editor::{EditScene, Editor, Spawn};
 use crate::editor_settings::{self, PanelLayout, Settings, ThemeName};
-use crate::level::files::{LevelFiles, Message};
+use crate::level::files::LevelFiles;
+use crate::level::message::Message;
 use crate::sun::Sun;
 use icons::Icon;
 use widgets::IconButton;

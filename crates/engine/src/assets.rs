@@ -29,9 +29,13 @@ impl Folders {
     /// The default layout around `assets`.
     pub fn beside(assets: PathBuf) -> Self {
         let root = assets.parent();
+        #[cfg(feature = "editor")]
+        let editor_settings = root.map(|root| root.join(crate::editor_settings::FILE_NAME));
+        #[cfg(not(feature = "editor"))]
+        let editor_settings = None;
         Self {
             scenes: root.map(|root| root.join(SCENES_DIR_NAME)),
-            editor_settings: root.map(|root| root.join(crate::editor_settings::FILE_NAME)),
+            editor_settings,
             assets: Some(assets),
         }
     }

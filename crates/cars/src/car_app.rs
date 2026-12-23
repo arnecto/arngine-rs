@@ -11,6 +11,7 @@ use std::time::Instant;
 use winit::window::Window;
 
 use crate::car::{self, CarEvent, CarSim};
+#[cfg(feature = "editor")]
 use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
 use crate::car_model::CarLibrary;
 use crate::car_params::CarFiles;
@@ -23,8 +24,11 @@ use crate::scene_file::SceneData;
 use crate::vehicle::CarInput;
 use engine::module::app::{App, KeyPress, RunReport};
 use engine::module::assets::Folders;
+#[cfg(feature = "editor")]
 use engine::module::editor::Spawn;
+#[cfg(feature = "editor")]
 use engine::module::editor::keys::{self, Pressed};
+#[cfg(feature = "editor")]
 use engine::module::editor_ui::{self, DataReport};
 use engine::module::fly_camera::{self, FlyInput};
 use engine::module::gpu::{Gpu, RenderOptions};
@@ -92,8 +96,12 @@ impl CarMeasurements {
 pub struct CarApp {
     sim: CarSim,
     renderer: Option<Box<CarRenderer>>,
+    /// The sun the scene starts with.
+    sun: Sun,
+    #[cfg(feature = "editor")]
     editor: Editor,
-    /// The file panel; also holds the sun the scene starts with.
+    /// The file panel.
+    #[cfg(feature = "editor")]
     files: SceneFiles,
     /// The car data files of all types, hot reloaded.
     car_files: CarFiles,
@@ -101,6 +109,7 @@ pub struct CarApp {
     library: CarLibrary,
     /// Code outside the engine that follows the scene (`hooks`).
     hooks: Box<dyn CarHooks>,
+    #[cfg(feature = "editor")]
     panels: editor_ui::EditorUi,
 }
 
@@ -118,6 +127,7 @@ impl CarApp {
         folders: &Folders,
     ) -> Self {
         let sun = scene.map_or_else(Sun::default, |(_, data)| data.sun);
+        #[cfg(feature = "editor")]
         let files = SceneFiles::new(
             folders.scenes.clone(),
             scene.map(|(path, _)| path),
@@ -128,18 +138,31 @@ impl CarApp {
         Self {
             sim,
             renderer: None,
+            sun,
+            #[cfg(feature = "editor")]
             editor: Editor::default(),
+            #[cfg(feature = "editor")]
             files,
             car_files,
             library,
             hooks,
+            #[cfg(feature = "editor")]
             panels: editor_ui::EditorUi::open(folders.editor_settings.clone()),
         }
     }
 
+    /// Whether edit mode has paused the scene.
+    fn editing(&self) -> bool {
+        #[cfg(feature = "editor")]
+        let editing = self.editor.active();
+        #[cfg(not(feature = "editor"))]
+        let editing = false;
+        editing
+    }
+
     /// Runs one fixed step, unless edit mode has paused the scene.
     fn advance(&mut self, input: CarInput) {
-        if self.editor.active() {
+        if self.editing() {
             return;
         }
         self.sim.step(input);
@@ -182,6 +205,7 @@ impl CarApp {
 
     /// Handles a key that the car scene adds to the editor's. Returns the new status line if
     /// the key was one.
+    #[cfg(feature = "editor")]
     fn car_key(&mut self, key: KeyCode, repeat: bool) -> Option<String> {
         let Self { sim, editor, .. } = self;
         match key {
@@ -195,6 +219,26 @@ impl CarApp {
             _ => car_editor::launch_key(editor, sim, launch_key(key)?),
         }
         Some(editor.status(sim))
+    }
+
+    /// Without the editor: R, Enter and Tab as they work with it while driving.
+    #[cfg(not(feature = "editor"))]
+    fn car_key(&mut self, key: KeyCode, repeat: bool) {
+        match key {
+            _ if repeat => {}
+            KeyCode::KeyR => self.sim.reset(),
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                self.sim.reset();
+                self.sim.launch_all();
+            }
+            KeyCode::Tab => self.sim.cycle_driven(),
+            KeyCode::KeyC => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.centre_view(glam::Vec3::ZERO);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -226,7 +270,7 @@ impl App for CarApp {
         if measure {
             new.enable_stats(start.elapsed());
         }
-        *new.sun_mut() = self.files.baseline_sun();
+        *new.sun_mut() = self.sun;
         self.renderer = Some(Box::new(new));
         Ok(())
     }
@@ -251,15 +295,17 @@ impl App for CarApp {
         if let Some(renderer) = &mut self.renderer {
             renderer.fly(FlyInput::held(input), seconds);
         }
-        if self.editor.active() {
+        if self.editing() {
             self.provide_assets();
         }
     }
 
+    #[cfg(feature = "editor")]
     fn ui_theme(&self) -> Option<fn(&egui::Context)> {
         Some(editor_ui::install_theme)
     }
 
+    #[cfg(feature = "editor")]
     fn build_ui(&mut self, layer: &mut UiLayer, window: &Window, seconds: f32) -> bool {
         let Self {
             sim,
@@ -310,9 +356,10 @@ impl App for CarApp {
 
     /// Only in edit mode.
     fn ui_takes_keys(&self) -> bool {
-        self.editor.active()
+        self.editing()
     }
 
+    #[cfg(feature = "editor")]
     fn status(&self) -> Option<String> {
         Some(self.editor.status(&self.sim))
     }
@@ -320,11 +367,13 @@ impl App for CarApp {
     fn render(&mut self, ui: Option<&mut UiLayer>) {
         self.sync_car_type();
         if let Some(renderer) = &mut self.renderer {
+            #[cfg(feature = "editor")]
             renderer.set_edit_view(self.editor.active(), self.editor.selected());
             renderer.render(&self.sim, ui);
         }
     }
 
+    #[cfg_attr(not(feature = "editor"), expect(unused_variables))]
     fn after_render(&mut self, seconds: f32, cursor: Option<(f64, f64)>) {
         let Some(renderer) = &self.renderer else {
             return;
@@ -332,13 +381,14 @@ impl App for CarApp {
         if let Some((eye, target)) = renderer.last_view() {
             let frame = FrameInfo {
                 seconds,
-                editing: self.editor.active(),
+                editing: self.editing(),
                 eye,
                 target,
             };
             self.hooks.frame(&self.sim, &frame);
         }
         // A grabbed object stays under a still cursor while the camera moves.
+        #[cfg(feature = "editor")]
         if let Some(cursor) = cursor {
             self.editor
                 .drag_view(&mut self.sim, &renderer.camera(), cursor);
@@ -351,11 +401,13 @@ impl App for CarApp {
         }
     }
 
+    #[cfg(feature = "editor")]
     fn holds_key(&self, press: KeyPress, input: &Input) -> bool {
         keys::holds(&self.editor, press, input)
     }
 
     /// The editor's keys (`editor::keys`), then those of the car scene.
+    #[cfg(feature = "editor")]
     fn key(&mut self, press: KeyPress, input: &mut Input) -> Option<String> {
         let KeyPress {
             key,
@@ -393,6 +445,18 @@ impl App for CarApp {
         status
     }
 
+    #[cfg(not(feature = "editor"))]
+    fn key(&mut self, press: KeyPress, _input: &mut Input) -> Option<String> {
+        if press.pressed {
+            self.car_key(press.key, press.repeat);
+            if !press.repeat {
+                self.hooks.key_pressed(press.key);
+            }
+        }
+        None
+    }
+
+    #[cfg(feature = "editor")]
     fn left_button(&mut self, pressed: bool, cursor: Option<(f64, f64)>) -> bool {
         let Some(renderer) = &self.renderer else {
             return false;
@@ -410,10 +474,12 @@ impl App for CarApp {
     }
 
     /// Moves a grabbed object with the cursor, and turns the camera.
+    #[cfg_attr(not(feature = "editor"), expect(unused_variables))]
     fn cursor_moved(&mut self, cursor: (f64, f64), turn: Option<(f32, f32)>) {
         let Some(renderer) = &mut self.renderer else {
             return;
         };
+        #[cfg(feature = "editor")]
         self.editor
             .drag_view(&mut self.sim, &renderer.camera(), cursor);
         if let Some((dx, dy)) = turn {
@@ -456,6 +522,7 @@ impl App for CarApp {
 }
 
 /// The launch key that a key is, in every mode.
+#[cfg(feature = "editor")]
 fn launch_key(key: KeyCode) -> Option<LaunchKey> {
     Some(match key {
         KeyCode::Equal | KeyCode::NumpadAdd => LaunchKey::Faster,
@@ -545,6 +612,7 @@ mod tests {
         assert_eq!(car_input(&input), CarInput::default());
     }
 
+    #[cfg(feature = "editor")]
     #[test]
     fn e_toggles_edit_mode_and_r_restarts_without_a_status() {
         let mut app = app();
@@ -560,6 +628,7 @@ mod tests {
         assert!(status.starts_with("RUN"), "{status}");
     }
 
+    #[cfg(feature = "editor")]
     #[test]
     fn keys_without_a_meaning_and_releases_give_no_status() {
         let mut app = app();
@@ -574,6 +643,7 @@ mod tests {
         assert!(status.contains("launch 10 km/h"), "{status}");
     }
 
+    #[cfg(feature = "editor")]
     #[test]
     fn a_shortcut_marks_ctrl_and_ctrl_s_is_not_held_in_edit_mode() {
         let mut app = app();
@@ -595,6 +665,7 @@ mod tests {
         assert!(input.down(REVERSE));
     }
 
+    #[cfg(feature = "editor")]
     #[test]
     fn a_step_is_paused_in_edit_mode() {
         let mut app = app();
@@ -607,6 +678,19 @@ mod tests {
         app.step(&input);
         app.scripted_step(1);
         assert_eq!(app.sim.state_hash(), stepped);
+    }
+
+    #[cfg(not(feature = "editor"))]
+    #[test]
+    fn without_the_editor_r_restarts_and_e_does_nothing() {
+        let mut app = app();
+        let mut input = Input::new(BINDINGS);
+        let restarts = app.sim.restarts();
+        assert_eq!(tap(&mut app, &mut input, KeyCode::KeyE), None);
+        assert!(!app.editing() && app.sim.restarts() == restarts);
+        assert_eq!(tap(&mut app, &mut input, KeyCode::KeyR), None);
+        assert_eq!(app.sim.restarts(), restarts + 1);
+        assert_eq!(app.status(), None);
     }
 
     #[test]

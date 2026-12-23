@@ -8,14 +8,8 @@ use super::{
     DIR_NAME, LevelError, Passive, io_error, list_levels, load_file, path_in, plain_name, save_file,
 };
 use crate::editor::{self, EditScene, Editor};
+use crate::level::message::Message;
 use crate::sun::Sun;
-
-/// A line for the panels.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Message {
-    pub text: String,
-    pub error: bool,
-}
 
 /// The scene as last loaded or saved, to tell unsaved changes.
 #[derive(Debug)]

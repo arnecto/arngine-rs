@@ -72,8 +72,9 @@ pub mod world {
     };
 }
 
-// Levels and the editor.
+// Levels and the editor. The editor is there with the feature `editor` only.
 
+#[cfg(feature = "editor")]
 pub mod editor {
     pub use crate::editor::{
         Command, EditScene, Editor, Name, ObjectView, Ray, Spawn, capture, look_point, pick,
@@ -88,6 +89,7 @@ pub mod editor {
     }
 }
 
+#[cfg(feature = "editor")]
 pub mod editor_ui {
     pub use crate::editor_ui::{Actions, DataReport, EditorUi, FrameContext, Model, install_theme};
 }
@@ -99,7 +101,9 @@ pub mod level {
     };
 
     pub mod files {
-        pub use crate::level::files::{LevelFiles, Message};
+        #[cfg(feature = "editor")]
+        pub use crate::level::files::LevelFiles;
+        pub use crate::level::message::Message;
     }
 }
 

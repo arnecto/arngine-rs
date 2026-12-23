@@ -4,6 +4,11 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["editor"]
+# The scene editor: its keys, gizmo, panels and file panel. A shipped game leaves it out.
+editor = []
+
 [dependencies]
 bytemuck = { workspace = true }
 egui = { workspace = true }

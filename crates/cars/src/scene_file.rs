@@ -398,7 +398,8 @@ pub fn save_file(path: &Path, scene: &SceneData) -> Result<(), LevelError> {
     level::save_file(path, &scene.to_level(), car_objects::catalog())
 }
 
-#[cfg(test)]
+// The scenes they save are made with the editor.
+#[cfg(all(test, feature = "editor"))]
 mod tests {
     use std::f32::consts::PI;
     use std::fs;

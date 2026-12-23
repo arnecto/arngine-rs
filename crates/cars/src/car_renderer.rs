@@ -34,20 +34,24 @@ use crate::shading::{self, FaceStarts, Shading};
 use crate::side_crease::MAX_RIDGES;
 use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 use engine::module::base::Pose;
+#[cfg(feature = "editor")]
 use engine::module::editor::gizmo::Camera;
+#[cfg(feature = "editor")]
 use engine::module::editor::{self, Ray};
 use engine::module::fly_camera::{FlyCamera, FlyInput};
 use engine::module::follow_camera::FollowCamera;
 use engine::module::gpu::{Gpu, RenderOptions};
 use engine::module::obstacle::ObstacleKind;
 use engine::module::orbit_camera::OrbitCamera;
+#[cfg(feature = "editor")]
+use engine::module::render::FOV_Y_DEGREES;
 use engine::module::render::mesh::{
     FLOATS_PER_INSTANCE, FLOATS_PER_VERTEX, INSTANCE_LAYOUT, Mesh, VERTEX_LAYOUT, box_mesh,
     highlighted, instance, instance_buffer,
 };
 use engine::module::render::{
-    FOV_Y_DEGREES, GroundShade, GroundShades, LitPipeline, MESH_BUFFERS, RenderLayer,
-    SceneRenderer, SceneShader, SceneView, ShadowMap, Stage, in_far_shadow_map, in_near_shadow_map,
+    GroundShade, GroundShades, LitPipeline, MESH_BUFFERS, RenderLayer, SceneRenderer, SceneShader,
+    SceneView, ShadowMap, Stage, in_far_shadow_map, in_near_shadow_map,
 };
 use engine::module::stats::DrawCount;
 use engine::module::sun::Sun;
@@ -1533,6 +1537,7 @@ impl CarRenderer {
 
     /// The camera of the picture being drawn: in edit mode the free camera as it is now,
     /// which this frame shows, else that of the last frame.
+    #[cfg(feature = "editor")]
     pub fn camera(&self) -> Camera {
         let free = self.fly.as_ref().filter(|_| self.editing);
         let (eye, target) = free
@@ -1549,11 +1554,13 @@ impl CarRenderer {
     }
 
     /// The ray from that camera through the window pixel `cursor`.
+    #[cfg(feature = "editor")]
     pub fn cursor_ray(&self, cursor: (f64, f64)) -> Ray {
         self.camera().ray(cursor)
     }
 
     /// The point on the ground the camera of the last frame looks at.
+    #[cfg(feature = "editor")]
     pub fn look_point(&self) -> Vec3 {
         let (eye, target) = self.view.unwrap_or((Vec3::ZERO, Vec3::X));
         editor::look_point(eye, target)

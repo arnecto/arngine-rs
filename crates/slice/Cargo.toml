@@ -4,9 +4,13 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+default = ["editor"]
+editor = ["cars/editor"]
+
 [dependencies]
-cars = { path = "../cars" }
-engine = { path = "../engine" }
+cars = { path = "../cars", default-features = false }
+engine = { path = "../engine", default-features = false }
 bytemuck = { workspace = true }
 glam = { workspace = true }
 hecs = { workspace = true }
