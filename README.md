@@ -63,6 +63,12 @@ The cars are listed in `assets/car_list.json`. Add an entry with a `name` (a-z, 
 
 Start the program again: the list is read once, at start (the car data files still hot reload). A list holds 1 to 16 cars, the first is the car of the default scene. If the file is missing or wrong, the program says why and uses the built-in list of the sedan and the crossover. A new body shape still needs code.
 
+## Writing a game
+
+A game implements `engine::Game` and is run by an `engine::Program` on a module; the cars are the module `cars::game::Cars`. It uses only the root of `engine` and `cars::game`. `crates/cars/tests/game.rs` is a small complete one. The API is young and will change.
+
+The editor is behind the Cargo feature `editor`, on by default. A game that is released turns it off with `default-features = false` for `engine` and `cars`.
+
 ## Layout
 
 | Path | Contents |
@@ -79,5 +85,6 @@ Start the program again: the list is read once, at start (the car data files sti
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --no-default-features -- -D warnings
 cargo test --release
 ```

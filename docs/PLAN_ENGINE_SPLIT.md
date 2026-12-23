@@ -1,6 +1,6 @@
 # Plan: separate the engine from the game
 
-Status: written 2026-12-23 from `main` at `41dcd57`, updated the same day for `b98c642` (optimization and physics steps 0 to 3 merged; the library's wheel model is gone). The owner approved starting the split; steps 1 to 7 are done, the rest and the decisions of section 7 marked neither done nor decided are open. Line numbers in section 2 are those of `41dcd57`.
+Status: written 2026-12-23 from `main` at `41dcd57`, updated the same day for `b98c642` (optimization and physics steps 0 to 3 merged; the library's wheel model is gone). The owner approved starting the split; steps 1 to 8 are done (of 7a only the car list), the rest and the decisions of section 7 marked neither done nor decided are open. Line numbers in section 2 are those of `41dcd57`.
 
 Priority (owner, 2026-12-23): **the engine first.** Car and deformation work is paused, and the game starts once the engine is usable for games.
 
@@ -187,8 +187,8 @@ Checks of **every** step: `cargo fmt --check`, clippy `-D warnings`, `cargo test
 | 6 | **Done.** Levels and editor base: level format with typed objects and named zones; editor, gizmo and panels over object kinds and module sections | L | medium | Old scene files load and give the same hashes; save and load round trip; editor tests pass |
 | 7 | **Done.** Move: `git mv` into `crates/cars`; engine public API reduced to what is meant | M | low | Hashes and pictures; `cargo tree -p engine` shows no `cars`; a pure move in its own commit |
 | 7a | Tunables in data files: a game changes without rewriting the engine (below) | L | medium | Hashes and pictures with default files; a broken file never panics; fingerprint of the simulation data |
-| 8 | Game API: `Game`, events (zones, timers, module events), camera follow, audio access | M | medium | Headless test: a small game in a test counts a zone entry and a part off, same result twice |
-| 9 | Game UI, level change, restart, saved progress (written atomically; a broken save never panics) | M | low | Tests for broken and missing saves; a level change frees the old world |
+| 8 | **Done.** Game API: `Game`, events (zones, timers, module events), camera follow, audio access | M | medium | Headless test: a small game in a test counts a zone entry and a part off, same result twice |
+| 9 | UI screens (the small wrapper is done in step 8), level change, restart, saved progress (written atomically; a broken save never panics) | M | low | Tests for broken and missing saves; a level change frees the old world |
 | 10 | `examples/wreck-minute`; `crates/game` with `sound_binding` | M | low | The example imports only `engine` and `cars`; CI builds it |
 | 11 | For other users: licence, rustdoc on public items, a "first game" page | S | low | `cargo doc` without warnings; a fresh clone builds the example by the page |
 
@@ -240,7 +240,21 @@ Done in step 7:
 - `engine::profile::Profile<P: Phases>`: times by the phases of a module. `app::RunReport` still carries a program's measurements as `Any`: only the program that made them prints them.
 - `shader::ShaderSource::check` checks a module's shader in a test without a GPU.
 - Versions and features of crates that several members use are in the workspace's `Cargo.toml`, so `enhanced-determinism` (rapier), `libm` (glam) and `float_roundtrip` (serde_json) hold for `cars` too, also when it is built alone.
-- **Open:** the layout of props is kept by each scene, so another program with obstacles repeats what `car.rs` does for them; picking and the choice of the camera are still in `CarRenderer`; the public side of `cars` was not reduced (`slice` and the example use 12 of its modules; some items are used by its own tests only); `sound_binding.rs` stays in `slice` until step 10.
+- **Open:** the layout of props is kept by each scene, so another program with obstacles repeats what `car.rs` does for them (done in step 8); picking and the choice of the camera are still in `CarRenderer`; the public side of `cars` was not reduced (`slice` and the example use 12 of its modules; some items are used by its own tests only); `sound_binding.rs` stays in `slice` until step 10.
+
+Done in step 8 (the sketch in section 4 is older; this is what there is):
+
+- **Two levels, two places.** The root of `engine` is the game API: `Game`, `Setup`, `Tick`, `Ui`, `Panel`, `Place`, `Event`, `ModuleEvent`, `TimerId`, `PlayerId`, `Program`, `Headless`, `Error`, `ObjectId`, `Pose`, `SoundId`, `LoopId`, `PlayParams`, `Vec3`, `Quat`. A boundary test keeps `egui`, `wgpu`, `winit` and `rapier` out of its declarations. What a module does for games is `engine::module::game`. A game on the cars uses `cars::game` besides the root.
+- **`Game`** has `load` (once: level, sounds), `start` (the level stands at its beginning: after `load` and each time the editor has put it back), `event`, `tick` and `ui(&self)`. All of them are optional. Events come as calls, not as a list in `tick`: a list borrowed from the context would forbid every command inside the loop.
+- **Events** of a step reach the game before its next `tick`: the module's in its order, then zones in the order of the level, then timers by age. They are plain data and not part of a state hash. A zone notices the origin of an object that moves (cars; not parts that came off). An object that begins inside a zone enters it in the first step. A module's event has a name with a dot (`cars.part_off`), object, other object, part, place and one amount, so a script can read it without types.
+- **Input** is named actions with the names of keys (`.action("gas", &["W", "Up"])`), per player, as bits for each step. A button of the UI is an action too, so a run is given by its input alone.
+- **UI wrapper:** panels at nine places, with text, title, bar and button. `module::game::raw_ui` lends the `egui::Ui`.
+- **A program** is `Program::new(title, Cars::new()).action(..).run(game)`; `.headless(game)` runs it without window, GPU or sound; `module::game::into_app` gives the window's program to those with options.
+- **Obstacles** of a level are `engine::obstacle::Obstacles` (list with ids, building, adding, moving, removing), used by `car.rs`.
+- **Feature `editor`** (`engine`, `cars`, `slice`; on by default): without it the editor, its panels, settings and keys are not compiled. With it, F1 opens the editor in a game. A release game builds with `default-features = false`.
+- **Cars:** `CarSim::step_inputs` takes a driver's input for each car (the first part of `PLAN_NETWORK.md`, step 1); `step` is that with one driver. The camera and the near shadow map can follow any car or obstacle.
+- **Car list:** a broken list is reported and the built-in one used, which is right for one player. A shared run has to refuse; there is none, so `game::Cars` only says so. A second game in one process may install the same list again.
+- **Open:** random numbers for games; a game's own state is not in `state_hash`; steering is keys only, no axis; bent wheels and engine damage are in the log but no events; `start` after the editor's R does not launch the cars that the level launches, as before; one module per game; the window has one player.
 
 Notes on the risky steps:
 
@@ -336,10 +350,10 @@ Done in step 7a, first part (the car list only; the table above shows the state 
 | 3 | Start now, or after more gameplay physics work? | **Decided:** split now, physics afterwards (owner, 2026-12-23) |
 | 4 | Crate names | `engine` and `cars` while private; a distinctive engine name (for example `arngine`) only if published to crates.io |
 | 5 | Where does the owner's game live? | In this repository until step 11, then its own repository that depends on the engine |
-| 6 | Game UI: raw `egui`, or an engine wrapper? | A small wrapper (text, button, bar, panel), which Lua can call; raw `egui` as a Rust-only escape |
+| 6 | Game UI: raw `egui`, or an engine wrapper? | **Decided:** a small wrapper (text, button, bar, panel), which Lua can call; raw `egui` as a Rust-only escape (owner, 2026-12-23) |
 | 7 | May games see `rapier` and `wgpu` types? | **Decided:** no; only module authors (owner, 2026-12-23) |
 | 8 | Level format | A new version 3 with typed objects; keep reading versions 1 and 2 |
-| 9 | Is the editor part of a shipped game? | A Cargo feature `editor`, on by default, off in a release game |
+| 9 | Is the editor part of a shipped game? | **Decided** (owner, 2026-12-23): a Cargo feature `editor`, on by default, off in a release game |
 | 10 | Licence (there is no `LICENSE` file, so others may not use the code today) | `MIT OR Apache-2.0`, after checking the licences of the sounds and models |
 | 11 | What happens to `slice`? | Stays as the experiment's binary with its flags and hashes, so the C++ comparison spec stays valid |
 | 12 | The experiment spec calls the car scene "3.12" of one program | Keep the spec text; add one line there that the code is now split |
