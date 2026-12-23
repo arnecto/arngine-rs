@@ -5,11 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use engine::assets::{self, MeshData, TextureLoad};
-use engine::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu, RenderOptions};
-use engine::shader::ShaderSource;
-use engine::shadow;
-use engine::texture::{self, ImageRgba8};
+use engine::module::assets::{self, MeshData, TextureLoad};
+use engine::module::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu, RenderOptions};
+use engine::module::shader::ShaderSource;
+use engine::module::shadow;
+use engine::module::texture::{self, ImageRgba8};
 use glam::{Vec3, camera};
 use winit::window::Window;
 

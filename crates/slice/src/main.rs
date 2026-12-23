@@ -13,20 +13,20 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use engine::app::RunReport;
-use engine::assets::Folders;
 use engine::car::{self, CarSim};
 use engine::car_app::{CarApp, CarMeasurements};
 use engine::car_model::{self, CarLibrary};
 use engine::car_params::CarFiles;
 use engine::car_profile::{Phase, Profile};
 use engine::car_type::CarType;
-use engine::gpu::RenderOptions;
 use engine::hooks::{CarHooks, NoHooks};
+use engine::module::app::RunReport;
+use engine::module::assets::Folders;
+use engine::module::gpu::RenderOptions;
+use engine::module::shadow::DEFAULT_SHADOW_MAP_SIZE;
+use engine::module::stats::{WARM_UP_FRAMES, after_warm_up, frame_stats};
+use engine::module::window::{self, Screenshot, WindowConfig};
 use engine::scene_file::{self, SceneData};
-use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
-use engine::stats::{WARM_UP_FRAMES, after_warm_up, frame_stats};
-use engine::window::{self, Screenshot, WindowConfig};
 
 use crate::sim::{DEFAULT_ENTITIES, Simulation};
 use crate::sphere::SphereDemo;

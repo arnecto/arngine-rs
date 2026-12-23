@@ -7,7 +7,7 @@
 //! reaches another module in another way is not seen.
 
 /// The modules that know nothing about cars, each a file `src/<name>.rs`.
-const ENGINE_SIDE: [&str; 52] = [
+const ENGINE_SIDE: [&str; 53] = [
     "app",
     "assets",
     "audio",
@@ -38,6 +38,7 @@ const ENGINE_SIDE: [&str; 52] = [
     "input",
     "level",
     "level/files",
+    "module",
     "object",
     "obstacle",
     "orbit_camera",
@@ -75,7 +76,8 @@ fn forbidden(source: &str) -> Vec<String> {
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
                 .collect();
-            if !ENGINE_SIDE.contains(&name.as_str()) {
+            let listed = |file: &&str| file.strip_suffix("/mod").unwrap_or(file) == name;
+            if !ENGINE_SIDE.iter().any(listed) {
                 found.push(format!("crate::{name}"));
             }
         }

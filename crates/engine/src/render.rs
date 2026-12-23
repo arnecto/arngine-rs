@@ -11,7 +11,7 @@
 //! This is the module-author level of the engine: it shows `wgpu` types and makes no
 //! promise to games, which will see none (`docs/PLAN_ENGINE_SPLIT.md`, step 8).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -41,6 +41,14 @@ use shade::SHADES_FLOATS;
 /// File name of the scene shader in `assets/shaders/`. The shader of a module is joined
 /// after it.
 pub const SHADER_FILE: &str = "scene.wgsl";
+
+/// The files of a shader in the order in which they are joined: the scene's and, after it, a
+/// module's.
+pub fn shader_files(assets_dir: &Path, module_file: Option<&str>) -> Vec<PathBuf> {
+    let dir = assets_dir.join("shaders");
+    let names = std::iter::once(SHADER_FILE).chain(module_file);
+    names.map(|name| dir.join(name)).collect()
+}
 
 pub const FOV_Y_DEGREES: f32 = 60.0;
 const NEAR_PLANE: f32 = 0.1;
@@ -321,16 +329,11 @@ impl SceneRenderer {
         module_file: Option<&str>,
         build: impl FnOnce(&SceneShader<'_>) -> T,
     ) -> Result<T, String> {
-        let dir = self
+        let assets_dir = self
             .assets_dir
             .as_deref()
-            .ok_or("no `assets` directory; cannot load a shader")?
-            .join("shaders");
-        let files: Vec<PathBuf> = std::iter::once(SHADER_FILE)
-            .chain(module_file)
-            .map(|name| dir.join(name))
-            .collect();
-        let source = ShaderSource::read(&files)?;
+            .ok_or("no `assets` directory; cannot load a shader")?;
+        let source = ShaderSource::read(&shader_files(assets_dir, module_file))?;
         let device = &self.gpu.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = SceneShader {
@@ -590,41 +593,8 @@ fn shadow_pass<'a>(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use wgpu::naga;
-
-    /// The shader files as shipped: the scene's and, after it, a module's.
-    pub(crate) fn shipped(module_file: Option<&str>) -> ShaderSource {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/shaders");
-        let files: Vec<_> = std::iter::once(SHADER_FILE)
-            .chain(module_file)
-            .map(|name| dir.join(name))
-            .collect();
-        ShaderSource::read(&files).expect("the shaders are in the assets")
-    }
-
-    /// The checked shader: what is wrong with it would also fail it in the window.
-    pub(crate) fn validated(source: &ShaderSource) -> naga::Module {
-        let module = naga::front::wgsl::parse_str(source.text())
-            .unwrap_or_else(|err| panic!("{}", err.emit_to_string(source.text())));
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .unwrap_or_else(|err| panic!("{}", err.emit_to_string(source.text())));
-        module
-    }
-
-    /// The size in bytes of a structure of a shader.
-    pub(crate) fn struct_size(module: &naga::Module, name: &str) -> usize {
-        let found = module.types.iter().find_map(|(_, ty)| match ty.inner {
-            naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some(name) => Some(span),
-            _ => None,
-        });
-        found.expect("the shader has the structure") as usize
-    }
 
     /// Without a layer, with one, with two: the engine's own things first, then the layers
     /// in their order, the sky behind what is opaque, and all that is transparent last.
@@ -657,10 +627,12 @@ pub(crate) mod tests {
 
     #[test]
     fn the_scene_shader_stands_alone_and_reads_the_uniform_block_as_it_is_written() {
-        let module = validated(&shipped(None));
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let source = ShaderSource::read(&shader_files(&assets, None)).expect("it is there");
+        let shader = source.check().unwrap_or_else(|err| panic!("{err}"));
         assert_eq!(
-            struct_size(&module, "Uniforms"),
-            UNIFORM_FLOATS * size_of::<f32>()
+            shader.struct_size("Uniforms"),
+            Some(UNIFORM_FLOATS * size_of::<f32>())
         );
         for entry_point in [
             "vs_main",
@@ -670,10 +642,10 @@ pub(crate) mod tests {
             "vs_sky",
             "fs_sky",
         ] {
-            assert!(module.entry_points.iter().any(|e| e.name == entry_point));
+            assert!(shader.has_entry_point(entry_point), "{entry_point}");
         }
         let room = format!("const MAX_GROUND_SHADES: u32 = {MAX_GROUND_SHADES}u;");
-        assert!(shipped(None).text().contains(&room));
+        assert!(source.text().contains(&room));
     }
 
     #[test]

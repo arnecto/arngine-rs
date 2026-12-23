@@ -3,9 +3,9 @@
 //! This module has no window, GPU or wall-clock dependency, so it can run headless
 //! (`--ticks <n> --headless-hash`). The only time input is the fixed step `DT`.
 
-use engine::hash::Fnv1a64;
-use engine::random::XorShift64Star;
-use engine::time::DT;
+use engine::module::hash::Fnv1a64;
+use engine::module::random::XorShift64Star;
+use engine::module::time::DT;
 use glam::Vec3;
 use hecs::World;
 

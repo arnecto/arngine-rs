@@ -13,10 +13,10 @@
 
 use std::path::Path;
 
-use engine::audio::{self, Audio, LoopId, PlayParams, SoundId};
 use engine::breakage::{PaneKind, PaneState};
 use engine::car::{CarSim, SimEvent};
 use engine::hooks::{CarHooks, FrameInfo, KeyCode};
+use engine::module::audio::{self, Audio, LoopId, PlayParams, SoundId};
 use engine::parts::PartState;
 
 /// Top speed (m/s) of each made-up gear; the engine loop's pitch climbs through each.

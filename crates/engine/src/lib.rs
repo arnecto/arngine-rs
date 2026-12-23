@@ -1,10 +1,12 @@
 //! Engine library: window and the programs it runs, input, GPU setup, assets, audio,
-//! cameras, the scene renderer, the fixed step and, for now, the car scene (being separated,
-//! `docs/PLAN_ENGINE_SPLIT.md`).
-pub mod app;
-pub mod assets;
-pub mod audio;
-pub mod base;
+//! cameras, the world and its fixed step, the scene renderer, levels and the editor; and, for
+//! now, the car scene (being separated, `docs/PLAN_ENGINE_SPLIT.md`).
+//!
+//! What other crates can use of the engine is in `module`.
+mod app;
+mod assets;
+mod audio;
+mod base;
 mod bmp;
 #[cfg(test)]
 mod boundary;
@@ -22,42 +24,43 @@ pub mod car_type;
 mod crease;
 pub mod damage;
 pub mod debris;
-pub mod editor;
-pub mod editor_settings;
-pub mod editor_ui;
+mod editor;
+mod editor_settings;
+mod editor_ui;
 pub mod engine_bay;
-pub mod fly_camera;
-pub mod follow_camera;
-pub mod gpu;
-pub mod hash;
+mod fly_camera;
+mod follow_camera;
+mod gpu;
+mod hash;
 pub mod hooks;
-pub mod hot_reload;
-pub mod input;
+mod hot_reload;
+mod input;
 mod lattice;
-pub mod level;
-pub mod object;
-pub mod obstacle;
-pub mod orbit_camera;
+mod level;
+pub mod module;
+mod object;
+mod obstacle;
+mod orbit_camera;
 pub mod paint_damage;
 pub mod panels;
 pub mod parts;
-pub mod placement;
-pub mod profile;
-pub mod random;
-pub mod render;
+mod placement;
+mod profile;
+mod random;
+mod render;
 pub mod scene_file;
-pub mod shader;
+mod shader;
 pub mod shading;
-pub mod shadow;
+mod shadow;
 pub mod sheet;
 mod side_crease;
-pub mod stats;
-pub mod sun;
-pub mod texture;
-pub mod time;
-pub mod ui_layer;
+mod stats;
+mod sun;
+mod texture;
+mod time;
+mod ui_layer;
 pub mod underside;
 pub mod vehicle;
-pub mod window;
-pub mod world;
-pub mod zone;
+mod window;
+mod world;
+mod zone;

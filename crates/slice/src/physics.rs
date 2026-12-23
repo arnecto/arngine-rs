@@ -9,7 +9,7 @@
 //! rapier3d 0.36 uses its own `glam` (0.33, through `glamx`), which is a different crate
 //! version from ours (0.34). Values cross the boundary as `[f32; 3]` arrays.
 
-use engine::base::integration_parameters;
+use engine::module::base::integration_parameters;
 use glam::Vec3;
 use hecs::{Entity, World};
 use rapier3d::prelude::{

@@ -1972,8 +1972,10 @@ fn write_creases(gpu: &Gpu, buffer: &wgpu::Buffer, car: CarView) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::MAX_GROUND_SHADES;
-    use crate::render::tests::{shipped, struct_size, validated};
+    use std::path::Path;
+
+    use crate::render::{MAX_GROUND_SHADES, shader_files};
+    use crate::shader::ShaderSource;
 
     #[test]
     fn cylinder_triangles_face_outwards() {
@@ -2029,16 +2031,18 @@ mod tests {
     /// The two shader files together, as the window joins them.
     #[test]
     fn the_shader_fits_the_scene_shader_and_the_blocks_as_they_are_written() {
-        let source = shipped(Some(SHADER_FILE));
-        let module = validated(&source);
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let files = shader_files(&assets, Some(SHADER_FILE));
+        let source = ShaderSource::read(&files).expect("the shaders are in the assets");
+        let shader = source.check().unwrap_or_else(|err| panic!("{err}"));
         for (name, floats) in [("Creases", CREASE_FLOATS), ("Lamps", LAMP_FLOATS)] {
-            assert_eq!(struct_size(&module, name), floats * size_of::<f32>());
+            assert_eq!(shader.struct_size(name), Some(floats * size_of::<f32>()));
         }
         for entry_point in [
             "vs_main", "fs_car", "vs_paint", "fs_paint", "vs_pane", "fs_lamp", "vs_glass",
             "fs_glass",
         ] {
-            assert!(module.entry_points.iter().any(|e| e.name == entry_point));
+            assert!(shader.has_entry_point(entry_point), "{entry_point}");
         }
         // Every car of a scene has room for its shade.
         const { assert!(MAX_CARS <= MAX_GROUND_SHADES) };

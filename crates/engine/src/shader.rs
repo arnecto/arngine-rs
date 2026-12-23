@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use wgpu::naga;
+
 pub struct ShaderSource {
     text: String,
     /// The files in the order in which they are joined, each with the line of `text` (from
@@ -67,6 +69,37 @@ impl ShaderSource {
             .map(|(path, _)| path.display().to_string())
             .collect();
         format!("shader {} is invalid: {what}", names.join(" + "))
+    }
+
+    /// Checks the shader without a GPU: what is wrong here would fail it in the window too.
+    /// For the tests of a module that has a shader.
+    pub fn check(&self) -> Result<CheckedShader, String> {
+        let module = naga::front::wgsl::parse_str(&self.text)
+            .map_err(|err| err.emit_to_string(&self.text))?;
+        let flags = naga::valid::ValidationFlags::all();
+        naga::valid::Validator::new(flags, naga::valid::Capabilities::default())
+            .validate(&module)
+            .map_err(|err| err.emit_to_string(&self.text))?;
+        Ok(CheckedShader(module))
+    }
+}
+
+/// See `ShaderSource::check`.
+pub struct CheckedShader(naga::Module);
+
+impl CheckedShader {
+    pub fn has_entry_point(&self, name: &str) -> bool {
+        self.0.entry_points.iter().any(|e| e.name == name)
+    }
+
+    /// The size in bytes of the structure `name`; `None` if the shader has none.
+    pub fn struct_size(&self, name: &str) -> Option<usize> {
+        self.0.types.iter().find_map(|(_, ty)| match ty.inner {
+            naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some(name) => {
+                Some(span as usize)
+            }
+            _ => None,
+        })
     }
 }
 

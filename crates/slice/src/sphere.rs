@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use engine::app::App;
-use engine::gpu::{Gpu, RenderOptions};
-use engine::hot_reload::WatchList;
-use engine::input::Input;
-use engine::ui_layer::UiLayer;
+use engine::module::app::App;
+use engine::module::gpu::{Gpu, RenderOptions};
+use engine::module::hot_reload::WatchList;
+use engine::module::input::Input;
+use engine::module::ui_layer::UiLayer;
 use winit::window::Window;
 
 use crate::renderer::Renderer;

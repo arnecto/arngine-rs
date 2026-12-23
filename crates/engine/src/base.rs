@@ -40,14 +40,14 @@ pub fn integration_parameters() -> IntegrationParameters {
     }
 }
 
-pub(crate) fn to_rapier(v: Vec3) -> RapierVec3 {
+pub fn to_rapier(v: Vec3) -> RapierVec3 {
     RapierVec3::from_array(v.to_array())
 }
 
-pub(crate) fn to_rapier_rotation(q: Quat) -> RapierRotation {
+pub fn to_rapier_rotation(q: Quat) -> RapierRotation {
     RapierRotation::from_array(q.to_array())
 }
 
-pub(crate) fn from_rapier(v: RapierVec3) -> Vec3 {
+pub fn from_rapier(v: RapierVec3) -> Vec3 {
     Vec3::from_array(v.to_array())
 }
