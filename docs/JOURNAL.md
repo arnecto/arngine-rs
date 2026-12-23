@@ -1329,3 +1329,8 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes: struct update syntax (`..Self::default()`) on a type with `Drop` (compile error); `.count()` on what `World::props` returns, a slice (compile error); a test returned a `let` binding (clippy); an edit script assumed a line of a doc comment that is wrapped differently and stopped halfway.
 - Surprises: the engine's test stage never removed the props of the old level; the new level-change test found it.
 - Metrics recorded (if any): tests 500 to 515.
+
+### 2026-12-23 - engine split step 9 reviewed - main session
+- Done: step 9 delegated to a Sonnet `standard-worker` agent (about 17 minutes, two commits); save code read. Step 10 is postponed until the editor is ready (owner).
+- Verification (Windows, one GPU): fmt and clippy `-D warnings` clean with and without `editor`; 515 release tests pass, one ignored; three hashes unchanged; 10 reference pictures byte-identical; key trace equals the one from before step 3; `--frames 120` and a close request exit 0 for both scenes.
+- Not verified: Linux, other GPUs, the pause menu in a window by the main session, a real save under the user's profile, the editor with a mouse.
