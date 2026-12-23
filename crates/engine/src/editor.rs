@@ -35,6 +35,10 @@ const HISTORY_LIMIT: usize = 100;
 /// How far ahead a new object is placed when the camera does not look at the ground.
 const SPAWN_DISTANCE: f32 = 20.0;
 
+pub mod gizmo;
+
+use gizmo::{Drag, GizmoView, Tool};
+
 /// What can be selected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Object {
@@ -470,6 +474,12 @@ pub struct Editor {
     /// Where a left press on empty space happened.
     empty_press: Option<(f64, f64)>,
     history: History,
+    /// The gizmo tool in use.
+    pub tool: Tool,
+    /// What the panels show of the gizmo.
+    gizmo: GizmoView,
+    /// The gizmo handle being dragged; boxed to keep the editor small.
+    handle: Option<Box<Drag>>,
 }
 
 impl Editor {
@@ -518,7 +528,7 @@ impl Editor {
 
     /// Ends the current undo step, unless an object is being dragged.
     pub fn commit(&mut self) {
-        if self.grab.is_none() {
+        if self.grab.is_none() && self.handle.is_none() {
             self.history.merging = false;
         }
     }
@@ -725,6 +735,24 @@ impl Editor {
         }
     }
 
+    /// Turns the selected obstacle about the world's vertical to `degrees` of yaw (see
+    /// `euler_degrees`); a tilt it has from a scene file stays. Does nothing unless an
+    /// obstacle is selected in edit mode.
+    pub fn set_yaw(&mut self, sim: &mut CarSim, degrees: f32) {
+        if let Some(object @ Object::Obstacle(_)) = self.highlight()
+            && let Some(old) = object.pose(sim)
+            && let Some(bounds) = object.bounds(sim)
+        {
+            let [yaw, ..] = euler_degrees(old.rotation);
+            let turn = Quat::from_rotation_y((degrees - yaw).to_radians());
+            let pose = Pose {
+                rotation: (turn * old.rotation).normalize(),
+                ..old
+            };
+            self.edit(sim, |_, sim| object.place(sim, clamped(pose, bounds)));
+        }
+    }
+
     /// Asks for the selected car to be of another type: the layout gets the type, and the
     /// car's place in it is brought inside the type's limits. The running scene is rebuilt
     /// for the type by whoever owns the cars' assets (`car_model::CarLibrary::sync`). Does
@@ -864,7 +892,8 @@ impl Editor {
     /// The left button went up (at `cursor`), or the drag has to end without one.
     pub fn release(&mut self, cursor: Option<(f64, f64)>) {
         // A drag is one undo step; a field being edited ends its own (see `editor_ui`).
-        if self.grab.take().is_some() {
+        let dragged = self.grab.take().is_some();
+        if self.handle.take().is_some() || dragged {
             self.history.merging = false;
         }
         if let (Some((x, y)), Some((now_x, now_y))) = (self.empty_press.take(), cursor)
@@ -994,7 +1023,7 @@ pub struct Summary {
 /// The keys of the editor, for the stderr line.
 pub const KEYS: &str = "E edit/resume, Enter start with launch, R restore edited layout, \
 Backspace default scene, Tab next car (run mode, several cars), +/- launch speed, T launch direction (of the selected car, else the driven one); in edit mode: left click/drag \
-select and move, Delete removes the selected obstacle or car, Ctrl+Z undo, Ctrl+Y or \
+select and move, H hide or show the editor panels, 1/2/3 select, move and rotate tool (the gizmo drags along or round one axis), Delete removes the selected obstacle or car, Ctrl+Z undo, Ctrl+Y or \
 Ctrl+Shift+Z redo, Ctrl+S save the scene file; camera: W/A/S/D fly, Space up, Ctrl down, Shift faster, right drag look, \
 wheel forward/back, C centre on selection; Up/Down height, Left/Right yaw, Z/X roll, \
 F/V pitch";

@@ -804,6 +804,29 @@ pub fn plain_name(typed: &str) -> Result<&str, SceneError> {
     Ok(name)
 }
 
+/// The names of the scenes in `dir` that can be loaded by name, sorted without regard to
+/// case. The files are not read: a broken one is listed and fails when it is loaded. A
+/// directory that does not exist holds none.
+pub fn list_scenes(dir: &Path) -> Result<Vec<String>, SceneError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(io_error("cannot read the scenes directory")(error)),
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json") && path.is_file())
+        .filter_map(|path| {
+            let stem = path.file_stem()?.to_str()?;
+            // Only a name that leads back to this file.
+            (plain_name(stem).ok()? == stem).then(|| stem.to_string())
+        })
+        .collect();
+    names.sort_by_cached_key(|name| (name.to_ascii_lowercase(), name.clone()));
+    Ok(names)
+}
+
 // ---------------------------------------------------------------------------------------
 // The editor's file panel.
 
@@ -844,6 +867,8 @@ pub struct SceneFiles {
     /// An existing file that Save asked about once; the next Save replaces it.
     confirm: Option<String>,
     baseline: Baseline,
+    /// The scenes as `refresh_list` last found them, or why it could not.
+    listed: Result<Vec<String>, String>,
 }
 
 impl SceneFiles {
@@ -871,7 +896,31 @@ impl SceneFiles {
             current,
             confirm: None,
             baseline: Baseline::of(sim, sun),
+            listed: Ok(Vec::new()),
         }
+    }
+
+    /// Looks up which scenes are saved; for when the list is about to be shown.
+    pub fn refresh_list(&mut self) {
+        self.listed = self
+            .dir
+            .as_deref()
+            .ok_or(SceneError::NoScenesDir)
+            .and_then(list_scenes)
+            .map_err(|error| {
+                eprintln!("error: cannot list the scenes: {error}");
+                error.to_string()
+            });
+    }
+
+    /// The names found by the last `refresh_list`, or why there are none to show.
+    pub fn listed(&self) -> Result<&[String], &str> {
+        self.listed.as_deref().map_err(String::as_str)
+    }
+
+    /// The name of the scene last loaded or saved here.
+    pub fn current(&self) -> Option<&str> {
+        self.current.as_deref()
     }
 
     pub fn message(&self) -> Option<&Message> {
@@ -897,9 +946,9 @@ impl SceneFiles {
         self.message = Some(Message { text, error });
     }
 
-    /// The name and path of the file the name field points at.
-    fn target(&self) -> Result<(String, PathBuf), SceneError> {
-        let name = plain_name(&self.name)?.to_string();
+    /// The plain name and the path of the scene file `typed` points at.
+    fn path_of(&self, typed: &str) -> Result<(String, PathBuf), SceneError> {
+        let name = plain_name(typed)?.to_string();
         let dir = self.dir.as_ref().ok_or(SceneError::NoScenesDir)?;
         let path = dir.join(format!("{name}.json"));
         Ok((name, path))
@@ -908,7 +957,7 @@ impl SceneFiles {
     /// Saves the scene under the name in the field. An existing file other than the one
     /// last loaded or saved here is only replaced by a second Save.
     pub fn save(&mut self, sim: &CarSim, sun: Sun) {
-        let (name, path) = match self.target() {
+        let (name, path) = match self.path_of(&self.name) {
             Ok(target) => target,
             Err(error) => return self.report(format!("cannot save: {error}"), true),
         };
@@ -940,11 +989,11 @@ impl SceneFiles {
         }
     }
 
-    /// Loads the file named in the field; on any error the scene stays as it is. Loading
-    /// is one undo step (layout, launch and sun).
-    pub fn load(&mut self, sim: &mut CarSim, editor: &mut Editor, sun: &mut Sun) {
+    /// Loads the scene `name` and puts the name into the field; on any error both stay as
+    /// they are. Loading is one undo step (layout, launch and sun).
+    pub fn load(&mut self, name: &str, sim: &mut CarSim, editor: &mut Editor, sun: &mut Sun) {
         self.confirm = None;
-        let (name, path) = match self.target() {
+        let (name, path) = match self.path_of(name) {
             Ok(target) => target,
             Err(error) => return self.report(format!("cannot load: {error}"), true),
         };
@@ -953,6 +1002,7 @@ impl SceneFiles {
             Ok(scene) => {
                 let unsaved = self.unsaved(sim, *sun);
                 editor.load_scene(sim, &scene, sun);
+                self.name.clone_from(&name);
                 self.current = Some(name);
                 self.baseline = Baseline::of(sim, *sun);
                 let hint = if unsaved {
@@ -1595,7 +1645,7 @@ mod tests {
         sun.set_angles(200.0, 30.0);
         assert!(files.unsaved(&sim, sun));
         let changed = SceneData::capture(sim.layout(), sun);
-        files.load(&mut sim, &mut editor, &mut sun);
+        files.load("first", &mut sim, &mut editor, &mut sun);
         let message = files.message().map(|m| m.text.clone()).unwrap_or_default();
         assert!(message.contains("Ctrl+Z"), "{message}");
         let now = |sim: &CarSim, sun: Sun| SceneData::capture(sim.layout(), sun);
@@ -1624,11 +1674,44 @@ mod tests {
         editor.add(&mut sim, ObstacleKind::Pillar, Vec3::new(-30.0, 0.0, 30.0));
         let before = now(&sim, sun);
         for name in ["broken", "missing", "a/b"] {
-            files.name = name.to_string();
-            files.load(&mut sim, &mut editor, &mut sun);
+            files.load(name, &mut sim, &mut editor, &mut sun);
             assert!(files.message().is_some_and(|m| m.error), "{name}");
+            assert_eq!(files.name, "second", "a failed load keeps the name");
             assert_eq!(now(&sim, sun), before, "{name}");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_scene_list_holds_the_names_that_can_be_loaded() {
+        let dir = temp_dir("list");
+        assert_eq!(list_scenes(&dir.join("missing")).expect("lists"), [""; 0]);
+        for file in [
+            "zebra.json",
+            "Beta.json",
+            "alpha.json",
+            "half.json.tmp",
+            "notes.txt",
+            "two words.json",
+            "twice.json.json",
+            ".json",
+        ] {
+            fs::write(dir.join(file), "{").expect("writes");
+        }
+        fs::create_dir_all(dir.join("folder.json")).expect("creates");
+        assert_eq!(
+            list_scenes(&dir).expect("lists"),
+            ["alpha", "Beta", "zebra"]
+        );
+        // A file where the directory should be is an error, not a panic.
+        assert!(list_scenes(&dir.join("notes.txt")).is_err());
+        let sim = CarSim::new();
+        let mut files = SceneFiles::new(Some(dir.join("notes.txt")), None, &sim, Sun::default());
+        files.refresh_list();
+        assert!(files.listed().is_err());
+        let mut nowhere = SceneFiles::new(None, None, &sim, Sun::default());
+        nowhere.refresh_list();
+        assert!(nowhere.listed().is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

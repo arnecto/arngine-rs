@@ -30,6 +30,7 @@ use crate::car_body::{
 };
 use crate::car_type::CarType;
 use crate::debris::{MAX_PIECES, MAX_SPARKS, Material, Particle};
+use crate::editor::gizmo::Camera;
 use crate::editor::{self, Object, Ray};
 use crate::engine_bay::{self, BAY_COLOUR_COUNT, BayMesh, EngineBay};
 use crate::fly_camera::{FlyCamera, FlyInput};
@@ -1949,11 +1950,25 @@ impl CarRenderer {
         self.view
     }
 
-    /// The ray from the camera of the last frame through the window pixel `cursor`.
+    /// The camera of the picture being drawn: in edit mode the free camera as it is now,
+    /// which this frame shows, else that of the last frame.
+    pub fn camera(&self) -> Camera {
+        let free = self.fly.as_ref().filter(|_| self.editing);
+        let (eye, target) = free
+            .map(FlyCamera::view)
+            .or(self.view)
+            .unwrap_or((Vec3::ZERO, Vec3::X));
+        Camera {
+            eye,
+            target,
+            fov_y: FOV_Y_DEGREES.to_radians(),
+            size: (self.gpu.config.width as f32, self.gpu.config.height as f32),
+        }
+    }
+
+    /// The ray from that camera through the window pixel `cursor`.
     pub fn cursor_ray(&self, cursor: (f64, f64)) -> Ray {
-        let size = (self.gpu.config.width as f32, self.gpu.config.height as f32);
-        let (eye, target) = self.view.unwrap_or((Vec3::ZERO, Vec3::X));
-        Ray::through_cursor(eye, target, FOV_Y_DEGREES.to_radians(), size, cursor)
+        self.camera().ray(cursor)
     }
 
     /// The point on the ground the camera of the last frame looks at.

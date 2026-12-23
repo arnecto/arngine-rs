@@ -20,6 +20,7 @@ use crate::car_params::CarFiles;
 use crate::car_renderer::{self, CarRenderer};
 use crate::car_type::CarType;
 use crate::editor::{self, Command, Editor};
+use crate::editor_settings;
 use crate::editor_ui;
 use crate::fly_camera::FlyInput;
 use crate::hooks::{CarHooks, FrameInfo};
@@ -181,6 +182,7 @@ enum Scene {
         library: Box<CarLibrary>,
         /// Code outside the engine that follows the scene (`hooks`).
         hooks: Box<dyn CarHooks>,
+        panels: Box<editor_ui::EditorUi>,
     },
 }
 
@@ -306,19 +308,20 @@ impl Scene {
         }
     }
 
-    /// Whether the editor is in edit mode; only then does the UI take input.
+    /// Whether the editor is in edit mode; only then does the UI take the keys.
     fn editing(&self) -> bool {
         matches!(self, Scene::Car { editor, .. } if editor.active())
     }
 
     /// Builds the panels of this frame. Returns whether the status line changed.
-    fn build_ui(&mut self, layer: &mut UiLayer, window: &Window) -> bool {
+    fn build_ui(&mut self, layer: &mut UiLayer, window: &Window, seconds: f32) -> bool {
         let Scene::Car {
             sim,
             renderer: Some(renderer),
             editor,
             files,
             car_files,
+            panels,
             ..
         } = self
         else {
@@ -333,10 +336,26 @@ impl Scene {
                 .last_view()
                 .map_or(glam::Vec3::X, |(eye, target)| target - eye),
         };
+        let frame = editor_ui::FrameContext {
+            spawn,
+            seconds,
+            camera: renderer.camera(),
+        };
+        let mut focus = false;
         layer.run(window, renderer.gpu(), |ui| {
-            editor_ui::show(ui, editor, sim, &mut sun, files, car_files, spawn);
+            let model = editor_ui::Model {
+                editor,
+                sim,
+                sun: &mut sun,
+                files,
+                car_data: car_files,
+            };
+            focus |= panels.show(ui, model, frame).focus;
         });
         *renderer.sun_mut() = sun;
+        if focus {
+            renderer.centre_view(editor.centre(sim));
+        }
         editor.summary(sim) != before
     }
 
@@ -483,7 +502,7 @@ impl Scene {
             return false;
         };
         match cursor {
-            Some(cursor) if pressed => editor.press(sim, &renderer.cursor_ray(cursor), cursor),
+            Some(cursor) if pressed => editor.press_view(sim, &renderer.camera(), cursor),
             _ => {
                 editor.release(cursor);
                 false
@@ -500,7 +519,7 @@ impl Scene {
             ..
         } = self
         {
-            editor.drag(sim, &renderer.cursor_ray(cursor));
+            editor.drag_view(sim, &renderer.camera(), cursor);
         }
     }
 
@@ -711,7 +730,7 @@ impl App {
             self.scene.provide_assets();
         }
         if let (Some(layer), Some(window)) = (&mut self.ui, &self.window)
-            && self.scene.build_ui(layer, window)
+            && self.scene.build_ui(layer, window, seconds)
             && let Some(status) = self.scene.status()
         {
             self.show_status(&status);
@@ -777,11 +796,18 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         // What egui takes for itself must not reach the game. Releases always do, so that
-        // no key or button stays held.
+        // no key or button stays held. While the scene is played the keys are the game's,
+        // and only the pointer can be egui's (over the Stop chip).
+        let pointer = matches!(
+            event,
+            WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorMoved { .. }
+        );
         let consumed = match (&mut self.ui, &self.window) {
             (Some(ui), Some(window)) => ui.on_event(window, &event),
             _ => false,
-        } && self.scene.editing();
+        } && (pointer || self.scene.editing());
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput {
@@ -954,6 +980,7 @@ pub fn run_car(
             car_files: Box::new(car_files),
             library: Box::new(library),
             hooks,
+            panels: Box::new(editor_ui::EditorUi::open(editor_settings::default_path())),
         },
     )
 }

@@ -1,3 +1,5 @@
 /target
 *.log
 /scenes/*.tmp
+/editor_settings.json
+/editor_settings.json.tmp

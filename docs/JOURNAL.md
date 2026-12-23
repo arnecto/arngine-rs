@@ -897,6 +897,109 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Not verified: the window (not opened), timing since the merge (measured before it: no difference), CI (nothing pushed).
 - Time spent: not timed. Blockers: none. Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none. AI-agent mistakes: none noticed.
 
+### 2026-12-22 - editor design and plan - main session
+- Done: studied the current editor (also the multi-car version on `feature/car-crossover`), showed the owner HTML mockups; chosen: docked and floating panel layouts plus three themes, switched in Settings. Plan in `docs/PLAN_EDITOR.md`. No engine code changed.
+- Time spent: not timed.
+- Crates used: none. Checked for the plan: `transform-gizmo-egui` 0.11.0 needs egui 0.36, so it does not fit the project's 0.38.1.
+- Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the first mockups assigned `W`/`E` to the gizmo tools and `Esc` to Stop, which clash with the current controls; caught while writing the plan.
+- Not delegated (design only; one sub-agent looked up editor documentation). Not verified: nothing was built from this branch.
+
+### 2026-12-22 - editor new look, step E0: split the panels - Sonnet coder agent (delegated)
+- Done: `editor_ui.rs` is now `editor_ui/` (`mod`, `outliner`, `inspector`); functions moved as they were, no visible change, same public API.
+- Time spent: not timed; most of it waiting for builds of other sessions. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the split script left two spots that `cargo fmt` had to reformat.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 313 engine and 14 binary pass; hashes at 1,000 ticks unchanged (`--car` `b1569cf310f630a1`, default `d3a9a58b38f4fb59`, `--physics` `616b5caecf5dbdfd`); `slice --car` started and closed, exit code 0.
+- Not verified: Linux, hand use of the panels.
+
+### 2026-12-22 - editor new look, step E1: theme, icons, inspector - Sonnet coder agent (delegated)
+- Done: Graphite theme in one struct (`editor_ui/theme.rs`), eight painter icons, own widgets (icon button, foldable section, tagged X/Y/Z fields, segmented choice) and the new inspector with Focus and Delete. `window.rs`: the panels return `Actions`, and `focus` centres the camera. `ui_layer.rs` installs the theme. No new crate. Spec 3.12 updated.
+- Differences from the plan and mockup: launch directions read Fwd/Right/Back/Left (full name on hover); no bold section titles (egui's default fonts have none); in a narrow panel labels go above the controls and the three numbers one below another.
+- Time spent: not timed; most of it waiting for builds of other sessions. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: used the deprecated `egui::Id::new` (egui 0.38 wants `Id::unique`); clippy caught it.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 313 engine and 14 binary pass; the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the look on screen and clicking through the inspector.
+
+### 2026-12-22 - editor new look, step E2: docked layout - Sonnet coder agent (delegated)
+- Done: toolbar with Add menu, Outliner with search and groups, inspector and status bar, side panels resizable from 200 to 360 points (`editor_ui/toolbar.rs`, `outliner.rs`, `status.rs`). `window.rs` passes the frame time. No new crate. Spec 3.12 updated.
+- Differences from the plan and mockup: the file button is Load with the name field (the Open list is step E8); Default scene is in a "..." menu beside it; no Select/Move/Rotate or Settings yet; car data shows as "Car data" with a tick (texts on hover), errors in full; one cube icon for all obstacle kinds, as in the mockup.
+- Time spent: not timed; most of it waiting for builds of other sessions. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: the first default inspector width (290 points, in E1 too) put the X, Y, Z fields one below another; found by working out the widths, shown by a new test and fixed with 310 points.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 315 engine and 14 binary pass (2 new; the no-input test now runs at 853x480, 1280x720 and 1920x1080 points and checks the room left for the 3D view); the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the look on screen, clicking through menus, search and panel resizing, resize and minimize of the window.
+
+### 2026-12-22 - editor steps E0-E2 checked on screen - main session
+- Done: merged `main` into the editor branch (one conflict, in this journal); E0-E2 of `docs/PLAN_EDITOR.md` delegated to a Sonnet coder agent (about 55 minutes); looked at the window: docked layout, car inspector, Add menu, picking in the 3D view, a narrow window.
+- Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (main session): a test window larger than the screen at 125 % scale cut off the status bar and first looked like a layout bug.
+- Not verified: search, the right-click Delete, folding sections, Focus, dragging the panel widths, clicks with a real mouse.
+
+### 2026-12-23 - editor new look, step E3: settings, themes, H - Sonnet coder agent (delegated)
+- Done: Settings menu with three themes, `editor_settings.json` (new `editor_settings.rs`), H and the "Show UI" chip, H in the key lists. The panels are now methods of `editor_ui::EditorUi`, which keeps the settings and the hidden state; `window.rs` holds one and passes it a `Model`. No new crate. Spec 3.12 updated.
+- Differences from the plan: no `snap` in the file yet (step E6); the layout menu offers only Docked until step E4.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: took for granted that serde rejects an array for a settings struct (a test showed it reads `[1]`; the file must now be an object); the script that moved the tests to `EditorUi` missed one call.
+- Note: the `--car` hash on the merged `main` is still `b1569cf310f630a1` on Windows, as the `libm` change alters results on Linux only.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 321 engine and 14 binary pass (6 new: settings file round trip, missing and broken; H; H in a text field; a theme chosen in the menu is saved), tests write only to the system temp folder; the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the look of the themes on screen.
+
+### 2026-12-23 - editor new look, step E4: floating layout - Sonnet coder agent (delegated)
+- Done: the floating layout (new `editor_ui/floating.rs`): cards over the full 3D view and a bar at the bottom, sharing the Outliner, inspector and toolbar parts with the docked layout. No new crate. Spec 3.12 updated.
+- Differences from the plan and mockup: the inspector card is shown also with nothing selected (it then holds the sun); the file card is at the top left in its own row, with Load instead of an open list (step E8); the cards' places are fixed (no dragging); no blur behind them.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: a pointer test expected the game to get a point that lies under the errors card (the test harness has no assets, so car data errors show).
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 325 engine and 14 binary pass (4 new: cards and bar do not overlap at 853x480, 1280x720 and 1920x1080 points with a full scene and an error; the pointer is taken over cards and menus only; the bar's menus open inside a small window; folding a card and Hide UI; the no-input test runs both layouts, three themes and three sizes); the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the look on screen, the camera with a real mouse over the cards, resize and minimize of the window.
+
+### 2026-12-23 - editor steps E3-E4 checked on screen - main session
+- Done: E3-E4 delegated to the same Sonnet coder agent (about 24 minutes); looked at the window: floating layout in Graphite and Light, docked in Slate, the Settings menu, the saved and restored settings file, H. Widened the scene name field of the floating file card, which cut off `test-two-idle`.
+- Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- Verification: `cargo fmt --check`, clippy `-D warnings`, 325 engine and 14 binary tests pass after the width change.
+- Not verified: clicks with a real mouse, camera drag and picking next to the cards, the width change on screen, window resize and minimize.
+
+### 2026-12-23 - editor step E6: move gizmo - Sonnet coder agent (delegated)
+- Done: Select and Move tools (`1`, `2`), the move gizmo and the Snap switch. New `editor/gizmo.rs` (camera projection, hit test, closest point of the ray on an axis, snapping, the drag) and `editor_ui/gizmo.rs` (drawing). `window.rs` calls `press_view` and `drag_view` with `CarRenderer::camera()`. No new crate. Spec 3.12 updated.
+- Choices not in the plan: snap counts steps from where the drag began, as the keys do, not on a world grid; the free drag over the ground does not snap; the inner 18 % of an arrow is left to the free drag; an arrow that points at the camera is not shown.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): the editor's tool is set before the panels borrow the editor (a local fix). `unsafe` added: none. Panics: none.
+- AI-agent mistakes: wrote an invented method call into a test; patch scripts assumed line layouts that rustfmt had changed; the drag state made `Editor` too large for clippy's enum size lint (boxed).
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 335 engine and 14 binary pass (10 new: projection against the renderer's matrices and the cursor ray, ray to axis, handle hit test and constant size, drag along one axis as one undo step, limits, press without movement, handle before object, no handles with Select, hidden or running, snap, keys 1 and 2); the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the gizmo on screen, dragging with a real mouse.
+
+### 2026-12-23 - editor step E7: rotate gizmo, obstacle yaw - Sonnet coder agent (delegated)
+- Done: the Rotate tool (`3`) with yaw, pitch and roll rings, and a Yaw field for obstacles (`Editor::set_yaw`). The drag math is in `editor/gizmo.rs`. No new crate. Spec 3.12 updated.
+- Choices not in the plan: rings turn as the keys do, with no stop at 90 degrees of pitch; whether a ring is turned in its plane or across the screen is settled when it is taken, so it cannot jump during a drag.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none found by the checks.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 343 engine and 14 binary pass (8 new: which objects have which rings; each ring turns a car exactly as its key does; 270 degrees without a jump and as one undo step; edge-on; a rolled car lifted and set down again; press without movement; 15 degree snap; the yaw of a tilted obstacle keeps the tilt); the three hashes unchanged; `slice --car` started and closed, exit code 0.
+- Not verified: Linux, the rings on screen, turning with a real mouse.
+
+### 2026-12-23 - editor steps E6-E7 checked on screen - main session
+- Done: E6-E7 delegated to the same Sonnet coder agent (about 24 minutes); looked at the window in the floating layout: both gizmos, one yaw/roll ring drag, one arrow drag along X, two undos back to the start.
+- Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- Open: simulated clicks on the floating bar cleared the selection (seen twice before too). The code drops a press that egui consumes, so the likely cause is posted input to a background window (no pointer over it), not the editor; not confirmed with a real mouse.
+- Not verified: real mouse, snap on screen, obstacle yaw field and rings, gizmo in the docked layout.
+
+### 2026-12-23 - editor step E5: Stop chip and frame while playing - Sonnet coder agent (delegated)
+- Done: in run mode a green frame and a "Stop (E)" chip (`editor_ui/play.rs`). `window.rs` now lets egui take pointer events in run mode too (keys still only in edit mode). No new crate. Spec 3.12 updated.
+- Choices not in the plan: run mode includes the start of the program, so the chip is there from the first frame; chip at the top centre; `H` (edit mode) hides chip and frame too.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none found by the checks.
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 346 engine and 14 binary pass (3 new: chip and frame in both layouts and three sizes, keys leave it alone, pointer taken over the chip only; hidden UI; theme while playing); the three hashes unchanged; `slice --car --frames 120` exit code 0.
+- Not verified: Linux, the chip and frame on screen, a real mouse on the chip, the pointer rule in `window.rs` (winit events, no test).
+
+### 2026-12-23 - editor step E8: Open menu with the saved scenes - Sonnet coder agent (delegated)
+- Done: the Open button and menu (list of saved scenes, Default scene) in both layouts, instead of Load and the "..." menu; `scene_file::list_scenes`; `SceneFiles::load` takes the name. The unused "More" icon was removed. No new crate. Spec 3.12 updated.
+- Choices not in the plan: broken files are listed and fail when chosen; the last loaded or saved scene is marked; a failed load leaves the name field alone; Load by a typed name is gone.
+- Time spent: not timed. Crates used: none new. Borrow-checker redesigns (metric 7): none (the chosen name is copied out of the list before loading, a local fix). `unsafe` added: none. Panics: none.
+- AI-agent mistakes: guessed the width of the name field in the floating card 4 points too wide (a test caught it); left the replaced menu's icon unused (clippy).
+- Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 349 engine and 14 binary pass (3 new: the list's filtering and errors; menu in both layouts and two window sizes, loading, broken file, read on opening only; a long list); the three hashes unchanged; `slice --car --frames 120` exit code 0.
+- Not verified: Linux, the menu on screen, a real mouse, scrolling a long list with the wheel or its bar.
+
+### 2026-12-23 - editor steps E5 and E8 checked on screen - main session
+- Done: E5 and E8 delegated to a new Sonnet coder agent (about 11 minutes); looked at the window in the docked layout: green frame and Stop chip in run mode, the chip stops the scene, the Open menu lists the scenes, picking one loads it.
+- Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- Not verified: real mouse, the chip and the list in the floating layout and other themes.
+
 ### 2026-12-22 - optimization audit and plan (no code changed) - main session
 - Done: audit of multi-core use, measurements of frame, step, load, memory and build, three experiments (LTO, naive threads, parallel follower search) in a throw-away copy, research of other engines, `docs/PLAN_OPTIMIZATION.md`. Waiting for the owner's choice of steps.
 - Time spent: about 1.5 h wall clock, most of it builds (11 to 17 min each). Web pages were read by fetch subagents; no code was delegated.

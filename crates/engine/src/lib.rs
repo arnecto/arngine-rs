@@ -12,6 +12,7 @@ mod crease;
 pub mod damage;
 pub mod debris;
 pub mod editor;
+pub mod editor_settings;
 pub mod editor_ui;
 pub mod engine_bay;
 pub mod fly_camera;
