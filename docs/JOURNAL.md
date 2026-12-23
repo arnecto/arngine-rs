@@ -1000,6 +1000,13 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
 - Not verified: real mouse, the chip and the list in the floating layout and other themes.
 
+### 2026-12-22 - physics review and plan - main session
+- Done: read the physics code, measured it headless and in the window, compared it with open sources, wrote `docs/PLAN_PHYSICS.md`. No engine code changed.
+- Blockers: the first probe build ran at the same time as another session's build and ran out of memory; it was stopped, and finished dependencies from another worktree were reused.
+- Crates used: none new. `unsafe` added: none. Borrow-checker redesigns: none.
+- AI-agent mistakes: the first wall taps started too far away and coasted to a stop before the wall; the first wall probe recorded only nose-down pitch and so missed the nose rising. Both were measured again.
+- Surprises: friction during crushing is charged for the rigid hit (effective 1.33 instead of 0.6).
+
 ### 2026-12-23 - physics measurements kept, bump stop (steps 0 and 2 of the physics plan) - Opus coder agent (delegated)
 - Done, delegated to an Opus coder agent because the routing hook required that tier. Step 0: the throwaway program is now the example `physics_probe` (17 sections, listed without arguments; `cost` is new). Merged: tyre depth into `drops` and `ramp`, slopes into `rest`, friction and angled wall hits into `glance`, both pillar tests, parts inside the car into `parts`. Dropped: straight wall hits at 3 to 8 km/h, which never reached the wall. What remains prints the numbers of the old program.
 - Step 2: bump stops (`vehicle/bump_stop.rs`), four new values in the car files, format version 7. Spec 3.12 "Bump stop" with cause, method, limits and all numbers. Step 1 of the plan was already in the code (`car/friction.rs`).
@@ -1012,3 +1019,8 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: the first version had no limit on the force of a stop, although the plan asks for one; a sweep of 528 runs over props showed 28 g instead of 13 when climbing the ramp at 120 km/h (8 g with the limit). The first test measured the crossover with the sedan's data (noticed by equal numbers), and the first driving test ran off the edge of the ground. The new example first counted one turn of a part too many (found by comparing with the old output).
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 355 engine and 14 binary pass (6 new; no limit of an older test changed, only recorded hashes and digests). Hashes printed twice, equal. `slice --car --frames 120` exit code 0.
 - Not verified: Linux (the new hashes are Windows values), hand driving, landings on screen, frame time.
+
+### 2026-12-23 - physics steps 0 to 2 checked - main session
+- Done: reviewed both commits, marked the steps in the plan, moved the waiting entry of the plan into this journal.
+- Verification (main session, Windows): fmt and clippy clean, 355 engine and 14 binary tests pass; 8 of the 13 hashes run again, all as recorded; landing numbers measured again, as reported. `default` and `test-two-tbone` open, resize, maximize, minimize, restore and close with exit code 0.
+- Not verified: Linux, hand driving, landings on screen, frame time.

@@ -1,6 +1,6 @@
 # Plan: better world physics
 
-Status: **approved by the owner on 2026-12-22 (section 8). Nothing is implemented yet: work starts with steps 0 to 2 once `feature/car-crossover` is in `main`.**
+Status: **approved by the owner on 2026-12-22 (section 8). Steps 0, 1 and 2 are done on 2026-12-23 (branch `feature/physics-steps`); step 3 is next.** The findings in sections 1 to 4 describe the game before these steps.
 
 The owner says the physics "feels so-so" but cannot say why. This plan is the result of reading the physics code, measuring it, and comparing it with open sources. Steps are ordered by how much a player should notice.
 
@@ -127,15 +127,21 @@ Also relevant but not watched: the GDC talk [Vehicle Physics and Tire Dynamics i
 
 Sizes: S = part of a session, M = one session, L = two or more. Targets are proposals. Each step is its own commit, and the owner tries it before the next.
 
-### Step 0. Keep the measurements (S)
+### Step 0. Keep the measurements (S) - done
+Result: `crates/engine/examples/physics_probe.rs`.
+
 Turn the temporary program into tests or an example, so every later step shows before and after. No behaviour change, hashes unchanged.
 
-### Step 1. Correct friction while crushing (S to M) - start here
+### Step 1. Correct friction while crushing (S to M) - done
+Result: done in the multi-car work (`car/friction.rs`). Measured again: at 30 degrees and 60 km/h the car keeps 10.7 m/s along the wall (1.7 before), effective friction 0.58.
+
 - Do: hand back the friction that belongs to the returned normal impulse, for boxes and in `pair.rs`.
 - Expect: at 30 degrees and 60 km/h the car keeps at least 7 m/s along the wall and scrapes on; effective friction at most 0.65. Straight wall hits change little.
 - Risk: rapier's default friction model solves friction per group of contacts, not per point, so the share may have to come from the car's change in velocity. Off-centre hits will turn the car differently; dents and test limits move slightly.
 
-### Step 2. Bump stop (S to M)
+### Step 2. Bump stop (S to M) - done, one part open
+Result: spec 3.12 "Bump stop". The tyre is at most 0.02 m in the ground after a 1.5 m drop and the 60 km/h ramp jump, 0.034 m after the ramp at 40 km/h. Open: the wheels are drawn with the suspension length from before the step, so on screen they still dip 0.08 to 0.13 m for about 0.1 to 0.2 s. Hard landings make no sound now, as the body no longer touches the ground.
+
 - Do: past the end of travel, add a stiff, damped push per wheel, computed from the real ray distance (rapier's clamped length hides it).
 - Expect: a tyre at most 3 cm in the ground after a 1.5 m drop or a 60 km/h ramp jump; a short, firm landing.
 - Risk: too stiff throws the car up again at 60 steps per second, so the force per step must be limited. Hard landings may start to dent the floor.
@@ -184,14 +190,3 @@ Movable props (cones, barrels, light barriers) as dynamic bodies. New content an
 4. Step 7 (movable props): later.
 5. New code uses portable maths, the same on Windows and Linux, for the future online play.
 6. New crates only with the owner's permission.
-
-## 9. Journal entry to add after the merge
-
-`docs/JOURNAL.md` is being changed on `feature/car-crossover`, so the entry waits here:
-
-> ### 2026-12-22 - physics review and plan - main session
-> - Done: read the physics code, measured it headless and in the window, compared it with open sources, wrote `docs/PLAN_PHYSICS.md`. No engine code changed.
-> - Blockers: the first probe build ran at the same time as another session's build and ran out of memory; it was stopped, and finished dependencies from another worktree were reused.
-> - Crates used: none new. `unsafe` added: none. Borrow-checker redesigns: none.
-> - AI-agent mistakes: the first wall taps started too far away and coasted to a stop before the wall; the first wall probe recorded only nose-down pitch and so missed the nose rising. Both were measured again.
-> - Surprises: friction during crushing is charged for the rigid hit (effective 1.33 instead of 0.6).
