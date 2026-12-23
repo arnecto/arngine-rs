@@ -7,7 +7,10 @@
 //! cargo run --release -p engine --example physics_probe            (lists the sections)
 //! cargo run --release -p engine --example physics_probe drops ramp (runs these two)
 //! cargo run --release -p engine --example physics_probe all        (runs all, in seconds)
+//! cargo run --release -p engine --example physics_probe --wheel-model own slip
 //! ```
+//!
+//! `--wheel-model library` or `own` puts all cars on that model, whatever their files say.
 //!
 //! What each section shows is in `SECTIONS`. Units are in the output; g is 9.81 m/s^2 and a
 //! step is 1/60 s.
@@ -18,7 +21,7 @@ use std::time::Instant;
 use engine::assets;
 use engine::car::{CAR_REST_HEIGHT, CarSim, GRAVITY, ObstacleKind, Pose, SimEvent};
 use engine::car_model::CarLibrary;
-use engine::car_params::CarFiles;
+use engine::car_params::{CarFiles, WheelModel};
 use engine::car_type::CarType;
 use engine::editor::Launch;
 use engine::parts::PartState;
@@ -68,6 +71,16 @@ const SECTIONS: &[Section] = &[
         slip,
     ),
     (
+        "lock",
+        "full steering held at 20 to 120 km/h, with and without throttle, both cars",
+        |bench| CarType::ALL.into_iter().for_each(|t| lock(bench, t)),
+    ),
+    (
+        "catch",
+        "a slide begun with the handbrake: hands off and caught from the keyboard, both cars",
+        |bench| CarType::ALL.into_iter().for_each(|t| catch(bench, t)),
+    ),
+    (
         "rest",
         "creep on flat ground and on slopes with the handbrake, both cars",
         |bench| CarType::ALL.into_iter().for_each(|t| rest(bench, t)),
@@ -112,7 +125,16 @@ const SECTIONS: &[Section] = &[
 ];
 
 fn main() {
-    let names: Vec<String> = std::env::args().skip(1).collect();
+    let mut names: Vec<String> = std::env::args().skip(1).collect();
+    let mut model = None;
+    if let Some(at) = names.iter().position(|name| name == "--wheel-model") {
+        let value = names.drain(at..(at + 2).min(names.len())).nth(1);
+        model = value.as_deref().and_then(WheelModel::from_name);
+        if model.is_none() {
+            eprintln!("--wheel-model needs one of: {}", WheelModel::names());
+            std::process::exit(2);
+        }
+    }
     if names.is_empty() {
         println!("Give the sections to run, or `all`:");
         for (name, shows, _) in SECTIONS {
@@ -125,7 +147,7 @@ fn main() {
         eprintln!("no section `{name}`; run without arguments for the list");
         std::process::exit(2);
     }
-    let mut bench = Bench::new();
+    let mut bench = Bench::new(model);
     for (name, _, run) in SECTIONS {
         if names.iter().any(|wanted| wanted == name || wanted == "all") {
             run(&mut bench);
@@ -141,11 +163,12 @@ struct Bench {
 }
 
 impl Bench {
-    fn new() -> Self {
+    fn new(model: Option<WheelModel>) -> Self {
         let mut sim = CarSim::new();
-        let files = CarFiles::start(assets::find_assets_dir(), &mut sim);
+        let files = CarFiles::start_with_model(assets::find_assets_dir(), &mut sim, model);
         for car_type in CarType::ALL {
-            println!("{}", files.status(car_type).text);
+            let model = files.params(car_type).wheel_model.name();
+            println!("{} Wheel model: {model}.", files.status(car_type).text);
         }
         let library = CarLibrary::new(assets::find_assets_dir(), &sim);
         Self {
@@ -512,31 +535,173 @@ fn thrown_sideways(bench: &mut Bench, car_type: CarType, degrees: f32) {
     );
 }
 
+/// Holds full steering for 4 s: without pedals, with the throttle keeping the speed, and
+/// with full throttle.
+fn lock(bench: &mut Bench, car_type: CarType) {
+    println!("\n## full steering held 4 s, largest angle between heading and travel {car_type:?}");
+    for (name, throttle) in [
+        ("no pedal", 0.0),
+        ("speed kept", 1.0),
+        ("full throttle", 100.0),
+    ] {
+        let mut course = Vec::new();
+        for kmh in [20.0, 40.0, 60.0, 80.0, 100.0, 120.0] {
+            bench.load_one(car_type, standing(60.0, -50.0, heading_west()), &[]);
+            bench.run(IDLE, 60);
+            bench.launch_forward(kmh);
+            let mut most = 0_f32;
+            for _ in 0..240 {
+                bench.sim.step(CarInput {
+                    left: true,
+                    throttle: bench.speed() < throttle * kmh / 3.6,
+                    ..IDLE
+                });
+                if bench.speed() > 2.0 {
+                    most = most.max(bench.slip_angle().abs());
+                }
+            }
+            course.push(format!("{kmh}: {most:.1}"));
+        }
+        println!("{name} (km/h: deg) {course:?}");
+    }
+}
+
+/// Which way a driver with only the keys steers against a slide: into the direction of
+/// travel, less while the car is already turning there.
+fn against_the_slide(bench: &Bench) -> CarInput {
+    let velocity = bench.own_velocity();
+    // To the left, both; the angle is close enough to the ratio of the speeds.
+    let travel = -velocity.z / velocity.x.abs().max(1.0);
+    let wanted = travel - 0.15 * bench.turning().y;
+    CarInput {
+        left: wanted > 0.03,
+        right: wanted < -0.03,
+        ..IDLE
+    }
+}
+
+/// How a slide went on after the handbrake was let go.
+struct Slide {
+    /// Slip angle when it was let go, and the largest (degrees).
+    begun: f32,
+    most: f32,
+    /// Degrees turned on.
+    turned: f32,
+    /// When the car went straight for good (s), and how fast then (km/h).
+    straight: Option<(f32, f32)>,
+    key_changes: usize,
+}
+
+/// At 60 km/h, pulls the handbrake with left steering for `held` steps, then lets go of
+/// both, or steers against the slide.
+fn slide(bench: &mut Bench, car_type: CarType, held: u32, steers: bool) -> Slide {
+    bench.load_settled(car_type, 60.0, &[]);
+    bench.launch_forward(60.0);
+    let provoke = CarInput {
+        left: true,
+        ..HANDBRAKE
+    };
+    bench.run(provoke, held);
+    let begun = bench.slip_angle().abs();
+    let (mut most, mut straight, mut turned) = (begun, None, 0.0);
+    let (mut last, mut key_changes) = (IDLE, 0);
+    for step in 1..=300 {
+        let input = if steers {
+            against_the_slide(bench)
+        } else {
+            IDLE
+        };
+        key_changes += usize::from(input != last);
+        last = input;
+        bench.sim.step(input);
+        turned += bench.turning().y * DT;
+        if bench.speed() < 2.0 {
+            break;
+        }
+        let slip = bench.slip_angle().abs();
+        most = most.max(slip);
+        if slip > 3.0 || bench.turning().y.abs() > 0.1 {
+            straight = None;
+        } else {
+            straight.get_or_insert((seconds(step), bench.speed() * 3.6));
+        }
+    }
+    Slide {
+        begun,
+        most,
+        turned: turned.to_degrees(),
+        straight,
+        key_changes,
+    }
+}
+
+fn catch(bench: &mut Bench, car_type: CarType) {
+    println!("\n## slide begun with handbrake and left at 60 km/h {car_type:?}");
+    for (name, steers) in [("hands off", false), ("caught", true)] {
+        for held in [15, 30, 45, 60] {
+            let slide = slide(bench, car_type, held, steers);
+            let outcome = match slide.straight {
+                Some((time, kmh)) => format!("straight after {time:.2} s at {kmh:.0} km/h"),
+                None => "not straight again".to_string(),
+            };
+            println!(
+                "{:.2} s of handbrake, {name}: slip then {:.0}, at most {:.0} deg, turned on by {:.0} deg, {outcome}, {} key changes",
+                seconds(held as usize),
+                slide.begun,
+                slide.most,
+                slide.turned,
+                slide.key_changes,
+            );
+        }
+        // Facing less than 60 degrees away from where it goes, all the way.
+        let mut longest = None;
+        for held in 1..=90 {
+            let slide = slide(bench, car_type, held as u32, steers);
+            if slide.straight.is_none() || slide.most > 60.0 {
+                break;
+            }
+            longest = Some((held, slide.most));
+        }
+        if let Some((held, most)) = longest {
+            println!(
+                "{name}: goes straight again after up to {:.2} s of handbrake, slip then at most {most:.0} deg",
+                seconds(held)
+            );
+        }
+    }
+}
+
 /// The slip angle is held by launching the car again before every step, so that only the
-/// side speed lost in the step counts.
+/// side speed lost in the step counts. The second line of a speed gives the car that loss
+/// in advance, so that it has the slip angle at the end of the step instead.
 fn slip(bench: &mut Bench) {
     println!("\n## side force against slip angle, held (mean of steps 40 to 59)");
-    for kmh in [20.0, 60.0, 100.0] {
+    for (kmh, advance) in [20.0, 60.0, 100.0].map(|v| [(v, 0.0), (v, 1.0)]).concat() {
         let mut forces = Vec::new();
-        for degrees in [0.5_f32, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0, 20.0, 45.0, 90.0] {
+        for degrees in [
+            0.5_f32, 1.0, 2.0, 3.0, 5.0, 6.0, 7.0, 8.0, 10.0, 12.0, 20.0, 45.0, 90.0,
+        ] {
             bench.load_settled(CarType::Sedan, 60.0, &[]);
             let ahead = bench.forward();
             let travel = Quat::from_rotation_y(degrees.to_radians()) * ahead;
             let side = Quat::from_rotation_y(FRAC_PI_2) * ahead;
-            let mut sum = 0.0;
+            let (mut sum, mut lost) = (0.0, Vec3::ZERO);
             for step in 0..60 {
                 let fall = bench.velocity().y;
-                let held = Vec3::new(travel.x * kmh / 3.6, fall, travel.z * kmh / 3.6);
+                let held = travel * (kmh / 3.6) + lost * advance;
+                let held = Vec3::new(held.x, fall, held.z);
                 bench.sim.launch_spinning(held, Vec3::ZERO);
                 let before = bench.velocity();
                 bench.sim.step(IDLE);
+                lost = before - bench.velocity();
                 if step >= 40 {
-                    sum += (before - bench.velocity()).dot(side) / DT;
+                    sum += lost.dot(side) / DT;
                 }
             }
             forces.push(format!("{degrees}:{:.2}", sum / 20.0 / GRAVITY));
         }
-        println!("{kmh} km/h (deg:g) {forces:?}");
+        let when = ["start", "end"][usize::from(advance > 0.0)];
+        println!("{kmh} km/h, angle at the {when} of the step (deg:g) {forces:?}");
     }
 }
 
@@ -545,13 +710,15 @@ fn rest(bench: &mut Bench, car_type: CarType) {
     bench.load_settled(car_type, 60.0, &[]);
     bench.run(IDLE, 240);
     let start = bench.position();
-    let mut fastest = 0_f32;
+    let (mut fastest, mut turning, mut away) = (0_f32, 0_f32, 0_f32);
     for _ in 0..600 {
         bench.sim.step(IDLE);
         fastest = fastest.max(bench.speed());
+        turning = turning.max(bench.turning().length());
+        away = away.max(bench.position().distance(start));
     }
     println!(
-        "flat 10 s: moved {:.4} m, max |v| {fastest:.4}, y {:.4}",
+        "flat 10 s: moved {:.4} m, at most {away:.5} m away, max |v| {fastest:.4} and turning {turning:.5} rad/s, y {:.4}",
         bench.position().distance(start),
         bench.position().y
     );
@@ -568,11 +735,11 @@ fn rest(bench: &mut Bench, car_type: CarType) {
         let mut creep = Vec::new();
         for _ in 0..5 {
             bench.run(HANDBRAKE, 60);
-            creep.push(format!("{:.3}", bench.position().distance(last)));
+            creep.push(format!("{:.2}", bench.position().distance(last) * 1000.0));
             last = bench.position();
         }
         println!(
-            "{degrees} deg slope, handbrake, 5 s: slid {:.3} m, in each second {creep:?}",
+            "{degrees} deg slope, handbrake, 5 s: slid {:.3} m, in each second (mm) {creep:?}",
             last.distance(start)
         );
     }

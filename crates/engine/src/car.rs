@@ -1166,7 +1166,7 @@ impl CarSim {
         }
         car.params = params;
         self.debris.set_capacity(params.breakage.max_pieces);
-        car.vehicle.set_suspension(&params.suspension);
+        car.vehicle.set_params(&params);
         car.apply_drive_damage();
         car.reported.0 = car.wheel_toe();
     }
@@ -1844,7 +1844,7 @@ impl Car {
             chips: 0.0,
             params,
             car,
-            vehicle: Vehicle::new(car, &params.suspension),
+            vehicle: Vehicle::new(car, &params),
             parts,
             wheel_shapes,
             rest: surface.points.clone(),
@@ -3034,7 +3034,7 @@ pub(crate) fn from_rapier(v: RapierVec3) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::car_params::AirParams;
+    use crate::car_params::{AirParams, WheelModel};
     use crate::panels::Panel;
     use crate::sheet::SheetTopology;
 
@@ -3681,6 +3681,37 @@ mod tests {
                 sim.step(scripted_input(tick));
             }
             assert_eq!(sim.state_hash(), hash, "{}", car_type.name());
+        }
+    }
+
+    /// The same for the engine's own wheels (`--wheel-model own`), run twice: recorded on
+    /// Windows with their first version (3a of `docs/PLAN_PHYSICS.md`, 2026-12-23).
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_scripted_runs_with_the_own_wheels_keep_their_recorded_hashes() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let recorded = [
+            (CarType::Sedan, 0x4a3d_eaf8_d737_7e14_u64),
+            (CarType::Crossover, 0x988d_31ed_0065_578e),
+        ];
+        for (car_type, hash) in recorded {
+            for _ in 0..2 {
+                let model = assets.join(car_type.model_file());
+                let (mut sim, error) =
+                    crate::car_model::sim_with_model_or_fallback(car_type, Some(&model));
+                assert_eq!(error, None);
+                let files = crate::car_params::CarFiles::start_with_model(
+                    Some(assets.clone()),
+                    &mut sim,
+                    Some(WheelModel::Own),
+                );
+                assert!(!files.status(car_type).error);
+                for tick in 0..1000 {
+                    sim.step(scripted_input(tick));
+                }
+                let now = sim.state_hash();
+                assert_eq!(now, hash, "{}: {now:#018x}", car_type.name());
+            }
         }
     }
 
@@ -4962,6 +4993,33 @@ mod tests {
             );
         }
         assert!(before.0 > 20.0, "{}", before.0);
+    }
+
+    /// The own wheels pull to the same side as the library's and about as hard. The bend is
+    /// from the same hit: the model changes after it, which keeps the damage.
+    #[test]
+    fn a_bent_frame_pulls_alike_with_both_wheel_models() {
+        for (speed, side) in [(50.0, 1.0), (50.0, -1.0), (88.0, 1.0)] {
+            let [library, own] = [WheelModel::Library, WheelModel::Own].map(|wheel_model| {
+                let mut sim = side_pole(speed, side, true);
+                let (toe, damage) = (sim.wheel_toe(), sim.damage_version());
+                sim.set_params(CarParams {
+                    wheel_model,
+                    ..CarParams::default()
+                });
+                assert_eq!((sim.wheel_toe(), sim.damage_version()), (toe, damage));
+                move_to_a_long_run(&mut sim);
+                let run = fifty_metres(&mut sim, false);
+                println!(
+                    "{speed} km/h side {side} {wheel_model:?}: drift {:.2} m, 0-50 in {:.2} s",
+                    run.drift, run.to_speed
+                );
+                assert!(run.slide < 0.25, "{}", run.slide);
+                run.drift
+            });
+            assert!(library * side > 5.0 && own * side > 5.0, "{library} {own}");
+            assert!((own / library - 1.0).abs() < 0.2, "{library} {own}");
+        }
     }
 
     #[test]

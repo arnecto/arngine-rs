@@ -1,19 +1,28 @@
 //! The drivable car's wheels (spec section 3.12, step 2): four ray-cast wheels with
-//! suspension on rapier's vehicle controller, rear-wheel drive, front-wheel steering,
-//! brakes, reverse and handbrake. The tunable driving values are data (`car_params`).
+//! suspension, rear-wheel drive, front-wheel steering, brakes, reverse and handbrake. The
+//! tunable driving values are data (`car_params`).
+//!
+//! There are two models of the wheels, named by the car data (`WheelModel`): rapier's
+//! vehicle controller (`library`) and the engine's own one (`own`, `tyre`). Steering,
+//! pedals, damage, bump stops and poses are shared, and what the wheels are doing is kept
+//! here (`WheelState`), so a running car can change from one to the other.
 //!
 //! The car body (rigid body and collider) belongs to `car`; this module only pushes on it.
 //! No window, GPU or wall-clock dependency. Car frame: +x forward, +y up, +z right.
 
 use glam::{Quat, Vec3};
-use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 use rapier3d::prelude::{PhysicsWorld, QueryFilter, Ray, RigidBodyHandle, Vector as RapierVec3};
 
 use crate::car::{CAR_REST_HEIGHT, GRAVITY, Pose};
-use crate::car_params::{CarParams, SuspensionParams};
+use crate::car_params::{CarParams, SuspensionParams, WheelModel};
 use crate::sim::DT;
 
 mod bump_stop;
+mod library;
+mod own;
+mod tyre;
+
+use bump_stop::BumpStops;
 
 /// What the driver holds during one fixed step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,10 +56,6 @@ pub const WHEEL_WIDTH: f32 = 0.22;
 pub const FRONT_AXLE_X: f32 = 1.397;
 pub const REAR_AXLE_X: f32 = -1.308;
 pub const WHEEL_Z: f32 = 0.775;
-
-/// The library hard-codes this share of the rolling moment of the side forces, which hides
-/// the roll; `apply_body_roll` adds the rest up to `tyres.roll_influence`.
-const LIBRARY_ROLL_INFLUENCE: f32 = 0.1;
 
 fn is_front(wheel: usize) -> bool {
     wheel < 2
@@ -96,13 +101,60 @@ pub struct WheelDamage {
     pub scrub: f32,
 }
 
+/// What a wheel is told to do in one step.
+#[derive(Clone, Copy, Debug, Default)]
+struct WheelCommand {
+    /// Angle of the wheel, damage included (rad), positive to the left.
+    steering: f32,
+    /// Drive force (N), positive forwards.
+    drive_n: f32,
+    /// The most that the brake takes off in a step (N s); without effect while the wheel
+    /// is driven.
+    brake_ns: f32,
+    /// Held by the handbrake.
+    held: bool,
+}
+
+/// What a wheel is doing, whichever model moves it: the ray cast of the last update (in the
+/// world) and the wheel's angles.
+#[derive(Clone, Copy, Debug, Default)]
+struct WheelState {
+    on_ground: bool,
+    /// Upper end of the suspension, where the ray starts.
+    mounting: RapierVec3,
+    /// Where the ray meets the ground, or its end.
+    contact: RapierVec3,
+    normal: RapierVec3,
+    /// Unit vector along the suspension.
+    down: RapierVec3,
+    /// Unit vector along the axle, to the car's right.
+    axle: RapierVec3,
+    /// Of the suspension (m); 0 before the first update.
+    length: f32,
+    /// Rolling angle (rad), forwards positive.
+    rotation: f32,
+    /// How far it rolled in the last update (rad).
+    rolled: f32,
+    /// `WheelCommand::steering` of the last update.
+    steering: f32,
+}
+
+/// The wheel models and what each of them keeps to itself.
+enum Model {
+    Library(library::LibraryWheels),
+    Own(own::OwnWheels),
+}
+
 pub struct Vehicle {
-    controller: DynamicRayCastVehicleController,
+    chassis: RigidBodyHandle,
+    model: Model,
+    wheels: [WheelState; WHEEL_COUNT],
     /// Current front wheel angle; positive is to the left.
     steering: f32,
     /// Crash damage: share of the drive force left, and what happened to each wheel.
     power: f32,
     damage: [WheelDamage; WHEEL_COUNT],
+    suspension: SuspensionParams,
     /// `connection_height` of the current suspension.
     connection_y: f32,
     /// See `bump_stop_impulses`.
@@ -110,52 +162,57 @@ pub struct Vehicle {
     /// Length of each suspension where the car stands after the last step, for drawing only
     /// (see `measure_shown`); 0 before the first step.
     shown_lengths: [f32; WHEEL_COUNT],
+    /// Side slip (as a ratio) up to which a tyre counts as gripping, front and rear (see
+    /// `tyre_slide`).
+    gripping_slip: [f32; 2],
 }
 
 impl Vehicle {
-    pub fn new(chassis: RigidBodyHandle, suspension: &SuspensionParams) -> Self {
-        let tuning = WheelTuning {
-            suspension_stiffness: suspension.stiffness_per_s2,
-            suspension_compression: suspension.damping_compression_per_s,
-            suspension_damping: suspension.damping_relaxation_per_s,
-            max_suspension_travel: suspension.travel_m,
-            max_suspension_force: suspension.max_force_n,
-            ..WheelTuning::default()
-        };
-        let connection_y = connection_height(suspension);
-        let mut controller = DynamicRayCastVehicleController::new(chassis);
-        for wheel in 0..WHEEL_COUNT {
-            controller.add_wheel(
-                RapierVec3::from_array(connection(wheel, connection_y).to_array()),
-                -RapierVec3::Y,
-                RapierVec3::Z,
-                suspension.rest_length_m,
-                WHEEL_RADIUS,
-                &tuning,
-            );
-        }
-        Self {
-            controller,
+    pub fn new(chassis: RigidBodyHandle, params: &CarParams) -> Self {
+        let mut vehicle = Self {
+            chassis,
+            model: Model::Own(own::OwnWheels::default()),
+            wheels: [WheelState::default(); WHEEL_COUNT],
             steering: 0.0,
             power: 1.0,
             damage: [WheelDamage::default(); WHEEL_COUNT],
-            connection_y,
+            suspension: params.suspension,
+            connection_y: 0.0,
             bump_stops: [0.0; WHEEL_COUNT],
             shown_lengths: [0.0; WHEEL_COUNT],
-        }
+            gripping_slip: [0.0; 2],
+        };
+        vehicle.set_params(params);
+        vehicle
     }
 
-    /// Changes the suspension of the running vehicle.
-    pub fn set_suspension(&mut self, suspension: &SuspensionParams) {
-        self.connection_y = connection_height(suspension);
-        self.place_mountings();
-        for wheel in self.controller.wheels_mut() {
-            wheel.suspension_rest_length = suspension.rest_length_m;
-            wheel.max_suspension_travel = suspension.travel_m;
-            wheel.suspension_stiffness = suspension.stiffness_per_s2;
-            wheel.damping_compression = suspension.damping_compression_per_s;
-            wheel.damping_relaxation = suspension.damping_relaxation_per_s;
-            wheel.max_suspension_force = suspension.max_force_n;
+    /// Changes the suspension and the wheel model of the running vehicle. A new model goes
+    /// on with the steering, the suspension lengths and the rolling angles as they are.
+    pub fn set_params(&mut self, params: &CarParams) {
+        self.suspension = params.suspension;
+        self.connection_y = connection_height(&params.suspension);
+        self.gripping_slip = match params.wheel_model {
+            WheelModel::Library => [0.0; 2],
+            WheelModel::Own => [
+                params.own_tyres.front_peak_slip,
+                params.own_tyres.rear_peak_slip,
+            ],
+        };
+        match (&mut self.model, params.wheel_model) {
+            (Model::Library(library), WheelModel::Library) => {
+                library.set_suspension(&params.suspension);
+                self.place_mountings();
+            }
+            (Model::Own(_), WheelModel::Own) => {}
+            (_, WheelModel::Own) => self.model = Model::Own(own::OwnWheels::default()),
+            (_, WheelModel::Library) => {
+                self.model = Model::Library(library::LibraryWheels::new(
+                    self.chassis,
+                    &params.suspension,
+                    &self.mountings(),
+                    &self.wheels,
+                ));
+            }
         }
     }
 
@@ -171,38 +228,44 @@ impl Vehicle {
         connection(wheel, self.connection_y) + self.damage[wheel].shift
     }
 
+    fn mountings(&self) -> [Vec3; WHEEL_COUNT] {
+        std::array::from_fn(|i| self.mounting(i))
+    }
+
     fn place_mountings(&mut self) {
-        let mountings: [Vec3; WHEEL_COUNT] = std::array::from_fn(|i| self.mounting(i));
-        for (wheel, upper) in self.controller.wheels_mut().iter_mut().zip(mountings) {
-            wheel.chassis_connection_point_cs = RapierVec3::from_array(upper.to_array());
+        let mountings = self.mountings();
+        if let Model::Library(library) = &mut self.model {
+            library.set_mountings(&mountings);
         }
     }
 
     /// Applies the driver's input and the wheel forces for one step. Call it right before
     /// stepping `world`.
     pub fn update(&mut self, input: CarInput, world: &mut PhysicsWorld, params: &CarParams) {
-        let chassis = self.controller.chassis;
-        let body = &world.bodies[chassis];
+        let body = &world.bodies[self.chassis];
         let speed = body.linvel().dot(*body.rotation() * RapierVec3::X);
         self.update_steering(input, speed, params);
-        self.apply_pedals(input, speed, params);
-
-        let queries = world.broad_phase.as_query_pipeline_mut(
-            world.narrow_phase.query_dispatcher(),
-            &mut world.bodies,
-            &mut world.colliders,
-            // The wheels stand on the scene only: not on the car or on fallen parts.
-            QueryFilter::only_fixed(),
-        );
-        self.controller.update_vehicle(DT, queries);
-        self.apply_body_roll(world, params.tyres.roll_influence);
-        // Last, as it has to know all that the wheels do to the body.
-        self.bump_stops = bump_stop::apply(
-            &mut world.bodies[self.controller.chassis],
-            self.controller.wheels(),
-            world.gravity,
-            &params.suspension,
-        );
+        let commands = self.commands(input, speed, params);
+        let mountings = self.mountings();
+        self.bump_stops = match &mut self.model {
+            Model::Library(library) => {
+                library.update(world, &commands, &params.tyres, &mut self.wheels);
+                // Last, as it has to know all that the wheels do to the body.
+                let gravity = world.gravity;
+                let body = &mut world.bodies[self.chassis];
+                let mut stops = BumpStops::find(body, &self.wheels, gravity, &params.suspension);
+                stops.push(body);
+                stops.impulses()
+            }
+            Model::Own(own) => own.update(
+                world,
+                self.chassis,
+                &mountings,
+                &commands,
+                params,
+                &mut self.wheels,
+            ),
+        };
     }
 
     /// Push of each wheel's bump stop in the last update (N s); 0 while the suspension is
@@ -228,13 +291,13 @@ impl Vehicle {
     }
 
     /// Turns the pedals into engine force and brake of each wheel.
-    fn apply_pedals(&mut self, input: CarInput, speed: f32, params: &CarParams) {
-        let CarParams {
-            engine,
-            brakes,
-            tyres,
-            ..
-        } = params;
+    fn commands(
+        &self,
+        input: CarInput,
+        speed: f32,
+        params: &CarParams,
+    ) -> [WheelCommand; WHEEL_COUNT] {
+        let CarParams { engine, brakes, .. } = params;
         let change_speed = brakes.direction_change_speed_mps;
         let fade = |top: f32| (1.0 - (speed / top) * (speed / top)).max(0.0);
         let (mut drive, mut braking) = (0.0, false);
@@ -248,22 +311,16 @@ impl Vehicle {
             }
             (false, false) => {}
         }
-        for (index, wheel) in self.controller.wheels_mut().iter_mut().enumerate() {
+        std::array::from_fn(|index| {
             let front = is_front(index);
-            let handbrake = input.handbrake && !front;
-            wheel.steering = if front { self.steering } else { 0.0 };
+            let held = input.handbrake && !front;
+            let mut steering = if front { self.steering } else { 0.0 };
             // Added only when bent, so an undamaged car keeps the sign of a zero.
             let damage = &self.damage[index];
             if damage.toe != 0.0 {
-                wheel.steering += damage.toe;
+                steering += damage.toe;
             }
-            // The library ignores the brake of a wheel with a non-zero engine force.
-            wheel.engine_force = if front || handbrake {
-                0.0
-            } else {
-                drive * 0.5 * self.power
-            };
-            wheel.brake = if handbrake {
+            let brake = if held {
                 brakes.handbrake_impulse_ns_per_step
             } else if braking {
                 if front {
@@ -274,39 +331,23 @@ impl Vehicle {
             } else {
                 brakes.coast_impulse_ns_per_step
             };
-            wheel.brake += damage.scrub;
-            wheel.friction_slip = match (front, handbrake) {
-                (true, _) => tyres.front_grip,
-                (false, false) => tyres.rear_grip,
-                (false, true) => tyres.handbrake_rear_grip,
-            };
-        }
-    }
-
-    /// Adds the part of the tyres' rolling moment that the library leaves out.
-    fn apply_body_roll(&self, world: &mut PhysicsWorld, roll_influence: f32) {
-        let body = &mut world.bodies[self.controller.chassis];
-        let up = *body.rotation() * RapierVec3::Y;
-        let centre = body.center_of_mass();
-        let mut torque = RapierVec3::ZERO;
-        for wheel in self.controller.wheels() {
-            if wheel.side_impulse == 0.0 {
-                continue;
+            WheelCommand {
+                steering,
+                drive_n: if front || held {
+                    0.0
+                } else {
+                    drive * 0.5 * self.power
+                },
+                brake_ns: brake + damage.scrub,
+                held,
             }
-            let contact = wheel.raycast_info();
-            let normal = contact.contact_normal_ws;
-            let side = (wheel.axle() - normal * wheel.axle().dot(normal)).normalize_or_zero();
-            let lever = up * up.dot(contact.contact_point_ws - centre);
-            torque += (lever * (roll_influence - LIBRARY_ROLL_INFLUENCE))
-                .cross(side * wheel.side_impulse);
-        }
-        body.apply_torque_impulse(torque, false);
+        })
     }
 
     /// Measures how far down the wheels hang with the car at `car`, where the last step has
-    /// brought it. The controller measured before that step; drawn with its lengths, the
+    /// brought it. The simulation measured before that step; drawn with its lengths, the
     /// wheels of a falling car would dip into the ground. Looks only: the simulation goes on
-    /// with the lengths of the controller.
+    /// with its own lengths.
     pub fn measure_shown(&mut self, car: Pose, world: &PhysicsWorld) {
         // What the wheels stand on, as in `update`.
         let queries = world.broad_phase.as_query_pipeline(
@@ -316,17 +357,16 @@ impl Vehicle {
             QueryFilter::only_fixed(),
         );
         let down = RapierVec3::from_array((car.rotation * -Vec3::Y).to_array());
-        let mountings: [Vec3; WHEEL_COUNT] = std::array::from_fn(|i| self.mounting(i));
-        let wheels = self.controller.wheels().iter().zip(mountings);
-        for (shown, (wheel, mounting)) in self.shown_lengths.iter_mut().zip(wheels) {
+        let mountings = self.mountings();
+        let longest = self.suspension.rest_length_m;
+        let reach = longest + WHEEL_RADIUS;
+        for (shown, mounting) in self.shown_lengths.iter_mut().zip(mountings) {
             let upper = car.position + car.rotation * mounting;
             let ray = Ray::new(RapierVec3::from_array(upper.to_array()), down);
-            let longest = wheel.suspension_rest_length;
-            let reach = longest + wheel.radius;
             *shown = queries
                 .cast_ray(&ray, reach, true)
-                .map_or(longest, |(_, distance)| distance - wheel.radius)
-                .max(longest - wheel.max_suspension_travel);
+                .map_or(longest, |(_, distance)| distance - WHEEL_RADIUS)
+                .max(longest - self.suspension.travel_m);
         }
     }
 
@@ -334,7 +374,7 @@ impl Vehicle {
     /// it includes steering and rolling.
     pub fn wheel_poses(&self, car: Pose) -> [Pose; WHEEL_COUNT] {
         let mut poses = self.hub_poses(car);
-        for (pose, wheel) in poses.iter_mut().zip(self.controller.wheels()) {
+        for (pose, wheel) in poses.iter_mut().zip(&self.wheels) {
             pose.rotation *= Quat::from_rotation_z(-wheel.rotation);
         }
         poses
@@ -348,15 +388,12 @@ impl Vehicle {
 
     /// `hub_poses` with the lengths that the simulation uses, measured before the last step.
     pub(crate) fn simulated_hub_poses(&self, car: Pose) -> [Pose; WHEEL_COUNT] {
-        let wheels = self.controller.wheels();
-        let lengths = std::array::from_fn(|i| wheels[i].raycast_info().suspension_length);
-        self.hubs_at(car, lengths)
+        self.hubs_at(car, self.wheels.map(|wheel| wheel.length))
     }
 
     fn hubs_at(&self, car: Pose, lengths: [f32; WHEEL_COUNT]) -> [Pose; WHEEL_COUNT] {
-        let wheels = self.controller.wheels();
         std::array::from_fn(|i| {
-            let wheel = &wheels[i];
+            let wheel = &self.wheels[i];
             // Before the first step (an edited or reset scene) the wheels hang as at rest.
             let length = match lengths[i] {
                 length if length > 0.0 => length,
@@ -375,28 +412,35 @@ impl Vehicle {
 
     /// The wheels on the ground and the tyre that slides fastest over it, after the last
     /// step. A tyre slides sideways; a rear wheel that the handbrake holds is taken as
-    /// locked, so it slides at its full ground speed. Reads only.
+    /// locked, so it slides at its full ground speed. With the own model a tyre has to go
+    /// sideways to grip, so there only what is beyond its best slip counts. Reads only.
     pub fn tyre_slide(&self, world: &PhysicsWorld, handbrake: bool) -> TyreSlide {
-        let Some(body) = world.bodies.get(self.controller.chassis) else {
+        let Some(body) = world.bodies.get(self.chassis) else {
             return TyreSlide::default();
         };
         let mut slide = TyreSlide::default();
-        for (index, wheel) in self.controller.wheels().iter().enumerate() {
-            let contact = wheel.raycast_info();
-            if !contact.is_in_contact {
+        for (index, wheel) in self.wheels.iter().enumerate() {
+            if !wheel.on_ground {
                 continue;
             }
             slide.on_ground += 1;
-            let point = contact.contact_point_ws;
+            let point = wheel.contact;
             let velocity = Vec3::from_array(body.velocity_at_point(point).to_array());
-            let normal = Vec3::from_array(contact.contact_normal_ws.to_array());
+            let normal = Vec3::from_array(wheel.normal.to_array());
             let on_ground = velocity - normal * velocity.dot(normal);
             let speed = if handbrake && !is_front(index) {
                 on_ground.length()
             } else {
-                on_ground
-                    .dot(Vec3::from_array(wheel.axle().to_array()))
-                    .abs()
+                let sideways = on_ground.dot(Vec3::from_array(wheel.axle.to_array())).abs();
+                let gripping = self.gripping_slip[usize::from(!is_front(index))];
+                if gripping > 0.0 {
+                    let rolling = (on_ground.length_squared() - sideways * sideways)
+                        .max(0.0)
+                        .sqrt();
+                    (sideways - gripping * rolling).max(0.0)
+                } else {
+                    sideways
+                }
             };
             if speed > slide.speed {
                 slide.speed = speed;
@@ -408,21 +452,17 @@ impl Vehicle {
 
     /// How many wheels touched the ground in the last update.
     pub fn wheels_on_ground(&self) -> usize {
-        self.controller
-            .wheels()
-            .iter()
-            .filter(|wheel| wheel.raycast_info().is_in_contact)
-            .count()
+        self.wheels.iter().filter(|wheel| wheel.on_ground).count()
     }
 
     /// Suspension length, rolling angle and steering angle of each wheel, for the hash.
     pub fn wheel_state(&self) -> impl Iterator<Item = f32> + '_ {
-        self.controller.wheels().iter().flat_map(|wheel| {
-            [
-                wheel.raycast_info().suspension_length,
-                wheel.rotation,
-                wheel.steering,
-            ]
-        })
+        self.wheels
+            .iter()
+            .flat_map(|wheel| [wheel.length, wheel.rotation, wheel.steering])
     }
+}
+
+fn to_vector(v: Vec3) -> RapierVec3 {
+    RapierVec3::from_array(v.to_array())
 }

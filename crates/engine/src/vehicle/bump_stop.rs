@@ -1,8 +1,8 @@
 //! The bump stops (spec section 3.12, "Bump stop"): what keeps the tyres out of the ground
 //! when the suspension is pushed to the end of its travel.
 //!
-//! The library's vehicle controller limits the length of the spring to the end of its
-//! travel, so the push of the spring no longer grows there while the body sinks on. The
+//! In both wheel models the length of the spring is limited to the end of its travel, so
+//! the push of the spring no longer grows there while the body sinks on. The
 //! stop works with the real length of the ray instead. It is no spring: it limits how fast
 //! the body may still close in on the ground at each wheel in the coming step, so that the
 //! wheel comes to rest within the length of the rubber. All wheels hold one body, so their
@@ -11,10 +11,9 @@
 //!
 //! Only `+ - * /` and square roots, in a fixed order, so every system gets the same bits.
 
-use rapier3d::control::Wheel;
 use rapier3d::prelude::{RigidBody, Vector};
 
-use super::WHEEL_COUNT;
+use super::{WHEEL_COUNT, WHEEL_RADIUS, WheelState};
 use crate::car_params::SuspensionParams;
 use crate::sim::DT;
 
@@ -45,71 +44,91 @@ struct Stop {
     impulse: f32,
 }
 
-/// Gives `body` the impulses of the stops for the coming step, in which `gravity` (m/s^2)
-/// still acts, and returns them (N s) by wheel. Without a wheel that needs its stop, it
-/// leaves the body alone.
-pub(super) fn apply(
-    body: &mut RigidBody,
-    wheels: &[Wheel],
-    gravity: Vector,
-    suspension: &SuspensionParams,
-) -> [f32; WHEEL_COUNT] {
-    let mut linear = body.linvel() + gravity * DT;
-    let mut angular = body.angvel();
-    let mut stops = [None; WHEEL_COUNT];
-    let mut needed = false;
-    for (stop, wheel) in stops.iter_mut().zip(wheels) {
-        let Some((found, closing)) = near_end(body, wheel, linear, suspension) else {
-            continue;
-        };
-        needed |= closing > found.limit;
-        *stop = Some(found);
-    }
-    let mut impulses = [0.0; WHEEL_COUNT];
-    if !needed {
-        return impulses;
-    }
-    let inverse_mass = body.mass_properties().local_mprops.inv_mass;
-    let most = suspension.bump_stop_max_force_n * DT;
-    for _ in 0..ROUNDS {
-        for stop in stops.iter_mut().flatten() {
-            let closing = -(linear + angular.cross(stop.arm)).dot(stop.normal);
-            // The sum may only push; a single round may take some of it back.
-            let sum = stop.impulse + (closing - stop.limit) / stop.response;
-            let sum = sum.clamp(0.0, most);
-            let change = sum - stop.impulse;
-            stop.impulse = sum;
-            linear += stop.normal * (inverse_mass * change);
-            angular += stop.turn * change;
-        }
-    }
-    for (impulse, stop) in impulses.iter_mut().zip(&stops) {
-        if let Some(stop) = stop
-            && stop.impulse > 0.0
-        {
-            *impulse = stop.impulse;
-            body.apply_impulse_at_point(stop.normal * stop.impulse, stop.point, false);
-        }
-    }
-    impulses
+/// The stops of a car for one step.
+pub(super) struct BumpStops {
+    stops: [Option<Stop>; WHEEL_COUNT],
+    /// Speed that gravity still adds in the step.
+    fall: Vector,
+    /// The most that a stop gives in the step (N s).
+    most: f32,
 }
 
-/// The stop of a wheel that is, or in the coming step gets, within the reach of its stop,
-/// and how fast it closes in on the ground with the body going at `linear`.
+impl BumpStops {
+    /// Finds the wheels near the end of their travel and how fast each may close in, with
+    /// `body` as it is before the stops push. `gravity` (m/s^2) still acts in the step.
+    pub(super) fn find(
+        body: &RigidBody,
+        wheels: &[WheelState; WHEEL_COUNT],
+        gravity: Vector,
+        suspension: &SuspensionParams,
+    ) -> Self {
+        let fall = gravity * DT;
+        let linear = body.linvel() + fall;
+        Self {
+            stops: std::array::from_fn(|i| near_end(body, &wheels[i], linear, suspension)),
+            fall,
+            most: suspension.bump_stop_max_force_n * DT,
+        }
+    }
+
+    /// Gives `body` the impulses that it needs to keep to the limits. Called again after
+    /// something else has pushed the body, it corrects them. Without a wheel that needs its
+    /// stop, it leaves the body alone.
+    pub(super) fn push(&mut self, body: &mut RigidBody) {
+        let mut linear = body.linvel() + self.fall;
+        let mut angular = body.angvel();
+        let closing = |stop: &Stop, linear: Vector, angular: Vector| {
+            -(linear + angular.cross(stop.arm)).dot(stop.normal)
+        };
+        let mut stops = self.stops.iter().flatten();
+        if !stops.any(|stop| closing(stop, linear, angular) > stop.limit) {
+            return;
+        }
+        let before = self.impulses();
+        let inverse_mass = body.mass_properties().local_mprops.inv_mass;
+        for _ in 0..ROUNDS {
+            for stop in self.stops.iter_mut().flatten() {
+                let closing = closing(stop, linear, angular);
+                // The sum may only push; a single round may take some of it back.
+                let sum = stop.impulse + (closing - stop.limit) / stop.response;
+                let sum = sum.clamp(0.0, self.most);
+                let change = sum - stop.impulse;
+                stop.impulse = sum;
+                linear += stop.normal * (inverse_mass * change);
+                angular += stop.turn * change;
+            }
+        }
+        for (stop, before) in self.stops.iter().zip(before) {
+            if let Some(stop) = stop
+                && stop.impulse != before
+            {
+                let change = stop.normal * (stop.impulse - before);
+                body.apply_impulse_at_point(change, stop.point, false);
+            }
+        }
+    }
+
+    /// The impulses given in this step (N s), by wheel.
+    pub(super) fn impulses(&self) -> [f32; WHEEL_COUNT] {
+        self.stops.map(|stop| stop.map_or(0.0, |stop| stop.impulse))
+    }
+}
+
+/// The stop of a wheel that is, or in the coming step gets, within the reach of its stop
+/// with the body going at `linear`.
 fn near_end(
     body: &RigidBody,
-    wheel: &Wheel,
+    wheel: &WheelState,
     linear: Vector,
     suspension: &SuspensionParams,
-) -> Option<(Stop, f32)> {
-    let hit = wheel.raycast_info();
-    if !hit.is_in_contact {
+) -> Option<Stop> {
+    if !wheel.on_ground {
         return None;
     }
-    let ray = hit.contact_point_ws - hit.hard_point_ws;
-    let normal = hit.contact_normal_ws;
-    let distance = ray.dot(wheel.suspension());
-    let facing = -normal.dot(wheel.suspension());
+    let ray = wheel.contact - wheel.mounting;
+    let normal = wheel.normal;
+    let distance = ray.dot(wheel.down);
+    let facing = -normal.dot(wheel.down);
     // At distance 0 the ray starts inside something, as when the nose is crushed round an
     // obstacle.
     if distance <= 0.0 || facing < MIN_FACING {
@@ -117,25 +136,24 @@ fn near_end(
     }
     let end = suspension.rest_length_m - suspension.travel_m - suspension.bump_stop_give_m;
     // Across the ground, like the speeds.
-    let room = (distance - wheel.radius - end) * facing;
+    let room = (distance - WHEEL_RADIUS - end) * facing;
     let reach = (suspension.bump_stop_length_m + suspension.bump_stop_give_m) * facing;
-    let arm = hit.contact_point_ws - body.center_of_mass();
+    let arm = wheel.contact - body.center_of_mass();
     let closing = -(linear + body.angvel().cross(arm)).dot(normal);
     if room - closing * DT >= reach {
         return None;
     }
     let properties = body.mass_properties();
     let turn = properties.effective_world_inv_inertia * arm.cross(normal);
-    let stop = Stop {
-        point: hit.contact_point_ws,
+    Some(Stop {
+        point: wheel.contact,
         arm,
         normal,
         turn,
         response: properties.local_mprops.inv_mass + turn.cross(arm).dot(normal),
         limit: limit(closing, room, suspension.bump_stop_deceleration_mps2),
         impulse: 0.0,
-    };
-    Some((stop, closing))
+    })
 }
 
 /// How fast (m/s) a wheel may close in during the coming step with `room` (m) left, if it
@@ -168,7 +186,7 @@ mod tests {
     use crate::car_params::CarParams;
     use crate::car_type::CarType;
     use crate::editor::Launch;
-    use crate::vehicle::{CarInput, Vehicle, WHEEL_RADIUS};
+    use crate::vehicle::{CarInput, Vehicle};
 
     const NONE: CarInput = CarInput {
         throttle: false,
@@ -394,7 +412,7 @@ mod tests {
         let body = world.insert_body(body);
         // The wheels find what the last step has seen.
         world.step();
-        let mut vehicle = Vehicle::new(body, &params.suspension);
+        let mut vehicle = Vehicle::new(body, &params);
         vehicle.update(NONE, &mut world, &params);
         assert_eq!(vehicle.wheels_on_ground(), WHEEL_COUNT);
         vehicle.bump_stop_impulses()

@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use engine::assets;
 use engine::car::{self, CarSim};
 use engine::car_model::{self, CarLibrary};
-use engine::car_params::CarFiles;
+use engine::car_params::{CarFiles, WheelModel};
 use engine::car_type::CarType;
 use engine::renderer::RenderOptions;
 use engine::scene_file::{self, SceneData};
@@ -45,6 +45,9 @@ usage: slice [options]
   --car-type <sedan|crossover>
                               the type of the car (default sedan; needs --car; not with
                               --scene, whose file names the type)
+  --wheel-model <library|own> the wheels and tyres of all cars, whatever the car files say
+                              (needs --car; also with --ticks/--headless-hash): library is
+                              the physics library's vehicle, own the engine's tyre model
   --scene <path>              start the car scene from a scene file (needs --car; also
                               with --ticks/--headless-hash); a launch speed in the file
                               is applied at the start, as Enter would
@@ -62,6 +65,7 @@ struct Args {
     physics: bool,
     car: bool,
     car_type: Option<CarType>,
+    wheel_model: Option<WheelModel>,
     scene: Option<PathBuf>,
     frames: Option<u32>,
     ticks: Option<u64>,
@@ -90,6 +94,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             "--physics" => parsed.physics = true,
             "--car" => parsed.car = true,
             "--car-type" => parsed.car_type = Some(parse_car_type(iter.next())?),
+            "--wheel-model" => parsed.wheel_model = Some(parse_wheel_model(iter.next())?),
             "--scene" => parsed.scene = Some(parse_value(&arg, iter.next())?),
             "--shadow-size" => {
                 let size: u32 = parse_value(&arg, iter.next())?;
@@ -130,6 +135,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     if parsed.car_type.is_some() && !parsed.car {
         return Err("--car-type needs --car".to_string());
     }
+    if parsed.wheel_model.is_some() && !parsed.car {
+        return Err("--wheel-model needs --car".to_string());
+    }
     if parsed.car_type.is_some() && parsed.scene.is_some() {
         return Err("--car-type cannot be combined with --scene: the file names the type".into());
     }
@@ -143,6 +151,17 @@ fn parse_car_type(value: Option<String>) -> Result<CarType, String> {
         format!(
             "unknown car type for --car-type: {value} (allowed: {})",
             CarType::names()
+        )
+    })
+}
+
+/// The value of `--wheel-model`: the name of a wheel model.
+fn parse_wheel_model(value: Option<String>) -> Result<WheelModel, String> {
+    let value = value.ok_or_else(|| "--wheel-model needs a value".to_string())?;
+    WheelModel::from_name(&value).ok_or_else(|| {
+        format!(
+            "unknown wheel model for --wheel-model: {value} (allowed: {})",
+            WheelModel::names()
         )
     })
 }
@@ -166,15 +185,16 @@ fn simulation(args: &Args) -> Simulation {
 
 /// The car scene with a car of `car_type` and its model from the assets; without one, with
 /// the generated body and one error line. The car data of every type comes from its file
-/// there, or else from the built-in defaults with one error line each.
-fn car_simulation(car_type: CarType) -> (CarSim, CarFiles) {
+/// there, or else from the built-in defaults with one error line each; `wheel_model`, if
+/// given, replaces the one named there.
+fn car_simulation(car_type: CarType, wheel_model: Option<WheelModel>) -> (CarSim, CarFiles) {
     let dir = assets::find_assets_dir();
     let model = dir.as_ref().map(|dir| dir.join(car_type.model_file()));
     let (mut sim, error) = car_model::sim_with_model_or_fallback(car_type, model.as_deref());
     if let Some(error) = error {
         eprintln!("error: {error}; using the generated car body");
     }
-    let car_files = CarFiles::start(dir, &mut sim);
+    let car_files = CarFiles::start_with_model(dir, &mut sim, wheel_model);
     for status in CarType::ALL.map(|car_type| car_files.status(car_type)) {
         if status.error {
             eprintln!("error: {}", status.text);
@@ -185,8 +205,12 @@ fn car_simulation(car_type: CarType) -> (CarSim, CarFiles) {
 
 /// `car_simulation` started with `scene`, if there is one: the cars of every type the file
 /// names are built from that type's assets.
-fn car_scene(car_type: CarType, scene: Option<&SceneData>) -> (CarSim, CarFiles) {
-    let (mut sim, car_files) = car_simulation(car_type);
+fn car_scene(
+    car_type: CarType,
+    wheel_model: Option<WheelModel>,
+    scene: Option<&SceneData>,
+) -> (CarSim, CarFiles) {
+    let (mut sim, car_files) = car_simulation(car_type, wheel_model);
     if let Some(scene) = scene {
         let types = scene.cars.iter().map(|car| car.car_type);
         CarLibrary::new(assets::find_assets_dir(), &sim).provide(&mut sim, types, &car_files);
@@ -228,7 +252,7 @@ fn main() -> ExitCode {
         // No window and no GPU: only the simulation runs.
         let ticks = args.ticks.unwrap_or(0);
         let hash = if args.car {
-            let (mut sim, _) = car_scene(car_type, scene.as_ref());
+            let (mut sim, _) = car_scene(car_type, args.wheel_model, scene.as_ref());
             for tick in 0..ticks {
                 sim.step(car::scripted_input(tick));
             }
@@ -257,7 +281,7 @@ fn main() -> ExitCode {
         frame_limit: args.frames,
     };
     let result = if args.car {
-        let (sim, car_files) = car_scene(car_type, scene.as_ref());
+        let (sim, car_files) = car_scene(car_type, args.wheel_model, scene.as_ref());
         let started = args.scene.as_deref().zip(scene.as_ref());
         // Temporary: the game layer will decide which sounds play.
         let sounds = Box::new(sound_binding::SoundBinding::new());
@@ -385,6 +409,28 @@ mod tests {
             "{unknown}"
         );
         assert!(parse(&["--car", "--car-type", "Sedan"]).is_err());
+    }
+
+    #[test]
+    fn wheel_model_option() {
+        assert_eq!(parse(&["--car"]).expect("valid").wheel_model, None);
+        for (name, model) in [("library", WheelModel::Library), ("own", WheelModel::Own)] {
+            let args = parse(&["--car", "--wheel-model", name]).expect("valid");
+            assert_eq!(args.wheel_model, Some(model));
+        }
+        let with = ["--scene", "a.json", "--ticks", "5", "--headless-hash"];
+        let args = [["--car", "--wheel-model", "own"].as_slice(), &with].concat();
+        assert_eq!(
+            parse(&args).expect("valid").wheel_model,
+            Some(WheelModel::Own)
+        );
+        assert!(parse(&["--wheel-model", "own"]).is_err());
+        assert!(parse(&["--car", "--wheel-model"]).is_err());
+        let unknown = parse(&["--car", "--wheel-model", "Own"]).expect_err("must fail");
+        assert!(
+            unknown.contains("Own") && unknown.contains("library, own"),
+            "{unknown}"
+        );
     }
 
     #[test]

@@ -26,7 +26,7 @@ use crate::debris::MAX_PIECES;
 use crate::vehicle::WHEEL_COUNT;
 
 /// The only version that can be read.
-pub const FORMAT_VERSION: u32 = 7;
+pub const FORMAT_VERSION: u32 = 8;
 /// Larger files are not read.
 const MAX_FILE_BYTES: u64 = 1 << 16;
 
@@ -34,17 +34,51 @@ const MAX_FILE_BYTES: u64 = 1 << 16;
 #[serde(deny_unknown_fields)]
 pub struct CarParams {
     pub version: u32,
+    pub wheel_model: WheelModel,
     pub mass: MassParams,
     pub engine: EngineParams,
     pub brakes: BrakeParams,
     pub steering: SteeringParams,
     pub suspension: SuspensionParams,
     pub tyres: TyreParams,
+    pub own_tyres: OwnTyreParams,
     pub damage_zones: ZoneSet,
     pub parts: PartsParams,
     pub driving_damage: DriveDamageParams,
     pub breakage: BreakageParams,
     pub air: AirParams,
+}
+
+/// What moves the wheels of a car (`vehicle`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WheelModel {
+    /// rapier's vehicle controller, with the tyres of `TyreParams`.
+    #[default]
+    Library,
+    /// The engine's own wheels, with the tyres of `OwnTyreParams`.
+    Own,
+}
+
+impl WheelModel {
+    pub const ALL: [Self; 2] = [Self::Library, Self::Own];
+
+    /// The name in the car data and on the command line.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Library => "library",
+            Self::Own => "own",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|model| model.name() == name)
+    }
+
+    /// All names, for messages.
+    pub fn names() -> String {
+        Self::ALL.map(Self::name).join(", ")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -118,6 +152,7 @@ pub struct SuspensionParams {
     pub bump_stop_max_force_n: f32,
 }
 
+/// The tyres of `WheelModel::Library`; `roll_influence` is for both models.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TyreParams {
@@ -128,6 +163,28 @@ pub struct TyreParams {
     /// How much of the real lever arm a tyre's side force has for rolling the body
     /// (1 = physical).
     pub roll_influence: f32,
+}
+
+/// The tyres of `WheelModel::Own` (`vehicle/tyre.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnTyreParams {
+    /// The most friction, relative to the load on the wheel, which a tyre has at its peak
+    /// slip. More at the rear keeps the tail behind in a slide.
+    pub front_grip: f32,
+    pub rear_grip: f32,
+    /// Sideways over forward speed of a tyre at its best grip (0.12 is 6.8 degrees). Grip
+    /// over peak slip says how stiff an axle is: the more it is alike in front and at the
+    /// rear, the less the car pushes over its front wheels.
+    pub front_peak_slip: f32,
+    pub rear_peak_slip: f32,
+    /// How much more steeply the side force rises at first than the straight line to the
+    /// peak: more makes the car answer to the first bit of steering.
+    pub steepness: f32,
+    /// Share of the grip left to a tyre that only slides.
+    pub slide_share: f32,
+    /// A tyre has two thirds of a new side force after rolling this far.
+    pub relaxation_length_m: f32,
 }
 
 /// How one kind of structure gives way.
@@ -269,6 +326,7 @@ impl Default for CarParams {
     fn default() -> Self {
         Self {
             version: FORMAT_VERSION,
+            wheel_model: WheelModel::Library,
             mass: MassParams {
                 mass_kg: 1500.0,
                 centre_of_mass_height_m: 0.6,
@@ -316,6 +374,17 @@ impl Default for CarParams {
                 rear_grip: 1.1,
                 handbrake_rear_grip: 0.7,
                 roll_influence: 0.65,
+            },
+            // With these the car slides at the front before the rear, grips about as well as
+            // with the library, and is straight again 0.2 to 0.4 s after a turn.
+            own_tyres: OwnTyreParams {
+                front_grip: 1.05,
+                rear_grip: 1.3,
+                front_peak_slip: 0.11,
+                rear_peak_slip: 0.14,
+                steepness: 1.6,
+                slide_share: 0.82,
+                relaxation_length_m: 0.6,
             },
             damage_zones: ZoneSet {
                 crumple: ZoneParams {
@@ -614,6 +683,15 @@ impl CarParams {
         check("handbrake_rear_grip", t.handbrake_rear_grip, 0.0, 5.0)?;
         check("roll_influence", t.roll_influence, 0.0, 1.0)?;
 
+        let t = &self.own_tyres;
+        check("own_tyres front_grip", t.front_grip, 0.0, 5.0)?;
+        check("own_tyres rear_grip", t.rear_grip, 0.0, 5.0)?;
+        check("front_peak_slip", t.front_peak_slip, 0.02, 1.0)?;
+        check("rear_peak_slip", t.rear_peak_slip, 0.02, 1.0)?;
+        check("steepness", t.steepness, 1.0, 10.0)?;
+        check("slide_share", t.slide_share, 0.3, 0.98)?;
+        check("relaxation_length_m", t.relaxation_length_m, 0.05, 2.0)?;
+
         let z = &self.damage_zones;
         for zone in [&z.crumple, &z.panel, &z.core] {
             check(
@@ -758,6 +836,8 @@ pub struct CarFiles {
     assets: Option<PathBuf>,
     /// The last good values of each type; the built-in defaults before there are any.
     params: [CarParams; CarType::ALL.len()],
+    /// The wheel model of every type, whatever its file says.
+    forced_model: Option<WheelModel>,
     statuses: [Status; CarType::ALL.len()],
 }
 
@@ -767,9 +847,25 @@ impl CarFiles {
     /// used). `assets` is the assets directory. A type without a good file has the
     /// built-in defaults, and its status says why.
     pub fn start(assets: Option<PathBuf>, sim: &mut CarSim) -> Self {
+        Self::start_with_model(assets, sim, None)
+    }
+
+    /// `start` with every car on `model`, if it is given, now and after each reload,
+    /// whatever the files say.
+    pub fn start_with_model(
+        assets: Option<PathBuf>,
+        sim: &mut CarSim,
+        model: Option<WheelModel>,
+    ) -> Self {
+        let defaults = CarParams::default();
+        let defaults = CarParams {
+            wheel_model: model.unwrap_or(defaults.wheel_model),
+            ..defaults
+        };
         let mut files = Self {
             assets,
-            params: [CarParams::default(); CarType::ALL.len()],
+            params: [defaults; CarType::ALL.len()],
+            forced_model: model,
             statuses: std::array::from_fn(|_| Status {
                 text: String::new(),
                 error: false,
@@ -784,10 +880,16 @@ impl CarFiles {
                     rebuild |= car_type == sim.car_type();
                     Self::loaded_status(car_type)
                 }
-                Err(error) => Status {
-                    text: one_line(&format!("{error}; using the built-in defaults")),
-                    error: true,
-                },
+                Err(error) => {
+                    if model.is_some() {
+                        sim.set_type_params(car_type, defaults);
+                        rebuild |= car_type == sim.car_type();
+                    }
+                    Status {
+                        text: one_line(&format!("{error}; using the built-in defaults")),
+                        error: true,
+                    }
+                }
             };
         }
         if rebuild {
@@ -814,13 +916,23 @@ impl CarFiles {
 
     fn read(&self, car_type: CarType) -> Result<CarParams, String> {
         match self.path(car_type) {
-            Some(path) => CarParams::load(&path)
+            Some(path) => self
+                .load(&path)
                 .map_err(|e| format!("cannot load car parameters {}: {e}", path.display())),
             None => Err(format!(
                 "cannot load car parameters {}: cannot find the `assets` directory",
                 car_type.data_file()
             )),
         }
+    }
+
+    /// Loads a file and puts in the forced wheel model.
+    fn load(&self, path: &Path) -> Result<CarParams, ParamsError> {
+        let mut params = CarParams::load(path)?;
+        if let Some(model) = self.forced_model {
+            params.wheel_model = model;
+        }
+        Ok(params)
     }
 
     fn loaded_status(car_type: CarType) -> Status {
@@ -837,7 +949,7 @@ impl CarFiles {
         let Some(path) = self.path(car_type) else {
             return;
         };
-        self.statuses[car_type.index()] = match CarParams::load(&path) {
+        self.statuses[car_type.index()] = match self.load(&path) {
             Ok(params) => {
                 self.params[car_type.index()] = params;
                 sim.set_type_params(car_type, params);
@@ -968,11 +1080,15 @@ mod tests {
         assert!(matches!(error(""), ParamsError::Json(_)));
         assert!(matches!(error("{}"), ParamsError::Json(_)));
         assert!(matches!(
-            error(&edited("\"version\": 7", "\"version\": 8")),
-            ParamsError::UnsupportedVersion(8)
+            error(&edited("\"version\": 8", "\"version\": 9")),
+            ParamsError::UnsupportedVersion(9)
         ));
         assert!(matches!(
             error(&edited("\"mass_kg\": 1500.0", "\"mass\": 1500.0")),
+            ParamsError::Json(_)
+        ));
+        assert!(matches!(
+            error(&edited("\"library\"", "\"mine\"")),
             ParamsError::Json(_)
         ));
         // The parser itself refuses a number too large for `f32`.
@@ -987,6 +1103,8 @@ mod tests {
             ("\"halving_speed_mps\": 6.5", "\"halving_speed_mps\": 0.0"),
             ("\"rate_radps\": 1.2", "\"rate_radps\": -1.2"),
             ("\"bump_stop_give_m\": 0.02", "\"bump_stop_give_m\": -0.02"),
+            ("\"rear_peak_slip\": 0.14", "\"rear_peak_slip\": 0.0"),
+            ("\"slide_share\": 0.82", "\"slide_share\": 1.0"),
         ] {
             let error = error(&edited(from, to));
             assert!(
@@ -1058,6 +1176,49 @@ mod tests {
         assert!(!files.status(CarType::Sedan).error);
         assert_eq!(*sim.params(), CarParams::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_wheel_model_comes_from_the_file_unless_it_is_forced() {
+        assert_eq!(CarParams::default().wheel_model, WheelModel::Library);
+        for model in WheelModel::ALL {
+            assert_eq!(WheelModel::from_name(model.name()), Some(model));
+            let named = format!("\"wheel_model\": \"{}\"", model.name());
+            let read = CarParams::from_json(&edited("\"wheel_model\": \"library\"", &named));
+            assert_eq!(read.expect("loads").wheel_model, model);
+        }
+        let dir = temp_assets("wheel-model");
+        let path = dir.join(CarType::Sedan.data_file());
+        for (file, forced, expected) in [
+            ("own", None, WheelModel::Own),
+            ("own", Some(WheelModel::Library), WheelModel::Library),
+            ("library", Some(WheelModel::Own), WheelModel::Own),
+        ] {
+            let text = |file: &str| {
+                let named = format!("\"wheel_model\": \"{file}\"");
+                edited("\"wheel_model\": \"library\"", &named)
+            };
+            std::fs::write(&path, text(file)).expect("write");
+            let mut sim = CarSim::new();
+            let mut files = CarFiles::start_with_model(Some(dir.clone()), &mut sim, forced);
+            assert_eq!(sim.params().wheel_model, expected);
+            assert_eq!(files.params(CarType::Sedan).wheel_model, expected);
+            // A reload changes the running car, but not a forced model.
+            std::fs::write(&path, text("library")).expect("write");
+            files.reload(CarType::Sedan, &mut sim);
+            assert!(!files.status(CarType::Sedan).error);
+            let expected = forced.unwrap_or(WheelModel::Library);
+            assert_eq!(sim.params().wheel_model, expected);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        // Without any file too.
+        let mut sim = CarSim::new();
+        let files = CarFiles::start_with_model(None, &mut sim, Some(WheelModel::Own));
+        assert_eq!(sim.params().wheel_model, WheelModel::Own);
+        assert_eq!(
+            files.params(CarType::Crossover).wheel_model,
+            WheelModel::Own
+        );
     }
 
     #[test]
@@ -1229,7 +1390,30 @@ mod tests {
         high.suspension.bump_stop_give_m = 0.1;
         high.suspension.bump_stop_deceleration_mps2 = 1000.0;
         high.suspension.bump_stop_max_force_n = 1000.0;
-        for params in [low, high] {
+        // The own tyres at both ends of their ranges, on the car that suits them least.
+        let mut sharp = low;
+        sharp.wheel_model = WheelModel::Own;
+        sharp.own_tyres = OwnTyreParams {
+            front_grip: 5.0,
+            rear_grip: 5.0,
+            front_peak_slip: 0.02,
+            rear_peak_slip: 0.02,
+            steepness: 10.0,
+            slide_share: 0.98,
+            relaxation_length_m: 0.05,
+        };
+        let mut soft = high;
+        soft.wheel_model = WheelModel::Own;
+        soft.own_tyres = OwnTyreParams {
+            front_grip: 0.0,
+            rear_grip: 0.1,
+            front_peak_slip: 1.0,
+            rear_peak_slip: 1.0,
+            steepness: 1.0,
+            slide_share: 0.3,
+            relaxation_length_m: 2.0,
+        };
+        for params in [low, high, sharp, soft] {
             params.validate().expect("in range");
             let mut sim = CarSim::new();
             sim.set_params(params);
