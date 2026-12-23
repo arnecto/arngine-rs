@@ -13,12 +13,10 @@
 //! other contact, also with the ground, between cars and of loose parts, is solved exactly
 //! as without this module.
 
-use rapier3d::prelude::{
-    ActiveHooks, ColliderHandle, ContactModificationContext, PhysicsHooks, PhysicsWorld,
-};
+use rapier3d::prelude::{ActiveHooks, ColliderHandle, ContactModificationContext, PhysicsHooks};
 
-use super::ground::UprightGround;
 use super::{Car, Other};
+use crate::world::World;
 
 /// Two pushes of one obstacle whose directions are further apart than this (cosine, about
 /// 45 degrees) jam a car.
@@ -33,16 +31,13 @@ pub(super) struct Jam {
     obstacle: ColliderHandle,
 }
 
-/// Finds the cars that the obstacles (`boxes` without the ground) jammed in the last step,
-/// and makes the next one ask `Hooks` about the contacts of just those obstacles.
-pub(super) fn find(
-    jams: &mut Vec<Jam>,
-    world: &mut PhysicsWorld,
-    cars: &[Car],
-    obstacles: impl Iterator<Item = (usize, ColliderHandle)>,
-) {
+/// Finds the cars that the obstacles (the props without the ground) jammed in the last
+/// step, and makes the next one ask `Hooks` about the contacts of just those obstacles.
+pub(super) fn find(jams: &mut Vec<Jam>, world: &mut World, cars: &[Car]) {
     jams.clear();
-    for (at, obstacle) in obstacles {
+    let (physics, props) = world.lend();
+    for (at, prop) in props.iter().enumerate().skip(1) {
+        let obstacle = prop.collider();
         let before = jams.len();
         for (car, body) in cars.iter().enumerate() {
             if is_jammed(body, at) {
@@ -55,11 +50,11 @@ pub(super) fn find(
             ActiveHooks::empty()
         };
         // Only a change is written: the library looks again at every collider it lends out.
-        let changed = world
+        let changed = physics
             .colliders
             .get(obstacle)
             .is_some_and(|c| c.active_hooks() != hooks);
-        if changed && let Some(collider) = world.colliders.get_mut(obstacle) {
+        if changed && let Some(collider) = physics.colliders.get_mut(obstacle) {
             collider.set_active_hooks(hooks);
         }
     }
@@ -75,10 +70,9 @@ fn is_jammed(car: &Car, at: usize) -> bool {
     pushes().any(|a| pushes().any(|b| a.normal.dot(b.normal) < APART))
 }
 
-/// What the physics step asks about contacts: the ground's go to `UprightGround`, those of
-/// jammed cars with their obstacles are made gentle.
+/// What the physics step asks about contacts: those of jammed cars with their obstacles are
+/// made gentle.
 pub(super) struct Hooks<'a> {
-    pub(super) ground: UprightGround,
     pub(super) jams: &'a [Jam],
     /// The collision parts of all cars (collider, car, part).
     pub(super) hulls: &'a [(ColliderHandle, usize, usize)],
@@ -101,7 +95,6 @@ impl PhysicsHooks for Hooks<'_> {
     fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
         let (first, second) = (context.collider1, context.collider2);
         if !self.jammed(first, second) && !self.jammed(second, first) {
-            self.ground.modify_solver_contacts(context);
             return;
         }
         let Some(contact) = context.rigid_mut() else {
@@ -125,8 +118,8 @@ mod tests {
 
     /// Whether the physics step asks about the contacts of the only obstacle.
     fn is_hooked(sim: &CarSim) -> bool {
-        let (_, obstacle) = sim.boxes[1];
-        sim.world.colliders[obstacle].active_hooks() != ActiveHooks::empty()
+        let obstacle = sim.world.props()[1].collider();
+        sim.world.physics.colliders[obstacle].active_hooks() != ActiveHooks::empty()
     }
 
     /// A pole inside two hull parts at once used to throw the car out sideways after it had

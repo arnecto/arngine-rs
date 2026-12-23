@@ -531,6 +531,7 @@ mod tests {
     use crate::car_params::CarParams;
     use crate::car_type::CarType::{self, Crossover, Sedan};
     use crate::vehicle::CarInput;
+    use crate::world::ObjectId;
 
     const NONE: CarInput = CarInput {
         throttle: false,
@@ -572,7 +573,7 @@ mod tests {
         let spawns: Vec<CarSpawn> = (0..)
             .zip(starts)
             .map(|(i, &(car_type, [x, z], heading, _))| CarSpawn {
-                id: super::super::CarId(i),
+                id: super::super::CarId(ObjectId::from_raw(i + 1)),
                 car_type,
                 number: i + 1,
                 pose: Pose {
@@ -637,7 +638,7 @@ mod tests {
     /// The momentum of all cars.
     fn momentum(sim: &CarSim) -> Vec3 {
         let cars = sim.cars.iter();
-        cars.map(|car| car.velocity(&sim.world).0 * car.params.mass.mass_kg)
+        cars.map(|car| car.velocity(&sim.world.physics).0 * car.params.mass.mass_kg)
             .sum()
     }
 
@@ -666,7 +667,7 @@ mod tests {
             upright: [1.0; 3],
             ..Outcome::default()
         };
-        let speed = |car: &Car, sim: &CarSim| car.velocity(&sim.world).0.length();
+        let speed = |car: &Car, sim: &CarSim| car.velocity(&sim.world.physics).0.length();
         let start = sim.cars.iter().map(|c| speed(c, sim)).fold(0.0, f32::max);
         let mass: f32 = sim.cars.iter().map(|c| c.params.mass.mass_kg).sum();
         let weight = mass * GRAVITY * DT;
@@ -684,10 +685,10 @@ mod tests {
                 );
             }
             for (i, car) in sim.cars.iter().enumerate() {
-                let (v, w) = car.velocity(&sim.world);
+                let (v, w) = car.velocity(&sim.world.physics);
                 assert!(v.is_finite() && w.is_finite(), "{name}");
                 assert!(driven || v.length() < start + 0.3, "{name}: {v}");
-                let pose = car.pose(&sim.world);
+                let pose = car.pose(&sim.world.physics);
                 let height = pose.position.y - CAR_REST_HEIGHT;
                 out.rise[i] = out.rise[i].max(height);
                 out.sink[i] = out.sink[i].max(-height);
@@ -729,10 +730,10 @@ mod tests {
             .expect("the body has points");
         assert!(place.x.abs() < 1.5 && place.z < -0.5, "{place}");
         // It was pushed away, and both came to rest.
-        assert!(struck.pose(&sim.world).position.x < -1.0);
+        assert!(struck.pose(&sim.world.physics).position.x < -1.0);
         assert_on_wheels(&out, "side");
         assert!(out.last_crush < 30, "{out:?}");
-        let places = |sim: &CarSim| [0, 1].map(|i| sim.cars[i].pose(&sim.world).position);
+        let places = |sim: &CarSim| [0, 1].map(|i| sim.cars[i].pose(&sim.world.physics).position);
         let before = places(&sim);
         run(&mut sim, 120, NONE, "at rest");
         for (now, before) in places(&sim).into_iter().zip(before) {
@@ -802,7 +803,7 @@ mod tests {
         ]);
         let upper = sim.cars[1].car;
         let above = to_rapier(Vec3::Y * (CAR_REST_HEIGHT + 2.4));
-        sim.world.bodies[upper].set_translation(above, true);
+        sim.world.physics.bodies[upper].set_translation(above, true);
         for _ in 0..180 {
             sim.step(NONE);
         }
@@ -922,7 +923,8 @@ mod tests {
         // After the tyres and the air, which act before the physics step.
         let [a, b] = [0, 1].map(|i| {
             let car = &sim.cars[i];
-            let change = car.velocity(&sim.world).0 - car.carry.linear + Vec3::Y * GRAVITY * DT;
+            let change =
+                car.velocity(&sim.world.physics).0 - car.carry.linear + Vec3::Y * GRAVITY * DT;
             change * car.params.mass.mass_kg
         });
         let felt = (b - a) * 0.5;

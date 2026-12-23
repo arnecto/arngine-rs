@@ -21,9 +21,8 @@ use crate::base::{Pose, from_rapier, to_rapier, to_rapier_rotation};
 use crate::car_body::{PART_COUNT, PartKind, Surface};
 use crate::car_params::{PartParams, PartsParams};
 use crate::lattice::Lattice;
+use crate::world::SCENE_GROUP;
 
-/// Collision membership of the static scene boxes, besides the default group.
-pub const SCENE_GROUP: Group = Group::GROUP_3;
 /// Collision membership of free parts.
 pub const PART_GROUP: Group = Group::GROUP_2;
 /// Collision membership of the car's wheel shapes, which only free parts meet.

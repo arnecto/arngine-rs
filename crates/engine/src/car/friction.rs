@@ -71,6 +71,7 @@ pub(super) mod tests {
     use glam::{Quat, Vec3};
 
     use super::super::*;
+    use crate::base::GRAVITY;
     use crate::car_model::{self, CarModel};
     use crate::car_type::CarType::{self, Crossover, Sedan};
     use crate::parts::PartState;
@@ -160,7 +161,7 @@ pub(super) mod tests {
             return None;
         }
         // After the tyres and the air, which act before the physics step.
-        let change = car.velocity(&sim.world).0 - car.carry.linear + Vec3::Y * GRAVITY * DT;
+        let change = car.velocity(&sim.world.physics).0 - car.carry.linear + Vec3::Y * GRAVITY * DT;
         let felt = change * car.params.mass.mass_kg;
         let push = -felt.dot(first.normal);
         Some((
