@@ -1205,3 +1205,17 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Verification (Windows): fmt and clippy `-D warnings` clean; 383 engine and 29 slice release tests pass; sphere, `--physics` and `--car` hashes unchanged; four pictures byte-identical; 36 posted key presses give the same window titles and log lines as the build before step 3; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close of the sphere demo exit 0.
 - Panics, crashes, failures: in the first resize test the car scene did not close within 8 s of the close request and was stopped. Not reproduced in five further runs of the same build (three with the same method, two with a posted close message); the build before step 3 also closed every time. Cause unknown.
 - Not verified: Linux; real mouse (orbit, drag, wheel, focus loss); the editor panels on screen.
+
+### 2026-12-23 - engine split step 4: the engine owns the world - delegated to an Opus coder agent (deep-worker)
+- Done, in two commits: `engine::world` with `World` (physics world, ground and props with ids, object ids, step count, ground fix), which `CarSim` holds; then `World::step` runs a `System`, and the cars are one (`car/system.rs`). `Events` is the channel of a step. Eight world tests without cars, two more with them. `world` and `world/ground` are on the boundary test's list. No behaviour change.
+- The owner checked the mouse (orbit, drag, wheel) by hand after step 3 and found it fine.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. The expected friction did not come up: world, system and events are separate fields, and the world lends the physics world and the props together (`World::lend`).
+- `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): test modules lost the imports they had through `car.rs` (`GRAVITY`, `ObjectId`); a closure in a test without the type it needed; one field use missed by a scripted rename. All caught by the compiler.
+- Surprises: the recorded runs never edited a scene in the middle of one, so nothing locked the order of changes by add, remove, undo and load. A new test does; its five values were recorded with the code before this step. In the posted-key trace Esc does not close the window, before and after this step alike: the trace ends in edit mode with a panel focused by Tab, which takes the key.
+- Verification (agent, Windows), after each commit: fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 391, then 393 engine and 29 slice pass (before 383 and 29); sphere, `--physics`, `--car` and crossover hashes and the four pictures unchanged; `--frames 120` exit 0 with and without `--car`. At the end also: titles and log of the posted-key trace equal to the old build's; log lines and pictures of four crashes equal.
+- Metrics recorded, old and new build in turn, two runs each, average ms: `--car --no-vsync --frames 600` 5.61, 5.96 and 5.96, 5.56; `test-two-head-on` 8.90, 8.75 and 9.43, 8.52; step of `--car` over 1,000 ticks 0.058, 0.055 and 0.055, 0.053, of which rapier 0.022, 0.020 and 0.020, 0.020, crushing per denting step 4.06, 3.92 and 3.79, 3.87.
+- Not verified: Linux; the editor and the mouse by hand after this step; resize and close by hand.

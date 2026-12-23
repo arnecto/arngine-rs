@@ -33,7 +33,7 @@ mod tests {
         sim.set_layout(&layout);
         let rotation =
             Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(roll.to_radians());
-        let body = &mut sim.world.physics.bodies[sim.cars[0].car];
+        let body = &mut sim.world.physics.bodies[sim.system.cars[0].car];
         body.set_translation(to_rapier(Vec3::Y * (CAR_REST_HEIGHT + above)), true);
         body.set_rotation(to_rapier_rotation(rotation), true);
         body.set_linvel(to_rapier(Vec3::NEG_X * speed), true);
@@ -69,13 +69,13 @@ mod tests {
                     for spin in [0.0, 3.0] {
                         let mut sim = thrown(CarType::Sedan, [yaw, roll], 0.6, speed, spin);
                         let ground = sim.world.props()[0].collider();
-                        let mass = sim.cars[0].params.mass.mass_kg;
+                        let mass = sim.system.cars[0].params.mass.mass_kg;
                         let mut worst = (0.0, 0, Vec3::ZERO);
                         let mut upright = 1.0_f32;
                         for step in 0..180 {
                             sim.step(NONE);
                             // After the tyres and the air, which act before the physics step.
-                            let before = sim.cars[0].carry.linear;
+                            let before = sim.system.cars[0].carry.linear;
                             let change = (sim.car_velocity().0 - before) * mass;
                             let load = change.y + mass * GRAVITY * DT;
                             let most = FRICTION * load.max(0.0);
@@ -139,7 +139,7 @@ mod tests {
     fn a_car_still_falls_off_the_edge_of_the_ground() {
         let mut sim = thrown(CarType::Sedan, [0.0, 180.0], 0.0, 15.0, 0.0);
         let start = Vec3::new(5.0 - GROUND.half_extents.x, CAR_REST_HEIGHT, 0.0);
-        let body = &mut sim.world.physics.bodies[sim.cars[0].car];
+        let body = &mut sim.world.physics.bodies[sim.system.cars[0].car];
         body.set_translation(to_rapier(start), true);
         for _ in 0..180 {
             sim.step(NONE);

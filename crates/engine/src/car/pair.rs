@@ -637,7 +637,7 @@ mod tests {
 
     /// The momentum of all cars.
     fn momentum(sim: &CarSim) -> Vec3 {
-        let cars = sim.cars.iter();
+        let cars = sim.system.cars.iter();
         cars.map(|car| car.velocity(&sim.world.physics).0 * car.params.mass.mass_kg)
             .sum()
     }
@@ -668,14 +668,19 @@ mod tests {
             ..Outcome::default()
         };
         let speed = |car: &Car, sim: &CarSim| car.velocity(&sim.world.physics).0.length();
-        let start = sim.cars.iter().map(|c| speed(c, sim)).fold(0.0, f32::max);
-        let mass: f32 = sim.cars.iter().map(|c| c.params.mass.mass_kg).sum();
+        let start = sim
+            .system
+            .cars
+            .iter()
+            .map(|c| speed(c, sim))
+            .fold(0.0, f32::max);
+        let mass: f32 = sim.system.cars.iter().map(|c| c.params.mass.mass_kg).sum();
         let weight = mass * GRAVITY * DT;
         let driven = input != NONE;
         for step in 0..steps {
             let before = momentum(sim);
             sim.step(input);
-            let mut contacts = sim.cars.iter().flat_map(|c| &c.contacts);
+            let mut contacts = sim.system.cars.iter().flat_map(|c| &c.contacts);
             if contacts.all(|c| matches!(c.other, Other::Car { .. })) {
                 let change = momentum(sim) - before;
                 let (sideways, load) = (change.with_y(0.0).length(), change.y + weight);
@@ -684,7 +689,7 @@ mod tests {
                     "{name}, step {step}: {change} N s, load {load}"
                 );
             }
-            for (i, car) in sim.cars.iter().enumerate() {
+            for (i, car) in sim.system.cars.iter().enumerate() {
                 let (v, w) = car.velocity(&sim.world.physics);
                 assert!(v.is_finite() && w.is_finite(), "{name}");
                 assert!(driven || v.length() < start + 0.3, "{name}: {v}");
@@ -701,7 +706,7 @@ mod tests {
                 out.crush[report.car] += report.depth;
             }
         }
-        for (i, car) in sim.cars.iter().enumerate() {
+        for (i, car) in sim.system.cars.iter().enumerate() {
             out.dent[i] = dent(car);
         }
         out
@@ -722,7 +727,7 @@ mod tests {
         assert!((0.08..0.30).contains(&nose), "{out:?}");
         assert!((0.15..0.35).contains(&side), "{out:?}");
         // The dent of the struck car is in its doors, on the side of the hit.
-        let struck = &sim.cars[1];
+        let struck = &sim.system.cars[1];
         let points = struck.surface.points.iter().zip(&struck.rest);
         let (_, place) = points
             .map(|(p, rest)| (p.distance(*rest), *rest))
@@ -733,7 +738,8 @@ mod tests {
         assert!(struck.pose(&sim.world.physics).position.x < -1.0);
         assert_on_wheels(&out, "side");
         assert!(out.last_crush < 30, "{out:?}");
-        let places = |sim: &CarSim| [0, 1].map(|i| sim.cars[i].pose(&sim.world.physics).position);
+        let places =
+            |sim: &CarSim| [0, 1].map(|i| sim.system.cars[i].pose(&sim.world.physics).position);
         let before = places(&sim);
         run(&mut sim, 120, NONE, "at rest");
         for (now, before) in places(&sim).into_iter().zip(before) {
@@ -772,9 +778,9 @@ mod tests {
                 ]);
                 let out = run(&mut sim, 240, NONE, name);
                 assert_eq!(out.dent, [0.0; 3], "{name} at {speed}");
-                assert!(sim.cars.iter().all(|c| c.damage_version == 0));
+                assert!(sim.system.cars.iter().all(|c| c.damage_version == 0));
                 assert!(
-                    sim.cars[0].quiet_cars[1] < u8::MAX,
+                    sim.system.cars[0].quiet_cars[1] < u8::MAX,
                     "{name} at {speed}: the cars never met"
                 );
             }
@@ -786,7 +792,7 @@ mod tests {
         // Crashed, then pushed on by the engine for five seconds.
         let mut sim = side_hit(Sedan, Crossover, 50.0);
         run(&mut sim, 120, NONE, "crash");
-        let versions = |sim: &CarSim| [0, 1].map(|i| sim.cars[i].damage_version);
+        let versions = |sim: &CarSim| [0, 1].map(|i| sim.system.cars[i].damage_version);
         let before = versions(&sim);
         let gas = CarInput {
             throttle: true,
@@ -794,14 +800,14 @@ mod tests {
         };
         run(&mut sim, 300, gas, "pushing");
         assert_eq!(versions(&sim), before, "pushing crushed the cars further");
-        assert_eq!(sim.cars[0].quiet_cars[1], 0, "the cars came apart");
+        assert_eq!(sim.system.cars[0].quiet_cars[1], 0, "the cars came apart");
 
         // One falls on the roof of the other, dents it, and stays lying there.
         let mut sim = scene(&[
             (Sedan, [0.0, 0.0], 0.0, 0.0),
             (Crossover, [30.0, 0.0], 0.0, 0.0),
         ]);
-        let upper = sim.cars[1].car;
+        let upper = sim.system.cars[1].car;
         let above = to_rapier(Vec3::Y * (CAR_REST_HEIGHT + 2.4));
         sim.world.physics.bodies[upper].set_translation(above, true);
         for _ in 0..180 {
@@ -811,7 +817,10 @@ mod tests {
         assert!(before[0] > 0, "the fall dented nothing");
         run(&mut sim, 300, NONE, "lying");
         assert_eq!(versions(&sim), before, "lying on it crushed the car");
-        assert_eq!(sim.cars[1].quiet_cars[0], 0, "it does not lie on the other");
+        assert_eq!(
+            sim.system.cars[1].quiet_cars[0], 0,
+            "it does not lie on the other"
+        );
     }
 
     #[test]
@@ -915,14 +924,14 @@ mod tests {
     /// on each other or did so in different directions, whose normal impulses cannot be told
     /// from friction.
     fn rubbing(sim: &CarSim) -> Option<(f32, f32)> {
-        let push = pushed(&sim.cars[0], &sim.cars[1])?;
-        let mut contacts = contacts_with(&sim.cars[0].contacts, Against::Car(1));
+        let push = pushed(&sim.system.cars[0], &sim.system.cars[1])?;
+        let mut contacts = contacts_with(&sim.system.cars[0].contacts, Against::Car(1));
         if contacts.any(|c| c.impulse > 0.0 && c.normal.dot(push.normal) < 0.98) {
             return None;
         }
         // After the tyres and the air, which act before the physics step.
         let [a, b] = [0, 1].map(|i| {
-            let car = &sim.cars[i];
+            let car = &sim.system.cars[i];
             let change =
                 car.velocity(&sim.world.physics).0 - car.carry.linear + Vec3::Y * GRAVITY * DT;
             change * car.params.mass.mass_kg
@@ -941,7 +950,7 @@ mod tests {
             let mut sim = scene(&starts);
             for step in 0..60 {
                 sim.step(NONE);
-                let crushed = sim.cars.iter().any(|car| car.carry.crushed);
+                let crushed = sim.system.cars.iter().any(|car| car.carry.crushed);
                 if let Some((ratio, normal)) = rubbing(&sim).filter(|r| crushed && r.1 > 500.0) {
                     println!("{name}, step {step}: {ratio:.2} of {normal:.0} N s");
                     assert!(ratio < FRICTION + 0.03, "{name}, step {step}: {ratio}");

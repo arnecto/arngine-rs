@@ -15,6 +15,7 @@
 
 use rapier3d::prelude::{ActiveHooks, ColliderHandle, ContactModificationContext, PhysicsHooks};
 
+use super::system::CarSystem;
 use super::{Car, Other};
 use crate::world::World;
 
@@ -32,7 +33,7 @@ pub(super) struct Jam {
 }
 
 /// Finds the cars that the obstacles (the props without the ground) jammed in the last
-/// step, and makes the next one ask `Hooks` about the contacts of just those obstacles.
+/// step, and makes the next one ask the hook about the contacts of just those obstacles.
 pub(super) fn find(jams: &mut Vec<Jam>, world: &mut World, cars: &[Car]) {
     jams.clear();
     let (physics, props) = world.lend();
@@ -70,15 +71,7 @@ fn is_jammed(car: &Car, at: usize) -> bool {
     pushes().any(|a| pushes().any(|b| a.normal.dot(b.normal) < APART))
 }
 
-/// What the physics step asks about contacts: those of jammed cars with their obstacles are
-/// made gentle.
-pub(super) struct Hooks<'a> {
-    pub(super) jams: &'a [Jam],
-    /// The collision parts of all cars (collider, car, part).
-    pub(super) hulls: &'a [(ColliderHandle, usize, usize)],
-}
-
-impl Hooks<'_> {
+impl CarSystem {
     /// Whether `body` is a part of a car that is jammed on `obstacle`.
     fn jammed(&self, obstacle: ColliderHandle, body: ColliderHandle) -> bool {
         self.jams.iter().any(|jam| {
@@ -91,7 +84,9 @@ impl Hooks<'_> {
     }
 }
 
-impl PhysicsHooks for Hooks<'_> {
+/// What the physics step asks about contacts: those of jammed cars with their obstacles are
+/// made gentle.
+impl PhysicsHooks for CarSystem {
     fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
         let (first, second) = (context.collider1, context.collider2);
         if !self.jammed(first, second) && !self.jammed(second, first) {
@@ -141,8 +136,8 @@ mod tests {
             let mut jammed = 0;
             for _ in 0..240 {
                 sim.step(NONE);
-                assert_eq!(is_hooked(&sim), !sim.jams.is_empty(), "{name}");
-                jammed += usize::from(!sim.jams.is_empty());
+                assert_eq!(is_hooked(&sim), !sim.system.jams.is_empty(), "{name}");
+                jammed += usize::from(!sim.system.jams.is_empty());
                 if sim.damage_version() > 0 {
                     let speed = sim.car_velocity().0.length();
                     slowest = slowest.min(speed);
@@ -166,7 +161,7 @@ mod tests {
             for step in 0..180 {
                 sim.step(NONE);
                 assert!(
-                    sim.jams.is_empty() && !is_hooked(&sim),
+                    sim.system.jams.is_empty() && !is_hooked(&sim),
                     "{car_type:?} {step}"
                 );
             }

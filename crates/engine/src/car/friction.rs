@@ -150,7 +150,7 @@ pub(super) mod tests {
     /// than one thing, or one in different directions, so that the pushes cannot be told
     /// from friction.
     fn rubbing(sim: &CarSim) -> Option<(f32, f32)> {
-        let car = &sim.cars[0];
+        let car = &sim.system.cars[0];
         let mut pushing = car.contacts.iter().filter(|c| c.impulse > 0.0);
         let first = pushing.next()?;
         let same = |c: &Contact| match (c.other, first.other) {
@@ -196,7 +196,7 @@ pub(super) mod tests {
                 let parts = sim.detachable_parts();
                 let loose = parts.iter().any(|p| p.state() == PartState::Loose);
                 sim.step(NONE);
-                let crushed = sim.cars[0].carry.crushed;
+                let crushed = sim.system.cars[0].carry.crushed;
                 let slack = if loose { 0.08 } else { 0.01 };
                 if let Some((ratio, push)) = rubbing(&sim).filter(|r| crushed && r.1 > 500.0) {
                     println!("{name}, step {step}: {ratio:.3} of {push:.0} N s");

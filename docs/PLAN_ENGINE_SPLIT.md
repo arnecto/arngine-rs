@@ -1,6 +1,6 @@
 # Plan: separate the engine from the game
 
-Status: written 2026-12-23 from `main` at `41dcd57`, updated the same day for `b98c642` (optimization and physics steps 0 to 3 merged; the library's wheel model is gone). The owner approved starting the split; steps 1 to 3 are done, the rest and the decisions of section 7 marked neither done nor decided are open. Line numbers in section 2 are those of `41dcd57`.
+Status: written 2026-12-23 from `main` at `41dcd57`, updated the same day for `b98c642` (optimization and physics steps 0 to 3 merged; the library's wheel model is gone). The owner approved starting the split; steps 1 to 4 are done, the rest and the decisions of section 7 marked neither done nor decided are open. Line numbers in section 2 are those of `41dcd57`.
 
 Goal: a game is written without touching the engine, and other people can use the engine for their own games. Games are written in Rust, later also in Lua (decision on branch `docs/languages`, commit `6f57211`); Lua itself is out of scope.
 
@@ -25,9 +25,9 @@ Paths are under `crates/engine/src/` unless noted.
 | `window.rs:416-495`, `567`, `621`, `939` | Editor keys, `log_car_event`, reload of car data files, `run_car` | Move to the car module |
 | `hooks.rs` | `CarHooks` receives `&CarSim` | Replaced by the game trait |
 | `hot_reload.rs:18-89` | Watches `CarType` data files; one shader file name | Modules register the files they watch |
-| `car.rs:613` `CarSim` | Owns the rapier world, the static boxes, the obstacles, the layout, the tick **and** the cars and debris | Split: world (engine), cars (module) |
-| `car.rs:89-200`, `227` | Ground, wall, pillar, ramp as constants and a closed `ObstacleKind`; `Layout` of cars and obstacles | Engine static props; content in levels |
-| `car/ground.rs` | The fix for flat ground throwing bodies is generic, but sits in the car code | Engine world |
+| `car.rs:613` `CarSim` | Owns the rapier world, the static boxes, the obstacles, the layout, the tick **and** the cars and debris | Done in step 4: `world::World` and the system `car/system.rs`; `CarSim` holds both |
+| `car.rs:89-200`, `227` | Ground, wall, pillar, ramp as constants and a closed `ObstacleKind`; `Layout` of cars and obstacles | Done in step 4: props in `world.rs`, which takes sizes and surfaces. Open: the kinds and `Layout` go to levels in step 6 |
+| `car/ground.rs` | The fix for flat ground throwing bodies is generic, but sits in the car code | Done in step 4: `world/ground.rs`; the tests with cars stay |
 | `car_renderer.rs` (2,668 lines) | Camera, sun, shadows, sky, ground, obstacles, debris **and** car meshes, paint, glass | Split: scene renderer (engine), car layer (module) |
 | `car_renderer.rs:351`, `1784`, `2102` | Chase camera, uniform block with lamp colours and the shade under cars | Follow camera (engine); per-car data to the module |
 | `assets/shaders/car.wgsl` | Lighting and shadows mixed with paint wear, creases, glass, contact shade | Engine shader file plus car shader file |
@@ -66,7 +66,7 @@ Dependencies go one way: `engine` <- `cars` <- games. Cargo enforces it from ste
 
 | Plug | Used by cars for |
 |---|---|
-| Simulation system: `before_step`, contact hook, `after_step`, `hash` | The phases of `CarSim::step` (A, B, C per pair, D, debris) stay inside one system, in today's order |
+| Simulation system (`world::System`): `before_step`, `contact_hooks`, `after_step`, `hash` | The phases of `CarSim::step` (A, B, C per pair, D, debris) stay inside one system, in today's order |
 | Render layer: shadow, opaque, transparent passes, own shader file | Bodies, paint, cracks, windows |
 | Object kinds: spawn from level data, pose, bounds, rotation axes, editor section | `cars.car` |
 | Watched files | Car data hot reload |
@@ -170,7 +170,7 @@ Checks of **every** step: `cargo fmt --check`, clippy `-D warnings`, `cargo test
 | 1 | Safety net: tests lock the hashes of **all** scene files (a new scene without a value fails); a permanent developer flag saves a picture at tick N | S | low | Test fails if any hash changes; two runs give the same picture |
 | 2 | Untangle leaves: `Pose`, `GRAVITY`, `DT`, hash, random generator, light direction to engine-side modules; sphere demo (`sim`, `physics`, `renderer`) to `slice`, with a minimal trait (`window::Program`) through which the window runs it (the full application trait stays step 3); boundary test | M | low | Hashes; sphere slice flags work as before |
 | 3 | Application trait: `window.rs` runs any program; car keys, logging, reload and editor keys move to a car app; input actions; the game states its folders | L | medium | Hashes; every key in the usage text still works; frame time within run-to-run spread |
-| 4 | World: the engine owns the rapier world, static props, ground fix, step, hook chain, object ids, events; cars become a simulation system | L | **high** | Hashes, with bodies added in today's order (ground, props, cars) |
+| 4 | **Done.** World: the engine owns the rapier world, static props, ground fix, step, hook chain, object ids, events; cars become a simulation system | L | **high** | Hashes, with bodies added in today's order (ground, props, cars) |
 | 5 | Renderer: scene renderer with render layers; `car.wgsl` split into engine and car files | L | **high** | Pictures of step 1 identical pixel for pixel; shader hot reload of both files; frame time |
 | 6 | Levels and editor base: level format with typed objects and named zones; editor, gizmo and panels over object kinds and module sections | L | medium | Old scene files load and give the same hashes; save and load round trip; editor tests pass |
 | 7 | Move: `git mv` into `crates/cars`; engine public API reduced to what is meant | M | low | Hashes and pictures; `cargo tree -p engine` shows no `cars`; a pure move in its own commit |
@@ -187,6 +187,14 @@ Done in step 3:
 - `car_app.rs` is the car scene. `hooks::CarHooks` is unchanged.
 - `app`, `input`, `window`, `hot_reload` and `ui_layer` are on the boundary test's list. `profile.rs` stays off: it sizes the rebuild times by `car::MAX_CARS` and its phases name car work. The window therefore returns a program's measurements as `Any` (`car_app::CarMeasurements`); step 4 or 7, where modules register their phases, can give them a type. `hooks.rs` is car code.
 - Not moved: `examples/physics_probe.rs` still searches for `assets` itself.
+
+Done in step 4:
+
+- `engine::world` (module-author level; it shows `rapier` types): `World` has the physics world, the ground and the props with their ids, the ids of all objects (`ObjectId`, one row of numbers for props and cars), the step count and the ground fix. `World::step` runs a `System`: `before_step`, the physics with the ground fix and then the system's hooks, `after_step`. The world switches hooks on for the ground only.
+- World, system and events are fields side by side in whoever runs them (`CarSim`), so that the world can be lent to the system. No borrow-checker redesign was needed.
+- `CarSim` stays as the front of the car scene for the renderer, editor, scene files, `CarHooks` and the headless run; it also keeps the layout, the assets per car type and the profile.
+- Events: `Events<E>` is the channel, typed by the system and cleared by the world at each step; `CarSim::step_events` reads it. `take_event` and `take_hit_report` (the log) are not in it: they live longer than a step and come car by car, so moving them would reorder the log. One channel for a game is step 8, as are events of the engine itself and of several modules.
+- One system per step. Several modules need a system made of systems, or a list (`World::step` takes trait objects), and an event type that holds theirs.
 
 Notes on the risky steps:
 
@@ -225,7 +233,6 @@ Notes on the risky steps:
 
 - Nothing was built or run for this plan; hashes, frame times and test counts are from the documents and journal.
 - Not every file was read in full. `car.rs`, `car_renderer.rs`, `editor.rs`, `scene_file.rs` and `editor_ui/` were read by outline and search; some car couplings may be missing from the table.
-- That the ground fix, the jam hook and future module hooks compose without changing results is reasoned, not tried (step 4).
 - That `car.wgsl` splits into two files (joined as text, as WGSL has no imports) with identical pictures is not tried.
 - The state of the unmerged branches beyond their names, commit counts and changed files.
 - The licences of the assets for publishing.
