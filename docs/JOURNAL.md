@@ -1154,3 +1154,13 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Done, on the owner's word: `main` (measurement and model loading of the optimization plan) merged with `feature/physics-steps`. The only conflict was this journal; both sides are kept.
 - Verification (Windows, merged code): fmt and clippy clean, 382 engine and 15 binary tests pass, all 13 hashes of the physics branch unchanged. The scenes that came from `main` now give `181f9488df9a31f5` (`test-far-car`) and `a5eecfe11235f8ed` (`test-four-idle`) after 1,000 ticks. `slice --car --frames 200 --profile` exits with code 0.
 - Not verified: Linux.
+
+### 2026-12-23 - plan for the full editor - planning session
+- Done: `docs/PLAN_EDITOR_FULL.md`: what the editor lacks for building a game, a short comparison with Godot, Unity and Unreal, ordered steps with sizes, risks and checks, what waits for engine split step 6, and nine decisions for the owner. No code changes, no new crates.
+- Delegated: reading the other engines' documentation (a web-fetch agent).
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): none found.
+- Verification: claims about the current code were read or searched in `main` at `b98c642`; nothing was built or run. See section 9 of the plan.
