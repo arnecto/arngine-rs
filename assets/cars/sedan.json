@@ -1,6 +1,6 @@
 {
   "version": 9,
-  "wheel_model": "library",
+  "wheel_model": "own",
   "mass": {
     "mass_kg": 1500.0,
     "centre_of_mass_height_m": 0.6,

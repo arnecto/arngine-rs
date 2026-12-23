@@ -11,7 +11,9 @@
 //! No window, GPU or wall-clock dependency. Car frame: +x forward, +y up, +z right.
 
 use glam::{Quat, Vec3};
-use rapier3d::prelude::{PhysicsWorld, QueryFilter, Ray, RigidBodyHandle, Vector as RapierVec3};
+use rapier3d::prelude::{
+    PhysicsWorld, QueryFilter, Ray, RigidBodyHandle, Rotation, Vector as RapierVec3,
+};
 
 use crate::car::{CAR_REST_HEIGHT, GRAVITY, Pose};
 use crate::car_params::{CarParams, SuspensionParams, WheelModel};
@@ -381,7 +383,9 @@ impl Vehicle {
         let longest = self.suspension.rest_length_m;
         let own = matches!(self.model, Model::Own(_));
         let reach = longest + if own { own::MAX_RADIUS } else { WHEEL_RADIUS };
-        for (shown, mounting) in self.shown_lengths.iter_mut().zip(mountings) {
+        let rotation = Rotation::from_array(car.rotation.to_array());
+        let shown = self.shown_lengths.iter_mut().zip(&self.wheels);
+        for ((shown, wheel), mounting) in shown.zip(mountings) {
             let upper = car.position + car.rotation * mounting;
             let ray = Ray::new(RapierVec3::from_array(upper.to_array()), down);
             let hub =
@@ -389,7 +393,8 @@ impl Vehicle {
                     .cast_ray_and_get_normal(&ray, reach, true)
                     .map_or(longest, |(_, hit)| {
                         let radius = if own {
-                            own::radius(hit.normal, down)
+                            let axle = own::axle(rotation, wheel.steering);
+                            own::radius(hit.normal, down, axle)
                         } else {
                             WHEEL_RADIUS
                         };

@@ -6,7 +6,9 @@
 //! `libm`), in a fixed order, so every system gets the same bits.
 
 use glam::{Quat, Vec3};
-use rapier3d::prelude::{PhysicsWorld, QueryFilter, Ray, RigidBody, RigidBodyHandle, Vector};
+use rapier3d::prelude::{
+    PhysicsWorld, QueryFilter, Ray, RigidBody, RigidBodyHandle, Rotation, Vector,
+};
 
 use super::bump_stop::BumpStops;
 use super::tyre::{self, Spinning, Torques, TyreState};
@@ -244,16 +246,25 @@ impl OwnWheels {
 }
 
 /// How far a tyre reaches from its hub along the suspension, which points `down`, to a
-/// ground with `normal`. A wheel is round: with the nose of the car down, the ground under
-/// the hub is nearer than the ground along the suspension, so the reach is longer than the
-/// radius.
-pub(super) fn radius(normal: Vector, down: Vector) -> f32 {
+/// ground with `normal`. A wheel is a round disc across its `axle`: with the nose of the car
+/// down, the ground under the hub is nearer than the ground along the suspension, so the
+/// reach is longer than the radius. A car that only rolls tilts the disc as a whole, which
+/// leaves the reach as it is.
+pub(super) fn radius(normal: Vector, down: Vector, axle: Vector) -> f32 {
     let facing = -normal.dot(down);
     // Also where a ray that starts inside something has no normal.
     if facing <= 0.0 {
         return WHEEL_RADIUS;
     }
-    (WHEEL_RADIUS / facing).min(MAX_RADIUS)
+    let along = normal.dot(axle);
+    let in_disc = (1.0 - along * along).max(0.0).sqrt();
+    (WHEEL_RADIUS * in_disc / facing).min(MAX_RADIUS)
+}
+
+/// Unit vector along the axle of a wheel turned by `steering`, to the right of a car body
+/// turned by `car`.
+pub(super) fn axle(car: Rotation, steering: f32) -> Vector {
+    car * to_vector(Quat::from_rotation_y(steering) * Vec3::Z)
 }
 
 /// Casts the ray of each wheel from its mounting down to the lowest point that the tyre can
@@ -280,6 +291,7 @@ fn find_ground(
     for ((wheel, &mounting), &steering) in wheels.iter_mut().zip(mountings).zip(steering) {
         let start = car * to_vector(mounting);
         let ray = Ray::new(start, down);
+        let axle = axle(car.rotation, steering);
         // The ground that the tyre reaches: how far away, its normal, the reach.
         let ground = queries
             .cast_ray_and_get_normal(&ray, longest + MAX_RADIUS, true)
@@ -287,7 +299,7 @@ fn find_ground(
                 let distance = hit.time_of_impact;
                 // A ray that starts inside something has no normal.
                 let normal = if distance > 0.0 { hit.normal } else { -down };
-                (distance, normal, radius(normal, down))
+                (distance, normal, radius(normal, down, axle))
             })
             .filter(|&(distance, _, radius)| distance <= longest + radius);
         wheel.on_ground = ground.is_some();
@@ -300,8 +312,7 @@ fn find_ground(
         wheel.radius = radius;
         wheel.length = (distance - radius).max(shortest);
         wheel.steering = steering;
-        let axle = Quat::from_rotation_y(steering) * Vec3::Z;
-        wheel.axle = car.rotation * to_vector(axle);
+        wheel.axle = axle;
     }
 }
 
@@ -771,6 +782,31 @@ mod tests {
                 assert!(deepest < 0.022, "{car_type:?} {kmh}: {deepest}");
             }
         }
+    }
+
+    #[test]
+    fn a_tyre_reaches_further_only_when_the_car_tilts_along_its_wheels() {
+        let up = Vector::Y;
+        for steering in [0.0, 0.5] {
+            for angle in [0.0_f32, 0.2, 0.5, -0.5] {
+                let reach = |car: Quat| {
+                    let car = Rotation::from_xyzw(car.x, car.y, car.z, car.w);
+                    radius(up, car * -up, axle(car, steering))
+                };
+                // About the wheel's axle, wherever it is steered to, and across it.
+                let axis = Quat::from_rotation_y(steering) * Vec3::Z;
+                let nose_down = reach(Quat::from_axis_angle(axis, -angle));
+                assert!((nose_down - WHEEL_RADIUS / angle.cos()).abs() < 1e-6);
+                let across = Quat::from_rotation_y(steering) * Vec3::X;
+                let rolled = reach(Quat::from_axis_angle(across, angle));
+                assert!((rolled - WHEEL_RADIUS).abs() < 1e-6, "{rolled}");
+            }
+        }
+        assert_eq!(radius(Vector::ZERO, -up, Vector::Z), WHEEL_RADIUS);
+        assert_eq!(
+            radius(-Vector::X, (Vector::X - up).normalize(), Vector::Z),
+            MAX_RADIUS
+        );
     }
 
     #[test]

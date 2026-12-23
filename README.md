@@ -39,10 +39,10 @@ A prepared crash:
 cargo run --release -p slice -- --car --scene scenes/test-thin-front.json
 ```
 
-Two models of the wheels and tyres can be compared: `--wheel-model library` (the physics library's, the default) or `--wheel-model own` (the engine's own, with wheels that lock and spin and slides that can be caught). It overrides `wheel_model` in `assets/cars/*.json`:
+Two models of the wheels and tyres can be compared: `--wheel-model own` (the engine's own, with wheels that lock and spin and slides that can be caught, the default) or `--wheel-model library` (the physics library's). It overrides `wheel_model` in `assets/cars/*.json`:
 
 ```sh
-cargo run --release -p slice -- --car --wheel-model own
+cargo run --release -p slice -- --car --wheel-model library
 ```
 
 All options: `cargo run --release -p slice -- --help`.

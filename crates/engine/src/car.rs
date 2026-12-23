@@ -3661,15 +3661,17 @@ mod tests {
     /// then those of before the split of `Car` from the scene), the crossover's again when
     /// friction was fitted to the push that stays (`friction`, the same day), and both when
     /// the suspension got its bump stops (`vehicle::bump_stop`, 2026-12-23): the rear drops
-    /// onto them after the crash. One value for Windows and Linux (x86-64): they are equal
-    /// since the engine's math comes from `libm`.
+    /// onto them after the crash. Both again when the engine's own wheels became the default
+    /// (3 of `docs/PLAN_PHYSICS.md`, 2026-12-23); the library's keep the values before
+    /// that. Recorded on Windows; before, the values were the same on Linux (x86-64), as
+    /// the engine's math comes from `libm`.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_scripted_runs_keep_their_recorded_hashes() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let recorded = [
-            (CarType::Sedan, 0x6f1c_021d_75bc_422c_u64),
-            (CarType::Crossover, 0xd150_1a7b_7455_ebcc),
+            (CarType::Sedan, 0x6916_208d_230b_9d39_u64),
+            (CarType::Crossover, 0x55d5_8826_0d45_1570),
         ];
         for (car_type, hash) in recorded {
             let model = assets.join(car_type.model_file());
@@ -3686,15 +3688,14 @@ mod tests {
         }
     }
 
-    /// The same for the engine's own wheels (`--wheel-model own`), run twice: recorded on
-    /// Windows with the wheels that spin (3b of `docs/PLAN_PHYSICS.md`, 2026-12-23).
+    /// The same for the library's wheels (`--wheel-model library`).
     #[cfg(target_arch = "x86_64")]
     #[test]
-    fn the_scripted_runs_with_the_own_wheels_keep_their_recorded_hashes() {
+    fn the_scripted_runs_with_the_librarys_wheels_keep_their_recorded_hashes() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let recorded = [
-            (CarType::Sedan, 0x2b55_134b_a30b_3c99_u64),
-            (CarType::Crossover, 0xbbe8_30dd_f6b0_498c),
+            (CarType::Sedan, 0x6f1c_021d_75bc_422c_u64),
+            (CarType::Crossover, 0xd150_1a7b_7455_ebcc),
         ];
         for (car_type, hash) in recorded {
             for _ in 0..2 {
@@ -3705,7 +3706,7 @@ mod tests {
                 let files = crate::car_params::CarFiles::start_with_model(
                     Some(assets.clone()),
                     &mut sim,
-                    Some(WheelModel::Own),
+                    Some(WheelModel::Library),
                 );
                 assert!(!files.status(car_type).error);
                 for tick in 0..1000 {
@@ -4501,14 +4502,25 @@ mod tests {
     fn a_crossover_pillar_hit_folds_its_hood_and_no_roof() {
         let start = Vec3::new(6.2, CAR_REST_HEIGHT, PILLAR.centre.z);
         let mut sim = crossover_run(start, Vec3::NEG_X * (50.0 / 3.6));
-        let folded = folded_points(&mut sim);
+        let bands = CarType::Crossover.side_bands();
+        // The car turns a little as it hits, and the pillar may then dent a corner of the
+        // nose just enough for a trace of a ridge on that side: 1.0 mm with the engine's own
+        // wheels, and the same with the library's once the pillar stood 1 cm off the middle.
+        let (sides, folded): (Vec<_>, Vec<_>) = folded_points(&mut sim)
+            .into_iter()
+            .partition(|(_, by)| by.x == 0.0 && by.y == 0.0);
+        let trace = sides.iter().map(|(_, by)| by.z.abs()).fold(0.0, f32::max);
         println!(
-            "crossover pillar hit at 50 km/h: {} points folded",
+            "crossover pillar hit at 50 km/h: {} points folded, {trace} m at the sides",
             folded.len()
         );
+        for (rest, _) in &sides {
+            assert!((bands.sill..bands.belt).contains(&rest.y), "{rest}");
+        }
+        assert!(trace < 0.002, "{trace}");
         assert!(folded.len() > 30, "{}", folded.len());
         for (rest, by) in &folded {
-            // Only the hood folds, upwards and by a few centimetres.
+            // Otherwise only the hood folds, upwards and by a few centimetres.
             assert!(
                 (1.0..2.1).contains(&rest.x) && (0.15..0.4).contains(&rest.y),
                 "{rest}"
@@ -4568,7 +4580,7 @@ mod tests {
             layout.cars[0].pose.position = Vec3::new(6.2, CAR_REST_HEIGHT, PILLAR.centre.z);
             let velocity = Vec3::NEG_X * (speed / 3.6);
             let mut sim = CarSim::build(layout, velocity, Some(model()), CarParams::default());
-            let mut version = 0;
+            let (mut version, mut deepest) = (0, 0.0_f32);
             for _ in 0..90 {
                 run(&mut sim, NONE, 1);
                 if sim.cars[0].damage_version == version {
@@ -4583,8 +4595,20 @@ mod tests {
                     // rounded collision ends, but not at 78, 79.5, 80.5 or 81 km/h (up to
                     // 10.8 mm on 1595433); the rounded ends let the top and bottom edges of
                     // the nose reach up to 4 cm past the collision body (15.6 mm at 80).
-                    assert!(depth < 0.02, "{speed} km/h: {depth} inside");
+                    // The engine's own wheels go on turning while the body is stopped and
+                    // push it on, so it is up to 28.3 mm (80 km/h) in the step of the first
+                    // contact.
+                    assert!(depth < 0.03, "{speed} km/h: {depth} inside");
+                    deepest = depth.max(deepest);
                 }
+            }
+            println!("pillar at {speed} km/h: at most {deepest:.4} m inside");
+            // What stays to be seen is not inside at all.
+            let pose = sim.car_pose();
+            for &p in &sim.body().points {
+                let at = pose.position + pose.rotation * p - PILLAR.centre;
+                let depth = (PILLAR.half_extents - at.abs()).min_element();
+                assert!(depth < 0.001, "{speed} km/h: {depth} inside at the end");
             }
             // The front of the hood and bumper, in the middle and at the corners.
             let front = |z: f32| {
@@ -4887,14 +4911,15 @@ mod tests {
         slide: f32,
     }
 
-    /// Full throttle for 50 m from the car's present heading. With `hold` the driver
-    /// steers back towards the start line.
+    /// Full throttle for 50 m from the car's present heading, or on to 50 km/h if that
+    /// takes longer. With `hold` the driver steers back towards the start line.
     fn fifty_metres(sim: &mut CarSim, hold: bool) -> Fifty {
         let start = sim.car_pose();
         let into_start = start.rotation.inverse();
         let toe = sim.wheel_toe()[0];
         let mut to_speed = None;
         let (mut early, mut steered, mut slide) = (None, 0.0, 0.0_f32);
+        let mut seen: Option<Fifty> = None;
         for tick in 0..900 {
             let moved = into_start * (sim.car_pose().position - start.position);
             let heading = into_start * (sim.car_pose().rotation * Vec3::X);
@@ -4914,21 +4939,31 @@ mod tests {
             if to_speed.is_none() && forward_speed(sim) > 50.0 / 3.6 {
                 to_speed = Some(tick as f32 * DT);
             }
+            if let (Some(seen), Some(to_speed)) = (&mut seen, to_speed) {
+                seen.to_speed = to_speed;
+                break;
+            }
+            if seen.is_some() {
+                continue;
+            }
             let moved = into_start * (sim.car_pose().position - start.position);
             if early.is_none() && moved.length() >= 15.0 {
                 early = Some(moved.z);
             }
             if moved.length() >= 50.0 {
-                return Fifty {
+                seen = Some(Fifty {
                     early: early.unwrap_or(0.0),
                     drift: moved.z,
                     to_speed: to_speed.unwrap_or(f32::INFINITY),
                     counter: steered / (tick + 1) as f32,
                     slide,
-                };
+                });
+                if to_speed.is_some() {
+                    break;
+                }
             }
         }
-        panic!("50 m not reached: {}", sim.car_pose().position);
+        seen.unwrap_or_else(|| panic!("50 m not reached: {}", sim.car_pose().position))
     }
 
     #[test]
@@ -4959,7 +4994,10 @@ mod tests {
         };
         // Drift and seconds to 50 km/h of the hit before.
         let mut before = (0.0, 0.0);
-        for speed in [20.0, 30.0, 50.0, 88.0] {
+        // Not 30 km/h: there the frame only just begins to bend (the pull goes from 2 to 12 m
+        // within 3 km/h), so a tyre that slows the slide into the pillar by 0.3 km/h more
+        // decides. 33 km/h is past that.
+        for speed in [20.0, 33.0, 50.0, 88.0] {
             let (_, _, straight) = run_of(speed, 1.0, false, false);
             // Acceleration is measured while the driver holds the car straight.
             let (_, _, held) = run_of(speed, 1.0, true, true);
@@ -4975,9 +5013,7 @@ mod tests {
             assert!(toe[0] < 0.0 && toe[1] < 0.0, "{toe:?}");
             assert!(toe[2] > 0.0 && toe[3] > 0.0, "{toe:?}");
             assert!(shown[0] > 0.0 && shown[1] > 0.0 && free.drift > 0.0);
-            // At 30 km/h the frame only just begins to bend (1.5 m at 27.5, 12.7 m at 32.5).
-            let more = if speed == 30.0 { 2.5 } else { 3.0 };
-            assert!(free.drift > before.0 + more, "{speed}: {}", free.drift);
+            assert!(free.drift > before.0 + 3.0, "{speed}: {}", free.drift);
             assert!(held.to_speed.is_finite() && held.to_speed > before.1 + 0.2);
             before = (free.drift, held.to_speed);
             // It curves, but does not spin.
@@ -5970,7 +6006,8 @@ mod tests {
     }
 
     /// The scripted 1,000 ticks of `--car --scene scenes/test-*.json --headless-hash`,
-    /// built the way the binary builds them, keep their recorded values, the same on
+    /// built the way the binary builds them, keep their recorded values: those of Windows
+    /// since the engine's own wheels are the default (2026-12-23), before that the same on
     /// Windows and Linux (x86-64). With `test-offset-front` they guard that: before the
     /// engine's math came from `libm`, its parts ended elsewhere on Linux.
     #[cfg(target_arch = "x86_64")]
@@ -5979,15 +6016,15 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let assets = root.join("assets");
         let recorded = [
-            ("test-thin-front", 0xf1c0_dc6b_2460_6fd2_u64),
-            ("test-thin-side", 0x0a22_3675_336f_b2db),
-            ("test-offset-front", 0xc9e1_e88e_c5a9_af7f),
-            ("test-low-side", 0x71ff_4426_11f0_0a78),
-            ("test-two-idle", 0x5211_28f3_763a_e140),
-            ("test-two-sedans", 0x6650_6e09_4682_8ee8),
+            ("test-thin-front", 0x5a02_57f4_b172_c800_u64),
+            ("test-thin-side", 0xe6d4_1dcc_451c_93d6),
+            ("test-offset-front", 0x01ec_fe8b_d1f2_a32b),
+            ("test-low-side", 0x4687_5b89_f7d0_f648),
+            ("test-two-idle", 0x7ed1_b0ad_db0f_ddd2),
+            ("test-two-sedans", 0x10e9_ddc2_afe2_2c58),
             // These two crash into each other.
-            ("test-two-tbone", 0x29d6_33e3_8210_d33b),
-            ("test-two-head-on", 0x12fb_82f6_1dcf_6e00),
+            ("test-two-tbone", 0x72f0_fc7b_bc09_97e5),
+            ("test-two-head-on", 0x3ea9_0701_de98_0cfe),
         ];
         for (name, hash) in recorded {
             let path = root.join(format!("scenes/{name}.json"));
@@ -6083,14 +6120,19 @@ mod tests {
     /// it getting worse. Measured before step D1 (Linux, equal to Windows for the car hash):
     /// thin pillar max 483.18 %, 99th percentile 281.93 %; offset barrier 262.36 % and
     /// 177.64 %, and 320.04 % and 169.62 % since a crushing car slides along what it hits
-    /// (`friction`, 2026-12-22). The target is at most 5 % and a 99th percentile of at most 2 %, for D2
-    /// (panel cages); a relaxation of the drawn sheet alone could not reach it (journal,
-    /// 2026-12-21). Shortening is reported, not limited, until D3.
+    /// (`friction`, 2026-12-22). With the engine's own wheels (2026-12-23) 628.32 % and
+    /// 303.99 %, and 874.63 % and 305.69 %. That is the luck of these two hits: moving the
+    /// obstacle by 1 mm changes the maximum by up to half. Over 41 places within 10 cm the
+    /// means are, thin pillar, 340 % and 219 % (439 % and 223 % with the library's wheels)
+    /// and, offset barrier, 573 % and 207 % (487 % and 182 %). The target is at most 5 % and
+    /// a 99th percentile of at most 2 %, for D2 (panel cages); a relaxation of the drawn
+    /// sheet alone could not reach it (journal, 2026-12-21). Shortening is reported, not
+    /// limited, until D3.
     #[test]
     fn front_sheet_keeps_its_edge_lengths() {
         for (name, most_before, p99_before) in [
-            ("test-thin-front", 4.8319, 2.8194),
-            ("test-offset-front", 3.2005, 1.6962),
+            ("test-thin-front", 6.28317, 3.0399),
+            ("test-offset-front", 8.7463, 3.0569),
         ] {
             let mut sim = scene_sim(name);
             run(&mut sim, NONE, 300);
@@ -6184,15 +6226,16 @@ mod tests {
     /// keep these. Recorded on Windows when the contacts with the ground were put right
     /// (`ground`, 2026-12-22), and again, all but the thin pillar's front hit and the
     /// default, for `friction`, and the thin pillar's side hit and the default for the bump
-    /// stops (2026-12-23); before that they were the same on Linux and Windows. If a
+    /// stops, and all when the engine's own wheels became the default (both 2026-12-23);
+    /// before that they were the same on Linux and Windows. If a
     /// platform gives other values for an unchanged build, record them here.
     #[test]
     fn the_physics_digest_stays_as_recorded() {
         let expected: [(&str, u64, u64); 4] = [
-            ("test-thin-front", 400, 0xf50b_859b_db91_9bd1),
-            ("test-offset-front", 400, 0xa7bd_217d_f33a_ff6e),
-            ("test-thin-side", 400, 0x66cd_d9e0_7a2c_d8f9),
-            ("default", 1000, 0xdee8_454f_4c27_4b3b),
+            ("test-thin-front", 400, 0x1451_5c92_a30a_8aff),
+            ("test-offset-front", 400, 0x9e34_576a_d968_e9a5),
+            ("test-thin-side", 400, 0x3ed4_1b00_1ce7_59b9),
+            ("default", 1000, 0x9d3d_53be_b5f5_074f),
         ];
         for (name, ticks, digest) in expected {
             let mut sim = scene_sim(name);

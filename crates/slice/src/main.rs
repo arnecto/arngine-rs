@@ -47,7 +47,8 @@ usage: slice [options]
                               --scene, whose file names the type)
   --wheel-model <library|own> the wheels and tyres of all cars, whatever the car files say
                               (needs --car; also with --ticks/--headless-hash): library is
-                              the physics library's vehicle, own the engine's tyre model
+                              the physics library's vehicle, own the engine's tyre model,
+                              which the shipped car files name
   --scene <path>              start the car scene from a scene file (needs --car; also
                               with --ticks/--headless-hash); a launch speed in the file
                               is applied at the start, as Enter would

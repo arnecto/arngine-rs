@@ -55,9 +55,9 @@ pub struct CarParams {
 #[serde(rename_all = "lowercase")]
 pub enum WheelModel {
     /// rapier's vehicle controller, with the tyres of `TyreParams`.
-    #[default]
     Library,
     /// The engine's own wheels, with the tyres of `OwnTyreParams`.
+    #[default]
     Own,
 }
 
@@ -347,7 +347,7 @@ impl Default for CarParams {
     fn default() -> Self {
         Self {
             version: FORMAT_VERSION,
-            wheel_model: WheelModel::Library,
+            wheel_model: WheelModel::Own,
             mass: MassParams {
                 mass_kg: 1500.0,
                 centre_of_mass_height_m: 0.6,
@@ -1135,7 +1135,7 @@ mod tests {
             ParamsError::Json(_)
         ));
         assert!(matches!(
-            error(&edited("\"library\"", "\"mine\"")),
+            error(&edited("\"own\"", "\"mine\"")),
             ParamsError::Json(_)
         ));
         // The parser itself refuses a number too large for `f32`.
@@ -1229,11 +1229,11 @@ mod tests {
 
     #[test]
     fn the_wheel_model_comes_from_the_file_unless_it_is_forced() {
-        assert_eq!(CarParams::default().wheel_model, WheelModel::Library);
+        assert_eq!(CarParams::default().wheel_model, WheelModel::Own);
         for model in WheelModel::ALL {
             assert_eq!(WheelModel::from_name(model.name()), Some(model));
             let named = format!("\"wheel_model\": \"{}\"", model.name());
-            let read = CarParams::from_json(&edited("\"wheel_model\": \"library\"", &named));
+            let read = CarParams::from_json(&edited("\"wheel_model\": \"own\"", &named));
             assert_eq!(read.expect("loads").wheel_model, model);
         }
         let dir = temp_assets("wheel-model");
@@ -1245,7 +1245,7 @@ mod tests {
         ] {
             let text = |file: &str| {
                 let named = format!("\"wheel_model\": \"{file}\"");
-                edited("\"wheel_model\": \"library\"", &named)
+                edited("\"wheel_model\": \"own\"", &named)
             };
             std::fs::write(&path, text(file)).expect("write");
             let mut sim = CarSim::new();
@@ -1374,6 +1374,7 @@ mod tests {
     #[test]
     fn extreme_values_stay_finite() {
         let mut low = CarParams {
+            wheel_model: WheelModel::Library,
             mass: MassParams {
                 mass_kg: 200.0,
                 centre_of_mass_height_m: 1.2,
