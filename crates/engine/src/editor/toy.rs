@@ -9,7 +9,7 @@ use crate::base::Pose;
 use crate::level::LevelObject;
 use crate::object::{
     Addition, CUBE_ICON, Catalog, Choice, Group, Mark, ObjectKind, Part, Property, PropertyKind,
-    Section, Turns, Value, Values,
+    Section, Stands, Turns, Value, Values,
 };
 use crate::placement::{clamped, free_spot};
 use crate::world::{ObjectId, PropLook, PropSpec, World};
@@ -61,6 +61,7 @@ pub(crate) static CATALOG: Catalog = Catalog {
             name: "toy.robot",
             group: 0,
             turns: Turns::Free,
+            stands: Stands::FreeSpot,
             sections: ROBOT_SECTIONS,
             called: |values| ["small robot", "large robot"][values.choice("size")],
             bounds: |values| ROBOTS[values.choice("size")],
@@ -69,6 +70,7 @@ pub(crate) static CATALOG: Catalog = Catalog {
             name: "toy.block",
             group: 1,
             turns: Turns::Yaw,
+            stands: Stands::AtPoint,
             sections: &[],
             called: |_| "block",
             bounds: |_| [-BLOCK_HALF, BLOCK_HALF],
@@ -77,6 +79,7 @@ pub(crate) static CATALOG: Catalog = Catalog {
             name: "toy.post",
             group: 1,
             turns: Turns::Yaw,
+            stands: Stands::AtPoint,
             sections: &[],
             called: |_| "post",
             bounds: |_| [-POST_HALF, POST_HALF],
@@ -85,19 +88,23 @@ pub(crate) static CATALOG: Catalog = Catalog {
     additions: &[
         Addition {
             label: "Small robot",
-            group: 0,
+            kind: "toy.robot",
+            values: &[],
         },
         Addition {
             label: "Large robot",
-            group: 0,
+            kind: "toy.robot",
+            values: &[("size", Value::Choice(1))],
         },
         Addition {
             label: "Block",
-            group: 1,
+            kind: "toy.block",
+            values: &[],
         },
         Addition {
             label: "Post",
-            group: 1,
+            kind: "toy.post",
+            values: &[],
         },
     ],
     older: None,
@@ -314,9 +321,12 @@ impl EditScene for Toy {
     }
 
     fn add(&mut self, addition: usize, spawn: Spawn) -> Option<ObjectId> {
-        let kind = &CATALOG.kinds[[0, 0, 1, 2][addition]];
+        let entry = CATALOG.additions.get(addition)?;
+        let kind = CATALOG.kind(entry.kind)?;
         let mut values = defaults(kind);
-        values.set("size", Value::Choice(usize::from(addition == ADD_LARGE)));
+        for &(name, value) in entry.values {
+            values.set(name, value);
+        }
         let bounds = (kind.bounds)(&values);
         let pose = Pose {
             position: Vec3::new(spawn.at.x, 0.0, spawn.at.z),

@@ -1,14 +1,14 @@
 //! Obstacles: immovable boxes of a few kinds that the levels of any program may hold. Each
-//! kind has a size, a surface and looks of its own; a level says only which stand where. A
-//! module lists them in its `object::Catalog` (`GROUP`, `ObstacleKind::object_kind`,
-//! `ObstacleKind::addition`). `Obstacles` keeps which stand where and puts them into the
-//! world as props.
+//! kind has a size, a surface and looks of its own; a level says only which stand where.
+//! `CATALOG` describes them; a module may also list them in its `object::Catalog` (`GROUP`,
+//! `ObstacleKind::object_kind`, `ObstacleKind::addition`). `Obstacles` keeps which stand
+//! where and puts them into the world as props.
 
-use glam::{Quat, Vec3};
+use glam::Vec3;
 
 use crate::base::Pose;
-use crate::object::{Addition, CUBE_ICON, Group, ObjectKind, Turns, Values};
-use crate::placement::{clamped, facing};
+use crate::object::{Addition, CUBE_ICON, Catalog, Group, ObjectKind, Stands, Turns, Values};
+use crate::placement::clamped;
 use crate::world::{PropLook, PropSpec};
 
 mod layout;
@@ -31,6 +31,30 @@ pub const GROUP: Group = Group {
     least: 0,
     most: MAX_OBSTACLES,
     needed: "",
+};
+
+/// The catalog of a scene that no module adds to: the obstacles alone.
+pub static CATALOG: Catalog = Catalog {
+    groups: &[GROUP],
+    kinds: &[
+        ObstacleKind::Wall.object_kind(0),
+        ObstacleKind::Pillar.object_kind(0),
+        ObstacleKind::Ramp.object_kind(0),
+        ObstacleKind::ThinPillar.object_kind(0),
+        ObstacleKind::NarrowBarrier.object_kind(0),
+        ObstacleKind::LowBlock.object_kind(0),
+    ],
+    additions: &[
+        ObstacleKind::Wall.addition(),
+        ObstacleKind::Pillar.addition(),
+        ObstacleKind::Ramp.addition(),
+        ObstacleKind::ThinPillar.addition(),
+        ObstacleKind::NarrowBarrier.addition(),
+        ObstacleKind::LowBlock.addition(),
+    ],
+    older: None,
+    objects: "obstacle",
+    keys: "",
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +121,27 @@ impl ObstacleKind {
         }
     }
 
+    /// Its name in level files, which never changes.
+    const fn file_name(self) -> &'static str {
+        match self {
+            Self::Wall => "wall",
+            Self::Pillar => "pillar",
+            Self::Ramp => "ramp",
+            Self::ThinPillar => "thin-pillar",
+            Self::NarrowBarrier => "narrow-barrier",
+            Self::LowBlock => "low-block",
+        }
+    }
+
+    const fn stands(self) -> Stands {
+        match self {
+            Self::Ramp => Stands::Rising(RAMP_ANGLE_DEG),
+            Self::Wall | Self::Pillar | Self::ThinPillar | Self::NarrowBarrier | Self::LowBlock => {
+                Stands::AtPoint
+            }
+        }
+    }
+
     /// What the user calls it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -114,38 +159,30 @@ impl ObstacleKind {
     pub const fn object_kind(self, group: usize) -> ObjectKind {
         type Called = fn(&Values) -> &'static str;
         type Bounds = fn(&Values) -> [Vec3; 2];
-        let (name, called, bounds): (_, Called, Bounds) = match self {
-            Self::Wall => ("wall", |_| Self::Wall.name(), |_| Self::Wall.bounds()),
-            Self::Pillar => ("pillar", |_| Self::Pillar.name(), |_| Self::Pillar.bounds()),
-            Self::Ramp => ("ramp", |_| Self::Ramp.name(), |_| Self::Ramp.bounds()),
-            Self::ThinPillar => (
-                "thin-pillar",
-                |_| Self::ThinPillar.name(),
-                |_| Self::ThinPillar.bounds(),
-            ),
+        let (called, bounds): (Called, Bounds) = match self {
+            Self::Wall => (|_| Self::Wall.name(), |_| Self::Wall.bounds()),
+            Self::Pillar => (|_| Self::Pillar.name(), |_| Self::Pillar.bounds()),
+            Self::Ramp => (|_| Self::Ramp.name(), |_| Self::Ramp.bounds()),
+            Self::ThinPillar => (|_| Self::ThinPillar.name(), |_| Self::ThinPillar.bounds()),
             Self::NarrowBarrier => (
-                "narrow-barrier",
                 |_| Self::NarrowBarrier.name(),
                 |_| Self::NarrowBarrier.bounds(),
             ),
-            Self::LowBlock => (
-                "low-block",
-                |_| Self::LowBlock.name(),
-                |_| Self::LowBlock.bounds(),
-            ),
+            Self::LowBlock => (|_| Self::LowBlock.name(), |_| Self::LowBlock.bounds()),
         };
         ObjectKind {
-            name,
+            name: self.file_name(),
             group,
             turns: Turns::Yaw,
+            stands: self.stands(),
             sections: &[],
             called,
             bounds,
         }
     }
 
-    /// Its entry of the Add menu, for `Catalog::additions`; `group` as in `object_kind`.
-    pub const fn addition(self, group: usize) -> Addition {
+    /// Its entry of the Add menu, for `Catalog::additions`.
+    pub const fn addition(self) -> Addition {
         let label = match self {
             Self::Wall => "Wall",
             Self::Pillar => "Pillar",
@@ -154,7 +191,11 @@ impl ObstacleKind {
             Self::NarrowBarrier => "Narrow barrier",
             Self::LowBlock => "Low block",
         };
-        Addition { label, group }
+        Addition {
+            label,
+            kind: self.file_name(),
+            values: &[],
+        }
     }
 
     /// The obstacle that an object of a level is; `None` if it is something else.
@@ -165,12 +206,7 @@ impl ObstacleKind {
     /// Where a new one stands that is put at `at`: on the ground, within the limits of
     /// `placement`. A ramp rises along the horizontal direction `along`.
     pub fn new_pose(self, at: Vec3, along: Vec3) -> Pose {
-        let rotation = match self {
-            Self::Ramp => facing(along) * Quat::from_rotation_z(RAMP_ANGLE_DEG.to_radians()),
-            Self::Wall | Self::Pillar | Self::ThinPillar | Self::NarrowBarrier | Self::LowBlock => {
-                Quat::IDENTITY
-            }
-        };
+        let rotation = self.stands().rotation(along);
         let position = Vec3::new(at.x, 0.0, at.z);
         clamped(Pose { position, rotation }, self.bounds())
     }
@@ -178,7 +214,22 @@ impl ObstacleKind {
 
 #[cfg(test)]
 mod tests {
+    use glam::Quat;
+
     use super::*;
+
+    #[test]
+    fn the_catalog_has_every_kind_and_its_entry() {
+        assert_eq!(CATALOG.kinds.len(), ObstacleKind::ALL.len());
+        assert_eq!(CATALOG.additions.len(), ObstacleKind::ALL.len());
+        let entries = CATALOG.kinds.iter().zip(CATALOG.additions);
+        for ((kind, addition), of) in entries.zip(ObstacleKind::ALL) {
+            assert_eq!(*kind, of.object_kind(0));
+            assert_eq!(CATALOG.group_of(addition), Some(0));
+            assert_eq!(addition.kind, kind.name);
+            assert_eq!(addition.label, of.addition().label);
+        }
+    }
 
     /// Files of levels have these names.
     #[test]
@@ -205,7 +256,8 @@ mod tests {
             assert_eq!((described.called)(&Values::default()), kind.name());
             assert_eq!((described.bounds)(&Values::default()), kind.bounds());
             assert_eq!(described.group, 1);
-            assert_eq!(kind.addition(1).label.to_lowercase(), kind.name());
+            assert_eq!(kind.addition().label.to_lowercase(), kind.name());
+            assert_eq!(kind.addition().kind, described.name);
             assert_eq!(kind.prop().half_extents, kind.half_extents());
         }
         let other = ObjectKind {

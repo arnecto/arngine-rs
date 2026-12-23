@@ -7,11 +7,12 @@ use std::sync::Arc;
 use cars::car::{CAR_START, CarSim, scripted_input};
 use cars::car_list::{self, CarList};
 use cars::car_model::{self, CarLibrary};
-use cars::car_objects::{self, Added};
+use cars::car_objects;
 use cars::car_params::CarFiles;
 use cars::car_type::CarType;
 use cars::scene_file::SceneData;
 use engine::module::base::Pose;
+use engine::module::object::Values;
 use engine::module::sun::Sun;
 use glam::{Quat, Vec3};
 
@@ -37,12 +38,14 @@ fn a_third_car_loads_spawns_steps_and_round_trips_through_a_level() {
     let wagon = wagon();
     assert_eq!(CarType::names(), "sedan, crossover, wagon");
     assert_eq!((wagon.index(), wagon.label()), (2, "Wagon"));
-    let index = car_objects::catalog()
+    let addition = car_objects::catalog()
         .additions
         .iter()
-        .position(|addition| addition.label == "Wagon")
+        .find(|addition| addition.label == "Wagon")
         .expect("in the Add menu");
-    assert_eq!(Added::from_index(index), Some(Added::Car(wagon)));
+    let values = Values::new(addition.values.to_vec());
+    assert_eq!(addition.kind, car_objects::car_kind().name);
+    assert_eq!(car_objects::car_type(&values), wagon);
 
     let model = car_model::load(&assets().join(wagon.model_file()), wagon).expect("loads");
     let mut sim = CarSim::for_type(wagon, Some(Arc::new(model)));

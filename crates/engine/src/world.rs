@@ -283,6 +283,11 @@ impl World {
         &self.props
     }
 
+    /// The prop with this id; the ground is one too.
+    pub fn prop(&self, id: ObjectId) -> Option<&Prop> {
+        self.place_of(id).map(|place| &self.props[place])
+    }
+
     /// The physics world to change and the props to read, at the same time.
     pub fn lend(&mut self) -> (&mut PhysicsWorld, &[Prop]) {
         (&mut self.physics, &self.props)

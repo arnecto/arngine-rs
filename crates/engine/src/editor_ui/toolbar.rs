@@ -208,13 +208,16 @@ pub(super) fn add_menu<S: EditScene>(
         let catalog = scene.catalog();
         let mut above = None;
         for (index, addition) in catalog.additions.iter().enumerate() {
-            let Some(group) = catalog.groups.get(addition.group) else {
+            let Some(index_of_group) = catalog.group_of(addition) else {
                 continue;
             };
-            if above.is_some_and(|above| above != addition.group) {
+            let Some(group) = catalog.groups.get(index_of_group) else {
+                continue;
+            };
+            if above.is_some_and(|above| above != index_of_group) {
                 ui.separator();
             }
-            above = Some(addition.group);
+            above = Some(index_of_group);
             let entry = IconButton::new(Icon::Marks(group.icon), addition.label)
                 .align_left()
                 .min_width(MENU_WIDTH);

@@ -124,13 +124,14 @@ pub mod level {
 pub mod object {
     pub use crate::object::{
         Addition, Catalog, Choice, Group, Mark, ObjectKind, OlderReader, Part, Property,
-        PropertyKind, Section, Turns, Value, Values,
+        PropertyKind, Section, Stands, Turns, Value, Values,
     };
 }
 
 pub mod obstacle {
     pub use crate::obstacle::{
-        GROUP, MAX_OBSTACLES, Obstacle, ObstacleId, ObstacleKind, Obstacles, RAMP_ANGLE_DEG,
+        CATALOG, GROUP, MAX_OBSTACLES, Obstacle, ObstacleId, ObstacleKind, Obstacles,
+        RAMP_ANGLE_DEG,
     };
 }
 

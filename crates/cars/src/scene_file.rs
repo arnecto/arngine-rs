@@ -411,7 +411,7 @@ mod tests {
     use crate::car::launch::Direction;
     use crate::car::{self, CAR_REST_HEIGHT, DEFAULT_CAR, MAX_CARS};
     use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
-    use crate::car_objects::{Added, SPEED, SPIN};
+    use crate::car_objects::{SPEED, SPIN};
     use crate::vehicle::CarInput;
     use engine::module::editor::Command;
     use engine::module::level::{DIR_NAME, MAX_FILE_BYTES, list_levels};
@@ -427,7 +427,7 @@ mod tests {
     }
 
     fn add(editor: &mut Editor, sim: &mut CarSim, kind: ObstacleKind, at: Vec3) {
-        car_editor::add(editor, sim, Added::Obstacle(kind), at, Vec3::X);
+        car_editor::add(editor, sim, kind.addition().label, at, Vec3::X);
     }
 
     fn default_scene() -> SceneData {

@@ -768,7 +768,7 @@ impl<S: EditScene> Editor<S> {
 pub(crate) fn can_add<S: EditScene>(scene: &S, addition: usize) -> bool {
     let catalog = scene.catalog();
     let entry = catalog.additions.get(addition);
-    let group = entry.and_then(|entry| catalog.groups.get(entry.group));
+    let group = entry.and_then(|entry| catalog.groups.get(catalog.group_of(entry)?));
     group.is_some_and(|group| count(scene, group) < group.most)
 }
 

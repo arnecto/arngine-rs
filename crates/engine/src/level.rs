@@ -1012,7 +1012,7 @@ pub(crate) fn path_in(dir: &Path, name: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::object::{Choice, Section, Turns};
+    use crate::object::{Choice, Section, Stands, Turns};
 
     const CUBE: [Vec3; 2] = [Vec3::splat(-0.5), Vec3::splat(0.5)];
 
@@ -1031,6 +1031,7 @@ mod tests {
                 name: "light.lamp",
                 group: 0,
                 turns: Turns::Free,
+                stands: Stands::AtPoint,
                 sections: &[Section {
                     title: "Light",
                     properties: &[
@@ -1047,6 +1048,7 @@ mod tests {
                 name: "crate",
                 group: 0,
                 turns: Turns::Yaw,
+                stands: Stands::AtPoint,
                 sections: &[],
                 called: |_| "crate",
                 bounds: |_| CUBE,

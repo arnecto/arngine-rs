@@ -4,9 +4,10 @@
 //! lists, adds and shows them by it, so a module writes no file and no UI code for them.
 //! No UI types.
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use crate::level::{Draft, LevelError};
+use crate::placement::facing;
 
 /// The numbers that tell objects of one name apart run from 1 to this.
 pub(crate) const MAX_NUMBER: u32 = 9999;
@@ -36,6 +37,11 @@ impl Catalog {
     /// The kind called `name` in level files.
     pub fn kind(&self, name: &str) -> Option<&'static ObjectKind> {
         self.kinds.iter().find(|kind| kind.name == name)
+    }
+
+    /// The index into `groups` of what `addition` adds, which its kind says.
+    pub fn group_of(&self, addition: &Addition) -> Option<usize> {
+        self.kind(addition.kind).map(|kind| kind.group)
     }
 }
 
@@ -95,6 +101,8 @@ pub struct ObjectKind {
     /// Index into `Catalog::groups`.
     pub group: usize,
     pub turns: Turns,
+    /// How a new one is put down.
+    pub stands: Stands,
     /// Its properties, by the section of the inspector that shows them.
     pub sections: &'static [Section],
     /// What the user calls an object with these values; its number is added.
@@ -118,6 +126,30 @@ impl ObjectKind {
 impl PartialEq for ObjectKind {
     fn eq(&self, other: &Self) -> bool {
         self.name == other.name
+    }
+}
+
+/// How a new object of a kind is put down on the ground, at the point the camera looks at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stands {
+    /// Upright at the nearest spot where it overlaps nothing, looking where the camera
+    /// looks.
+    FreeSpot,
+    /// At the point itself, unturned.
+    AtPoint,
+    /// At the point itself, its +x rising by so many degrees along the heading of what the
+    /// camera follows, else away from the camera.
+    Rising(f32),
+}
+
+impl Stands {
+    /// The turn of a new object; `along` is the horizontal direction it looks or rises to.
+    pub fn rotation(self, along: Vec3) -> Quat {
+        match self {
+            Self::FreeSpot => facing(along),
+            Self::AtPoint => Quat::IDENTITY,
+            Self::Rising(degrees) => facing(along) * Quat::from_rotation_z(degrees.to_radians()),
+        }
     }
 }
 
@@ -281,8 +313,10 @@ impl Values {
 #[derive(Debug)]
 pub struct Addition {
     pub label: &'static str,
-    /// Index into `Catalog::groups`: what it adds one to.
-    pub group: usize,
+    /// The name of the kind it adds one of.
+    pub kind: &'static str,
+    /// The values that differ from the defaults of the kind.
+    pub values: &'static [(&'static str, Value)],
 }
 
 #[cfg(test)]

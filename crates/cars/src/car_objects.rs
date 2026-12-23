@@ -9,7 +9,7 @@ use crate::car_type::CarType;
 use crate::scene_file;
 use engine::module::object::{
     Addition, Catalog, Choice, Group, Mark, ObjectKind, Part, Property, PropertyKind, Section,
-    Turns, Value, Values,
+    Stands, Turns, Value, Values,
 };
 use engine::module::obstacle::{self, ObstacleKind};
 
@@ -19,6 +19,9 @@ pub const DRIVEN: &str = "driven";
 pub const SPEED: &str = "speed_kmh";
 pub const DIRECTION: &str = "direction";
 pub const SPIN: &str = "spin_dps";
+
+/// The name of the car's kind in level files.
+const CAR_NAME: &str = "cars.car";
 
 /// Indices into the groups of `catalog`.
 const CARS: usize = 0;
@@ -64,13 +67,14 @@ fn build_catalog() -> Catalog {
         hint: car_type.label(),
     });
     let additions = CarType::all()
-        .map(|car_type| adds_car(car_type.label()))
-        .chain(ObstacleKind::ALL.map(|kind| kind.addition(OBSTACLES)));
+        .map(adds_car)
+        .chain(ObstacleKind::ALL.map(ObstacleKind::addition));
     // The car, then the obstacles in the order of `ObstacleKind::ALL`.
     let car = ObjectKind {
-        name: "cars.car",
+        name: CAR_NAME,
         group: CARS,
         turns: Turns::Free,
+        stands: Stands::FreeSpot,
         sections: leaked(vec![
             vehicle_section(leaked(choices.collect())),
             LAUNCH_SECTION,
@@ -93,24 +97,11 @@ fn build_catalog() -> Catalog {
 const KEYS: &str = "Tab next car (run mode, several cars), +/- launch speed, \
 T launch direction (of the selected car, else the driven one)";
 
-const fn adds_car(label: &'static str) -> Addition {
-    Addition { label, group: CARS }
-}
-
-/// What an entry of the Add menu adds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Added {
-    Car(CarType),
-    Obstacle(ObstacleKind),
-}
-
-impl Added {
-    /// By the index into the additions of `catalog`: the car types, then the kinds of obstacle.
-    pub fn from_index(index: usize) -> Option<Self> {
-        match index.checked_sub(CarType::count()) {
-            None => CarType::from_index(index).map(Self::Car),
-            Some(index) => ObstacleKind::ALL.get(index).copied().map(Self::Obstacle),
-        }
+fn adds_car(car_type: CarType) -> Addition {
+    Addition {
+        label: car_type.label(),
+        kind: CAR_NAME,
+        values: leaked(vec![(TYPE, Value::Choice(car_type.index()))]),
     }
 }
 
@@ -294,19 +285,18 @@ mod tests {
             assert_eq!(described.name, kind.name().replace(' ', "-"));
         }
         assert_eq!(ObstacleKind::of(car_kind()), None);
-        // The Add menu has every type and kind, under its name.
-        for (index, addition) in catalog().additions.iter().enumerate() {
-            let (group, name) = match Added::from_index(index) {
-                Some(Added::Car(car_type)) => (CARS, car_type.name()),
-                Some(Added::Obstacle(kind)) => (OBSTACLES, kind.name()),
-                None => panic!("{} adds nothing", addition.label),
-            };
-            assert_eq!(addition.group, group);
+        // The Add menu has every type and kind, under its name: the car types, then the
+        // kinds of obstacle.
+        let cars = CarType::all().map(|t| (CARS, t.name(), Some(t)));
+        let obstacles = ObstacleKind::ALL.map(|kind| (OBSTACLES, kind.name(), None));
+        let expected: Vec<_> = cars.chain(obstacles).collect();
+        assert_eq!(catalog().additions.len(), expected.len());
+        for (addition, (group, name, adds)) in catalog().additions.iter().zip(expected) {
+            assert_eq!(catalog().group_of(addition), Some(group));
             assert_eq!(addition.label.to_lowercase(), name);
+            let values = Values::new(addition.values.to_vec());
+            assert_eq!(adds.map(|_| car_type(&values)), adds);
         }
-        let count = CarType::count() + ObstacleKind::ALL.len();
-        assert_eq!(catalog().additions.len(), count);
-        assert_eq!(Added::from_index(count), None);
     }
 
     #[test]

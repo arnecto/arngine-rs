@@ -5,14 +5,14 @@ use glam::Vec3;
 
 use crate::car::launch::Launch;
 use crate::car::{CarId, CarSim, CarSpawn, Layout};
-use crate::car_objects::{self, Added, DIRECTION, DRIVEN, SPEED, TYPE};
+use crate::car_objects::{self, DIRECTION, DRIVEN, SPEED, TYPE};
 use crate::car_type::CarType;
 use crate::scene_file::SceneData;
 use engine::module::base::Pose;
 use engine::module::editor::{self, EditScene, Name, ObjectView, Spawn};
 use engine::module::level::{Level, LevelObject};
-use engine::module::object::{Catalog, ObjectKind, Value};
-use engine::module::obstacle::Obstacle;
+use engine::module::object::{Catalog, ObjectKind, Stands, Value, Values};
+use engine::module::obstacle::{Obstacle, ObstacleKind};
 use engine::module::placement::{clamped, facing, free_spot, heading};
 use engine::module::sun::Sun;
 use engine::module::world::{ObjectId, World};
@@ -151,12 +151,16 @@ impl EditScene for CarSim {
         }
     }
 
-    /// A car stands on its wheels at the nearest spot where it overlaps nothing, looking
-    /// where the camera looks. An obstacle stands on the ground at the point itself; a ramp
-    /// rises along the driven car's heading, so that the car can drive up it.
+    /// How the new one stands is its kind's to say (`Stands`). What the camera follows is
+    /// the driven car, so that a car can drive up a new ramp.
     fn add(&mut self, addition: usize, spawn: Spawn) -> Option<ObjectId> {
-        match Added::from_index(addition)? {
-            Added::Car(car_type) => {
+        let catalog = car_objects::catalog();
+        let entry = catalog.additions.get(addition)?;
+        let kind = catalog.kind(entry.kind)?;
+        match kind.stands {
+            Stands::FreeSpot => {
+                let values = Values::new(entry.values.to_vec());
+                let car_type = car_objects::car_type(&values);
                 let along = Vec3::new(spawn.facing.x, 0.0, spawn.facing.z);
                 let upright = Pose {
                     position: Vec3::new(spawn.at.x, 0.0, spawn.at.z),
@@ -171,9 +175,10 @@ impl EditScene for CarSim {
                 let index = self.add_car(car_type, pose).ok()?;
                 Some(self.layout().cars[index].id.object())
             }
-            Added::Obstacle(kind) => {
-                let pose = kind.new_pose(spawn.at, heading(self.car_pose().rotation));
-                self.add_obstacle(kind, pose).map(|id| id.object())
+            Stands::AtPoint | Stands::Rising(_) => {
+                let obstacle = ObstacleKind::of(kind)?;
+                let pose = obstacle.new_pose(spawn.at, heading(self.car_pose().rotation));
+                self.add_obstacle(obstacle, pose).map(|id| id.object())
             }
         }
     }
@@ -315,9 +320,9 @@ pub fn summary(editor: &Editor, sim: &CarSim) -> Summary {
 
 /// Adds as the Add menu does.
 #[cfg(test)]
-pub(crate) fn add(editor: &mut Editor, sim: &mut CarSim, what: Added, at: Vec3, facing: Vec3) {
-    let index =
-        (0..car_objects::catalog().additions.len()).find(|&i| Added::from_index(i) == Some(what));
+pub(crate) fn add(editor: &mut Editor, sim: &mut CarSim, what: &str, at: Vec3, facing: Vec3) {
+    let mut entries = car_objects::catalog().additions.iter();
+    let index = entries.position(|entry| entry.label == what);
     editor.add(sim, index.expect("an entry"), Spawn { at, facing });
 }
 
@@ -489,7 +494,7 @@ mod tests {
         add(
             &mut editor,
             &mut sim,
-            Added::Obstacle(ObstacleKind::Ramp),
+            "Ramp",
             Vec3::new(30.0, 0.0, 0.0),
             Vec3::X,
         );
@@ -588,7 +593,7 @@ mod tests {
         add(
             &mut editor,
             &mut sim,
-            Added::Obstacle(ObstacleKind::Wall),
+            "Wall",
             Vec3::new(500.0, 7.0, 3.0),
             Vec3::X,
         );
@@ -611,7 +616,7 @@ mod tests {
             add(
                 &mut editor,
                 &mut sim,
-                Added::Obstacle(ObstacleKind::Pillar),
+                "Pillar",
                 Vec3::new(30.0, 0.0, 30.0),
                 Vec3::X,
             );
@@ -620,13 +625,7 @@ mod tests {
         sim.reset();
         assert_eq!(sim.layout().obstacles.len(), MAX_OBSTACLES);
         editor.toggle();
-        add(
-            &mut editor,
-            &mut sim,
-            Added::Obstacle(ObstacleKind::Pillar),
-            Vec3::ZERO,
-            Vec3::X,
-        );
+        add(&mut editor, &mut sim, "Pillar", Vec3::ZERO, Vec3::X);
         editor.delete(&mut sim);
         assert_eq!(sim.layout().obstacles.len(), MAX_OBSTACLES);
     }
@@ -640,7 +639,7 @@ mod tests {
         add(
             &mut editor,
             &mut sim,
-            Added::Obstacle(ObstacleKind::Pillar),
+            "Pillar",
             Vec3::new(20.0, 0.0, 9.0),
             Vec3::X,
         );
@@ -687,7 +686,7 @@ mod tests {
         add(
             &mut editor,
             &mut sim,
-            Added::Obstacle(ObstacleKind::Pillar),
+            "Pillar",
             Vec3::new(44.0, 0.0, 0.0),
             Vec3::X,
         );
@@ -717,20 +716,14 @@ mod tests {
         let mut editor = Editor::default();
         let facing = Vec3::new(0.0, -0.5, 1.0);
         // Outside edit mode nothing is added.
-        add(
-            &mut editor,
-            &mut sim,
-            Added::Car(CarType::SEDAN),
-            Vec3::ZERO,
-            facing,
-        );
+        add(&mut editor, &mut sim, "Sedan", Vec3::ZERO, facing);
         assert_eq!(sim.car_count(), 1);
         editor.toggle();
         let start = sim.layout().clone();
         add(
             &mut editor,
             &mut sim,
-            Added::Car(CarType::CROSSOVER),
+            "Crossover",
             Vec3::new(20.0, 3.0, 12.0),
             facing,
         );
@@ -766,7 +759,7 @@ mod tests {
             add(
                 &mut editor,
                 &mut sim,
-                Added::Car(CarType::SEDAN),
+                "Sedan",
                 Vec3::new(30.0, 0.0, 30.0),
                 facing,
             );
@@ -796,13 +789,7 @@ mod tests {
         let mut editor = editing();
         let first = sim.layout().cars[0].pose.position;
         for _ in 1..MAX_CARS {
-            add(
-                &mut editor,
-                &mut sim,
-                Added::Car(CarType::CROSSOVER),
-                first,
-                Vec3::X,
-            );
+            add(&mut editor, &mut sim, "Crossover", first, Vec3::X);
         }
         assert_eq!(sim.car_count(), MAX_CARS);
         let layout = sim.layout();
@@ -824,7 +811,7 @@ mod tests {
         add(
             &mut editor,
             &mut sim,
-            Added::Car(CarType::SEDAN),
+            "Sedan",
             Vec3::new(20.0, 0.0, 20.0),
             Vec3::X,
         );
@@ -998,7 +985,7 @@ mod tests {
         let mut sim = CarSim::new();
         let mut editor = editing();
         let mut sun = Sun::default();
-        let car = Added::Car(CarType::CROSSOVER);
+        let car = "Crossover";
         add(&mut editor, &mut sim, car, Vec3::ZERO, Vec3::X);
         let added = editor.selected().expect("selected");
         let launch = Value::Integers([-181, 7, 33]);
