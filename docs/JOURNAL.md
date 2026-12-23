@@ -1403,3 +1403,12 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 ### 2026-12-23 - merge of the editor part A into the engine split - main session
 - Done: merged `claude/eager-bouman-a01e60` (console, model loading, asset list, `log` capture) into the split branch; four small conflicts. The new game messages now go through the engine log.
 - Mistake (metric 9): the editor branch left code dead without the `editor` feature (37 clippy errors on the CI command); fixed with `cfg` gates by a Sonnet `standard-worker`.
+
+### 2026-12-23 - audit of what the engine lacks - side session
+- Done: wrote `docs/PLAN_ENGINE_GAPS.md` (have / partly / missing with file references, comparison with Godot, stages G1 to G21, decisions). Main findings: the car module is the only game module, so a game without cars must write its own program; modules do not compose; the game API cannot spawn, move or query objects. No code, no new crates.
+- Delegated: only the reading of two Godot documentation pages (web-fetch agent).
+- Time spent: not timed.
+- Blockers: none.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none.
+- AI-agent mistakes (metric 9): the list given to the owner from memory said there is no Ukrainian UI; the default UI font has every Ukrainian letter, and what is missing is translation.
+- Verification: nothing built or run; section 7 of the plan lists what was not checked.
