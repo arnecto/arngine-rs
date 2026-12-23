@@ -3,6 +3,7 @@
 //! follows from the scene's `object::Catalog`. They only read and call `Editor`, the scene,
 //! `Sun` and `LevelFiles`; the rules (limits, what moves, file checks) stay in those.
 
+mod browser;
 mod console;
 mod floating;
 mod gizmo;
@@ -10,6 +11,7 @@ mod icons;
 mod inspector;
 mod outliner;
 mod play;
+mod preview;
 mod settings;
 mod status;
 mod theme;
@@ -21,12 +23,15 @@ use std::sync::Mutex;
 
 use egui::{Align2, Area, Event, Frame, Key, Margin, Panel, ScrollArea, Ui, vec2};
 
+use crate::asset_index::{AssetIndex, Roots};
+use crate::assets::Folders;
 use crate::editor::gizmo::{Camera, GizmoView, Tool};
 use crate::editor::{EditScene, Editor, Spawn};
 use crate::editor_settings::{self, PanelLayout, Settings, ThemeName};
 use crate::level::files::{LevelFiles, Message};
 use crate::log::{self, Log};
 use crate::sun::Sun;
+use browser::Browser;
 use console::Console;
 use icons::Icon;
 use widgets::IconButton;
@@ -35,9 +40,23 @@ use widgets::IconButton;
 const SIDE_WIDTHS: std::ops::RangeInclusive<f32> = 200.0..=360.0;
 const OUTLINER_WIDTH: f32 = 220.0;
 const INSPECTOR_WIDTH: f32 = 310.0;
-/// Height of the console under the 3D view, and what it can be made.
-const CONSOLE_HEIGHT: f32 = 160.0;
-const CONSOLE_HEIGHTS: std::ops::RangeInclusive<f32> = 90.0..=400.0;
+/// Height of the console or the asset browser under the 3D view, and what it can be made.
+const BOTTOM_HEIGHT: f32 = 160.0;
+const BOTTOM_HEIGHTS: std::ops::RangeInclusive<f32> = 90.0..=400.0;
+
+/// What the panel under the 3D view shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Console,
+    Assets,
+}
+
+impl Tab {
+    /// Shows `tab`, or closes the panel if it shows already.
+    fn toggle(open: &mut Option<Tab>, tab: Tab) {
+        *open = (*open != Some(tab)).then_some(tab);
+    }
+}
 
 /// What became of the data files of the scene's module, for the inspector and the status bar.
 #[derive(Clone, Copy, Debug, Default)]
@@ -89,6 +108,9 @@ pub struct EditorUi {
     /// H: no panels, only the way back.
     hidden: bool,
     console: Console,
+    browser: Browser,
+    /// The panel under the 3D view, if one is open.
+    bottom: Option<Tab>,
     /// What the console shows.
     log: &'static Mutex<Log>,
     /// The newest line logged when a frame of edit mode began; `None` while playing.
@@ -117,9 +139,18 @@ impl EditorUi {
             file,
             hidden: false,
             console: Console::default(),
+            browser: Browser::default(),
+            bottom: None,
             log: &log::LOG,
             edited_at: None,
         }
+    }
+
+    /// With an asset browser for the files of `folders`. They are first read when it is
+    /// opened.
+    pub fn browsing(mut self, folders: &Folders) -> Self {
+        self.browser = Browser::new(AssetIndex::new(Roots::of(folders)));
+        self
     }
 
     /// Draws the panels of one frame; while the scene is played, only the way back to the
@@ -135,6 +166,7 @@ impl EditorUi {
             theme::install(root.ctx(), self.settings.theme);
             root.set_style(root.ctx().global_style());
         }
+        self.browser.update();
         if model.editor.active() {
             self.edited_at = Some(log::lock(self.log).newest());
         } else if let Some(mark) = self.edited_at.take()
@@ -144,6 +176,7 @@ impl EditorUi {
             log::lock(self.log).remove_through(mark);
         }
         if !model.editor.active() {
+            self.browser.preview.stop();
             // H hides this too: E still goes back.
             if !self.hidden {
                 play::show(root, model.editor, model.scene.catalog());
@@ -155,7 +188,10 @@ impl EditorUi {
         }
         if !self.hidden {
             if key_pressed(root, Key::Backtick) {
-                self.console.open = !self.console.open;
+                Tab::toggle(&mut self.bottom, Tab::Console);
+            }
+            if key_pressed(root, Key::B) {
+                Tab::toggle(&mut self.bottom, Tab::Assets);
             }
             for (key, tool) in [
                 (Key::Num1, Tool::Select),
@@ -191,6 +227,10 @@ impl EditorUi {
                     floating::show(root.ctx(), self, model, frame.spawn, &mut actions);
                 }
             }
+        }
+        // A sound whose stop button is out of sight is stopped.
+        if self.hidden || self.bottom != Some(Tab::Assets) {
+            self.browser.preview.stop();
         }
         editor.set_gizmo_view(GizmoView {
             shown: !self.hidden,
@@ -236,18 +276,17 @@ impl EditorUi {
             );
         });
         Panel::bottom("editor status").frame(bar).show(root, |ui| {
-            let console = (&mut self.console, self.log);
+            let console = (&mut self.console, self.log, &mut self.bottom);
             status::show(ui, editor, scene, files, data, frame.seconds, console);
         });
-        if self.console.open {
-            Panel::bottom("editor console")
+        if self.bottom.is_some() {
+            Panel::bottom("editor bottom")
                 .resizable(true)
-                .default_size(CONSOLE_HEIGHT)
-                .size_range(CONSOLE_HEIGHTS)
+                .default_size(BOTTOM_HEIGHT)
+                .size_range(BOTTOM_HEIGHTS)
                 .frame(bar)
                 .show(root, |ui| {
-                    let clear_on_play = &mut self.settings.clear_on_play;
-                    self.console.show(ui, self.log, clear_on_play);
+                    self.bottom_panel(ui, editor, scene, sun, files);
                 });
         }
         Panel::left("editor outliner")
@@ -270,6 +309,30 @@ impl EditorUi {
                     inspector::show(ui, editor, scene, sun, data, actions);
                 });
             });
+    }
+
+    /// The console or the asset browser, whichever is open. A scene chosen in the browser
+    /// is opened as from the Open menu.
+    fn bottom_panel<S: EditScene>(
+        &mut self,
+        ui: &mut Ui,
+        editor: &mut Editor<S>,
+        scene: &mut S,
+        sun: &mut Sun,
+        files: &mut LevelFiles<S>,
+    ) {
+        match self.bottom {
+            Some(Tab::Console) => {
+                let clear_on_play = &mut self.settings.clear_on_play;
+                self.console.show(ui, self.log, clear_on_play);
+            }
+            Some(Tab::Assets) => {
+                if let Some(name) = self.browser.show(ui) {
+                    files.load(&name, scene, editor, sun);
+                }
+            }
+            None => {}
+        }
     }
 
     /// Writes the settings file when a setting changed.
@@ -345,6 +408,8 @@ mod tests {
     use glam::{Quat, Vec3};
 
     use super::*;
+    use crate::asset_index::tests::Temp;
+    use crate::audio::Audio;
     use crate::base::Pose;
     use crate::editor;
     use crate::editor::toy::{ADD_BLOCK, ADD_LARGE, BLOCK, MOST_BLOCKS, ROBOT, Toy};
@@ -413,13 +478,18 @@ mod tests {
                 })
             })
         });
-        let consoles = [false, true];
-        for ((settings, size), open) in cases.flat_map(|case| consoles.map(|open| (case, open))) {
+        let temp = Temp::new("quiet");
+        temp.write("assets/sounds/beep.wav", b"x");
+        temp.write("assets/models/broken.glb", b"x");
+        temp.write("scenes/yard.json", b"{}");
+        let bottoms = [None, Some(Tab::Console), Some(Tab::Assets)];
+        for ((settings, size), tab) in cases.flat_map(|case| bottoms.map(|tab| (case, tab))) {
             let context = egui::Context::default();
             install_theme(&context);
             let mut panels = EditorUi::open(None);
             panels.settings = settings;
-            panels.console.open = open;
+            panels.bottom = tab;
+            panels.browser = Browser::new(AssetIndex::scanned(temp.roots()));
             panels.log = own_log();
             log::lock(panels.log).push(log::Level::Error, "scene", "broken".to_string());
             let mut scene = Toy::default();
@@ -471,7 +541,7 @@ mod tests {
                             if settings.layout == PanelLayout::Docked {
                                 let sides = OUTLINER_WIDTH + INSPECTOR_WIDTH;
                                 assert!(view.width() >= size.0 - sides - 8.0, "{view:?}");
-                                let least = if open { 0.2 } else { 0.5 };
+                                let least = if tab.is_some() { 0.2 } else { 0.5 };
                                 assert!(view.height() >= size.1 * least, "{view:?}");
                             } else {
                                 // The cards float: the 3D view is the whole window.
@@ -480,7 +550,7 @@ mod tests {
                         })
                         .drop_without_applying_deltas();
                 }
-                let shown = format!("{object:?} at {size:?}, console {open}, {settings:?}");
+                let shown = format!("{object:?} at {size:?}, {tab:?}, {settings:?}");
                 assert_eq!(log::lock(panels.log).entries().len(), 1, "{shown}");
                 assert_eq!(scene.layout, layout, "{shown}");
                 assert_eq!(scene.world.passive, passive, "{shown}");
@@ -708,7 +778,7 @@ mod tests {
             let button = harness.place_of("Console \u{b7} 1 err");
             harness.click(button);
             harness.settle();
-            assert!(harness.panels.console.open, "{layout:?}");
+            assert_eq!(harness.panels.bottom, Some(Tab::Console), "{layout:?}");
             let line = harness.place_of("\u{d7}2  [scene] it broke");
             harness.place_of("[audio] all well");
             assert!(harness.takes(line), "{layout:?}");
@@ -726,19 +796,19 @@ mod tests {
             harness.place_of("[audio] all well");
             // Typed into the search, the key closes nothing.
             harness.press(Key::Backtick);
-            assert!(harness.panels.console.open);
+            assert_eq!(harness.panels.bottom, Some(Tab::Console));
             let clear = harness.place_of("Clear");
             harness.click(clear);
             assert!(log::lock(harness.panels.log).entries().is_empty());
             harness.click(egui::pos2(640.0, 250.0));
             harness.press(Key::Backtick);
-            assert!(!harness.panels.console.open, "{layout:?}");
+            assert_eq!(harness.panels.bottom, None, "{layout:?}");
             harness.press(Key::Backtick);
-            assert!(harness.panels.console.open);
+            assert_eq!(harness.panels.bottom, Some(Tab::Console));
             harness.press_h();
             assert_eq!(harness.frame(Vec::new()).len(), 1, "H hides it too");
             harness.press(Key::Backtick);
-            assert!(harness.panels.console.open);
+            assert_eq!(harness.panels.bottom, Some(Tab::Console));
         }
     }
 
@@ -746,7 +816,7 @@ mod tests {
     fn the_floating_console_keeps_clear_of_the_other_cards() {
         for size in [(853.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
             let mut harness = Harness::floating(size);
-            harness.panels.console.open = true;
+            harness.panels.bottom = Some(Tab::Console);
             for n in 0..50 {
                 log::lock(harness.panels.log).push(log::Level::Error, "scene", n.to_string());
             }
@@ -754,7 +824,7 @@ mod tests {
             harness.files.save(&harness.scene, harness.sun);
             harness.settle();
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, harness.size);
-            let console = harness.card(floating::CONSOLE);
+            let console = harness.card(floating::BOTTOM);
             assert!(screen.contains_rect(console), "{size:?}: {console:?}");
             for name in [
                 floating::FILE,
@@ -1169,6 +1239,157 @@ mod tests {
         let (tag, row) = (harness.place_of("leads"), harness.place_of("large robot 2"));
         // The name is in the list and in the inspector's title; the list is drawn first.
         assert!((tag.y - row.y).abs() < 3.0, "{tag:?} {row:?}");
+    }
+
+    /// The browser of `temp`, open, without threads and with a silent output.
+    fn browsing(harness: &mut Harness, temp: &Temp) {
+        harness.panels.browser = Browser::new(AssetIndex::scanned(temp.roots()));
+        harness.panels.browser.preview = preview::Preview::with(Audio::silent());
+        harness.panels.bottom = Some(Tab::Assets);
+        harness.settle();
+    }
+
+    fn drawn(harness: &mut Harness, wanted: &str) -> bool {
+        let texts = harness.frame(Vec::new());
+        texts.iter().any(|(text, _)| text == wanted)
+    }
+
+    #[test]
+    fn the_browser_opens_by_its_button_and_by_b_and_takes_the_pointer() {
+        for layout in [PanelLayout::Docked, PanelLayout::Float] {
+            let temp = Temp::new(&format!("open-{layout:?}"));
+            temp.write("assets/a.txt", b"1");
+            let mut harness = Harness::new();
+            harness.panels.settings.layout = layout;
+            harness.panels.browser = Browser::new(AssetIndex::scanned(temp.roots()));
+            harness.settle();
+            let button = harness.place_of("Assets");
+            harness.click(button);
+            harness.settle();
+            assert_eq!(harness.panels.bottom, Some(Tab::Assets), "{layout:?}");
+            let folder = harness.place_of("assets");
+            assert!(harness.takes(folder), "{layout:?}");
+            harness.click(folder);
+            harness.place_of("a.txt");
+            // The other tab takes its place.
+            let console = harness.place_of("Console");
+            harness.click(console);
+            assert_eq!(harness.panels.bottom, Some(Tab::Console));
+            harness.press(Key::B);
+            assert_eq!(harness.panels.bottom, Some(Tab::Assets));
+            // Typed into the search, the key closes nothing.
+            harness.settle();
+            let search = harness.place_of("Search files");
+            harness.click(search);
+            harness.press(Key::B);
+            assert_eq!(harness.panels.bottom, Some(Tab::Assets));
+            harness.click(egui::pos2(640.0, 250.0));
+            harness.press(Key::B);
+            assert_eq!(harness.panels.bottom, None, "{layout:?}");
+            harness.press(Key::B);
+            harness.press_h();
+            assert_eq!(harness.frame(Vec::new()).len(), 1, "H hides it too");
+        }
+    }
+
+    #[test]
+    fn the_browser_follows_the_files_and_marks_a_broken_model() {
+        let temp = Temp::new("follows");
+        temp.write("assets/broken.glb", b"1");
+        let mut harness = Harness::new();
+        browsing(&mut harness, &temp);
+        let folder = harness.place_of("assets");
+        harness.click(folder);
+        harness.place_of("broken.glb");
+        harness.place_of("reading");
+        let entry = harness.panels.browser.index.entries()[0].clone();
+        let update = crate::asset_index::Update::Model {
+            path: entry.path,
+            stamp: entry.stamp,
+            state: Err("not a model".to_string()),
+        };
+        harness.panels.browser.index.apply(update);
+        harness.settle();
+        harness.place_of("does not load");
+
+        temp.write("assets/sounds/s.wav", b"1");
+        std::fs::remove_file(temp.0.join("assets/broken.glb")).expect("removes");
+        harness.panels.browser.index.rescan();
+        harness.settle();
+        assert!(!drawn(&mut harness, "broken.glb"));
+        let sounds = harness.place_of("sounds");
+        harness.click(sounds);
+        harness.place_of("s.wav");
+        // Its folder goes: the one above it is shown.
+        std::fs::remove_dir_all(temp.0.join("assets/sounds")).expect("removes");
+        temp.write("assets/b.txt", b"1");
+        harness.panels.browser.index.rescan();
+        harness.settle();
+        harness.place_of("b.txt");
+    }
+
+    #[test]
+    fn a_long_list_draws_only_the_rows_in_sight() {
+        let temp = Temp::new("long");
+        for n in 0..1000 {
+            temp.write(&format!("assets/f{n:04}.txt"), b"");
+        }
+        let mut harness = Harness::new();
+        browsing(&mut harness, &temp);
+        let folder = harness.place_of("assets");
+        harness.click(folder);
+        let texts = harness.frame(Vec::new());
+        let rows = texts.iter().filter(|(text, _)| text.ends_with(".txt"));
+        let rows = rows.count();
+        assert!(rows > 0 && rows < 30, "{rows}");
+    }
+
+    #[test]
+    fn a_double_click_on_a_scene_opens_it_as_the_menu_does() {
+        for layout in [PanelLayout::Docked, PanelLayout::Float] {
+            let temp = Temp::new(&format!("level-{layout:?}"));
+            let mut harness = Harness::new();
+            harness.panels.settings.layout = layout;
+            let dir = temp.0.join("scenes");
+            harness.files = LevelFiles::new(Some(dir), None, &harness.scene, harness.sun);
+            harness.files.name = "plain".to_string();
+            harness.files.save(&harness.scene, harness.sun);
+            let obstacles = harness.scene.layout.len();
+            harness.editor.add(&mut harness.scene, ADD_BLOCK, SPAWN);
+            browsing(&mut harness, &temp);
+            let folder = harness.place_of("scenes");
+            harness.click(folder);
+            let level = harness.place_of("plain.json");
+            // Or egui would count the click on the folder, and this would be a third one.
+            for _ in 0..30 {
+                harness.frame(Vec::new());
+            }
+            harness.click(level);
+            assert_eq!(harness.scene.layout.len(), obstacles + 1, "one click");
+            harness.click(level);
+            assert_eq!(harness.scene.layout.len(), obstacles, "{layout:?}");
+            assert_eq!(harness.files.name, "plain");
+            let mut sun = harness.sun;
+            harness.editor.undo(&mut harness.scene, &mut sun);
+            assert_eq!(harness.scene.layout.len(), obstacles + 1);
+        }
+    }
+
+    #[test]
+    fn a_sound_has_a_play_button_and_no_output_is_no_error() {
+        let temp = Temp::new("sound");
+        temp.write("assets/s.wav", b"1");
+        let mut harness = Harness::new();
+        browsing(&mut harness, &temp);
+        let folder = harness.place_of("assets");
+        harness.click(folder);
+        let name = harness.place_of("s.wav");
+        // The button is at the left edge of the row, inside the margin of the panel.
+        harness.click(egui::pos2(20.0, name.y));
+        harness.settle();
+        harness.place_of("No sound output");
+        assert_eq!(harness.panels.browser.preview.current(), None);
+        assert!(log::lock(harness.panels.log).entries().is_empty());
     }
 
     #[test]

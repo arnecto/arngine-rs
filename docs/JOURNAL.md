@@ -1319,3 +1319,13 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes (metric 9): a test expected the loader's own transform error for a number that the JSON reader already refuses; two clippy findings (`chunks_exact`, byte characters).
 - Verification (Windows): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 284 cars, 186 engine and 29 slice pass, 499 (before 485). Release load of the two shipped car models, not committed: about 124,000 triangles each, 14 to 17 ms (warm file cache, no textures in them).
 - Not verified: Linux, including that JPEG textures decode to the same bytes there; files from other exporters than the shipped ones; memory use near the limits. Known limit: a vertex accessor shared by several primitives is copied into each.
+
+### 2026-12-23 - editor step A3, asset list - coder agent
+- Done: `asset_index` (the files under `assets` and `scenes`, scanned and watched by a thread, models loaded one at a time by another, only their facts kept) and a read-only browser panel (`editor_ui/browser.rs`) that shares the panel under the view with the console: "Assets" button or the `B` key, folders, search, kind filter, rows by `show_rows`, play and stop for `.wav`, double click on a scene to open it. Links are neither listed nor followed; a level is a `.json` directly in `scenes` with a name that Open would list. Empty folders are not shown.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none. Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): a type mismatch of the watcher handle at the first build; a test made a junction from a path with `/`, which `mklink` reads as a switch; a double-click test forgot that egui counts an earlier click elsewhere towards a triple click; an edit script was refused by the permission check because of a `..` path and was rewritten.
+- Verification (Windows): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 284 cars, 200 engine and 29 slice pass, 513 (before 499); `--car`, sphere and `--physics` hashes unchanged; `--car --frames 120` exit 0.
+- Not verified: the panel on screen and with a real mouse; sound preview on a real device; a frame time with 1,000 files (a headless test only shows that rows outside the view are not drawn); resize, minimize and close; Linux.

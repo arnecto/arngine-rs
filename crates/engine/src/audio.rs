@@ -222,6 +222,30 @@ impl Audio {
         SoundId(index)
     }
 
+    /// Reads `path` into `sound`, in place of what it held, so that trying out many files
+    /// does not pile them up. Returns whether it can be played.
+    pub(crate) fn replace(&mut self, sound: SoundId, path: &Path) -> bool {
+        let Some(slot) = self.sounds.get_mut(usize::from(sound.0)) else {
+            return false;
+        };
+        slot.last = None;
+        slot.data = None;
+        if self.output.is_some() {
+            match decode(path) {
+                Ok(data) => slot.data = Some(data),
+                Err(err) => log::error("audio", format_args!("{err}")),
+            }
+        }
+        slot.data.is_some()
+    }
+
+    /// Whether a one-shot is still heard.
+    pub(crate) fn one_shot_playing(&self) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(|output| output.voices.iter().any(|voice| voice.state().busy))
+    }
+
     /// Sets how soon (s) the same one-shot may start again, unless at least twice as loud.
     pub fn set_min_repeat(&mut self, sound: SoundId, seconds: f32) {
         if let Some(slot) = self.sounds.get_mut(usize::from(sound.0)) {

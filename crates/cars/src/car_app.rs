@@ -134,7 +134,7 @@ impl CarApp {
             car_files,
             library,
             hooks,
-            panels: editor_ui::EditorUi::open(folders.editor_settings.clone()),
+            panels: editor_ui::EditorUi::open(folders.editor_settings.clone()).browsing(folders),
         }
     }
 

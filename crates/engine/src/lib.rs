@@ -11,6 +11,7 @@
 #![warn(unreachable_pub)]
 
 mod app;
+mod asset_index;
 mod assets;
 mod audio;
 mod base;

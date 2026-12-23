@@ -18,7 +18,6 @@ const LEVELS: [(Level, &str); 3] = [
 
 #[derive(Debug)]
 pub(super) struct Console {
-    pub(super) open: bool,
     /// Which levels are listed, in the order of `Level`.
     levels: [bool; 3],
     search: String,
@@ -36,7 +35,6 @@ pub(super) struct Console {
 impl Default for Console {
     fn default() -> Self {
         Self {
-            open: false,
             levels: [true; 3],
             search: String::new(),
             shown: Vec::new(),
@@ -51,7 +49,8 @@ impl Default for Console {
 
 impl Console {
     /// The button that opens and closes the console, with the error and warning counts.
-    pub(super) fn button(&mut self, ui: &mut Ui, log: &Mutex<Log>) {
+    /// `open` is whether it shows now. Returns whether it was clicked.
+    pub(super) fn button(&mut self, ui: &mut Ui, log: &Mutex<Log>, open: bool) -> bool {
         let counts = {
             let log = log::lock(log);
             (log.lines_of(Level::Error), log.lines_of(Level::Warning))
@@ -69,12 +68,10 @@ impl Console {
             theme.text
         };
         let mut button = Button::new(RichText::new(self.button.as_str()).color(color));
-        if self.open {
+        if open {
             button = button.stroke(Stroke::new(1.0, theme.accent));
         }
-        if ui.add(button).on_hover_text("Console (`)").clicked() {
-            self.open = !self.open;
-        }
+        ui.add(button).on_hover_text("Console (`)").clicked()
     }
 
     /// The switches and the list. Fills the height it is given.
@@ -172,7 +169,7 @@ fn button_text(text: &mut String, (errors, warnings): (usize, usize)) {
 }
 
 /// Whether `text` has `part` in it, not minding capitals.
-fn contains(text: &str, part: &str) -> bool {
+pub(super) fn contains(text: &str, part: &str) -> bool {
     let lower = |c: char| c.to_lowercase();
     part.is_empty()
         || text.char_indices().any(|(at, _)| {

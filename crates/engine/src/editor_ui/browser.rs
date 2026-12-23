@@ -1,0 +1,428 @@
+//! The asset browser: the folders and files of the index, a search and a kind filter. It
+//! only reads files; a double click on a scene asks for it to be opened.
+
+use std::collections::BTreeSet;
+
+use egui::{
+    Align2, Button, Color32, ComboBox, Rect, Response, RichText, ScrollArea, Sense, Stroke,
+    TextEdit, TextStyle, Ui, WidgetInfo, pos2, vec2,
+};
+
+use super::console::contains;
+use super::icons::{self, Icon};
+use super::preview::Preview;
+use super::theme::{self, ROW_HEIGHT};
+use crate::asset_index::{AssetIndex, Entry, Kind, level_name};
+
+/// Narrower lists leave the dimensions of a model to its tooltip.
+const WIDE: f32 = 460.0;
+/// Room for the size at the right end of a row.
+const SIZE_WIDTH: f32 = 72.0;
+
+const FILTERS: [(Option<Kind>, &str); 6] = [
+    (None, "All kinds"),
+    (Some(Kind::Model), "Models"),
+    (Some(Kind::Texture), "Textures"),
+    (Some(Kind::Sound), "Sounds"),
+    (Some(Kind::Level), "Levels"),
+    (Some(Kind::Other), "Other"),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Row {
+    /// By its whole path.
+    Folder(String),
+    /// By its place in the index.
+    File(usize),
+}
+
+/// What a click on a row asks for.
+enum Click {
+    Enter(String),
+    Open(String),
+    Play(usize),
+    Stop,
+}
+
+/// The list: the folders and files of `folder`, or, with a search or a filter, every file
+/// below it that passes. `folder` is empty for the top.
+fn rows(entries: &[Entry], folder: &str, search: &str, filter: Option<Kind>) -> Vec<Row> {
+    let below = entries.iter().enumerate().filter_map(|(place, entry)| {
+        let rest = if folder.is_empty() {
+            &entry.path
+        } else {
+            entry.path.strip_prefix(folder)?.strip_prefix('/')?
+        };
+        Some((place, entry, rest))
+    });
+    if !search.is_empty() || filter.is_some() {
+        return below
+            .filter(|(_, entry, rest)| {
+                filter.is_none_or(|kind| entry.kind == kind) && contains(rest, search)
+            })
+            .map(|(place, ..)| Row::File(place))
+            .collect();
+    }
+    let mut folders = BTreeSet::new();
+    let mut files = Vec::new();
+    for (place, _, rest) in below {
+        match rest.split_once('/') {
+            Some((name, _)) => {
+                folders.insert((name.to_lowercase(), name));
+            }
+            None => files.push(Row::File(place)),
+        }
+    }
+    let join = |name: &str| {
+        if folder.is_empty() {
+            name.to_string()
+        } else {
+            format!("{folder}/{name}")
+        }
+    };
+    let folders = folders.into_iter().map(|(_, name)| Row::Folder(join(name)));
+    folders.chain(files).collect()
+}
+
+fn bytes(size: u64) -> String {
+    match size {
+        0..1024 => format!("{size} B"),
+        1024..0x10_0000 => format!("{:.1} KB", size as f64 / 1024.0),
+        _ => format!("{:.1} MB", size as f64 / f64::from(1 << 20)),
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Browser {
+    pub(super) index: AssetIndex,
+    pub(super) preview: Preview,
+    folder: String,
+    search: String,
+    filter: Option<Kind>,
+    /// The list, made for the revision of the index and the three above in `made`.
+    rows: Vec<Row>,
+    made: Option<(u64, Option<Kind>)>,
+    made_folder: String,
+    made_search: String,
+}
+
+impl Browser {
+    pub(super) fn new(index: AssetIndex) -> Self {
+        Self {
+            index,
+            ..Self::default()
+        }
+    }
+
+    /// Once a frame, open or not.
+    pub(super) fn update(&mut self) {
+        self.index.poll();
+        self.preview.update();
+    }
+
+    /// The button that shows and hides the browser.
+    pub(super) fn button(ui: &mut Ui, on: bool) -> bool {
+        let mut button = Button::new("Assets");
+        if on {
+            button = button.stroke(Stroke::new(1.0, theme::of(ui.ctx()).accent));
+        }
+        ui.add(button).on_hover_text("Assets (B)").clicked()
+    }
+
+    /// Fills the height it is given. Returns the name of a scene to open.
+    pub(super) fn show(&mut self, ui: &mut Ui) -> Option<String> {
+        if self.index.roots() != &Default::default() {
+            self.index.start();
+        }
+        self.header(ui);
+        self.refresh();
+        if self.rows.is_empty() {
+            let why = if self.index.entries().is_empty() {
+                "No files"
+            } else {
+                "Nothing found"
+            };
+            ui.weak(why);
+        }
+        let mut click = None;
+        ScrollArea::vertical()
+            .id_salt("editor asset rows")
+            .auto_shrink(false)
+            .show_rows(ui, ROW_HEIGHT, self.rows.len(), |ui, shown| {
+                for row in &self.rows[shown] {
+                    click = self.row(ui, row).or(click.take());
+                }
+            });
+        match click? {
+            Click::Enter(folder) => self.folder = folder,
+            Click::Open(name) => return Some(name),
+            Click::Play(place) => {
+                let path = &self.index.entries().get(place)?.path;
+                // Looked at again: it may have gone or become a link.
+                if let Some(file) = self.index.roots().resolve(path) {
+                    self.preview.play(path, file);
+                }
+            }
+            Click::Stop => self.preview.stop(),
+        }
+        None
+    }
+
+    /// The way to the folder shown, the search and the filter.
+    fn header(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let mut to = None;
+            if ui.button("All").clicked() {
+                to = Some(0);
+            }
+            let mut end = 0;
+            for name in self.folder.split('/').filter(|name| !name.is_empty()) {
+                end += name.len() + usize::from(end > 0);
+                ui.weak("/");
+                if ui.button(name).clicked() {
+                    to = Some(end);
+                }
+            }
+            if let Some(end) = to {
+                self.folder.truncate(end);
+            }
+            let search = TextEdit::singleline(&mut self.search)
+                .hint_text("Search files")
+                .desired_width(120.0);
+            ui.add(search);
+            let chosen = FILTERS.iter().find(|(kind, _)| *kind == self.filter);
+            ComboBox::from_id_salt("editor asset kind")
+                .selected_text(chosen.map_or("", |(_, name)| name))
+                .show_ui(ui, |ui| {
+                    for (kind, name) in FILTERS {
+                        ui.selectable_value(&mut self.filter, kind, name);
+                    }
+                });
+            if self.preview.silent() {
+                ui.weak("No sound output");
+            }
+        });
+    }
+
+    /// Brings `rows` up to date.
+    fn refresh(&mut self) {
+        let key = (self.index.revision(), self.filter);
+        if self.made == Some(key)
+            && self.made_folder == self.folder
+            && self.made_search == self.search
+        {
+            return;
+        }
+        // A folder that is gone gives way to the one above it.
+        let entries = self.index.entries();
+        while !self.folder.is_empty()
+            && !entries.is_empty()
+            && !entries.iter().any(|entry| {
+                let rest = entry.path.strip_prefix(self.folder.as_str());
+                rest.is_some_and(|rest| rest.starts_with('/'))
+            })
+        {
+            let above = self.folder.rfind('/').unwrap_or(0);
+            self.folder.truncate(above);
+        }
+        self.rows = rows(entries, &self.folder, &self.search, self.filter);
+        self.made = Some(key);
+        self.made_folder.clone_from(&self.folder);
+        self.made_search.clone_from(&self.search);
+    }
+
+    fn row(&self, ui: &mut Ui, row: &Row) -> Option<Click> {
+        let theme = theme::of(ui.ctx());
+        let size = vec2(ui.available_width(), ROW_HEIGHT);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        if response.hovered() {
+            let fill = ui.visuals().widgets.hovered.weak_bg_fill;
+            ui.painter().rect_filled(rect, 4.0, fill);
+        }
+        let icon_rect = Rect::from_center_size(
+            pos2(rect.left() + 12.0, rect.center().y),
+            vec2(icons::SIZE, icons::SIZE),
+        );
+        let text = |ui: &Ui, clip: Rect, at, align, text: &str, color: Color32| {
+            let font = TextStyle::Body.resolve(ui.style());
+            ui.painter()
+                .with_clip_rect(clip)
+                .text(at, align, text, font, color);
+        };
+        let name_at = pos2(rect.left() + 26.0, rect.center().y);
+        let label = |response: &Response, name: &str| {
+            response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, name));
+        };
+        let place = match row {
+            Row::Folder(path) => {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                label(&response, name);
+                icons::paint(ui.painter(), icon_rect, Icon::Open, theme.dim);
+                text(ui, rect, name_at, Align2::LEFT_CENTER, name, theme.text);
+                return response.clicked().then(|| Click::Enter(path.clone()));
+            }
+            Row::File(place) => *place,
+        };
+        let entry = self.index.entries().get(place)?;
+        // In a search the folder tells files of one name apart.
+        let name = if self.search.is_empty() && self.filter.is_none() {
+            entry.name()
+        } else {
+            let below = entry.path.strip_prefix(self.folder.as_str());
+            below.map_or(entry.path.as_str(), |rest| rest.trim_start_matches('/'))
+        };
+        label(&response, name);
+
+        let model = self.index.model(entry);
+        let (detail, color) = match (entry.kind, model) {
+            (Kind::Model, None) => ("reading".to_string(), theme.dim),
+            (Kind::Model, Some(Err(_))) => ("does not load".to_string(), theme.error),
+            (Kind::Model, Some(Ok(facts))) => {
+                let mut detail = format!("{} tris", facts.triangles);
+                if let Some(s) = facts.size.filter(|_| rect.width() >= WIDE) {
+                    detail += &format!("  {:.2} × {:.2} × {:.2} m", s.x, s.y, s.z);
+                }
+                if facts.warnings.is_empty() {
+                    (detail, theme.dim)
+                } else {
+                    (detail, theme.warning)
+                }
+            }
+            _ => (String::new(), theme.dim),
+        };
+        let size_at = pos2(rect.right() - 6.0, rect.center().y);
+        let detail_right = rect.right() - SIZE_WIDTH;
+        let font = TextStyle::Body.resolve(ui.style());
+        let shown = ui.painter().text(
+            pos2(detail_right, rect.center().y),
+            Align2::RIGHT_CENTER,
+            &detail,
+            font,
+            color,
+        );
+        let name_clip = rect.with_max_x(shown.left() - 8.0);
+        let name_color = if color == theme.error {
+            theme.error
+        } else {
+            theme.text
+        };
+        text(
+            ui,
+            name_clip,
+            name_at,
+            Align2::LEFT_CENTER,
+            name,
+            name_color,
+        );
+        let size = bytes(entry.size);
+        text(ui, rect, size_at, Align2::RIGHT_CENTER, &size, theme.dim);
+
+        let mut click = None;
+        if entry.kind == Kind::Sound {
+            let playing = self.preview.current() == Some(entry.path.as_str());
+            let (icon, hint) = if playing {
+                (Icon::Stop, "Stop")
+            } else {
+                (Icon::Play, "Play")
+            };
+            let button = rect.with_max_x(rect.left() + 24.0);
+            let button = ui.interact(button, response.id.with("play"), Sense::click());
+            label(&button, hint);
+            let color = if button.hovered() || playing {
+                theme.text
+            } else {
+                theme.dim
+            };
+            icons::paint(ui.painter(), icon_rect, icon, color);
+            if button.on_hover_text(hint).clicked() {
+                click = Some(if playing {
+                    Click::Stop
+                } else {
+                    Click::Play(place)
+                });
+            }
+        } else {
+            let icon = match entry.kind {
+                Kind::Model => Icon::Cube,
+                Kind::Texture => Icon::Picture,
+                Kind::Level => Icon::Flag,
+                Kind::Sound | Kind::Other => Icon::File,
+            };
+            icons::paint(ui.painter(), icon_rect, icon, theme.dim);
+        }
+        if response.double_clicked()
+            && entry.kind == Kind::Level
+            && let Some(name) = level_name(&entry.path)
+        {
+            click = Some(Click::Open(name.to_string()));
+        }
+        response.on_hover_ui(|ui| {
+            ui.label(entry.path.as_str());
+            match model {
+                Some(Err(error)) => {
+                    ui.label(RichText::new(error).color(theme.error));
+                }
+                Some(Ok(facts)) => {
+                    if let Some(s) = facts.size {
+                        ui.label(format!("{:.2} × {:.2} × {:.2} m", s.x, s.y, s.z));
+                    }
+                    for warning in &facts.warnings {
+                        ui.label(RichText::new(warning).color(theme.warning));
+                    }
+                }
+                None => {}
+            }
+            if entry.kind == Kind::Level {
+                ui.label("Double click to open");
+            }
+        });
+        click
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, kind: Kind) -> Entry {
+        Entry {
+            path: path.to_string(),
+            kind,
+            size: 1,
+            stamp: 0,
+        }
+    }
+
+    #[test]
+    fn folders_come_first_and_a_search_or_a_filter_looks_below() {
+        let entries = [
+            entry("assets/a.txt", Kind::Other),
+            entry("assets/models/Robot.glb", Kind::Model),
+            entry("assets/sounds/robot.wav", Kind::Sound),
+            entry("scenes/yard.json", Kind::Level),
+        ];
+        let folder = |path: &str| Row::Folder(path.to_string());
+        let list = |at, search, filter| rows(&entries, at, search, filter);
+        assert_eq!(list("", "", None), [folder("assets"), folder("scenes")]);
+        assert_eq!(
+            list("assets", "", None),
+            [
+                folder("assets/models"),
+                folder("assets/sounds"),
+                Row::File(0)
+            ]
+        );
+        assert_eq!(list("", "ROBOT", None), [Row::File(1), Row::File(2)]);
+        assert_eq!(list("", "robot", Some(Kind::Sound)), [Row::File(2)]);
+        assert_eq!(list("", "", Some(Kind::Level)), [Row::File(3)]);
+        assert_eq!(list("scenes", "robot", None), []);
+        assert_eq!(list("assets", "sounds/", None), [Row::File(2)]);
+    }
+
+    #[test]
+    fn sizes_are_short() {
+        assert_eq!(bytes(1023), "1023 B");
+        assert_eq!(bytes(1536), "1.5 KB");
+        assert_eq!(bytes(3 << 20), "3.0 MB");
+    }
+}
