@@ -23,6 +23,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec3};
 use rapier3d::prelude::{
@@ -45,6 +46,7 @@ use crate::lattice::Lattice;
 use crate::paint_damage::{PaintDamage, PaintTopology, Rub};
 use crate::parts::{PART_GROUP, Part, PartState, Parts, SCENE_GROUP, WHEEL_GROUP};
 use crate::physics::integration_parameters;
+use crate::profile::{Phase, Profile};
 use crate::side_crease::Ridge;
 use crate::sim::{DT, Fnv1a64};
 use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
@@ -606,6 +608,17 @@ struct Car {
     start_velocity: Vec3,
     /// Handed from one phase of the step to the next.
     carry: StepCarry,
+    /// Time spent since `CarSim::step` last read it. Measured only, never read by the
+    /// simulation.
+    times: CarTimes,
+}
+
+/// Wall-clock time of the parts of crushing and of reshaping the hulls.
+#[derive(Clone, Copy, Default)]
+struct CarTimes {
+    crumple: Duration,
+    bend: Duration,
+    hulls: Duration,
 }
 
 /// The car scene's simulation state: the physics world with the ground and the obstacles,
@@ -637,6 +650,8 @@ pub struct CarSim {
     step_events: Vec<SimEvent>,
     /// Counts the cars added and removed (not resets), for whoever keeps data per car.
     roster: u64,
+    /// Phase times, if `enable_profile` was called; kept through resets.
+    profile: Option<Box<Profile>>,
     /// The model and car data last used for each type: what a car of that type is built
     /// from when none of its type is in the scene.
     kits: [Option<Kit>; CarType::ALL.len()],
@@ -797,6 +812,7 @@ impl CarSim {
             jams: Vec::new(),
             step_events: Vec::with_capacity(32),
             roster: 0,
+            profile: None,
             kits,
         };
         built.rebuild_hulls();
@@ -810,7 +826,13 @@ impl CarSim {
         let (next_id, next_car_id, restarts, roster) =
             (self.next_id, self.next_car_id, self.restarts, self.roster);
         let kits = std::mem::take(&mut self.kits);
+        let mut profile = self.profile.take();
+        let start = Instant::now();
         *self = Self::build_reusing(self.layout.clone(), builds, kits);
+        if let Some(profile) = &mut profile {
+            profile.record(Phase::SimBuild, start.elapsed());
+        }
+        self.profile = profile;
         self.next_id = self.next_id.max(next_id);
         self.next_car_id = self.next_car_id.max(next_car_id);
         self.restarts = restarts + 1;
@@ -1422,6 +1444,7 @@ impl CarSim {
     /// the paint, the impacts and the sparks; last the debris. With one car this is exactly
     /// the order of the single-car step, which the hash depends on.
     pub fn step(&mut self, input: CarInput) {
+        let step_start = Instant::now();
         let driven = self.driven_index();
         for (index, car) in self.cars.iter_mut().enumerate() {
             let input = if index == driven {
@@ -1445,8 +1468,11 @@ impl CarSim {
             jams: &self.jams,
             hulls: &self.hulls,
         };
+        let rapier_start = Instant::now();
         self.world.step_with_events(&hooks, &());
+        let rapier_time = rapier_start.elapsed();
         self.ticks += 1;
+        let crush_start = Instant::now();
         for car in &mut self.cars {
             car.crush_on_boxes(
                 &mut self.world,
@@ -1462,6 +1488,7 @@ impl CarSim {
                 pair::crash(first, &mut rest[0], &mut self.world, &mut self.debris);
             }
         }
+        let crush_time = crush_start.elapsed();
         for car in &mut self.cars {
             car.finish_step(
                 &mut self.world,
@@ -1479,6 +1506,42 @@ impl CarSim {
             car.vehicle.measure_shown(pose, &self.world);
         }
         self.move_debris();
+        self.record_step(step_start.elapsed(), rapier_time, crush_time);
+    }
+
+    /// Adds the times of the step just run to the profile, if there is one, and clears
+    /// those the cars gathered.
+    fn record_step(&mut self, total: Duration, rapier: Duration, crushing: Duration) {
+        let mut sum = CarTimes::default();
+        let mut dented = false;
+        for car in &mut self.cars {
+            let times = std::mem::take(&mut car.times);
+            sum.crumple += times.crumple;
+            sum.bend += times.bend;
+            sum.hulls += times.hulls;
+            dented |= car.damage_version != car.carry.damage_version;
+        }
+        let Some(profile) = &mut self.profile else {
+            return;
+        };
+        profile.record(Phase::Step, total);
+        profile.record(Phase::Rapier, rapier);
+        if dented {
+            profile.record(Phase::Crushing, crushing);
+        }
+        profile.record_nonzero(Phase::Crumple, sum.crumple);
+        profile.record_nonzero(Phase::LatticeBend, sum.bend);
+        profile.record_nonzero(Phase::Hulls, sum.hulls);
+    }
+
+    /// Starts gathering phase times of the steps and resets (`--profile`).
+    pub fn enable_profile(&mut self) {
+        self.profile.get_or_insert_default();
+    }
+
+    /// The times gathered since `enable_profile`; gathering stops.
+    pub fn take_profile(&mut self) -> Option<Box<Profile>> {
+        self.profile.take()
     }
 
     fn move_debris(&mut self) {
@@ -1842,6 +1905,7 @@ impl Car {
             paint,
             hits: 0,
             chips: 0.0,
+            times: CarTimes::default(),
             params,
             car,
             vehicle: Vehicle::new(car, &params),
@@ -2023,6 +2087,8 @@ impl Car {
     /// The bend comes in over several steps: a shape that grew into an obstacle at once
     /// would be thrown out of it.
     fn shape_hulls(&mut self, world: &mut PhysicsWorld) {
+        let start = Instant::now();
+        let mut reshaped = false;
         let bent = self.hull_bend.follow(&self.lattice, HULL_BEND_SPEED * DT);
         for part in &mut self.parts {
             let moved = bent
@@ -2033,6 +2099,7 @@ impl Car {
                 continue;
             }
             part.dented = false;
+            reshaped = true;
             for (((out, given), &point), &rest) in part
                 .shape_points
                 .iter_mut()
@@ -2050,6 +2117,9 @@ impl Car {
             ) {
                 collider.set_shape(shape);
             }
+        }
+        if reshaped {
+            self.times.hulls += start.elapsed();
         }
     }
 
@@ -2613,7 +2683,9 @@ impl Car {
         let mut dent = Dent::new(direction, &self.car_points, depth, resistance.radius);
         if let Some(block) = crush.block {
             let shape = block.shape(carried);
+            let start = Instant::now();
             self.lattice.hit(direction, depth, crush.felt, &shape);
+            self.times.bend += start.elapsed();
             dent = dent.against(shape);
         }
         self.drive.hit(&dent);
@@ -2747,6 +2819,7 @@ impl Car {
 
     /// Deforms the visible body and the collision parts.
     fn apply(&mut self, dent: Dent, face: usize) {
+        let start = Instant::now();
         for (point, &rest) in self.dented.iter_mut().zip(&self.rest) {
             *point = dent.crumple(*point, rest);
         }
@@ -2762,6 +2835,7 @@ impl Car {
             let point = follower.point as usize;
             self.dented[point] = self.rest[point] + moved;
         }
+        self.times.crumple += start.elapsed();
         self.surface.points.copy_from_slice(&self.dented);
         self.creases
             .fold(&self.dented, &self.rest, &mut self.surface.points);
@@ -2780,8 +2854,10 @@ impl Car {
             part.used[face] += moved;
             part.dented = true;
         }
+        let start = Instant::now();
         self.lattice
             .bend(&self.surface.points, &self.rest, &mut self.shown);
+        self.times.bend += start.elapsed();
         self.damage_version += 1;
     }
 

@@ -1000,6 +1000,69 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
 - Not verified: real mouse, the chip and the list in the floating layout and other themes.
 
+### 2026-12-22 - optimization audit and plan (no code changed) - main session
+- Done: audit of multi-core use, measurements of frame, step, load, memory and build, three experiments (LTO, naive threads, parallel follower search) in a throw-away copy, research of other engines, `docs/PLAN_OPTIMIZATION.md`. Waiting for the owner's choice of steps.
+- Time spent: about 1.5 h wall clock, most of it builds (11 to 17 min each). Web pages were read by fetch subagents; no code was delegated.
+- Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none noted.
+- Surprises: a crash rebuild is 20 to 34 ms (the 11 to 21 ms noted earlier was not the whole of it on today's model); every reset rebuilds the creased surface (about 0.4 s); starting threads per loop made the crumple loop slower.
+- Verification: the car, sphere and physics hashes of the unchanged build are `6badf3cf6249af1c`, `d3a9a58b38f4fb59`, `616b5caecf5dbdfd`; the LTO and threaded copies gave the same car hashes. No tests, clippy or window smoke test were run, as no code changed.
+
+### 2026-12-22 - performance measurement in the engine (optimization O1 + LOD L3) - Sonnet coder agent (delegated)
+- Done: `engine::profile` (fixed-size histograms in plain fields of `CarSim` and `CarRenderer`), `--profile`, the extra `--frames` lines (without warm-up, triangles, draw calls, rebuilds per car), scenes `test-far-car` and `test-four-idle`. Spec 3.12. No optimization and no behaviour change.
+- Time spent: not timed; part of it waiting for other sessions' builds.
+- Blockers: none. Crates used: none new. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: a new field of `Car` was left out of its initializer (caught by the first clippy run).
+- Metrics recorded: none; no frame times taken for the record.
+
+### 2026-12-22 - baselines after the measurement step - main session
+- Done: checked the delegated step; `--frames` lines also give the maximum; the first frame's full mesh build is no longer counted as a rebuild.
+- Verification: fmt, clippy, 318 + 15 tests; the seven state hashes unchanged with `--profile`; window smoke test (resize, maximize, minimize, restore, close) on `test-two-tbone`. R and E keys and shader hot reload not tried.
+- Baselines (i3-N305, `--car --no-vsync --frames 600`, frame ms average / p99 without the first 30 frames; CPU load 16 to 59 %, so not a fully idle machine): one car 5.7 / 8.5, `test-thin-side` 6.4 / 9.9, `test-offset-front` 6.8 / 9.9, `test-two-idle` 8.4 / 13.1, `test-two-tbone` 9.0 / 14.2, `test-two-head-on` 9.6 / 13.3. The build without measurement was within the noise of these.
+- With `--profile`: mesh rebuild per car 15 to 26 ms on average (max 40), both cars in one frame up to 63 ms; crushing step 3 to 8 ms (max 10); car model load 0.26 s per build, two builds per run with a scene file; renderer creation 0.34 to 0.47 s.
+- A crash has 3 to 5 rebuild frames in 600, so judge it by the maximum and the rebuild lines, not by p99.
+- AI-agent mistakes: the main session started a short windowed run while another session's game was running; its times were discarded.
+
+### 2026-12-22 - parallel nearest-triangle searches at model load (optimization O2a) - Sonnet coder agent (delegated)
+- Done: `car_model.rs` has `parallel_map` (ordered map over a slice on `std::thread::scope` threads; a worker's panic is passed on), used by `Skin::tie`, `Skin::followers` (now through `tie`) and `under_hood` in `tie_bay`. Spec 3.12 noted. No change to the model's content.
+- Where the sedan's load went before (temporary timers, removed): bay followers 175 ms, welding the body nodes 115 ms, body followers 103 ms, under-hood 60 ms, underside welds and followers about 40 ms, bay weld 20 ms. Welding depends on the order of insertion and stays on one core.
+- Metrics recorded: `--profile` "load: car model", `--car --ticks 1 --headless-hash`, no cargo, rustc or game process running at the start of the series: sedan 533 to 540 ms (3 runs) to 271 to 297 ms (5 runs), crossover 662 to 678 ms to 294 to 309 ms.
+- Verification: fmt, clippy `--all-targets -- -D warnings`, `cargo test --release` 320 engine and 15 binary; the recorded hashes of `--car` and five scenes unchanged. The window was not opened.
+- Time spent: not timed. Blockers: none (waited once for another session's build). Crates used: none new. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none. AI-agent mistakes: the temporary timers gave an `unused_assignments` warning (removed with them).
+- Main session afterwards: fmt, clippy, 320 + 15 tests and ten car hashes (all the recorded ones for `--car`, crossover and the scenes) as before; window smoke test on `test-two-tbone` (resize, maximize, minimize, restore, close: exit 0); R not tried by hand. O2b needed no work: `main` already makes the cut surface once per model and type (`CarModel::creased`).
+
+### 2026-12-23 - cheaper crash rebuild on one core (optimization O3a) - Sonnet coder agent (delegated)
+- Done: `car_renderer.rs` keeps what the body's meshes were made from (`BodyInputs`) and makes again only the sections whose inputs changed; the paint's undamaged positions are written only when a part leaves the body; parts that are attached or off are skipped. `parts.rs` got a read-only `Part::drawn_for`. The rebuild trigger, the simulation and the picture are unchanged.
+- Where one rebuild went before (temporary timers, i3-N305, first hit and later ones, ms): body normals 4 to 19 (incremental already, high on the first hit), looks 2.4 to 7.5, parts 0.4 to 3.9, gear 1.2 to 2.7, underbody 0.8 to 2.2, bay 0 (hood closed) to 5, inner, lining, seats and panes under 1 each; of all that, vertex buffer writes 1 to 6 and normal turns 2 to 3.
+- How often inputs changed (13 crash rebuilds in `test-two-tbone`, `test-two-head-on`, `test-thin-side`, `test-offset-front`): damage and bend 13, panes 8, parts 9. No rebuild came without a dent.
+- Stale-mesh check (temporary, removed): every frame rebuilt with the skipping, then fully, and all vertex data, paint positions and creases compared bit for bit: 0 differences over 8 scenes, 600 frames each; with the bend's skip forced the check did report differences. Not met in any run: a dent without a bend, a change without a dent (hinge torn later), a reset; these are covered by the unit test only.
+- Time spent: not timed. Blockers: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none. Crates: none.
+- AI-agent mistakes: wrapping sections in `if` blocks hid two local bindings used later (caught by the compiler); the first before/after series ran the old executable always first.
+- Surprises: the step aimed at more than there was: `Shading` and `NormalTurns` already skip unchanged work.
+- Metrics recorded (`--car --no-vsync --frames 600 --profile`, mesh rebuild per car, ms, median of 8 runs before / after, random order, no cargo, rustc or game process at the start of a run; average, then max):
+
+  | Scene, car | Average | Max |
+  |---|---|---|
+  | `test-two-tbone`, sedan | 18.7 / 18.7 | 19.5 / 19.7 |
+  | `test-two-tbone`, crossover | 11.3 / 10.7 | 11.3 / 10.7 |
+  | `test-two-head-on`, sedan | 16.4 / 16.2 | 17.0 / 17.1 |
+  | `test-two-head-on`, crossover | 15.5 / 14.5 | 15.5 / 14.5 |
+  | `test-thin-side`, sedan | 11.3 / 10.8 | 13.4 / 13.4 |
+
+  Single runs spread by 1 to 3 ms (more in outliers), so these differences are close to the noise. With section timers in both builds (30 rebuilds of the two-car scenes) the mean was 16.7 before and 15.5 after.
+
+Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged; window smoke test on `test-two-tbone` (resize, maximize, minimize, restore, close: exit 0); R not tried by hand, the picture not looked at. The gain does not justify much for itself; keeping or reverting the commit is the owner's choice.
+
+### 2026-12-23 - optimization O3a reverted - main session
+- Done: the owner chose to revert the code of O3a (commit `c48d001`): 0 to 1 ms of gain did not justify the added logic and the risk of a stale mesh. The entry above stays as the record of the measurements.
+
+### 2026-12-23 - parallel rebuild probe (optimization O3b) - Sonnet coder agent (delegated)
+- Done: measured a throwaway parallel rebuild outside the repository; numbers and recommendation in `docs/PLAN_OPTIMIZATION.md`. No engine code changed.
+- Time spent: several series of game runs over about 1.5 h; series were repeated after a false-sharing bug and because of load from other processes.
+- AI-agent mistakes: the first probe had threads pushing into neighbouring `Vec` headers (false sharing), which invalidated its first timings.
+- Surprises: the plan's estimate for this step was also too optimistic; more threads were slower than four.
+- Not verified: `rayon` itself, a persistent pool in the game, the picture on screen.
+
 ### 2026-12-22 - physics review and plan - main session
 - Done: read the physics code, measured it headless and in the window, compared it with open sources, wrote `docs/PLAN_PHYSICS.md`. No engine code changed.
 - Blockers: the first probe build ran at the same time as another session's build and ran out of memory; it was stopped, and finished dependencies from another worktree were reused.
@@ -1086,3 +1149,8 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - The owner drove the version before the fix of the tyre's reach in a rolling car (`5b23ba4`), so rollovers and sideways hits differ a little from what was driven.
 - AI mistakes: the main session accepted 3b without a run of the whole suite with the new model as the default, so the reach fault was found one step late.
 - Not verified: Linux (all car hashes are new), hand driving of the final version.
+
+### 2026-12-23 - physics steps 0 to 3 merged into main - main session
+- Done, on the owner's word: `main` (measurement and model loading of the optimization plan) merged with `feature/physics-steps`. The only conflict was this journal; both sides are kept.
+- Verification (Windows, merged code): fmt and clippy clean, 382 engine and 15 binary tests pass, all 13 hashes of the physics branch unchanged. The scenes that came from `main` now give `181f9488df9a31f5` (`test-far-car`) and `a5eecfe11235f8ed` (`test-four-idle`) after 1,000 ticks. `slice --car --frames 200 --profile` exits with code 0.
+- Not verified: Linux.
