@@ -15,13 +15,13 @@ use crate::assets::Folders;
 use crate::car::{self, CarEvent, CarSim};
 use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
 use crate::car_model::CarLibrary;
-use crate::car_objects::CATALOG;
 use crate::car_params::CarFiles;
 use crate::car_renderer::{self, CarRenderer};
 use crate::car_type::CarType;
-use crate::editor::{Command, Spawn};
+use crate::editor::Spawn;
+use crate::editor::keys::{self, Pressed};
 use crate::editor_ui::{self, DataReport};
-use crate::fly_camera::FlyInput;
+use crate::fly_camera::{self, FlyInput};
 use crate::gpu::{Gpu, RenderOptions};
 use crate::hooks::{CarHooks, FrameInfo};
 use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
@@ -34,10 +34,6 @@ use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
 use crate::vehicle::CarInput;
 
-/// Ctrl has to be held this long (s) before it flies the camera down, so that Ctrl+Z,
-/// Ctrl+Y and Ctrl+S do not move it.
-const CTRL_FLY_DELAY: f32 = 0.35;
-
 // The held actions of the car scene. The arrows drive but do not fly: in edit mode they are
 // editor commands.
 const THROTTLE: &str = "throttle";
@@ -45,30 +41,23 @@ const REVERSE: &str = "reverse";
 const LEFT: &str = "left";
 const RIGHT: &str = "right";
 const HANDBRAKE: &str = "handbrake";
-const FLY_FORWARD: &str = "fly forward";
-const FLY_BACK: &str = "fly back";
-const FLY_LEFT: &str = "fly left";
-const FLY_RIGHT: &str = "fly right";
-const FLY_UP: &str = "fly up";
-const FLY_FAST: &str = "fly fast";
 
-const fn bind(action: &'static str, keys: &'static [KeyCode]) -> Binding {
-    Binding { action, keys }
-}
-
-const BINDINGS: &[Binding] = &[
-    bind(THROTTLE, &[KeyCode::KeyW, KeyCode::ArrowUp]),
-    bind(REVERSE, &[KeyCode::KeyS, KeyCode::ArrowDown]),
-    bind(LEFT, &[KeyCode::KeyA, KeyCode::ArrowLeft]),
-    bind(RIGHT, &[KeyCode::KeyD, KeyCode::ArrowRight]),
-    bind(HANDBRAKE, &[KeyCode::Space]),
-    bind(FLY_FORWARD, &[KeyCode::KeyW]),
-    bind(FLY_BACK, &[KeyCode::KeyS]),
-    bind(FLY_LEFT, &[KeyCode::KeyA]),
-    bind(FLY_RIGHT, &[KeyCode::KeyD]),
-    bind(FLY_UP, &[KeyCode::Space]),
-    bind(FLY_FAST, &[KeyCode::ShiftLeft, KeyCode::ShiftRight]),
-];
+const BINDINGS: &[Binding] = &{
+    let [forward, back, left, right, up, fast] = fly_camera::BINDINGS;
+    [
+        Binding::new(THROTTLE, &[KeyCode::KeyW, KeyCode::ArrowUp]),
+        Binding::new(REVERSE, &[KeyCode::KeyS, KeyCode::ArrowDown]),
+        Binding::new(LEFT, &[KeyCode::KeyA, KeyCode::ArrowLeft]),
+        Binding::new(RIGHT, &[KeyCode::KeyD, KeyCode::ArrowRight]),
+        Binding::new(HANDBRAKE, &[KeyCode::Space]),
+        forward,
+        back,
+        left,
+        right,
+        up,
+        fast,
+    ]
+};
 
 fn car_input(input: &Input) -> CarInput {
     CarInput {
@@ -77,21 +66,6 @@ fn car_input(input: &Input) -> CarInput {
         left: input.down(LEFT),
         right: input.down(RIGHT),
         handbrake: input.down(HANDBRAKE),
-    }
-}
-
-/// The free camera's input.
-fn fly_input(input: &Input) -> FlyInput {
-    FlyInput {
-        forward: input.down(FLY_FORWARD),
-        back: input.down(FLY_BACK),
-        left: input.down(FLY_LEFT),
-        right: input.down(FLY_RIGHT),
-        up: input.down(FLY_UP),
-        down: input
-            .ctrl_alone_for()
-            .is_some_and(|time| time >= CTRL_FLY_DELAY),
-        fast: input.down(FLY_FAST),
     }
 }
 
@@ -206,52 +180,11 @@ impl CarApp {
             .provide(&mut self.sim, CarType::ALL, &self.car_files);
     }
 
-    /// Handles a key of the editor; `shortcut` is what it means with the modifiers held.
-    /// Returns the new status line if the key was one.
-    fn editor_key(
-        &mut self,
-        key: KeyCode,
-        repeat: bool,
-        shortcut: Option<Shortcut>,
-    ) -> Option<String> {
-        // Backspace works outside edit mode too and may need the sedan.
-        if self.editor.active() || key == KeyCode::Backspace {
-            self.provide_assets();
-        }
-        let Self {
-            sim,
-            renderer,
-            editor,
-            files,
-            ..
-        } = self;
-        if let Some(shortcut) = shortcut {
-            // Without a renderer (never, once the window exists) there is no sun to keep.
-            let renderer = renderer.as_mut()?;
-            match shortcut {
-                Shortcut::Undo => editor.undo(sim, renderer.sun_mut()),
-                Shortcut::Redo => editor.redo(sim, renderer.sun_mut()),
-                // Like the panel's Save button, which only edit mode shows.
-                Shortcut::Save if editor.active() && !repeat => {
-                    files.save(sim, *renderer.sun_mut());
-                }
-                Shortcut::Save => return None,
-            }
-            return Some(editor.status(sim));
-        }
+    /// Handles a key that the car scene adds to the editor's. Returns the new status line if
+    /// the key was one.
+    fn car_key(&mut self, key: KeyCode, repeat: bool) -> Option<String> {
+        let Self { sim, editor, .. } = self;
         match key {
-            KeyCode::Delete if !repeat => editor.delete(sim),
-            KeyCode::KeyE if !repeat => {
-                editor.toggle();
-                if editor.active() {
-                    eprintln!("info: edit mode; {}", CATALOG.keys);
-                }
-            }
-            KeyCode::Enter | KeyCode::NumpadEnter if !repeat => {
-                editor.start(sim);
-                eprintln!("info: {}", editor.status(sim));
-            }
-            KeyCode::Backspace if !repeat => editor.restore_default(sim),
             // Edit mode leaves Tab to the panels (focus); the driver switches cars in run mode.
             KeyCode::Tab if !repeat && !editor.active() => {
                 sim.cycle_driven();
@@ -259,20 +192,7 @@ impl CarApp {
                     eprintln!("info: driving {}", sim.car_name(sim.driven_index()));
                 }
             }
-            KeyCode::KeyC => {
-                if let Some(renderer) = renderer {
-                    renderer.centre_view(editor.centre(sim));
-                }
-            }
-            _ => {
-                // In run mode the arrows drive; only the launch settings are editor keys.
-                if let Some(launch) = launch_key(key) {
-                    car_editor::launch_key(editor, sim, launch);
-                } else {
-                    let command = edit_command(key).filter(|_| editor.active())?;
-                    editor.command(sim, command);
-                }
-            }
+            _ => car_editor::launch_key(editor, sim, launch_key(key)?),
         }
         Some(editor.status(sim))
     }
@@ -329,7 +249,7 @@ impl App for CarApp {
 
     fn update(&mut self, input: &Input, seconds: f32) {
         if let Some(renderer) = &mut self.renderer {
-            renderer.fly(fly_input(input), seconds);
+            renderer.fly(FlyInput::held(input), seconds);
         }
         if self.editor.active() {
             self.provide_assets();
@@ -431,14 +351,11 @@ impl App for CarApp {
         }
     }
 
-    /// The S of Ctrl+S in edit mode must not fly the camera back; all other presses and
-    /// every release are held, in every mode.
     fn holds_key(&self, press: KeyPress, input: &Input) -> bool {
-        let save = press.pressed
-            && shortcut(press.key, input.ctrl(), input.shift()) == Some(Shortcut::Save);
-        !(save && self.editor.active())
+        keys::holds(&self.editor, press, input)
     }
 
+    /// The editor's keys (`editor::keys`), then those of the car scene.
     fn key(&mut self, press: KeyPress, input: &mut Input) -> Option<String> {
         let KeyPress {
             key,
@@ -448,16 +365,28 @@ impl App for CarApp {
         if !pressed {
             return None;
         }
-        // R restarts the scene, with or without Ctrl; the hooks do not hear of it.
-        if key == KeyCode::KeyR && !repeat {
-            self.editor.reset(&mut self.sim);
-            return None;
+        // Backspace works outside edit mode too and may need the sedan.
+        if self.editor.active() || key == KeyCode::Backspace {
+            self.provide_assets();
         }
-        let shortcut = shortcut(key, input.ctrl(), input.shift());
-        if shortcut.is_some() {
-            input.use_ctrl();
-        }
-        let status = self.editor_key(key, repeat, shortcut);
+        let target = keys::Target {
+            editor: &mut self.editor,
+            scene: &mut self.sim,
+            files: &mut self.files,
+            sun: self.renderer.as_mut().map(|r| r.sun_mut()),
+        };
+        let status = match keys::press(target, press, input) {
+            // The hooks do not hear of it.
+            Pressed::Restarted => return None,
+            Pressed::Unused => self.car_key(key, repeat),
+            Pressed::Used => self.status(),
+            Pressed::Centre(point) => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.centre_view(point);
+                }
+                self.status()
+            }
+        };
         if !repeat {
             self.hooks.key_pressed(key);
         }
@@ -526,21 +455,6 @@ impl App for CarApp {
     }
 }
 
-/// The editor command of a key.
-fn edit_command(key: KeyCode) -> Option<Command> {
-    Some(match key {
-        KeyCode::ArrowUp => Command::Raise,
-        KeyCode::ArrowDown => Command::Lower,
-        KeyCode::ArrowLeft => Command::YawLeft,
-        KeyCode::ArrowRight => Command::YawRight,
-        KeyCode::KeyZ => Command::RollLeft,
-        KeyCode::KeyX => Command::RollRight,
-        KeyCode::KeyF => Command::PitchUp,
-        KeyCode::KeyV => Command::PitchDown,
-        _ => return None,
-    })
-}
-
 /// The launch key that a key is, in every mode.
 fn launch_key(key: KeyCode) -> Option<LaunchKey> {
     Some(match key {
@@ -549,28 +463,6 @@ fn launch_key(key: KeyCode) -> Option<LaunchKey> {
         KeyCode::KeyT => LaunchKey::Turn,
         _ => return None,
     })
-}
-
-/// A Ctrl shortcut of the editor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Shortcut {
-    Undo,
-    Redo,
-    Save,
-}
-
-/// Ctrl+Z is undo, Ctrl+Y and Ctrl+Shift+Z are redo, Ctrl+S saves the scene file.
-fn shortcut(key: KeyCode, ctrl: bool, shift: bool) -> Option<Shortcut> {
-    if !ctrl {
-        return None;
-    }
-    match key {
-        KeyCode::KeyZ if shift => Some(Shortcut::Redo),
-        KeyCode::KeyZ => Some(Shortcut::Undo),
-        KeyCode::KeyY => Some(Shortcut::Redo),
-        KeyCode::KeyS => Some(Shortcut::Save),
-        _ => None,
-    }
 }
 
 fn log_car_event(event: CarEvent) {
@@ -636,27 +528,6 @@ mod tests {
     }
 
     #[test]
-    fn a_ctrl_shortcut_does_not_fly_the_camera() {
-        let mut input = Input::new(BINDINGS);
-        input.set(KeyCode::ControlLeft, true);
-        input.advance(0.1);
-        assert!(!fly_input(&input).down);
-        input.use_ctrl();
-        input.advance(1.0);
-        assert!(!fly_input(&input).down);
-        input.set(KeyCode::ControlLeft, false);
-        input.set(KeyCode::ControlLeft, true);
-        input.advance(CTRL_FLY_DELAY);
-        assert!(fly_input(&input).down);
-        assert_eq!(shortcut(KeyCode::KeyZ, true, false), Some(Shortcut::Undo));
-        assert_eq!(shortcut(KeyCode::KeyZ, true, true), Some(Shortcut::Redo));
-        assert_eq!(shortcut(KeyCode::KeyY, true, false), Some(Shortcut::Redo));
-        assert_eq!(shortcut(KeyCode::KeyS, true, false), Some(Shortcut::Save));
-        assert_eq!(shortcut(KeyCode::KeyZ, false, false), None);
-        assert_eq!(shortcut(KeyCode::KeyS, false, false), None);
-    }
-
-    #[test]
     fn either_key_of_a_pair_holds_the_control() {
         let mut input = Input::new(BINDINGS);
         input.set(KeyCode::KeyW, true);
@@ -672,28 +543,6 @@ mod tests {
         );
         input.set(KeyCode::ArrowUp, false);
         assert_eq!(car_input(&input), CarInput::default());
-    }
-
-    #[test]
-    fn flying_keys_leave_the_arrows_to_the_editor() {
-        let mut input = Input::new(BINDINGS);
-        for key in [KeyCode::ArrowUp, KeyCode::ArrowLeft] {
-            input.set(key, true);
-        }
-        assert_eq!(fly_input(&input), FlyInput::default());
-        input.set(KeyCode::ControlRight, true);
-        input.set(KeyCode::ShiftLeft, true);
-        input.set(KeyCode::ShiftRight, true);
-        input.set(KeyCode::ShiftLeft, false);
-        input.advance(1.0);
-        assert_eq!(
-            fly_input(&input),
-            FlyInput {
-                down: true,
-                fast: true,
-                ..FlyInput::default()
-            }
-        );
     }
 
     #[test]
@@ -732,13 +581,13 @@ mod tests {
         tap(&mut app, &mut input, KeyCode::KeyE);
         send(&mut app, &mut input, KeyCode::ControlLeft, true);
         send(&mut app, &mut input, KeyCode::KeyS, true);
-        assert!(!input.down(FLY_BACK));
+        assert!(!FlyInput::held(&input).back);
         assert_eq!(input.ctrl_alone_for(), None);
         send(&mut app, &mut input, KeyCode::KeyS, false);
         send(&mut app, &mut input, KeyCode::ControlLeft, false);
         // Without Ctrl, and in run mode with it, S is held as usual.
         send(&mut app, &mut input, KeyCode::KeyS, true);
-        assert!(input.down(FLY_BACK));
+        assert!(FlyInput::held(&input).back);
         send(&mut app, &mut input, KeyCode::KeyS, false);
         tap(&mut app, &mut input, KeyCode::KeyE);
         send(&mut app, &mut input, KeyCode::ControlLeft, true);

@@ -14,6 +14,12 @@ pub struct Binding {
     pub keys: &'static [KeyCode],
 }
 
+impl Binding {
+    pub const fn new(action: &'static str, keys: &'static [KeyCode]) -> Self {
+        Self { action, keys }
+    }
+}
+
 /// The keys held right now, read through the program's actions.
 #[derive(Clone, Debug, Default)]
 pub struct Input {

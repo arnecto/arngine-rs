@@ -22,7 +22,10 @@ pub struct Catalog {
     /// Reads level files of the versions the module wrote before the present format, by
     /// version and text; `None` for a version it does not know.
     pub older: Option<OlderReader>,
-    /// The keys of the program in one line, for the log.
+    /// What one of the objects is called in a sentence: "robot or block".
+    pub objects: &'static str,
+    /// The keys that the program adds to those of the editor (`editor::keys`), in one line;
+    /// may be empty.
     pub keys: &'static str,
 }
 

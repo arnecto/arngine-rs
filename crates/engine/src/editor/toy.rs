@@ -101,7 +101,8 @@ pub(crate) static CATALOG: Catalog = Catalog {
         },
     ],
     older: None,
-    keys: "E edit",
+    objects: "robot or block",
+    keys: "L let another lead",
 };
 
 const ROBOT_SECTIONS: &[Section] = &[

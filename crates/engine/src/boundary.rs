@@ -7,7 +7,7 @@
 //! reaches another module in another way is not seen.
 
 /// The modules that know nothing about cars, each a file `src/<name>.rs`.
-const ENGINE_SIDE: [&str; 50] = [
+const ENGINE_SIDE: [&str; 51] = [
     "app",
     "assets",
     "audio",
@@ -15,6 +15,7 @@ const ENGINE_SIDE: [&str; 50] = [
     "bmp",
     "editor",
     "editor/gizmo",
+    "editor/keys",
     "editor/toy",
     "editor_settings",
     "editor_ui/floating",

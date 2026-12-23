@@ -21,6 +21,7 @@ use crate::world::{ObjectId, World};
 use crate::zone;
 
 pub mod gizmo;
+pub mod keys;
 #[cfg(test)]
 pub(crate) mod toy;
 

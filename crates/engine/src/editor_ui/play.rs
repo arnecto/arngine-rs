@@ -6,13 +6,13 @@ use egui::{Align2, Area, Frame, Id, LayerId, Order, Stroke, StrokeKind, Ui, vec2
 use super::icons::Icon;
 use super::theme;
 use super::widgets::IconButton;
-use crate::editor::{EditScene, Editor};
+use crate::editor::{EditScene, Editor, keys};
+use crate::object::Catalog;
 
 /// Width of the frame, in points.
 pub(super) const FRAME_WIDTH: f32 = 3.0;
 
-/// `keys` are those of the editor, for the log.
-pub(super) fn show<S: EditScene>(ui: &Ui, editor: &mut Editor<S>, keys: &str) {
+pub(super) fn show<S: EditScene>(ui: &Ui, editor: &mut Editor<S>, catalog: &Catalog) {
     let theme = theme::of(ui.ctx());
     let context = ui.ctx();
     // Only painted: a frame takes no pointer input.
@@ -34,7 +34,7 @@ pub(super) fn show<S: EditScene>(ui: &Ui, editor: &mut Editor<S>, keys: &str) {
                     .unfocusable();
                 if ui.add(stop).clicked() {
                     editor.toggle();
-                    eprintln!("info: edit mode; {}", keys);
+                    eprintln!("info: edit mode; {}", keys::help(catalog));
                 }
             });
         });

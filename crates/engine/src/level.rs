@@ -1052,6 +1052,7 @@ mod tests {
         ],
         additions: &[],
         older: None,
+        objects: "",
         keys: "",
     };
     const BULB: PropertyKind = PropertyKind::Choice(&[

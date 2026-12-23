@@ -120,7 +120,7 @@ impl EditorUi {
         if !model.editor.active() {
             // H hides this too: E still goes back.
             if !self.hidden {
-                play::show(root, model.editor, model.scene.catalog().keys);
+                play::show(root, model.editor, model.scene.catalog());
             }
             return actions;
         }
