@@ -9,10 +9,12 @@ use super::Actions;
 use super::icons::{self, Icon};
 use super::theme::{self, ROW_HEIGHT};
 use super::widgets::{IconButton, Tag, field, number_style, section, segmented, single, triple};
+use crate::car::launch::{Direction, MAX_SPEED_KMH, MAX_SPIN_DPS};
 use crate::car::{CarId, CarSim};
 use crate::car_params::CarFiles;
 use crate::car_type::CarType;
-use crate::editor::{self, Direction, Editor, Object};
+use crate::editor::{Editor, Object};
+use crate::placement;
 use crate::sun::{self, Sun};
 
 /// Everything below the panel's title.
@@ -134,8 +136,8 @@ fn transform(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object)
     };
     let position = pose.position;
     field(ui, "Position", "Position, m", |ui| {
-        let area = f64::from(editor::AREA);
-        let height = 0.0..=f64::from(editor::MAX_HEIGHT);
+        let area = f64::from(placement::AREA);
+        let height = 0.0..=f64::from(placement::MAX_HEIGHT);
         let ranges = [(-area..=area, 0.05), (height, 0.02), (-area..=area, 0.05)];
         let tags = [
             Tag {
@@ -177,7 +179,7 @@ fn obstacle_yaw(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Obje
     let Some(pose) = object.pose(sim) else {
         return;
     };
-    let [yaw, ..] = editor::euler_degrees(pose.rotation);
+    let [yaw, ..] = placement::euler_degrees(pose.rotation);
     field(ui, "Yaw", "Yaw, degrees", |ui| {
         let tag = Tag {
             letter: "Y",
@@ -199,7 +201,7 @@ fn rotation(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim, object: Object) 
     let Some(pose) = object.pose(sim) else {
         return;
     };
-    let angles = editor::euler_degrees(pose.rotation);
+    let angles = placement::euler_degrees(pose.rotation);
     field(ui, "Rotation", "Rotation, degrees", |ui| {
         let ranges = [-360.0..=360.0, -90.0..=90.0, -360.0..=360.0];
         let tags = [
@@ -275,7 +277,7 @@ fn launch(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
     let theme = theme::of(ui.ctx());
     field(ui, "Speed, km/h", "Launch speed", |ui| {
         let mut speed = editor.launch(sim).speed_kmh;
-        let range = 0..=editor::MAX_SPEED_KMH;
+        let range = 0..=MAX_SPEED_KMH;
         number_style(ui);
         let size = vec2(ui.available_width(), ROW_HEIGHT);
         let widget = DragValue::new(&mut speed).range(range).speed(1.0);
@@ -295,7 +297,7 @@ fn launch(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
         editor.set_direction(sim, direction);
     });
     field(ui, "Spin, °/s", "Launch spin, degrees per second", |ui| {
-        // Pitch, roll and yaw, as in `editor::Spin`.
+        // Pitch, roll and yaw, as in `launch::Spin`.
         let mut spin = editor.launch(sim).spin_dps;
         let hints = [
             "Spin pitch, °/s: launch spin about the car's side axis; + raises the nose",
@@ -309,7 +311,7 @@ fn launch(ui: &mut Ui, editor: &mut Editor, sim: &mut CarSim) {
         });
         let mut changed = false;
         triple(ui, tags, |ui, i, size| {
-            let range = -editor::MAX_SPIN_DPS..=editor::MAX_SPIN_DPS;
+            let range = -MAX_SPIN_DPS..=MAX_SPIN_DPS;
             let widget = DragValue::new(&mut spin[i]).range(range).speed(5.0);
             changed |= ui.add_sized(size, widget).on_hover_text(hints[i]).changed();
         });

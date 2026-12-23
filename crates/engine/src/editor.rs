@@ -7,30 +7,28 @@
 use std::collections::VecDeque;
 use std::f32::consts::PI;
 
-use glam::{EulerRot, Quat, Vec3};
+use glam::{Quat, Vec3};
 
 use crate::base::Pose;
+use crate::car::launch::{Direction, Launch, Spin};
 use crate::car::{self, CarId, CarSim, Layout, MAX_CARS, ObstacleId, ObstacleKind};
+use crate::car_objects::obstacle_bounds;
 use crate::car_type::CarType;
+use crate::level::Passive;
+use crate::placement::{self, clamped, euler_degrees, free_spot, heading, rotation_from_degrees};
 use crate::scene_file::SceneData;
 use crate::sun::Sun;
 
-/// Height step of one key press, in metres, and the highest an object can be raised to.
+/// Height step of one key press, in metres.
 const HEIGHT_STEP: f32 = 0.25;
-pub const MAX_HEIGHT: f32 = 20.0;
 /// Turn of one key press.
 const ANGLE_STEP: f32 = PI / 12.0;
-/// Objects stay this far inside the 200 x 200 m ground, in metres from its centre.
-pub const AREA: f32 = 96.0;
 /// Cursor positions farther than this from the eye do not move a dragged object (the
 /// drag plane runs off to the horizon).
 const MAX_DRAG_DISTANCE: f32 = 150.0;
 /// A left press on empty space that moves less than this (pixels) is a click.
 const CLICK_SLOP: f64 = 4.0;
 const SPEED_STEP_KMH: u32 = 10;
-pub const MAX_SPEED_KMH: u32 = 150;
-/// Largest launch spin about each axis, in degrees per second.
-pub const MAX_SPIN_DPS: i32 = 720;
 /// The most undo steps that are kept.
 const HISTORY_LIMIT: usize = 100;
 /// How far ahead a new object is placed when the camera does not look at the ground.
@@ -45,12 +43,6 @@ use gizmo::{Drag, GizmoView, Tool};
 pub enum Object {
     Car(CarId),
     Obstacle(ObstacleId),
-}
-
-/// Minimum and maximum corner of an obstacle in its own frame.
-pub(crate) fn obstacle_bounds(kind: ObstacleKind) -> [Vec3; 2] {
-    let half = kind.shape().half_extents;
-    [-half, half]
 }
 
 impl Object {
@@ -103,6 +95,7 @@ impl Object {
 #[derive(Debug, PartialEq)]
 struct Snapshot {
     layout: Layout,
+    passive: Passive,
     /// Only in a step that also changed the sun (loading a scene file); other steps leave
     /// the sun alone.
     sun: Option<Sun>,
@@ -123,62 +116,6 @@ impl History {
             self.undo.pop_front();
         }
         self.undo.push_back(before);
-    }
-}
-
-/// Where the car is thrown, relative to its heading.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Direction {
-    #[default]
-    Forward,
-    Right,
-    Back,
-    Left,
-}
-
-impl Direction {
-    pub const ALL: [Self; 4] = [Self::Forward, Self::Right, Self::Back, Self::Left];
-
-    fn next(self) -> Self {
-        match self {
-            Self::Forward => Self::Right,
-            Self::Right => Self::Back,
-            Self::Back => Self::Left,
-            Self::Left => Self::Forward,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Forward => "forward",
-            Self::Right => "to its right",
-            Self::Back => "backwards",
-            Self::Left => "to its left",
-        }
-    }
-}
-
-/// How Enter throws one car: the speed, the direction relative to its heading and the spin.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Launch {
-    pub speed_kmh: u32,
-    pub direction: Direction,
-    pub spin_dps: Spin,
-}
-
-impl Launch {
-    /// Whether Enter leaves the car at rest.
-    pub fn is_still(self) -> bool {
-        self.speed_kmh == 0 && self.spin_dps == [0; 3]
-    }
-
-    /// The same launch within `MAX_SPEED_KMH` and `MAX_SPIN_DPS`.
-    pub fn limited(self) -> Self {
-        Self {
-            speed_kmh: self.speed_kmh.min(MAX_SPEED_KMH),
-            direction: self.direction,
-            spin_dps: self.spin_dps.map(|v| v.clamp(-MAX_SPIN_DPS, MAX_SPIN_DPS)),
-        }
     }
 }
 
@@ -272,99 +209,6 @@ pub fn pick(sim: &CarSim, ray: &Ray) -> Option<(Object, f32)> {
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-/// The lowest height of the origin at which nothing of the box is below the ground.
-pub(crate) fn floor_height(rotation: Quat, bounds: [Vec3; 2]) -> f32 {
-    let [low, high] = bounds;
-    // The smallest height of a corner, axis by axis.
-    -[Vec3::X, Vec3::Y, Vec3::Z]
-        .into_iter()
-        .enumerate()
-        .map(|(axis, unit)| {
-            let rise = (rotation * unit).y;
-            (rise * low[axis]).min(rise * high[axis])
-        })
-        .sum::<f32>()
-}
-
-/// Room left between a new car and whatever stands next to it, in metres.
-const SPAWN_GAP: f32 = 0.3;
-
-/// The eight corners of a box in the world.
-fn corners(pose: Pose, bounds: [Vec3; 2]) -> [Vec3; 8] {
-    std::array::from_fn(|i| {
-        let pick = |bit: usize| bounds[(i >> bit) & 1];
-        let local = Vec3::new(pick(0).x, pick(1).y, pick(2).z);
-        pose.position + pose.rotation * local
-    })
-}
-
-/// Whether two objects are closer than `SPAWN_GAP` seen from above. Separating axes
-/// test on the horizontal sides of both boxes.
-fn footprints_overlap(a: (Pose, [Vec3; 2]), b: (Pose, [Vec3; 2])) -> bool {
-    let (first, second) = (corners(a.0, a.1), corners(b.0, b.1));
-    let span = |points: &[Vec3; 8], axis: Vec3| {
-        points
-            .iter()
-            .map(|p| p.dot(axis))
-            .fold((f32::MAX, f32::MIN), |(low, high), v| {
-                (low.min(v), high.max(v))
-            })
-    };
-    [a.0, b.0].into_iter().all(|pose| {
-        let forward = heading(pose.rotation);
-        [forward, Vec3::new(-forward.z, 0.0, forward.x)]
-            .into_iter()
-            .all(|axis| {
-                let (low_a, high_a) = span(&first, axis);
-                let (low_b, high_b) = span(&second, axis);
-                low_a < high_b + SPAWN_GAP && low_b < high_a + SPAWN_GAP
-            })
-    })
-}
-
-/// The pose nearest to `wanted`, on rings of one metre around it, where a box of
-/// `bounds` overlaps nothing in the layout. `wanted` itself (kept inside the area) if
-/// there is no such spot within 30 m.
-fn free_spot(layout: &Layout, wanted: Pose, bounds: [Vec3; 2]) -> Pose {
-    const STEPS: u16 = 16;
-    let free = |pose: Pose| {
-        let cars = layout.cars.iter().map(|c| (c.pose, c.car_type.bounds()));
-        let obstacles = layout
-            .obstacles
-            .iter()
-            .map(|o| (o.pose, obstacle_bounds(o.kind)));
-        !cars
-            .chain(obstacles)
-            .any(|other| footprints_overlap((pose, bounds), other))
-    };
-    let around = (1..=30u16).flat_map(|radius| {
-        (0..STEPS).map(move |step| {
-            let angle = f32::from(step) / f32::from(STEPS) * std::f32::consts::TAU;
-            Vec3::new(angle.cos(), 0.0, angle.sin()) * f32::from(radius)
-        })
-    });
-    std::iter::once(Vec3::ZERO)
-        .chain(around)
-        .map(|offset| {
-            let moved = Pose {
-                position: wanted.position + offset,
-                ..wanted
-            };
-            clamped(moved, bounds)
-        })
-        .find(|&pose| free(pose))
-        .unwrap_or_else(|| clamped(wanted, bounds))
-}
-
-/// Keeps a pose over the ground area and above the ground.
-pub(crate) fn clamped(mut pose: Pose, bounds: [Vec3; 2]) -> Pose {
-    let floor = floor_height(pose.rotation, bounds);
-    pose.position.x = pose.position.x.clamp(-AREA, AREA);
-    pose.position.z = pose.position.z.clamp(-AREA, AREA);
-    pose.position.y = pose.position.y.min(MAX_HEIGHT).max(floor);
-    pose
-}
-
 /// The point on the ground that a camera at `eye` looking at `target` sees in the middle
 /// of the picture, or a point ahead of it when that is the sky or too far.
 pub fn look_point(eye: Vec3, target: Vec3) -> Vec3 {
@@ -399,62 +243,6 @@ fn transformed(object: Object, pose: Pose, bounds: [Vec3; 2], command: Command) 
     }
     new.rotation = new.rotation.normalize();
     Some(clamped(new, bounds))
-}
-
-/// Yaw (about the world's vertical), pitch (about the car's side axis) and roll (about its
-/// forward axis) of a rotation in degrees, applied in that order. Pitch is within 90
-/// degrees either way; yaw and roll within 180.
-pub fn euler_degrees(rotation: Quat) -> [f32; 3] {
-    let (yaw, pitch, roll) = rotation.to_euler(EulerRot::YZX);
-    [yaw.to_degrees(), pitch.to_degrees(), roll.to_degrees()]
-}
-
-/// The inverse of `euler_degrees`.
-fn rotation_from_degrees([yaw, pitch, roll]: [f32; 3]) -> Quat {
-    Quat::from_euler(
-        EulerRot::YZX,
-        yaw.to_radians(),
-        pitch.to_radians(),
-        roll.to_radians(),
-    )
-    .normalize()
-}
-
-/// The car's horizontal forward direction; for a car on its nose or tail, where its front
-/// pointed before it was tipped up.
-fn heading(rotation: Quat) -> Vec3 {
-    let flat = Vec3::new(1.0, 0.0, 1.0);
-    let forward = rotation * Vec3::X;
-    if (forward * flat).length() > 0.3 {
-        (forward * flat).normalize()
-    } else {
-        ((rotation * Vec3::Y) * flat * -forward.y.signum()).normalize_or(Vec3::X)
-    }
-}
-
-/// The velocity of a launch at `speed_kmh` in `direction` relative to the heading of a car
-/// turned by `rotation`, in the world; zero for no launch.
-pub fn launch_velocity(speed_kmh: u32, direction: Direction, rotation: Quat) -> Vec3 {
-    let forward = heading(rotation);
-    let right = forward.cross(Vec3::Y);
-    let along = match direction {
-        Direction::Forward => forward,
-        Direction::Right => right,
-        Direction::Back => -forward,
-        Direction::Left => -right,
-    };
-    along * (speed_kmh as f32 / 3.6)
-}
-
-/// An object being dragged.
-/// The launch spin in degrees per second: pitch (positive raises the nose), roll
-/// (positive to the right) and yaw (positive to the left), about the car's own axes.
-pub type Spin = [i32; 3];
-
-/// The spin of `spin` as rad/s about the car's own x, y and z axes.
-pub fn spin_rad(spin: Spin) -> Vec3 {
-    let [pitch, roll, yaw] = spin.map(|v| (v as f32).to_radians());
-    Vec3::new(roll, yaw, pitch)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -509,6 +297,7 @@ impl Editor {
     fn snapshot(&self, sim: &CarSim) -> Snapshot {
         Snapshot {
             layout: sim.layout().clone(),
+            passive: sim.world().passive.clone(),
             sun: None,
         }
     }
@@ -519,7 +308,7 @@ impl Editor {
         let before = (!self.history.merging).then(|| self.snapshot(sim));
         change(self, sim);
         if let Some(before) = before
-            && before.layout != *sim.layout()
+            && (before.layout != *sim.layout() || before.passive != sim.world().passive)
         {
             self.history.push(before);
             self.history.redo.clear();
@@ -589,6 +378,7 @@ impl Editor {
 
     fn apply(&mut self, sim: &mut CarSim, snapshot: &Snapshot) {
         sim.set_layout(&snapshot.layout);
+        sim.world_mut().passive.clone_from(&snapshot.passive);
         self.selected = self.selected.filter(|object| object.pose(sim).is_some());
     }
 
@@ -615,8 +405,7 @@ impl Editor {
         // A ramp rises along the car's heading, so that the car can drive up it.
         let rotation = match kind {
             ObstacleKind::Ramp => {
-                let forward = heading(sim.car_pose().rotation);
-                let yaw = Quat::from_rotation_y((-forward.z).atan2(forward.x));
+                let yaw = placement::facing(heading(sim.car_pose().rotation));
                 yaw * Quat::from_rotation_z(car::RAMP_ANGLE_DEG.to_radians())
             }
             ObstacleKind::Wall
@@ -649,9 +438,13 @@ impl Editor {
         let along = Vec3::new(facing.x, 0.0, facing.z).normalize_or(Vec3::X);
         let upright = Pose {
             position: Vec3::new(at.x, 0.0, at.z),
-            rotation: Quat::from_rotation_y((-along.z).atan2(along.x)),
+            rotation: placement::facing(along),
         };
-        let pose = free_spot(sim.layout(), upright, car_type.bounds());
+        let layout = sim.layout();
+        let cars = layout.cars.iter().map(|c| (c.pose, c.car_type.bounds()));
+        let obstacles = layout.obstacles.iter();
+        let others = cars.chain(obstacles.map(|o| (o.pose, obstacle_bounds(o.kind))));
+        let pose = free_spot(others, upright, car_type.bounds());
         self.edit(sim, |editor, sim| {
             if let Ok(index) = sim.add_car(car_type, pose) {
                 editor.selected = Some(Object::Car(sim.layout().cars[index].id));
@@ -1034,9 +827,11 @@ mod tests {
     use glam::{Mat4, camera};
 
     use super::*;
+    use crate::car::launch::{MAX_SPEED_KMH, MAX_SPIN_DPS};
     use crate::car::{
         CAR_REST_HEIGHT, DEFAULT_CAR, DEFAULT_PILLAR, DEFAULT_WALL, MAX_OBSTACLES, WALL,
     };
+    use crate::placement::{AREA, MAX_HEIGHT, floor_height, footprints_overlap};
     use crate::vehicle::CarInput;
 
     /// A ray straight down onto (x, z).
@@ -1273,28 +1068,6 @@ mod tests {
         assert!(!editor.press(&sim, &down(50.0, 0.0), (0.0, 0.0)));
         assert_eq!(sim.car_pose().position.y, CAR_REST_HEIGHT);
         assert!(!editor.accepts(Command::Raise) && editor.accepts(Command::Faster));
-    }
-
-    #[test]
-    fn launch_follows_the_heading() {
-        let sim = CarSim::new();
-        let mut direction = Direction::Forward;
-        let facing = sim.car_pose().rotation;
-        let close = |v: Vec3, e: Vec3| assert!(v.distance(e) < 1e-4, "{v} {e}");
-        let velocity = |direction, facing| launch_velocity(36, direction, facing);
-        close(velocity(direction, facing), Vec3::NEG_X * 10.0);
-        // Facing -x, its right is -z.
-        direction = Direction::Right;
-        close(velocity(direction, facing), Vec3::NEG_Z * 10.0);
-        direction = Direction::Forward;
-        // On its roof, on its nose and on its tail it keeps the same heading.
-        for tip in [
-            Quat::from_rotation_x(PI),
-            Quat::from_rotation_z(PI * 0.5),
-            Quat::from_rotation_z(-PI * 0.5),
-        ] {
-            close(velocity(direction, facing * tip), Vec3::NEG_X * 10.0);
-        }
     }
 
     #[test]

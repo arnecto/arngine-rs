@@ -12,7 +12,8 @@ use crate::car_type::CarType;
 use crate::editor::Editor;
 use crate::editor::gizmo::Tool;
 use crate::editor_settings::Settings;
-use crate::scene_file::{self, SceneFiles};
+use crate::level;
+use crate::scene_file::SceneFiles;
 use crate::sun::Sun;
 
 /// Width of the scene name field, in points.
@@ -110,13 +111,13 @@ pub(super) fn file_controls(
     compact: bool,
 ) {
     let name = TextEdit::singleline(&mut files.name)
-        .char_limit(scene_file::MAX_NAME_LEN)
+        .char_limit(level::MAX_NAME_LEN)
         .hint_text("Scene name")
         .desired_width(if compact { 130.0 } else { NAME_WIDTH });
     ui.add(name).on_hover_ui(|ui| {
         ui.label(format!(
             "Scene name, stored as {}/<name>.json",
-            scene_file::DIR_NAME
+            level::DIR_NAME
         ));
     });
     // The room is kept without the dot too, so that nothing moves.

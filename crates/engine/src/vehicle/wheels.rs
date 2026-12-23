@@ -339,9 +339,9 @@ mod tests {
 
     use super::*;
     use crate::base::Pose;
+    use crate::car::launch::Launch;
     use crate::car::{CAR_REST_HEIGHT, CarSim, ObstacleKind};
     use crate::car_type::CarType;
-    use crate::editor::Launch;
     use crate::vehicle::CarInput;
 
     const NONE: CarInput = CarInput {

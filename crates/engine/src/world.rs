@@ -21,7 +21,9 @@ use rapier3d::prelude::{
 
 use crate::base::{GRAVITY, Pose, integration_parameters, to_rapier, to_rapier_rotation};
 use crate::hash::Fnv1a64;
+use crate::level::{Passive, UnknownObjects};
 use crate::time::DT;
+use crate::zone::Zone;
 
 mod ground;
 
@@ -206,6 +208,8 @@ pub struct World {
     /// which they are added is part of a run.
     pub physics: PhysicsWorld,
     pub ids: ObjectIds,
+    /// The zones and whatever else of a level no step touches. Not part of any hash.
+    pub passive: Passive,
     /// The ground, then the other props.
     props: Vec<Prop>,
     ticks: u64,
@@ -227,6 +231,7 @@ impl World {
                 ..PhysicsWorld::default()
             },
             ids: ObjectIds { next: 0 },
+            passive: Passive::default(),
             props: Vec::new(),
             ticks: 0,
             physics_time: Duration::ZERO,
@@ -265,6 +270,12 @@ impl World {
             body,
             collider,
         }
+    }
+
+    /// Takes over the parts of a level that no step touches, in place of those there were.
+    /// The zones get new ids.
+    pub fn load_passive(&mut self, zones: &[Zone], unknown: UnknownObjects) {
+        self.passive = Passive::new(zones, unknown, &mut self.ids);
     }
 
     /// The ground, then the other props in the order given to them.

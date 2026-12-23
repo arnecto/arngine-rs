@@ -6,9 +6,10 @@ use std::f32::consts::{PI, TAU};
 
 use glam::{Quat, Vec3};
 
-use super::{ANGLE_STEP, Editor, HEIGHT_STEP, Object, Ray, clamped};
+use super::{ANGLE_STEP, Editor, HEIGHT_STEP, Object, Ray};
 use crate::base::Pose;
 use crate::car::CarSim;
+use crate::placement::clamped;
 
 /// Length of an axis on screen, in points.
 const AXIS_LENGTH: f32 = 90.0;
@@ -507,7 +508,9 @@ mod tests {
     use glam::{Mat4, camera};
 
     use super::*;
-    use crate::editor::{AREA, Command, MAX_HEIGHT, floor_height, obstacle_bounds};
+    use crate::car_objects::obstacle_bounds;
+    use crate::editor::Command;
+    use crate::placement::{AREA, MAX_HEIGHT, euler_degrees, floor_height};
     use crate::sun::Sun;
 
     const SIZE: (f32, f32) = (1280.0, 720.0);
@@ -996,7 +999,7 @@ mod tests {
         sim.place_obstacle(id, tilted);
         editor.set_yaw(&mut sim, 100.0);
         let turned = wall.pose(&sim).expect("wall");
-        let [yaw, pitch, roll] = crate::editor::euler_degrees(turned.rotation);
+        let [yaw, pitch, roll] = euler_degrees(turned.rotation);
         assert!((yaw - 100.0).abs() < 0.01, "{yaw}");
         assert!((pitch - 0.3_f32.to_degrees()).abs() < 0.01, "{pitch}");
         assert!((roll - (-0.4_f32).to_degrees()).abs() < 0.01, "{roll}");

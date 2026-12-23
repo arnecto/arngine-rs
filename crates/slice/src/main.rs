@@ -266,7 +266,12 @@ fn main() -> ExitCode {
     // Read before anything else starts, so that a bad file stops the program at once.
     let scene: Option<SceneData> = match &args.scene {
         Some(path) => match scene_file::load_file(path) {
-            Ok(scene) => Some(scene),
+            Ok(scene) => {
+                if let Some(warning) = scene.unknown.warning() {
+                    eprintln!("warning: scene {}: {warning}", path.display());
+                }
+                Some(scene)
+            }
             Err(err) => {
                 eprintln!("error: cannot load scene {}: {err}", path.display());
                 return ExitCode::FAILURE;

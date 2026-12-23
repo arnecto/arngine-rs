@@ -42,9 +42,9 @@ use crate::car_type::CarType;
 use crate::crease::Creases;
 use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
-use crate::editor::{Launch, launch_velocity, spin_rad};
 use crate::hash::Fnv1a64;
 use crate::lattice::Lattice;
+use crate::level::Passive;
 use crate::paint_damage::{PaintDamage, PaintTopology, Rub};
 use crate::parts::{PART_GROUP, Part, PartState, Parts, WHEEL_GROUP};
 use crate::profile::{Phase, Profile};
@@ -57,9 +57,11 @@ mod friction;
 #[cfg(test)]
 mod ground;
 mod jam;
+pub mod launch;
 mod pair;
 mod system;
 
+use launch::{Launch, launch_velocity, spin_rad};
 use system::CarSystem;
 
 /// Height of the body centre above flat ground when the car rests on its wheels.
@@ -818,11 +820,12 @@ impl CarSim {
     }
 
     /// Builds the scene anew from `builds` and the layout, keeping what survives a reset:
-    /// the count of restarts, the ids that are used up, the roster of cars and the
+    /// the count of restarts, the ids that are used up, the zones, the roster of cars and the
     /// remembered assets.
     fn rebuild(&mut self, builds: Vec<CarBuild>) {
         let (ids, restarts, roster) = (self.world.ids, self.restarts, self.roster);
         let kits = std::mem::take(&mut self.kits);
+        let passive = std::mem::take(&mut self.world.passive);
         let mut profile = self.profile.take();
         let start = Instant::now();
         *self = Self::build_reusing(self.layout.clone(), builds, kits);
@@ -831,6 +834,7 @@ impl CarSim {
         }
         self.profile = profile;
         self.world.ids.follow(ids);
+        self.world.passive = passive;
         self.restarts = restarts + 1;
         self.roster = roster;
     }
@@ -1174,9 +1178,11 @@ impl CarSim {
         car.reported.0 = car.wheel_toe();
     }
 
-    /// Forgets all editing: the default layout with one undamaged car, which is driven.
+    /// Forgets all editing: the default layout with one undamaged car, which is driven, and
+    /// no zones.
     pub fn restore_default(&mut self) {
         self.layout = Layout::default();
+        self.world.passive = Passive::default();
         for car in &mut self.system.cars {
             car.start_velocity = Vec3::ZERO;
         }
@@ -1189,7 +1195,7 @@ impl CarSim {
     /// driven, and the obstacles given as kind, number and pose. All get new ids (never
     /// ones used before, so undo and redo can tell them apart). At most `MAX_CARS` cars
     /// and `MAX_OBSTACLES` obstacles are taken; without a car there is the default one. The
-    /// world is built as `reset` builds it.
+    /// world is built as `reset` builds it. The zones stay (`World::load_passive`).
     pub fn load(
         &mut self,
         cars: impl IntoIterator<Item = (CarType, u32, Pose, Launch)>,
@@ -1233,6 +1239,11 @@ impl CarSim {
     /// The world: physics, props and time.
     pub fn world(&self) -> &World {
         &self.world
+    }
+
+    /// For what no step touches; the cars and obstacles have their own methods here.
+    pub(crate) fn world_mut(&mut self) -> &mut World {
+        &mut self.world
     }
 
     /// Where `reset` puts everything; the obstacles always stand there.
@@ -5984,6 +5995,23 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_scripted_runs_of_every_scene_keep_their_recorded_hashes() {
+        assert_recorded_hashes(|scene| scene);
+    }
+
+    /// The same runs of the scenes as the editor would save them now.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn scenes_saved_again_keep_their_recorded_hashes() {
+        assert_recorded_hashes(|scene| {
+            let text = scene.to_json().expect("serializes");
+            crate::scene_file::SceneData::from_json(&text).expect("loads")
+        });
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn assert_recorded_hashes(
+        before_start: impl Fn(crate::scene_file::SceneData) -> crate::scene_file::SceneData,
+    ) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let assets = root.join("assets");
         let recorded = [
@@ -6001,7 +6029,7 @@ mod tests {
             ("test-two-tbone", 0x72f0_fc7b_bc09_97e5),
             ("test-two-head-on", 0x3ea9_0701_de98_0cfe),
         ];
-        let scenes = root.join(crate::scene_file::DIR_NAME);
+        let scenes = root.join(crate::level::DIR_NAME);
         for entry in std::fs::read_dir(&scenes).expect("scenes/ is readable") {
             let path = entry.expect("scenes/ lists").path();
             if path
@@ -6019,6 +6047,7 @@ mod tests {
         for (name, hash) in recorded {
             let path = root.join(format!("scenes/{name}.json"));
             let scene = crate::scene_file::load_file(&path).expect("the scene loads");
+            let scene = before_start(scene);
             let driven = scene.driven_type();
             let model = assets.join(driven.model_file());
             let (mut sim, error) =

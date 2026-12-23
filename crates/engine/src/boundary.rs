@@ -7,7 +7,7 @@
 //! reaches another module in another way is not seen.
 
 /// The modules that know nothing about cars, each a file `src/<name>.rs`.
-const ENGINE_SIDE: [&str; 29] = [
+const ENGINE_SIDE: [&str; 33] = [
     "app",
     "assets",
     "audio",
@@ -20,7 +20,10 @@ const ENGINE_SIDE: [&str; 29] = [
     "hash",
     "hot_reload",
     "input",
+    "level",
+    "object",
     "orbit_camera",
+    "placement",
     "random",
     "render",
     "render/mesh",
@@ -37,6 +40,7 @@ const ENGINE_SIDE: [&str; 29] = [
     "window",
     "world",
     "world/ground",
+    "zone",
 ];
 
 /// What `source` names that an engine-side file must not.

@@ -1,0 +1,314 @@
+//! The kinds of object that a module brings into levels and the editor, described as data:
+//! what they are called in files, how they turn, what properties they have. The level
+//! format (`level`) reads, checks and writes objects by this description, and the editor
+//! lists, adds and shows them by it, so a module writes no file and no UI code for them.
+//! No UI types.
+
+use glam::Vec3;
+
+use crate::level::{Draft, LevelError};
+
+/// The numbers that tell objects of one name apart run from 1 to this.
+pub const MAX_NUMBER: u32 = 9999;
+
+/// Everything a module brings.
+#[derive(Debug)]
+pub struct Catalog {
+    /// In the order of the object list.
+    pub groups: &'static [Group],
+    pub kinds: &'static [ObjectKind],
+    /// The entries of the Add menu, those of one group next to each other.
+    pub additions: &'static [Addition],
+    /// Reads level files of the versions the module wrote before the present format, by
+    /// version and text; `None` for a version it does not know.
+    pub older: Option<OlderReader>,
+}
+
+/// See `Catalog::older`.
+pub type OlderReader = fn(u64, &str) -> Option<Result<Draft, LevelError>>;
+
+impl Catalog {
+    /// The kind called `name` in level files.
+    pub fn kind(&self, name: &str) -> Option<&'static ObjectKind> {
+        self.kinds.iter().find(|kind| kind.name == name)
+    }
+}
+
+/// Kinds that are listed, counted and limited together.
+#[derive(Debug)]
+pub struct Group {
+    /// The heading in the object list.
+    pub title: &'static str,
+    /// What several of them are called in a sentence.
+    pub many: &'static str,
+    pub icon: &'static [Mark],
+    /// A level has at least and at most so many.
+    pub least: usize,
+    pub most: usize,
+    /// Why one of the `least` cannot be deleted.
+    pub needed: &'static str,
+}
+
+/// A line of an icon, on a 24 x 24 grid with y downwards.
+#[derive(Debug)]
+pub enum Mark {
+    Line(&'static [[f32; 2]]),
+    Closed(&'static [[f32; 2]]),
+    /// Centre and radius.
+    Circle([f32; 2], f32),
+}
+
+/// The icon of a plain thing.
+pub const CUBE_ICON: &[Mark] = &[
+    Mark::Closed(&[
+        [12.0, 3.0],
+        [20.0, 7.5],
+        [20.0, 16.5],
+        [12.0, 21.0],
+        [4.0, 16.5],
+        [4.0, 7.5],
+    ]),
+    Mark::Line(&[[4.0, 7.5], [12.0, 12.0], [20.0, 7.5]]),
+    Mark::Line(&[[12.0, 12.0], [12.0, 21.0]]),
+];
+
+/// Which way the editor turns an object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turns {
+    /// About the vertical only.
+    Yaw,
+    /// About the vertical and about its own side and forward axes.
+    Free,
+}
+
+/// A kind of object.
+#[derive(Debug)]
+pub struct ObjectKind {
+    /// Its name in level files, never changed once files have it. A module that others may
+    /// use puts its own name and a dot before it.
+    pub name: &'static str,
+    /// Index into `Catalog::groups`.
+    pub group: usize,
+    pub turns: Turns,
+    /// Its properties, by the section of the inspector that shows them.
+    pub sections: &'static [Section],
+    /// What the user calls an object with these values; its number is added.
+    pub called: fn(&Values) -> &'static str,
+    /// Minimum and maximum corner of an object with these values, in its own frame.
+    pub bounds: fn(&Values) -> [Vec3; 2],
+}
+
+impl ObjectKind {
+    /// The properties of all sections, in the order they are written in files.
+    pub fn properties(&self) -> impl Iterator<Item = &'static Property> + use<> {
+        self.sections.iter().flat_map(|section| section.properties)
+    }
+
+    pub fn property(&self, name: &str) -> Option<&'static Property> {
+        self.properties().find(|property| property.name == name)
+    }
+}
+
+/// Two kinds are the same if they have the same name.
+impl PartialEq for ObjectKind {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+/// A section of the inspector.
+#[derive(Debug)]
+pub struct Section {
+    pub title: &'static str,
+    pub properties: &'static [Property],
+}
+
+/// Something about an object that the editor changes and a level file keeps.
+#[derive(Debug)]
+pub struct Property {
+    /// Its name in level files and in the calls of `editor::EditScene`.
+    pub name: &'static str,
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub kind: PropertyKind,
+    /// Of a new object, and when a file leaves it out.
+    pub default: Value,
+}
+
+#[derive(Debug)]
+pub enum PropertyKind {
+    /// One of several (`Value::Choice`).
+    Choice(&'static [Choice]),
+    /// `Value::Integer` from `least` to `most`; `drag` is the change per point the pointer
+    /// is dragged.
+    Integer { least: i32, most: i32, drag: f32 },
+    /// `Value::Integers`, each from `least` to `most`.
+    Integers {
+        least: i32,
+        most: i32,
+        drag: f32,
+        parts: [Part; 3],
+    },
+    /// `Value::Flag` that exactly one object of the kind has: giving it to one takes it from
+    /// the other. A button, with these labels while another and while this one has it; the
+    /// object list marks the one that has it with `tag`.
+    OnlyOne {
+        take: &'static str,
+        taken: &'static str,
+        tag: &'static str,
+    },
+}
+
+/// An option of a `PropertyKind::Choice`.
+#[derive(Debug)]
+pub struct Choice {
+    /// In level files.
+    pub name: &'static str,
+    /// On its button, which may be narrow.
+    pub label: &'static str,
+    pub hint: &'static str,
+}
+
+/// One number of a `PropertyKind::Integers`.
+#[derive(Debug)]
+pub struct Part {
+    pub letter: &'static str,
+    pub hint: &'static str,
+}
+
+/// The value of a property.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Value {
+    Flag(bool),
+    Integer(i32),
+    Integers([i32; 3]),
+    /// Index into the options.
+    Choice(usize),
+}
+
+impl Property {
+    /// The option of a choice that files call `name`.
+    pub fn option(&self, name: &str) -> Option<Value> {
+        let PropertyKind::Choice(options) = &self.kind else {
+            return None;
+        };
+        let found = options.iter().position(|option| option.name == name);
+        found.map(Value::Choice)
+    }
+
+    /// `value` brought within the limits; the default if it is of another type.
+    pub fn limited(&self, value: Value) -> Value {
+        match (&self.kind, value) {
+            (PropertyKind::Integer { least, most, .. }, Value::Integer(v)) => {
+                Value::Integer(v.clamp(*least, *most))
+            }
+            (PropertyKind::Integers { least, most, .. }, Value::Integers(v)) => {
+                Value::Integers(v.map(|v| v.clamp(*least, *most)))
+            }
+            (PropertyKind::Choice(options), Value::Choice(index)) if index < options.len() => value,
+            (PropertyKind::OnlyOne { .. }, Value::Flag(_)) => value,
+            _ => self.default,
+        }
+    }
+}
+
+/// The values of an object's properties, by name.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Values(Vec<(&'static str, Value)>);
+
+impl Values {
+    pub fn new(values: Vec<(&'static str, Value)>) -> Self {
+        Self(values)
+    }
+
+    pub fn get(&self, name: &str) -> Option<Value> {
+        let found = self.0.iter().find(|(known, _)| *known == name);
+        found.map(|&(_, value)| value)
+    }
+
+    /// The chosen option of `name`, the first if there is no such choice.
+    pub fn choice(&self, name: &str) -> usize {
+        match self.get(name) {
+            Some(Value::Choice(index)) => index,
+            _ => 0,
+        }
+    }
+
+    /// The flag `name`, `false` if there is none.
+    pub fn flag(&self, name: &str) -> bool {
+        self.get(name) == Some(Value::Flag(true))
+    }
+
+    /// The number `name`, 0 if there is none.
+    pub fn integer(&self, name: &str) -> i32 {
+        match self.get(name) {
+            Some(Value::Integer(value)) => value,
+            _ => 0,
+        }
+    }
+
+    /// The numbers `name`, zeros if there are none.
+    pub fn integers(&self, name: &str) -> [i32; 3] {
+        match self.get(name) {
+            Some(Value::Integers(value)) => value,
+            _ => [0; 3],
+        }
+    }
+}
+
+/// An entry of the Add menu.
+#[derive(Debug)]
+pub struct Addition {
+    pub label: &'static str,
+    /// Index into `Catalog::groups`: what it adds one to.
+    pub group: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_are_brought_within_the_limits_of_their_property() {
+        let of = |kind, default| Property {
+            name: "p",
+            label: "",
+            hint: "",
+            kind,
+            default,
+        };
+        let speed = of(
+            PropertyKind::Integer {
+                least: 0,
+                most: 150,
+                drag: 1.0,
+            },
+            Value::Integer(5),
+        );
+        assert_eq!(speed.limited(Value::Integer(900)), Value::Integer(150));
+        assert_eq!(speed.limited(Value::Integer(-1)), Value::Integer(0));
+        // Of another type: the default.
+        assert_eq!(speed.limited(Value::Flag(true)), Value::Integer(5));
+        let choice = of(
+            PropertyKind::Choice(&[Choice {
+                name: "a",
+                label: "A",
+                hint: "",
+            }]),
+            Value::Choice(0),
+        );
+        assert_eq!(choice.limited(Value::Choice(1)), Value::Choice(0));
+    }
+
+    #[test]
+    fn values_are_found_by_name_and_missing_ones_are_nothing() {
+        let values = Values::new(vec![
+            ("type", Value::Choice(1)),
+            ("spin", Value::Integers([1, 2, 3])),
+        ]);
+        assert_eq!((values.choice("type"), values.choice("x")), (1, 0));
+        assert_eq!(values.integers("spin"), [1, 2, 3]);
+        assert_eq!((values.integer("spin"), values.flag("type")), (0, false));
+        assert_eq!(values.get("x"), None);
+    }
+}
