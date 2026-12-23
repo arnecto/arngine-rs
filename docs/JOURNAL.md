@@ -972,3 +972,9 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: none found by the checks.
 - Verification (agent, Windows): `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release` 343 engine and 14 binary pass (8 new: which objects have which rings; each ring turns a car exactly as its key does; 270 degrees without a jump and as one undo step; edge-on; a rolled car lifted and set down again; press without movement; 15 degree snap; the yaw of a tilted obstacle keeps the tilt); the three hashes unchanged; `slice --car` started and closed, exit code 0.
 - Not verified: Linux, the rings on screen, turning with a real mouse.
+
+### 2026-12-23 - editor steps E6-E7 checked on screen - main session
+- Done: E6-E7 delegated to the same Sonnet coder agent (about 24 minutes); looked at the window in the floating layout: both gizmos, one yaw/roll ring drag, one arrow drag along X, two undos back to the start.
+- Time spent: not timed beyond the agent's. Crates used: none. Borrow-checker redesigns: none. `unsafe` added: none. Panics: none.
+- Open: simulated clicks on the floating bar cleared the selection (seen twice before too). The code drops a press that egui consumes, so the likely cause is posted input to a background window (no pointer over it), not the editor; not confirmed with a real mouse.
+- Not verified: real mouse, snap on screen, obstacle yaw field and rings, gizmo in the docked layout.
