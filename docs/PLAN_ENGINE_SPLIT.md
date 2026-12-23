@@ -174,6 +174,7 @@ Checks of **every** step: `cargo fmt --check`, clippy `-D warnings`, `cargo test
 | 5 | Renderer: scene renderer with render layers; `car.wgsl` split into engine and car files | L | **high** | Pictures of step 1 identical pixel for pixel; shader hot reload of both files; frame time |
 | 6 | Levels and editor base: level format with typed objects and named zones; editor, gizmo and panels over object kinds and module sections | L | medium | Old scene files load and give the same hashes; save and load round trip; editor tests pass |
 | 7 | Move: `git mv` into `crates/cars`; engine public API reduced to what is meant | M | low | Hashes and pictures; `cargo tree -p engine` shows no `cars`; a pure move in its own commit |
+| 7a | Tunables in data files: a game changes without rewriting the engine (below) | L | medium | Hashes and pictures with default files; a broken file never panics; fingerprint of the simulation data |
 | 8 | Game API: `Game`, events (zones, timers, module events), camera follow, audio access | M | medium | Headless test: a small game in a test counts a zone entry and a part off, same result twice |
 | 9 | Game UI, level change, restart, saved progress (written atomically; a broken save never panics) | M | low | Tests for broken and missing saves; a level change frees the old world |
 | 10 | `examples/wreck-minute`; `crates/game` with `sound_binding` | M | low | The example imports only `engine` and `cars`; CI builds it |
@@ -200,6 +201,59 @@ Notes on the risky steps:
 
 - **Step 4.** Do it in two commits: first move the fields into a world struct that `CarSim` holds, then invert who calls whom. Rapier takes one hook object per step, so the engine must compose its ground fix with the module's jam hook; a body that today has no hook must keep none, because a hook turns off contact recycling and changes the last bits (spec 3.12, "Ground contacts").
 - **Step 5.** Keep today's draw order: scene, then per pipeline every car, debris, sky, glass last. Do not share or merge buffers in the same step.
+
+
+### Step 7a: tunables in data files (planned, no code yet)
+
+Goal: change a game without rewriting the engine or recompiling it.
+
+**What is in code and what is in files today** (checked by reading the source, 2026-12-23):
+
+| Value | Today |
+|---|---|
+| Car mass, engine, brakes, steering, suspension, tyres, wheels, damage zones, part strength, driving damage, breakage, air | **Files**: `assets/cars/<type>.json`, versioned, hot reloaded |
+| Car list (name, label, model and data file, body profile, panel bands, folds, side bands, bounds) | Code: `enum CarType` in `car_type.rs` and the tables it points to |
+| Deformation, paint damage, lattice, crease, wheel and debris rules | Code: about 160 named constants in the simulation files (`car.rs` not counted) |
+| Sound to event mapping, sound file names, gears, engine pitch, gains | Code: `slice/src/sound_binding.rs` (the `.wav` files are assets) |
+| Key bindings | Code: `BINDINGS` in `car_app.rs`; editor keys also in code |
+| Gamepad | Not supported at all |
+| Camera (chase distance and height, field of view, limits, sensitivity) | Code: `orbit_camera.rs`, `fly_camera.rs`, `car_renderer.rs` |
+| Sun, sky, ambient light | Code: default direction in `sun.rs`, sky colours in `car.wgsl` |
+| Materials and colours (paint, glass, inner, ground, highlight) | Code: `car_renderer.rs` |
+| UI texts | Code, English only; there are no Ukrainian texts and no translation system |
+
+**Two groups, kept apart:**
+
+- *Simulation data* (car parameters, car list and shapes, damage rules, ground, level contents). Every
+  player must have identical values (lockstep). A state hash only shows a difference after the states
+  have diverged, so loading must also give a **fingerprint of the simulation data** that players compare
+  before a run, and that recorded hashes are tied to. Changing such a file during a run is a
+  developer action (hot reload), never silent in a shared run.
+- *Presentation data* (sounds, bindings, camera, light, sky, colours, texts). May differ between players
+  and is never read by the simulation or covered by hashes.
+
+**Rules:**
+
+- A missing or broken file never panics: keep the built-in or last good value and report the file and the
+  reason. For simulation data in a shared run, refuse to start instead of falling back.
+- Each file has a `version`; values are range-checked when loaded.
+- Built-in defaults equal today's values, so the recorded hashes and pictures do not change when a value
+  moves to a file.
+- Move a value when a game needs to change it, not all at once. Constants that describe the method
+  (grid sizes, solver rounds, tolerances) stay in code.
+
+**Order inside the step:** car list and car shapes; presentation data (bindings, sounds, camera, light and
+colours); UI texts with a language choice; then the damage rules a game actually wants to tune.
+
+**Place in the step order:** after step 7 (the data then belongs to `cars`, and files are not moved twice)
+and before step 8, so the game API is written against loaded data. It can use the loading and error
+reporting that step 6 adds for levels.
+
+Size L, risk medium. Extra acceptance: hashes and pictures unchanged with the default files; tests for a
+missing, broken and out-of-range file of each kind; the fingerprint changes when a simulation value does.
+
+Not checked: whether any value of the `.glb` models affects the simulation, and how a missing sound file
+is handled.
 
 ## 6. Other plans and branches
 

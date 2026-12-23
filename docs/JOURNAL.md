@@ -1219,3 +1219,9 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Verification (agent, Windows), after each commit: fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 391, then 393 engine and 29 slice pass (before 383 and 29); sphere, `--physics`, `--car` and crossover hashes and the four pictures unchanged; `--frames 120` exit 0 with and without `--car`. At the end also: titles and log of the posted-key trace equal to the old build's; log lines and pictures of four crashes equal.
 - Metrics recorded, old and new build in turn, two runs each, average ms: `--car --no-vsync --frames 600` 5.61, 5.96 and 5.96, 5.56; `test-two-head-on` 8.90, 8.75 and 9.43, 8.52; step of `--car` over 1,000 ticks 0.058, 0.055 and 0.055, 0.053, of which rapier 0.022, 0.020 and 0.020, 0.020, crushing per denting step 4.06, 3.92 and 3.79, 3.87.
 - Not verified: Linux; the editor and the mouse by hand after this step; resize and close by hand.
+
+### 2026-12-23 - engine split step 4 reviewed, tunables step planned - main session
+- Done: step 4 delegated to an Opus `deep-worker` agent (about 28 minutes, two commits); world and car system code reviewed. Added plan step 7a (tunables in data files) at the owner's request, plan only, from a read-only audit of what is hard-coded.
+- Verification (Windows): fmt and clippy `-D warnings` clean; 393 engine and 29 slice release tests pass; sphere, `--physics` and `--car` hashes unchanged; four pictures byte-identical; the key trace equals the one from before step 3; `--frames 120` exit 0 for both scenes; resize, minimize, restore and close exit 0 (car scene twice, sphere once).
+- Not verified: Linux; mouse, editor panels and sound by hand after this step.
+- Note: the "Layout" section of `CLAUDE.md` does not name the engine world yet.
