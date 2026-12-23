@@ -7,7 +7,7 @@
 //! reaches another module in another way is not seen.
 
 /// The modules that know nothing about cars, each a file `src/<name>.rs`.
-const ENGINE_SIDE: [&str; 22] = [
+const ENGINE_SIDE: [&str; 29] = [
     "app",
     "assets",
     "audio",
@@ -15,12 +15,19 @@ const ENGINE_SIDE: [&str; 22] = [
     "bmp",
     "editor_settings",
     "fly_camera",
+    "follow_camera",
     "gpu",
     "hash",
     "hot_reload",
     "input",
     "orbit_camera",
     "random",
+    "render",
+    "render/mesh",
+    "render/pipeline",
+    "render/props",
+    "render/shade",
+    "shader",
     "shadow",
     "stats",
     "sun",
@@ -61,6 +68,18 @@ fn engine_side_files_name_no_other_module() {
         let source = std::fs::read_to_string(&path).expect("the listed module is a file");
         assert_eq!(forbidden(&source), Vec::<String>::new(), "{module}.rs");
     }
+}
+
+/// The scene shader is joined before that of any module and serves a scene without cars.
+#[test]
+fn the_scene_shader_does_not_name_cars() {
+    let shader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/shaders")
+        .join(crate::render::SHADER_FILE);
+    let source = std::fs::read_to_string(&shader).expect("the scene shader is in the assets");
+    let mut words = source.split(|c: char| !c.is_alphanumeric());
+    let found = words.find(|word| ["car", "cars"].contains(&word.to_lowercase().as_str()));
+    assert_eq!(found, None);
 }
 
 #[test]

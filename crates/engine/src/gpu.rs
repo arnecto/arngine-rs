@@ -3,12 +3,13 @@
 //! the read-back of a frame for `--screenshot`.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
 
 use winit::window::Window;
 
+use crate::shader::ShaderSource;
 use crate::shadow::DEFAULT_SHADOW_MAP_SIZE;
 
 /// Background clear colour from the spec: dark grey (0.05, 0.05, 0.08).
@@ -372,12 +373,12 @@ pub fn create_shadow_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     })
 }
 
-/// Closes the validation error scope opened around the creation of `module` and its
-/// pipelines, turning a caught error into a one-line message.
+/// Closes the validation error scope opened around the creation of `module` from `source` and
+/// of its pipelines, turning a caught error into a one-line message.
 pub fn check_shader(
     scope: wgpu::ErrorScopeGuard,
     module: &wgpu::ShaderModule,
-    shader_file: &Path,
+    source: &ShaderSource,
 ) -> Result<(), String> {
     let Some(err) = pollster::block_on(scope.pop()) else {
         return Ok(());
@@ -397,26 +398,13 @@ pub fn check_shader(
                 .map(str::trim)
                 .find(|line| !line.is_empty())
                 .unwrap_or_default();
-            match &m.location {
-                Some(loc) => {
-                    format!(
-                        "line {}, column {}: {first}",
-                        loc.line_number, loc.line_position
-                    )
-                }
-                None => first.to_string(),
-            }
+            let place = m.location.map(|at| (at.line_number, at.line_position));
+            (place, first.to_string())
         });
-    let summary = match detail {
-        Some(detail) => detail,
-        None => err.to_string(),
-    };
+    let (place, summary) = detail.unwrap_or_else(|| (None, err.to_string()));
     // One line, so a broken file logs exactly one error line.
     let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
-    Err(format!(
-        "shader {} is invalid: {summary}",
-        shader_file.display()
-    ))
+    Err(source.error(place, &summary))
 }
 
 /// Picks the present mode: Fifo (vsync) by default; with `no_vsync`, Immediate if

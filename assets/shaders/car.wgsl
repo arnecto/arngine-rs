@@ -1,64 +1,8 @@
-// Shader of the car scene (spec section 3.12): meshes with their own model matrix,
-// colour and material, lit by the sun and by a sky and ground hemisphere, with sun
-// shadows from two shadow maps (a sharp one around the car, a wide one for the rest)
-// rendered by `vs_shadow` and `vs_shadow_far`, and a sky gradient behind everything.
+// Shader of the cars (spec section 3.12), joined after the engine's `scene.wgsl`, whose
+// lighting, shadows and vertex stages it uses: the materials of a car and of its debris,
+// worn paint with the sharp edges of folds, windows and broken lamps.
 
-// The shade on the ground under one car.
-struct ContactShade {
-    // xy: the car's centre (x, z); zw: its heading (x, z).
-    place: vec4<f32>,
-    // x: how much of the sky the car hides from the ground below it.
-    strength: vec4<f32>,
-}
-
-// Room for this many shades under cars: `MAX_CARS` in `car.rs`.
-const MAX_CARS: u32 = 4u;
-
-struct Uniforms {
-    view_proj: mat4x4<f32>,
-    inverse_view_proj: mat4x4<f32>,
-    // Orthographic view-projections of the light: around the car, and the wide one.
-    light_near: mat4x4<f32>,
-    light_far: mat4x4<f32>,
-    // xyz: direction pointing from the surface towards the sun.
-    light_dir: vec4<f32>,
-    // x, y: normal offset (m) and depth bias of the near map; z, w: of the far one.
-    shadow: vec4<f32>,
-    // xyz: camera position.
-    eye: vec4<f32>,
-    // rgb: colours of the lamps, for their remains.
-    headlight: vec4<f32>,
-    taillight: vec4<f32>,
-    // x: how many entries of `contact` are in use, one per car.
-    contact_count: vec4<f32>,
-    contact: array<ContactShade, MAX_CARS>,
-}
-
-// Set to false at pipeline creation by `--no-shadows`.
-override SHADOWS: bool = true;
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(1) @binding(0) var shadow_near: texture_depth_2d;
-@group(1) @binding(1) var shadow_sampler: sampler_comparison;
-@group(1) @binding(2) var shadow_far: texture_depth_2d;
-
-struct VertexInput {
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-}
-
-// One per mesh instance. The model matrix is rotation and translation only, except for
-// debris.
-struct InstanceInput {
-    @location(2) model_0: vec4<f32>,
-    @location(3) model_1: vec4<f32>,
-    @location(4) model_2: vec4<f32>,
-    @location(5) model_3: vec4<f32>,
-    // rgb: colour; a: above 0 the checker cell size in metres of the matte ground,
-    // otherwise one of the material codes below (as in `car_renderer.rs`).
-    @location(6) colour: vec4<f32>,
-}
-
+// Codes of the materials in the `a` of an instance's colour (as in `car_renderer.rs`).
 const MATTE: f32 = 0.0;
 // Drawn as it is, without light (sparks).
 const GLOW: f32 = -1.0;
@@ -69,172 +13,27 @@ const METAL: f32 = -5.0;
 // Unpainted dark sheet metal.
 const DARK_METAL: f32 = -6.0;
 
-struct VertexOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) world_normal: vec3<f32>,
-    @location(1) world_position: vec3<f32>,
-    // The same at all corners; flat, so that the material codes arrive exactly.
-    @location(2) @interpolate(flat) colour: vec4<f32>,
-}
-
-fn model_matrix(inst: InstanceInput) -> mat4x4<f32> {
-    return mat4x4<f32>(inst.model_0, inst.model_1, inst.model_2, inst.model_3);
-}
-
-@vertex
-fn vs_main(in: VertexInput, inst: InstanceInput) -> VertexOutput {
-    return placed(in, inst);
-}
-
-fn placed(in: VertexInput, inst: InstanceInput) -> VertexOutput {
-    var out: VertexOutput;
-    let model = model_matrix(inst);
-    let world = model * vec4<f32>(in.position, 1.0);
-    out.clip_position = u.view_proj * world;
-    out.world_normal = (model * vec4<f32>(in.normal, 0.0)).xyz;
-    out.world_position = world.xyz;
-    out.colour = inst.colour;
-    return out;
-}
-
-@vertex
-fn vs_shadow(in: VertexInput, inst: InstanceInput) -> @builtin(position) vec4<f32> {
-    return u.light_near * model_matrix(inst) * vec4<f32>(in.position, 1.0);
-}
-
-@vertex
-fn vs_shadow_far(in: VertexInput, inst: InstanceInput) -> @builtin(position) vec4<f32> {
-    return u.light_far * model_matrix(inst) * vec4<f32>(in.position, 1.0);
-}
-
 // Colour of the inner side of the car's sheet metal, glass and parts.
 const INSIDE: vec3<f32> = vec3<f32>(0.075, 0.072, 0.07);
-
-// 0 with the sun at the horizon, 1 from about 30 degrees up.
-fn daylight() -> f32 {
-    return smoothstep(0.02, 0.55, normalize(u.light_dir.xyz).y);
-}
-
-// A low sun is warmer.
-fn sun_colour() -> vec3<f32> {
-    return mix(vec3<f32>(1.0, 0.52, 0.24), vec3<f32>(0.92, 0.87, 0.80), daylight());
-}
-
-fn horizon_colour() -> vec3<f32> {
-    return mix(vec3<f32>(0.62, 0.40, 0.30), vec3<f32>(0.50, 0.61, 0.76), daylight());
-}
-
-fn sky_above(height: f32) -> vec3<f32> {
-    let zenith = mix(vec3<f32>(0.09, 0.14, 0.32), vec3<f32>(0.15, 0.29, 0.60), daylight());
-    return mix(horizon_colour(), zenith, sqrt(clamp(height, 0.0, 1.0)));
-}
-
-// What is mirrored in a direction: the sky, or the ground below the horizon.
-fn surroundings(direction: vec3<f32>) -> vec3<f32> {
-    let ground = vec3<f32>(0.11, 0.105, 0.095) * mix(0.6, 1.0, daylight());
-    return mix(ground, sky_above(direction.y), smoothstep(-0.12, 0.08, direction.y));
-}
-
-// Light from all around: the sky from above, the bounce off the ground from below.
-fn ambient(n: vec3<f32>) -> vec3<f32> {
-    let sky = mix(vec3<f32>(0.25, 0.25, 0.30), vec3<f32>(0.26, 0.31, 0.41), daylight());
-    let ground = vec3<f32>(0.18, 0.155, 0.125) * mix(0.7, 1.0, daylight());
-    return mix(ground, sky, n.y * 0.5 + 0.5);
-}
-
-// Leaves colours as they are and rounds off the highlights above 0.8.
-fn shoulder(colour: vec3<f32>) -> vec3<f32> {
-    let high = vec3<f32>(0.8) + 0.2 * (1.0 - exp(-max(colour - 0.8, vec3<f32>(0.0)) * 5.0));
-    return select(colour, high, colour > vec3<f32>(0.8));
-}
-
-// `v` at length 1, or `other` where it has no direction (a face of no area).
-fn unit_or(v: vec3<f32>, other: vec3<f32>) -> vec3<f32> {
-    let squared = dot(v, v);
-    return select(other, v / sqrt(squared), squared > 1.0e-20);
-}
-
-// The face normal from the neighbouring pixels, turned towards the camera.
-fn face_normal(world: vec3<f32>) -> vec3<f32> {
-    let towards = u.eye.xyz - world;
-    let n = unit_or(cross(dpdx(world), dpdy(world)), normalize(towards));
-    return select(-n, n, dot(n, towards) >= 0.0);
-}
-
-// Nine taps `spread` texels apart, each a filtered comparison of four texels.
-fn filtered(map: texture_depth_2d, uv: vec2<f32>, reference: f32, spread: f32) -> f32 {
-    let step = spread / vec2<f32>(textureDimensions(map));
-    var lit = 0.0;
-    for (var y = -1; y <= 1; y += 1) {
-        for (var x = -1; x <= 1; x += 1) {
-            let tap = uv + vec2<f32>(f32(x), f32(y)) * step;
-            lit += textureSampleCompareLevel(map, shadow_sampler, tap, reference);
-        }
-    }
-    return lit / 9.0;
-}
-
-fn shadow_uv(ndc: vec3<f32>) -> vec2<f32> {
-    return vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-}
-
-// Fraction of sunlight reaching `world`, a point of a face with the normal `n`; points
-// outside both maps are lit. The near map covers the whole shadow of the car at any sun
-// elevation, because a shadow lies along the light.
-fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
-    let near = (u.light_near * vec4<f32>(world + n * u.shadow.x, 1.0)).xyz;
-    if (all(abs(near.xy) < vec2<f32>(0.99)) && near.z >= 0.0 && near.z <= 1.0) {
-        return filtered(shadow_near, shadow_uv(near), near.z - u.shadow.y, 1.6);
-    }
-    let far = (u.light_far * vec4<f32>(world + n * u.shadow.z, 1.0)).xyz;
-    if (all(abs(far.xy) < vec2<f32>(1.0)) && far.z >= 0.0 && far.z <= 1.0) {
-        return filtered(shadow_far, shadow_uv(far), far.z - u.shadow.w, 1.0);
-    }
-    return 1.0;
-}
-
-// Share of the sky that stays visible from a point of the ground next to the cars: what
-// each car leaves of it, multiplied.
-fn under_car(world: vec3<f32>) -> f32 {
-    var open = 1.0;
-    let count = min(u32(u.contact_count.x), MAX_CARS);
-    for (var i = 0u; i < count; i += 1u) {
-        let car = u.contact[i].place;
-        let offset = world.xz - car.xy;
-        let local = vec2<f32>(dot(offset, car.zw), dot(offset, vec2<f32>(-car.w, car.z)));
-        let outside = length(max(abs(local) - vec2<f32>(1.75, 0.4), vec2<f32>(0.0))) - 0.5;
-        open *= 1.0 - u.contact[i].strength.x * (1.0 - smoothstep(-0.5, 0.35, outside));
-    }
-    return open;
-}
-
-@fragment
-fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    return lit(in, front, vec2<f32>(0.0), vec3<f32>(0.0));
-}
 
 // Colours of worn paint: the primer under it and the bare sheet metal.
 const PRIMER: vec3<f32> = vec3<f32>(0.1, 0.1, 0.11);
 const BARE_METAL: vec3<f32> = vec3<f32>(0.62, 0.63, 0.65);
 
+@fragment
+fn fs_car(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    return car_lit(in, front, vec2<f32>(0.0), vec3<f32>(0.0));
+}
+
 // The colour of a point of a mesh. `rise`: how much a crease raises the surface from this
 // pixel to the next one across and down the screen (m). `finish`: on paint, how much of the
 // pixel is scuffed, primer and bare metal (`paint_wear`).
-fn lit(in: VertexOutput, front: bool, rise: vec2<f32>, finish: vec3<f32>) -> vec4<f32> {
-    var material = min(in.colour.a, MATTE);
+fn car_lit(in: VertexOutput, front: bool, rise: vec2<f32>, finish: vec3<f32>) -> vec4<f32> {
+    var material = in.colour.a;
     if (material == GLOW) {
         return vec4<f32>(in.colour.rgb, 1.0);
     }
     var albedo = in.colour.rgb;
-    var open = 1.0;
-    if (in.colour.a > 0.0) {
-        // Darken every other square, so that motion over the ground is visible.
-        let cell = floor(in.world_position.xz / in.colour.a);
-        if (fract((cell.x + cell.y) * 0.5) > 0.25) {
-            albedo *= 0.7;
-        }
-        open = under_car(in.world_position);
-    }
     // A back face is the inside of the car; it is lit on the side that is seen.
     let flat_normal = face_normal(in.world_position);
     var n = unit_or(in.world_normal * select(-1.0, 1.0, front), flat_normal);
@@ -300,25 +99,8 @@ fn lit(in: VertexOutput, front: bool, rise: vec2<f32>, finish: vec3<f32>) -> vec
         mirror = mix(mirror, vec2<f32>(0.18, 0.5), finish.z);
         mirror_tint = mix(mirror_tint, BARE_METAL, finish.z);
     }
-
-    let to_light = normalize(u.light_dir.xyz);
-    let view = normalize(u.eye.xyz - in.world_position);
-    let diffuse = max(dot(n, to_light), 0.0);
-    var shadow = 1.0;
-    if (SHADOWS) {
-        shadow = shadow_factor(in.world_position, flat_normal);
-    }
-    let sun = sun_colour() * shadow;
-    let facing = clamp(dot(n, view), 0.0, 1.0);
-    let fresnel = mirror.x + (mirror.y - mirror.x) * pow(1.0 - facing, 5.0);
-    let halfway = normalize(to_light + view);
-    let glint = highlight * pow(max(dot(n, halfway), 0.0), sharpness) * min(diffuse * 5.0, 1.0);
-    var colour = albedo * (ambient(n) * open + sun * diffuse) * (1.0 - fresnel)
-        + surroundings(reflect(-view, n)) * mirror_tint * fresnel + sun * glint;
-    // The far ground fades into the horizon.
-    let distance = length(u.eye.xyz - in.world_position);
-    colour = mix(colour, horizon_colour(), 1.0 - exp(-max(distance - 40.0, 0.0) / 220.0));
-    return vec4<f32>(shoulder(colour), 1.0);
+    let surface = Surface(albedo, highlight, sharpness, mirror, mirror_tint);
+    return lit(in.world_position, n, flat_normal, u.unshaded.x, surface);
 }
 
 // The ridges of the folded sides of the car (`side_crease.rs`), whose sharp edges are
@@ -346,6 +128,13 @@ struct Creases {
 // direction across the scratches, octahedral, as two 16-bit signed normalized values.
 @group(2) @binding(1) var<storage, read> wear: array<vec2<u32>>;
 const MAX_WEAR: f32 = 2.0;
+
+// The colours of the driven car's lamps, for the remains of broken ones.
+struct Lamps {
+    headlight: vec4<f32>,
+    taillight: vec4<f32>,
+}
+@group(2) @binding(2) var<uniform> lamps: Lamps;
 
 struct PaintOutput {
     @builtin(position) clip_position: vec4<f32>,
@@ -591,31 +380,7 @@ fn fs_paint(in: PaintOutput, @builtin(front_facing) front: bool) -> @location(0)
         finish = paint_wear(in.rest, in.wear, axes[0], lines, widths, rest_x, rest_y);
     }
     let plain = VertexOutput(in.clip_position, in.world_normal, in.world_position, in.colour);
-    return lit(plain, front, rise, finish);
-}
-
-struct SkyOutput {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) ndc: vec2<f32>,
-}
-
-// One triangle over the whole screen, at the far plane.
-@vertex
-fn vs_sky(@builtin(vertex_index) index: u32) -> SkyOutput {
-    var out: SkyOutput;
-    let ndc = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u)) * 2.0 - 1.0;
-    out.clip_position = vec4<f32>(ndc, 1.0, 1.0);
-    out.ndc = ndc;
-    return out;
-}
-
-@fragment
-fn fs_sky(in: SkyOutput) -> @location(0) vec4<f32> {
-    let far = u.inverse_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
-    let direction = normalize(far.xyz / far.w - u.eye.xyz);
-    let towards = max(dot(direction, normalize(u.light_dir.xyz)), 0.0);
-    let sun = sun_colour() * (pow(towards, 3000.0) + 0.12 * pow(towards, 40.0));
-    return vec4<f32>(shoulder(sky_above(direction.y) + sun), 1.0);
+    return car_lit(plain, front, rise, finish);
 }
 
 // Windows and broken lamps. Their vertices carry, in place of a normal, the position in
@@ -779,7 +544,7 @@ fn fs_lamp(in: PaneOutput) -> @location(0) vec4<f32> {
         shadow = shadow_factor(in.world_position, n);
     }
     let light = ambient(n) + sun_colour() * diffuse * shadow;
-    let lens = select(u.taillight.rgb, u.headlight.rgb, code < 1.5);
+    let lens = select(lamps.taillight.rgb, lamps.headlight.rgb, code < 1.5);
     let cell = cells(p * 24.0 + seed * 100.0);
     var colour = vec3<f32>(0.035, 0.035, 0.04) * light * (0.5 + cell.y);
     if (cell.y > 0.62) {

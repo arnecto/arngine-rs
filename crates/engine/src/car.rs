@@ -51,7 +51,7 @@ use crate::profile::{Phase, Profile};
 use crate::side_crease::Ridge;
 use crate::time::DT;
 use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
-use crate::world::{Events, ObjectId, Prop, PropSpec, World, solved_on_ground};
+use crate::world::{Events, ObjectId, Prop, PropLook, PropSpec, World, solved_on_ground};
 
 mod friction;
 #[cfg(test)]
@@ -93,11 +93,12 @@ pub struct StaticBox {
 
 impl StaticBox {
     /// What the world needs to know of it.
-    fn prop(self) -> PropSpec {
+    fn prop(self, look: PropLook) -> PropSpec {
         PropSpec {
             half_extents: self.half_extents,
             friction: FRICTION,
             restitution: RESTITUTION,
+            look,
         }
     }
 }
@@ -106,6 +107,10 @@ impl StaticBox {
 pub const GROUND: StaticBox = StaticBox {
     centre: Vec3::new(0.0, -0.5, 0.0),
     half_extents: Vec3::new(100.0, 0.5, 100.0),
+};
+const GROUND_LOOK: PropLook = PropLook {
+    colour: [0.35, 0.36, 0.34],
+    checker: 2.0,
 };
 /// Wall across the car's path; the face towards the car is the plane x = 0.
 pub const WALL: StaticBox = StaticBox {
@@ -159,7 +164,7 @@ pub enum ObstacleKind {
 }
 
 impl ObstacleKind {
-    /// Every kind, in declaration order (the renderer keeps its meshes in this order).
+    /// Every kind, in declaration order (they are drawn in this order).
     pub const ALL: [Self; 6] = [
         Self::Wall,
         Self::Pillar,
@@ -181,6 +186,22 @@ impl ObstacleKind {
         }
     }
 
+    fn look(self) -> PropLook {
+        PropLook::plain(match self {
+            Self::Wall => [0.55, 0.5, 0.42],
+            Self::Pillar => [0.85, 0.6, 0.1],
+            Self::Ramp => [0.45, 0.32, 0.2],
+            Self::ThinPillar => [0.1, 0.45, 0.75],
+            Self::NarrowBarrier => [0.8, 0.8, 0.76],
+            Self::LowBlock => [0.2, 0.55, 0.3],
+        })
+    }
+
+    /// An obstacle of this kind for the world.
+    fn prop(self) -> PropSpec {
+        self.shape().prop(self.look())
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Wall => "wall",
@@ -197,6 +218,12 @@ impl ObstacleKind {
 /// id of its prop in the world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ObstacleId(ObjectId);
+
+impl ObstacleId {
+    pub fn prop(self) -> ObjectId {
+        self.0
+    }
+}
 
 /// The wall and the pillar of the default scene.
 pub const DEFAULT_WALL: ObstacleId = ObstacleId(ObjectId::from_raw(1));
@@ -754,13 +781,13 @@ impl CarSim {
         mut kits: [Option<Kit>; CarType::ALL.len()],
     ) -> Self {
         layout.cars.truncate(builds.len().min(MAX_CARS));
-        let mut world = World::new(GROUND.prop(), GROUND.centre);
+        let mut world = World::new(GROUND.prop(GROUND_LOOK), GROUND.centre);
         // The default scene can come back at any time (`restore_default`).
         for id in [DEFAULT_WALL.0, DEFAULT_PILLAR.0, DEFAULT_CAR.0] {
             world.ids.use_up(id);
         }
         for obstacle in &layout.obstacles {
-            world.add_prop(obstacle.id.0, obstacle.kind.shape().prop(), obstacle.pose);
+            world.add_prop(obstacle.id.0, obstacle.kind.prop(), obstacle.pose);
         }
         for car in &layout.cars {
             world.ids.use_up(car.id.0);
@@ -1203,6 +1230,11 @@ impl CarSim {
         self.roster += 1;
     }
 
+    /// The world: physics, props and time.
+    pub fn world(&self) -> &World {
+        &self.world
+    }
+
     /// Where `reset` puts everything; the obstacles always stand there.
     pub fn layout(&self) -> &Layout {
         &self.layout
@@ -1246,7 +1278,7 @@ impl CarSim {
             number,
             pose,
         });
-        self.world.add_prop(id.0, kind.shape().prop(), pose);
+        self.world.add_prop(id.0, kind.prop(), pose);
         Some(id)
     }
 
@@ -1291,7 +1323,7 @@ impl CarSim {
                 }
             } else {
                 self.layout.obstacles.insert(index, target);
-                let spec = target.kind.shape().prop();
+                let spec = target.kind.prop();
                 self.world
                     .insert_prop(index + 1, target.id.0, spec, target.pose);
             }

@@ -1,5 +1,5 @@
 //! Engine library: window and the programs it runs, input, GPU setup, assets, audio,
-//! cameras, shadows, the fixed step and, for now, the car scene (being separated,
+//! cameras, the scene renderer, the fixed step and, for now, the car scene (being separated,
 //! `docs/PLAN_ENGINE_SPLIT.md`).
 pub mod app;
 pub mod assets;
@@ -24,6 +24,7 @@ pub mod editor_settings;
 pub mod editor_ui;
 pub mod engine_bay;
 pub mod fly_camera;
+pub mod follow_camera;
 pub mod gpu;
 pub mod hash;
 pub mod hooks;
@@ -36,7 +37,9 @@ pub mod panels;
 pub mod parts;
 pub mod profile;
 pub mod random;
+pub mod render;
 pub mod scene_file;
+pub mod shader;
 pub mod shading;
 pub mod shadow;
 pub mod sheet;

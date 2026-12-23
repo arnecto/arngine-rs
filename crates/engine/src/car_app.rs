@@ -26,6 +26,7 @@ use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
 use crate::input::{Binding, Input, KeyCode};
 use crate::parts::PartState;
 use crate::profile::{Profile, RenderStats};
+use crate::render;
 use crate::scene_file::{SceneData, SceneFiles};
 use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
@@ -276,11 +277,11 @@ impl App for CarApp {
         BINDINGS
     }
 
-    /// The car shader and the data files of all car types, whatever is driven, in the
+    /// The scene and the car shader and the data files of all car types, whatever is driven, in the
     /// order of `CarType::ALL`.
     fn watch_list(&self) -> WatchList {
         WatchList {
-            shader: Some(car_renderer::SHADER_FILE),
+            shaders: &[render::SHADER_FILE, car_renderer::SHADER_FILE],
             files: CarType::ALL
                 .map(|car_type| PathBuf::from(car_type.data_file()))
                 .to_vec(),
@@ -497,7 +498,7 @@ impl App for CarApp {
         }
     }
 
-    /// The car model is read at start only, so the shader is all the scene reloads beside
+    /// The car model is read at start only, so the shaders are all the scene reloads beside
     /// the car data.
     fn reload_shader(&mut self) -> Result<(), String> {
         match &mut self.renderer {
@@ -743,7 +744,7 @@ mod tests {
     #[test]
     fn the_car_data_files_are_watched_by_type() {
         let list = app().watch_list();
-        assert_eq!(list.shader, Some(car_renderer::SHADER_FILE));
+        assert_eq!(list.shaders, ["scene.wgsl", "car.wgsl"]);
         let files = WatchedFiles::new(Path::new("assets"), &list);
         for (index, car_type) in CarType::ALL.into_iter().enumerate() {
             let path = Path::new("assets").join(car_type.data_file());

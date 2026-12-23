@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use crate::car::MAX_CARS;
+use crate::stats::DrawCount;
 
 /// Buckets of a histogram: from `MIN_MS`, each `GROWTH` times wider than the one before,
 /// which reaches past 10 s.
@@ -214,21 +215,6 @@ impl Profile {
             }
         }
         out
-    }
-}
-
-/// Draw calls and triangles.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DrawCount {
-    pub draws: u64,
-    pub triangles: u64,
-}
-
-impl DrawCount {
-    /// Counts one draw call of `triangles` triangles for each of `instances` instances.
-    pub fn draw(&mut self, triangles: u32, instances: u32) {
-        self.draws += 1;
-        self.triangles += u64::from(triangles) * u64::from(instances);
     }
 }
 

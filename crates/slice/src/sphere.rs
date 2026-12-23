@@ -37,7 +37,7 @@ impl SphereDemo {
 impl App for SphereDemo {
     fn watch_list(&self) -> WatchList {
         WatchList {
-            shader: Some("mesh.wgsl"),
+            shaders: &["mesh.wgsl"],
             files: Vec::new(),
         }
     }

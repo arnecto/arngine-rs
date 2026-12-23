@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use engine::assets::{self, MeshData, TextureLoad};
 use engine::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu, RenderOptions};
+use engine::shader::ShaderSource;
 use engine::shadow;
 use engine::texture::{self, ImageRgba8};
 use glam::{Vec3, camera};
@@ -684,13 +685,11 @@ fn build_pipelines(
     shader_file: &Path,
     shadows_enabled: bool,
 ) -> Result<Pipelines, String> {
-    let source = std::fs::read_to_string(shader_file)
-        .map_err(|e| format!("cannot read shader {}: {e}", shader_file.display()))?;
-
+    let source = ShaderSource::read(&[shader_file.to_path_buf()])?;
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("mesh shader"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: wgpu::ShaderSource::Wgsl(source.text().into()),
     });
     let main_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("mesh pipeline layout"),
@@ -777,6 +776,6 @@ fn build_pipelines(
         multiview_mask: None,
         cache: None,
     });
-    gpu::check_shader(scope, &module, shader_file)?;
+    gpu::check_shader(scope, &module, &source)?;
     Ok(Pipelines { main, shadow })
 }

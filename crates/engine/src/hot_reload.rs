@@ -22,8 +22,9 @@ pub const DEBOUNCE: Duration = Duration::from_millis(120);
 /// The files a program watches, besides the meshes and textures in `meshes/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WatchList {
-    /// Name of its shader file in `shaders/`.
-    pub shader: Option<&'static str>,
+    /// Names of its shader files in `shaders/`. A change of one reloads the shaders as a
+    /// whole.
+    pub shaders: &'static [&'static str],
     /// Data files of its own, relative to the assets directory; at most `FileSet::MAX`.
     pub files: Vec<PathBuf>,
 }
@@ -81,7 +82,7 @@ impl Changes {
 /// The files that matter for hot reload, derived from the assets directory.
 #[derive(Clone, Debug)]
 pub struct WatchedFiles {
-    shader_file: Option<PathBuf>,
+    shader_files: Vec<PathBuf>,
     meshes_dir: PathBuf,
     files: Vec<PathBuf>,
 }
@@ -91,9 +92,11 @@ impl WatchedFiles {
     pub fn new(assets_dir: &Path, list: &WatchList) -> Self {
         debug_assert!(list.files.len() <= FileSet::MAX);
         Self {
-            shader_file: list
-                .shader
-                .map(|name| assets_dir.join("shaders").join(name)),
+            shader_files: list
+                .shaders
+                .iter()
+                .map(|name| assets_dir.join("shaders").join(name))
+                .collect(),
             meshes_dir: assets_dir.join("meshes"),
             files: list
                 .files
@@ -103,14 +106,14 @@ impl WatchedFiles {
         }
     }
 
-    /// Classifies one changed path. The shader is the exact shader file; the mesh is
+    /// Classifies one changed path. A shader is exactly a listed shader file; the mesh is
     /// any glTF, binary buffer or GLB file directly in the meshes directory (a mesh
     /// edit may touch the `.gltf`, its `.bin`, or both). A texture is any PNG or JPEG
     /// file directly in the meshes directory (the images a glTF there references).
     /// A program's data file is exactly the listed path. Other files, such as editor
     /// temporary files, are ignored.
     pub fn classify_path(&self, path: &Path) -> Changes {
-        let shader = self.shader_file.as_deref() == Some(path);
+        let shader = self.shader_files.iter().any(|file| file == path);
         let in_meshes_dir = path.parent() == Some(self.meshes_dir.as_path());
         let has_extension = |names: &[&str]| {
             path.extension()
@@ -256,7 +259,7 @@ mod tests {
 
     fn files() -> WatchedFiles {
         let list = WatchList {
-            shader: Some("mesh.wgsl"),
+            shaders: &["mesh.wgsl", "more.wgsl"],
             files: ["one.json", "two.json"]
                 .map(|name| Path::new("data").join(name))
                 .to_vec(),
@@ -289,6 +292,8 @@ mod tests {
     fn classify_paths() {
         let f = files();
         assert_eq!(f.classify_path(&path(&["shaders", "mesh.wgsl"])), SHADER);
+        assert_eq!(f.classify_path(&path(&["shaders", "more.wgsl"])), SHADER);
+        assert!(!f.classify_path(&path(&["shaders", "other.wgsl"])).any());
         assert_eq!(f.classify_path(&path(&["meshes", "slice.gltf"])), MESH);
         assert_eq!(f.classify_path(&path(&["meshes", "slice.bin"])), MESH);
         assert_eq!(f.classify_path(&path(&["meshes", "other.GLB"])), MESH);

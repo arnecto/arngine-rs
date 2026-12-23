@@ -75,12 +75,33 @@ impl ObjectIds {
     }
 }
 
-/// Size and surface of a static box.
+/// How a prop looks. For whoever draws the world: no step reads it and no hash covers it, so
+/// it may differ between players.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropLook {
+    pub colour: [f32; 3],
+    /// The side of the squares of a checker on it (m), 0 for none. A prop with a checker is
+    /// ground to look at: it also shows the soft shades of what stands on it.
+    pub checker: f32,
+}
+
+impl PropLook {
+    /// One colour all over.
+    pub const fn plain(colour: [f32; 3]) -> Self {
+        Self {
+            colour,
+            checker: 0.0,
+        }
+    }
+}
+
+/// Size, surface and looks of a static box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PropSpec {
     pub half_extents: Vec3,
     pub friction: f32,
     pub restitution: f32,
+    pub look: PropLook,
 }
 
 /// A box of the world that nothing moves but `World::place_prop`. The ground is one too.
@@ -89,6 +110,7 @@ pub struct Prop {
     id: ObjectId,
     pose: Pose,
     half_extents: Vec3,
+    look: PropLook,
     body: RigidBodyHandle,
     collider: ColliderHandle,
 }
@@ -104,6 +126,10 @@ impl Prop {
 
     pub fn half_extents(&self) -> Vec3 {
         self.half_extents
+    }
+
+    pub fn look(&self) -> PropLook {
+        self.look
     }
 
     pub fn body(&self) -> RigidBodyHandle {
@@ -235,6 +261,7 @@ impl World {
             id,
             pose,
             half_extents: half,
+            look: spec.look,
             body,
             collider,
         }
@@ -386,11 +413,16 @@ mod tests {
         half_extents: Vec3::new(100.0, 0.5, 100.0),
         friction: 0.6,
         restitution: 0.1,
+        look: PropLook {
+            colour: [0.3; 3],
+            checker: 2.0,
+        },
     };
     const BLOCK: PropSpec = PropSpec {
         half_extents: Vec3::new(1.0, 0.5, 2.0),
         friction: 0.5,
         restitution: 0.0,
+        look: PropLook::plain([0.8, 0.2, 0.1]),
     };
 
     /// A world whose ground has its top at y = 0.
@@ -490,8 +522,8 @@ mod tests {
         assert!(world.place_prop(b, turned));
         let prop = world.props()[2];
         assert_eq!(
-            (prop.pose(), prop.half_extents()),
-            (turned, BLOCK.half_extents)
+            (prop.pose(), prop.half_extents(), prop.look()),
+            (turned, BLOCK.half_extents, BLOCK.look)
         );
         assert_eq!(position(&world, prop.body()), turned.position);
 
@@ -658,6 +690,21 @@ mod tests {
         // The same run again gives the same state.
         let (again, a, b) = falling();
         assert_eq!(again.state_hash(&Bodies(vec![a, b])), hash);
+    }
+
+    /// Two players may see the same props in other colours.
+    #[test]
+    fn looks_change_neither_a_run_nor_its_hash() {
+        let hash = |look| {
+            let mut world = World::new(PropSpec { look, ..GROUND }, Vec3::NEG_Y * 0.5);
+            let id = world.ids.issue();
+            world.add_prop(id, PropSpec { look, ..BLOCK }, at(0.0, 0.5, 0.0));
+            assert!(world.props().iter().all(|prop| prop.look() == look));
+            let (body, _) = throw(&mut world, at(0.5, 3.0, 0.2), Vec3::X);
+            run(&mut world, 60);
+            world.state_hash(&Bodies(vec![body]))
+        };
+        assert_eq!(hash(GROUND.look), hash(BLOCK.look));
     }
 
     /// Notes the pairs it is asked about and how far up the contact points then.

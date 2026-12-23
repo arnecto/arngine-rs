@@ -1,4 +1,5 @@
-//! Frame-time statistics for `--frames <n>` (slice spec section 3.7).
+//! Frame-time statistics for `--frames <n>` (slice spec section 3.7) and the count of what
+//! a frame draws.
 
 /// Summary of frame times, in milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +49,21 @@ pub fn after_warm_up(frame_ms: &[f64]) -> Option<&[f64]> {
 fn nearest_rank(sorted: &[f64], percent: f64) -> f64 {
     let rank = ((percent / 100.0) * sorted.len() as f64).ceil() as usize;
     sorted[rank.clamp(1, sorted.len()) - 1]
+}
+
+/// Draw calls and triangles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DrawCount {
+    pub draws: u64,
+    pub triangles: u64,
+}
+
+impl DrawCount {
+    /// Counts one draw call of `triangles` triangles for each of `instances` instances.
+    pub fn draw(&mut self, triangles: u32, instances: u32) {
+        self.draws += 1;
+        self.triangles += u64::from(triangles) * u64::from(instances);
+    }
 }
 
 #[cfg(test)]
