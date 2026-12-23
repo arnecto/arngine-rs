@@ -17,7 +17,7 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 /// Quiet period after the last change event before a reload runs. Editors often emit
 /// several events per save (truncate, write, rename); they are merged into one reload.
-pub const DEBOUNCE: Duration = Duration::from_millis(120);
+pub(crate) const DEBOUNCE: Duration = Duration::from_millis(120);
 
 /// The files a program watches, besides the meshes and textures in `meshes/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -157,7 +157,7 @@ impl WatchedFiles {
 
 /// Collects changes and releases them once no new change arrived for `DEBOUNCE`.
 #[derive(Debug, Default)]
-pub struct Debouncer {
+pub(crate) struct Debouncer {
     pending: Changes,
     first_change: Option<Instant>,
     last_change: Option<Instant>,
@@ -173,7 +173,7 @@ pub struct ReadyChanges {
 
 impl Debouncer {
     /// Records changes seen at `now`. Changes that touch nothing are ignored.
-    pub fn record(&mut self, changes: Changes, now: Instant) {
+    pub(crate) fn record(&mut self, changes: Changes, now: Instant) {
         if !changes.any() {
             return;
         }
@@ -184,7 +184,7 @@ impl Debouncer {
 
     /// Returns the pending batch once `DEBOUNCE` has passed since the last change
     /// (`now` is the poll time), and resets. Returns `None` while changes are still arriving or nothing is pending.
-    pub fn poll(&mut self, now: Instant) -> Option<ReadyChanges> {
+    pub(crate) fn poll(&mut self, now: Instant) -> Option<ReadyChanges> {
         let (first, last) = (self.first_change?, self.last_change?);
         if now.saturating_duration_since(last) < DEBOUNCE {
             return None;
@@ -199,7 +199,7 @@ impl Debouncer {
 }
 
 /// Watches the assets directory and feeds the debouncer from the main thread.
-pub struct AssetWatcher {
+pub(crate) struct AssetWatcher {
     // Kept alive for as long as events are wanted; dropping it stops watching.
     _watcher: RecommendedWatcher,
     events: Receiver<(Instant, notify::Result<Event>)>,
@@ -210,7 +210,7 @@ pub struct AssetWatcher {
 
 impl AssetWatcher {
     /// Starts a recursive watch on `assets_dir` for the files of the running program.
-    pub fn start(assets_dir: &Path, list: &WatchList) -> Result<Self, String> {
+    pub(crate) fn start(assets_dir: &Path, list: &WatchList) -> Result<Self, String> {
         let (sender, events) = mpsc::channel();
         // Runs on the watcher thread. A send fails only after the receiver is gone,
         // i.e. while shutting down, so the result is ignored.
@@ -233,7 +233,7 @@ impl AssetWatcher {
 
     /// Drains all queued events without blocking and returns a batch when it is ready
     /// to reload. Watcher errors are logged and otherwise ignored.
-    pub fn poll(&mut self, now: Instant) -> Option<ReadyChanges> {
+    pub(crate) fn poll(&mut self, now: Instant) -> Option<ReadyChanges> {
         while !self.disconnected {
             match self.events.try_recv() {
                 Ok((at, Ok(event))) => {

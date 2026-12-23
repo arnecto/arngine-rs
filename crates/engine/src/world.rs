@@ -448,7 +448,7 @@ mod tests {
         }
     }
 
-    /// Adds a moving body the size of a car, whose shape is a convex hull.
+    /// Adds a moving body of 4 m by 1.8 m, whose shape is a convex hull.
     fn throw(world: &mut World, pose: Pose, velocity: Vec3) -> (RigidBodyHandle, ColliderHandle) {
         let half = Vec3::new(2.0, 0.5, 0.9);
         let corners: Vec<_> = (0..8)

@@ -29,11 +29,11 @@ use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Tween};
 /// Directory of the sound files inside `assets`.
 pub const SOUNDS_DIR: &str = "sounds";
 /// The most one-shots that play at the same time.
-pub const MAX_ONE_SHOTS: usize = 12;
+pub(crate) const MAX_ONE_SHOTS: usize = 12;
 /// The most loops that exist at the same time.
-pub const MAX_LOOPS: usize = 8;
+pub(crate) const MAX_LOOPS: usize = 8;
 /// The same one-shot does not start again within this many seconds, unless louder.
-pub const DEFAULT_MIN_REPEAT: f32 = 0.08;
+pub(crate) const DEFAULT_MIN_REPEAT: f32 = 0.08;
 /// How long the start waits for the audio device.
 const START_TIMEOUT: Duration = Duration::from_secs(3);
 /// A positioned sound is at full volume up to this distance (m) from the listener and
@@ -508,7 +508,7 @@ fn decibels(gain: f32) -> Decibels {
 /// The rotation of a listener looking along `forward`: it takes -z to `forward` and +x to
 /// its right, with `up` as up as far as possible (as `kira` expects: unrotated, a listener
 /// faces -z with +x to the right and +y up).
-pub fn look_orientation(forward: Vec3, up: Vec3) -> Quat {
+pub(crate) fn look_orientation(forward: Vec3, up: Vec3) -> Quat {
     let forward = forward.normalize_or(Vec3::NEG_Z);
     let right = forward.cross(up);
     // Looking straight up or down: any right will do.
@@ -655,11 +655,20 @@ mod tests {
 
     #[test]
     fn the_shipped_sounds_decode_and_broken_files_are_errors() {
-        for name in SHIPPED {
-            let data = decode(&shipped(name)).expect(name);
+        // All of `assets/sounds` (sources in `assets/sounds/SOURCES.md`), whoever plays them.
+        let mut count = 0;
+        for entry in std::fs::read_dir(shipped("")).expect("the folder of sounds") {
+            let path = entry.expect("readable").path();
+            if path.extension().is_none_or(|extension| extension != "wav") {
+                continue;
+            }
+            let name = path.display().to_string();
+            let data = decode(&path).expect(&name);
             assert!(data.num_frames() > 1000, "{name}");
             assert!(data.duration() < Duration::from_secs(3), "{name}");
+            count += 1;
         }
+        assert!(count >= 8, "only {count} sounds");
         let broken = std::env::temp_dir().join("arngine_audio_test_broken.wav");
         std::fs::write(&broken, b"RIFF\x10\x00\x00\x00WAVEjunkjunkjunk").expect("temp file");
         let Err(error) = decode(&broken) else {
@@ -669,16 +678,4 @@ mod tests {
         assert!(error.contains("arngine_audio_test_broken.wav"), "{error}");
         assert!(decode(Path::new("no/such/file.wav")).is_err());
     }
-
-    /// The sounds in `assets/sounds` (sources in `assets/sounds/SOURCES.md`).
-    pub(super) const SHIPPED: [&str; 8] = [
-        "impact_light.wav",
-        "impact_heavy.wav",
-        "glass_crack.wav",
-        "glass_shatter.wav",
-        "part_clank.wav",
-        "engine_loop.wav",
-        "tyre_loop.wav",
-        "scrape_loop.wav",
-    ];
 }

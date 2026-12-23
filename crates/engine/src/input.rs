@@ -96,7 +96,7 @@ impl Input {
     }
 
     /// Marks the held Ctrl as part of a shortcut, until it is released.
-    pub fn use_ctrl(&mut self) {
+    pub(crate) fn use_ctrl(&mut self) {
         self.ctrl_chord = true;
     }
 

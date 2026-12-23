@@ -20,8 +20,8 @@ use crate::sun::Sun;
 use crate::world::{ObjectId, World};
 use crate::zone;
 
-pub mod gizmo;
-pub mod keys;
+pub(crate) mod gizmo;
+pub(crate) mod keys;
 #[cfg(test)]
 pub(crate) mod toy;
 
@@ -160,14 +160,14 @@ pub trait EditScene {
 }
 
 /// The object or zone `id`.
-pub fn view<S: EditScene>(scene: &S, id: ObjectId) -> Option<ObjectView<'_>> {
+pub(crate) fn view<S: EditScene>(scene: &S, id: ObjectId) -> Option<ObjectView<'_>> {
     scene
         .object(id)
         .or_else(|| zones(scene).find(|zone| zone.id == id))
 }
 
 /// The zones of a scene, in their order.
-pub fn zones<S: EditScene>(scene: &S) -> impl Iterator<Item = ObjectView<'_>> {
+pub(crate) fn zones<S: EditScene>(scene: &S) -> impl Iterator<Item = ObjectView<'_>> {
     let zones = scene.world().passive.zones.iter();
     zones.map(|(id, zone)| ObjectView {
         id,
@@ -181,7 +181,7 @@ pub fn zones<S: EditScene>(scene: &S) -> impl Iterator<Item = ObjectView<'_>> {
 }
 
 /// How many objects of `group` the scene holds.
-pub fn count<S: EditScene>(scene: &S, group: &'static Group) -> usize {
+pub(crate) fn count<S: EditScene>(scene: &S, group: &'static Group) -> usize {
     let same = |object: &ObjectView| std::ptr::eq(object.group, group);
     scene.objects().chain(zones(scene)).filter(same).count()
 }
@@ -765,7 +765,7 @@ impl<S: EditScene> Editor<S> {
 }
 
 /// Whether the scene has room for what the entry `addition` of the Add menu adds.
-pub fn can_add<S: EditScene>(scene: &S, addition: usize) -> bool {
+pub(crate) fn can_add<S: EditScene>(scene: &S, addition: usize) -> bool {
     let catalog = scene.catalog();
     let entry = catalog.additions.get(addition);
     let group = entry.and_then(|entry| catalog.groups.get(entry.group));

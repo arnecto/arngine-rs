@@ -62,21 +62,21 @@ use crate::sun::{self, Sun};
 use crate::world::ObjectIds;
 use crate::zone::{self, MAX_NAME_CHARS, MAX_ZONES, Zone, ZoneShape, Zones};
 
-pub mod files;
+pub(crate) mod files;
 
 /// The version written into new files.
-pub const FORMAT_VERSION: u32 = 3;
+pub(crate) const FORMAT_VERSION: u32 = 3;
 /// The directory of level files, next to `assets` (the repository root).
 pub const DIR_NAME: &str = assets::SCENES_DIR_NAME;
 /// The longest file name that `plain_name` accepts, without `.json`.
-pub const MAX_NAME_LEN: usize = 64;
+pub(crate) const MAX_NAME_LEN: usize = 64;
 /// Larger files are not read.
 pub const MAX_FILE_BYTES: u64 = 1 << 20;
 /// At most this many characters of a string from a file are quoted in a message.
 const QUOTED_CHARS: usize = 40;
 /// A position this close (m) to the editor's limits is moved onto them; farther is an
 /// error.
-pub const POSITION_TOLERANCE: f32 = 1e-3;
+pub(crate) const POSITION_TOLERANCE: f32 = 1e-3;
 /// A rotation whose squared length is this close to 1 is used as written, bit for bit;
 /// others are normalized.
 const UNIT_TOLERANCE: f64 = 1e-5;
@@ -951,7 +951,7 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), LevelError> {
 /// are dropped. Only ASCII letters, digits, `-` and `_` are allowed (so no path
 /// separators, dots or drive letters), at most `MAX_NAME_LEN` of them, and not a name that
 /// Windows reserves for a device.
-pub fn plain_name(typed: &str) -> Result<&str, LevelError> {
+pub(crate) fn plain_name(typed: &str) -> Result<&str, LevelError> {
     let trimmed = typed.trim();
     let name = trimmed.strip_suffix(".json").unwrap_or(trimmed);
     if name.is_empty() {
@@ -1003,7 +1003,7 @@ pub fn list_levels(dir: &Path) -> Result<Vec<String>, LevelError> {
 }
 
 /// The path of the level called `name` (see `plain_name`) in `dir`.
-pub fn path_in(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn path_in(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.json"))
 }
 
@@ -1262,9 +1262,10 @@ mod tests {
     #[test]
     fn unknown_kinds_are_kept_and_reported() {
         let cone = r#"{"kind": "traffic.cone", "size": [1, 2.5], "note": "[1,\n 2] \"x\" ["}"#;
-        let car = r#"{"kind": "cars.car", "position": "anywhere", "deep": {"a": [null, 0.1]}}"#;
+        let robot =
+            r#"{"kind": "robots.robot", "position": "anywhere", "deep": {"a": [null, 0.1]}}"#;
         let text = file(
-            &format!("{cone}, {}, {car}, {cone}", lamp(1, r#""main": true"#)),
+            &format!("{cone}, {}, {robot}, {cone}", lamp(1, r#""main": true"#)),
             "",
         );
         let level = read(&text).expect("loads");
@@ -1272,7 +1273,7 @@ mod tests {
         assert_eq!(
             level.unknown.warning().expect("a warning"),
             "3 objects of unknown kinds are kept in the level but not shown: \
-             \"traffic.cone\", \"cars.car\""
+             \"traffic.cone\", \"robots.robot\""
         );
         let saved = level.to_json().expect("writes");
         assert_eq!(read(&saved).expect("loads"), level);
@@ -1335,17 +1336,17 @@ mod tests {
     fn poses_that_are_no_numbers_or_have_no_direction_are_errors() {
         // Non-finite values cannot be written in JSON; they are caught anyway.
         let bounds = CUBE;
-        let nan = checked_pose("car", [f32::NAN, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0], bounds);
+        let nan = checked_pose("lamp", [f32::NAN, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0], bounds);
         assert!(matches!(nan, Err(LevelError::NotFinite { .. })));
         let inf = checked_pose(
-            "car",
+            "lamp",
             [0.0, 1.0, 0.0],
             [f32::INFINITY, 0.0, 0.0, 1.0],
             bounds,
         );
         assert!(matches!(inf, Err(LevelError::NotFinite { .. })));
         // Tiny but not zero is still too short to give a direction.
-        let tiny = checked_pose("car", [0.0, 1.0, 0.0], [1e-30, 0.0, 0.0, 0.0], bounds);
+        let tiny = checked_pose("lamp", [0.0, 1.0, 0.0], [1e-30, 0.0, 0.0, 0.0], bounds);
         assert!(matches!(tiny, Err(LevelError::ZeroRotation { .. })));
     }
 

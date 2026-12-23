@@ -105,7 +105,7 @@ pub mod level {
 
 pub mod object {
     pub use crate::object::{
-        Addition, CUBE_ICON, Catalog, Choice, Group, Mark, ObjectKind, OlderReader, Part, Property,
+        Addition, Catalog, Choice, Group, Mark, ObjectKind, OlderReader, Part, Property,
         PropertyKind, Section, Turns, Value, Values,
     };
 }
@@ -140,8 +140,7 @@ pub mod orbit_camera {
 
 pub mod gpu {
     pub use crate::gpu::{
-        CLEAR_COLOR, CaptureError, DEPTH_FORMAT, Frame, Gpu, Picture, RenderOptions, check_shader,
-        create_shadow_sampler,
+        CLEAR_COLOR, DEPTH_FORMAT, Frame, Gpu, RenderOptions, check_shader, create_shadow_sampler,
     };
 }
 

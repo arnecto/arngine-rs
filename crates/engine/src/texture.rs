@@ -24,7 +24,7 @@ impl ImageRgba8 {
 /// Pixel layouts a decoded glTF image can have (mirrors `gltf::image::Format`, so
 /// this module and its tests do not depend on the glTF crate).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PixelFormat {
+pub(crate) enum PixelFormat {
     R8,
     R8G8,
     R8G8B8,
@@ -62,7 +62,7 @@ impl PixelFormat {
 /// clamped to [0, 1] and scaled. Multi-byte values are in native byte order, as the
 /// decoder returns them. The channel values are kept as they are (no colour-space
 /// change). Returns an error when the byte count does not match the size.
-pub fn to_rgba8(
+pub(crate) fn to_rgba8(
     format: PixelFormat,
     width: u32,
     height: u32,
@@ -119,13 +119,13 @@ pub fn to_rgba8(
 }
 
 /// Number of mip levels of a full chain down to 1 x 1: floor(log2(max side)) + 1.
-pub fn mip_level_count(width: u32, height: u32) -> u32 {
+pub(crate) fn mip_level_count(width: u32, height: u32) -> u32 {
     32 - width.max(height).max(1).leading_zeros()
 }
 
 /// Size of mip `level` of a `width` x `height` image: each side halved per level
 /// (rounded down), never below 1.
-pub fn mip_size(width: u32, height: u32, level: u32) -> (u32, u32) {
+pub(crate) fn mip_size(width: u32, height: u32, level: u32) -> (u32, u32) {
     let shrink = |side: u32| side.checked_shr(level).unwrap_or(0).max(1);
     (shrink(width), shrink(height))
 }
@@ -181,7 +181,7 @@ fn downsample(src: &ImageRgba8, (width, height): (u32, u32)) -> ImageRgba8 {
 }
 
 /// sRGB-encoded 8-bit value to linear [0, 1] (IEC 61966-2-1).
-pub fn srgb_to_linear(value: u8) -> f32 {
+pub(crate) fn srgb_to_linear(value: u8) -> f32 {
     let c = f32::from(value) / 255.0;
     if c <= 0.040_45 {
         c / 12.92
@@ -191,7 +191,7 @@ pub fn srgb_to_linear(value: u8) -> f32 {
 }
 
 /// Linear [0, 1] to sRGB-encoded 8-bit value (IEC 61966-2-1), rounded.
-pub fn linear_to_srgb(value: f32) -> u8 {
+pub(crate) fn linear_to_srgb(value: f32) -> u8 {
     let c = value.clamp(0.0, 1.0);
     let s = if c <= 0.003_130_8 {
         c * 12.92

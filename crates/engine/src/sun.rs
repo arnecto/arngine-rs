@@ -1,4 +1,4 @@
-//! The sun of the car scene (spec section 3.12): the direction of its directional light
+//! The sun of a scene (spec section 3.12): the direction of its directional light
 //! as azimuth and elevation. Visual only: the simulation and its hash never see it.
 
 use glam::Vec3;
@@ -7,8 +7,8 @@ use glam::Vec3;
 const LIGHT_DIRECTION: [f32; 3] = [0.5, 0.8, 0.4];
 
 /// Lowest and highest elevation above the horizon, in degrees.
-pub const MIN_ELEVATION: f32 = 5.0;
-pub const MAX_ELEVATION: f32 = 90.0;
+pub(crate) const MIN_ELEVATION: f32 = 5.0;
+pub(crate) const MAX_ELEVATION: f32 = 90.0;
 
 /// Azimuth (from +x towards +z, 0..360) and elevation of a direction, in degrees.
 fn angles_of(direction: Vec3) -> (f32, f32) {

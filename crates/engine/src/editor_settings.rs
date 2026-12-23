@@ -10,14 +10,14 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 /// The file's name.
-pub const FILE_NAME: &str = "editor_settings.json";
+pub(crate) const FILE_NAME: &str = "editor_settings.json";
 /// The only version there is.
 const VERSION: u32 = 1;
 
 /// How the panels are laid out.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum PanelLayout {
+pub(crate) enum PanelLayout {
     /// Panels along the edges of the window.
     #[default]
     Docked,
@@ -28,7 +28,7 @@ pub enum PanelLayout {
 /// The colours of the editor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ThemeName {
+pub(crate) enum ThemeName {
     #[default]
     Graphite,
     Slate,
@@ -37,7 +37,7 @@ pub enum ThemeName {
 
 /// The chosen settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Settings {
+pub(crate) struct Settings {
     pub layout: PanelLayout,
     pub theme: ThemeName,
     /// Gizmo drags move in steps.
@@ -58,7 +58,7 @@ struct Stored {
 }
 
 #[derive(Debug)]
-pub enum SettingsError {
+pub(crate) enum SettingsError {
     Io(io::Error),
     Json(serde_json::Error),
     Version(u32),
@@ -75,7 +75,7 @@ impl fmt::Display for SettingsError {
 }
 
 /// Reads the settings. A missing file gives the defaults.
-pub fn load(path: &Path) -> Result<Settings, SettingsError> {
+pub(crate) fn load(path: &Path) -> Result<Settings, SettingsError> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
@@ -97,7 +97,7 @@ pub fn load(path: &Path) -> Result<Settings, SettingsError> {
 
 /// Writes a temporary file and renames it over `path`, so that a failed write leaves the
 /// old file.
-pub fn save(path: &Path, settings: Settings) -> Result<(), SettingsError> {
+pub(crate) fn save(path: &Path, settings: Settings) -> Result<(), SettingsError> {
     let stored = Stored {
         version: VERSION,
         layout: settings.layout,

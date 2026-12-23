@@ -26,7 +26,7 @@ use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
 use crate::world::{ObjectId, Prop};
 
-pub mod mesh;
+pub(crate) mod mesh;
 mod pipeline;
 mod props;
 mod shade;
@@ -650,7 +650,7 @@ mod tests {
 
     #[test]
     fn the_shadow_maps_cover_a_thing_and_its_shadow_for_every_sun() {
-        // The size of a car, standing on the ground.
+        // About 4.6 m long, standing on the ground.
         let half = Vec3::new(2.3, 0.7, 1.1);
         let thing = Vec3::new(37.3, 0.845, -12.7);
         let ground = Vec3::new(thing.x, 0.0, thing.z);

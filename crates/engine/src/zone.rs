@@ -1,4 +1,4 @@
-//! Named zones of a level: places without a body, for rules to ask about ("is the car on
+//! Named zones of a level: places without a body, for rules to ask about ("is the player on
 //! the ramp?"). They are part of a level's layout and of nothing else: no step reads them
 //! and no hash covers them. The events of a zone come with the game API
 //! (`docs/PLAN_ENGINE_SPLIT.md`, step 8).
@@ -10,12 +10,12 @@ use crate::object::{Group, Mark};
 use crate::world::{ObjectId, ObjectIds};
 
 /// The most zones of a level.
-pub const MAX_ZONES: usize = 64;
+pub(crate) const MAX_ZONES: usize = 64;
 /// The longest name of a zone, in characters.
-pub const MAX_NAME_CHARS: usize = 64;
+pub(crate) const MAX_NAME_CHARS: usize = 64;
 
 /// How the object list shows zones. A static: the editor knows a group by its address.
-pub static GROUP: Group = Group {
+pub(crate) static GROUP: Group = Group {
     title: "ZONES",
     many: "zones",
     // A dashed square.

@@ -9,7 +9,7 @@ use glam::Vec3;
 use crate::level::{Draft, LevelError};
 
 /// The numbers that tell objects of one name apart run from 1 to this.
-pub const MAX_NUMBER: u32 = 9999;
+pub(crate) const MAX_NUMBER: u32 = 9999;
 
 /// Everything a module brings.
 #[derive(Debug)]
@@ -64,7 +64,7 @@ pub enum Mark {
 }
 
 /// The icon of a plain thing.
-pub const CUBE_ICON: &[Mark] = &[
+pub(crate) const CUBE_ICON: &[Mark] = &[
     Mark::Closed(&[
         [12.0, 3.0],
         [20.0, 7.5],

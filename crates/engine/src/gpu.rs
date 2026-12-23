@@ -68,7 +68,7 @@ pub struct Gpu {
 
 /// A frame read back from the GPU: three bytes a pixel (red, green, blue, as stored in
 /// the surface), rows from the top.
-pub struct Picture {
+pub(crate) struct Picture {
     pub width: u32,
     pub height: u32,
     pub rgb: Vec<u8>,
@@ -76,7 +76,7 @@ pub struct Picture {
 
 /// Why `--screenshot` could not produce its file.
 #[derive(Debug)]
-pub enum CaptureError {
+pub(crate) enum CaptureError {
     /// The adapter cannot copy from the window surface.
     CopyUnsupported,
     /// The surface has a format that is not 8-bit RGBA or BGRA.
@@ -209,7 +209,7 @@ impl Gpu {
 
     /// Lets presented frames be read back. Only for `--screenshot`: other runs keep the
     /// surface as it is.
-    pub fn enable_capture(&mut self) -> Result<(), CaptureError> {
+    pub(crate) fn enable_capture(&mut self) -> Result<(), CaptureError> {
         if !self.surface_usages.contains(wgpu::TextureUsages::COPY_SRC) {
             return Err(CaptureError::CopyUnsupported);
         }
@@ -220,17 +220,17 @@ impl Gpu {
     }
 
     /// Reads back the next presented frame; needs `enable_capture`.
-    pub fn request_capture(&mut self) {
+    pub(crate) fn request_capture(&mut self) {
         self.capture_requested = true;
     }
 
     /// The frame read back since the last call.
-    pub fn take_capture(&mut self) -> Option<Result<Picture, CaptureError>> {
+    pub(crate) fn take_capture(&mut self) -> Option<Result<Picture, CaptureError>> {
         self.captured.take()
     }
 
     /// Frames presented so far.
-    pub fn presented(&self) -> u64 {
+    pub(crate) fn presented(&self) -> u64 {
         self.presented
     }
 

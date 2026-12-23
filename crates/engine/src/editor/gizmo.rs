@@ -95,14 +95,14 @@ pub enum Tool {
 
 /// An axis of the world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Axis {
+pub(crate) enum Axis {
     X,
     Y,
     Z,
 }
 
 impl Axis {
-    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+    pub(crate) const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
 
     fn direction(self) -> Vec3 {
         match self {
@@ -115,7 +115,7 @@ impl Axis {
 
 /// What a ring turns, as the arrow and letter keys and the inspector's fields do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ring {
+pub(crate) enum Ring {
     /// About the world's vertical.
     Yaw,
     /// About the object's side axis.
@@ -137,14 +137,14 @@ impl Ring {
 
 /// A part of the gizmo that can be dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Handle {
+pub(crate) enum Handle {
     Move(Axis),
     Turn(Ring),
 }
 
 /// A handle as it is seen.
 #[derive(Clone, Debug)]
-pub struct HandleShape {
+pub(crate) struct HandleShape {
     pub handle: Handle,
     /// The object's origin on screen, in pixels.
     pub centre: [f32; 2],
@@ -154,7 +154,7 @@ pub struct HandleShape {
 
 /// How the panels want the gizmo. The default shows none, as before the first frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct GizmoView {
+pub(crate) struct GizmoView {
     /// The editor's UI is shown.
     pub shown: bool,
     /// Drags move in steps of 0.25 m and turn in steps of 15 degrees.
@@ -240,7 +240,7 @@ fn ring_points(centre: Vec3, normal: Vec3, radius: f32) -> impl Iterator<Item = 
 
 /// How far along the axis from `origin` (unit `axis`) the point closest to `ray` is;
 /// `None` if the ray runs nearly along the axis or the point is behind the camera.
-pub fn axis_parameter(ray: &Ray, origin: Vec3, axis: Vec3) -> Option<f32> {
+pub(crate) fn axis_parameter(ray: &Ray, origin: Vec3, axis: Vec3) -> Option<f32> {
     let cosine = axis.dot(ray.direction);
     let crossing = 1.0 - cosine * cosine;
     if crossing < LEAST_CROSSING {
@@ -254,7 +254,7 @@ pub fn axis_parameter(ray: &Ray, origin: Vec3, axis: Vec3) -> Option<f32> {
 }
 
 /// `value` in whole steps of `step` if `snap`.
-pub fn snapped(value: f32, step: f32, snap: bool) -> f32 {
+pub(crate) fn snapped(value: f32, step: f32, snap: bool) -> f32 {
     if snap {
         (value / step).round() * step
     } else {
@@ -275,18 +275,18 @@ fn distance_to_segment(point: [f32; 2], from: [f32; 2], to: [f32; 2]) -> f32 {
 
 impl<S: EditScene> Editor<S> {
     /// Tells the editor what the panels show, each frame.
-    pub fn set_gizmo_view(&mut self, view: GizmoView) {
+    pub(crate) fn set_gizmo_view(&mut self, view: GizmoView) {
         self.gizmo = view;
     }
 
     /// The handle being dragged.
-    pub fn grabbed_handle(&self) -> Option<Handle> {
+    pub(crate) fn grabbed_handle(&self) -> Option<Handle> {
         self.handle.as_ref().map(|drag| drag.handle)
     }
 
     /// The handles of the selected object; none in run mode, with the Select tool or while
     /// the UI is hidden.
-    pub fn handles(&self, scene: &S, camera: &Camera) -> Vec<HandleShape> {
+    pub(crate) fn handles(&self, scene: &S, camera: &Camera) -> Vec<HandleShape> {
         if !self.gizmo.shown || self.tool == Tool::Select {
             return Vec::new();
         }
@@ -340,7 +340,12 @@ impl<S: EditScene> Editor<S> {
     }
 
     /// The handle under pixel `cursor`, the nearest if there are several.
-    pub fn handle_at(&self, scene: &S, camera: &Camera, cursor: (f64, f64)) -> Option<Handle> {
+    pub(crate) fn handle_at(
+        &self,
+        scene: &S,
+        camera: &Camera,
+        cursor: (f64, f64),
+    ) -> Option<Handle> {
         let at = [cursor.0 as f32, cursor.1 as f32];
         let reach = HIT_DISTANCE * self.gizmo.scale;
         self.handles(scene, camera)

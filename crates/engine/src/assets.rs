@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::texture::{ImageRgba8, PixelFormat, to_rgba8};
 
 /// Name of the scene files' directory, next to `assets`.
-pub const SCENES_DIR_NAME: &str = "scenes";
+pub(crate) const SCENES_DIR_NAME: &str = "scenes";
 
 /// Where a program keeps its files. The program states them and hands them to the window
 /// and to whatever else reads or writes files.

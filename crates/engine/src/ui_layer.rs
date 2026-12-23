@@ -46,7 +46,7 @@ impl UiLayer {
     }
 
     /// Hands a window event to egui. Returns whether egui wants it for itself.
-    pub fn on_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
+    pub(crate) fn on_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
         self.state.on_window_event(window, event).consumed
     }
 

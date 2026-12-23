@@ -3,18 +3,18 @@
 /// Fixed simulation timestep: 1/60 s.
 pub const DT: f32 = 1.0 / 60.0;
 /// At most this many steps run per rendered frame; excess accumulated time is dropped.
-pub const MAX_STEPS_PER_FRAME: u32 = 5;
+pub(crate) const MAX_STEPS_PER_FRAME: u32 = 5;
 
 /// Fixed-step accumulator: turns elapsed frame time into a number of steps.
 #[derive(Default)]
-pub struct Accumulator {
+pub(crate) struct Accumulator {
     accumulated: f32,
 }
 
 impl Accumulator {
     /// Adds `frame_seconds` and returns how many fixed steps to run now (at most
     /// `MAX_STEPS_PER_FRAME`). Time beyond that cap is dropped.
-    pub fn advance(&mut self, frame_seconds: f32) -> u32 {
+    pub(crate) fn advance(&mut self, frame_seconds: f32) -> u32 {
         self.accumulated += frame_seconds.max(0.0);
         let mut steps = 0;
         while self.accumulated >= DT && steps < MAX_STEPS_PER_FRAME {
