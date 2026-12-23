@@ -98,11 +98,6 @@ impl Part {
         &self.drawn
     }
 
-    /// The lattice version and state `drawn` was made for, for drawing it.
-    pub(crate) fn drawn_for(&self) -> (u64, PartState) {
-        self.drawn_for
-    }
-
     /// The rigid body of a loose or free part.
     pub(crate) fn body(&self) -> Option<RigidBodyHandle> {
         self.body

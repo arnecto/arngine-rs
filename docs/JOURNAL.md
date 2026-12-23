@@ -1052,3 +1052,6 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
   Single runs spread by 1 to 3 ms (more in outliers), so these differences are close to the noise. With section timers in both builds (30 rebuilds of the two-car scenes) the mean was 16.7 before and 15.5 after.
 
 Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged; window smoke test on `test-two-tbone` (resize, maximize, minimize, restore, close: exit 0); R not tried by hand, the picture not looked at. The gain does not justify much for itself; keeping or reverting the commit is the owner's choice.
+
+### 2026-12-23 - optimization O3a reverted - main session
+- Done: the owner chose to revert the code of O3a (commit `c48d001`): 0 to 1 ms of gain did not justify the added logic and the risk of a stale mesh. The entry above stays as the record of the measurements.

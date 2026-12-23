@@ -147,6 +147,10 @@ smoke test, journal) and is compared with the step before by alternated runs.
 | O4 | **Parallel crushing loops** (crumple, lattice bend, normal turns) on the same pool | about 2 to 3 ms of a crushing step **(estimate)** | 80 lines | determinism; follow the rule above | Sonnet | after O3b |
 | O5 | **Only if crash p99 is still over 33 ms:** spread one rebuild over two frames (skin first, the rest next), or apply the lattice bend in the vertex shader | unknown until O3b is measured | 150 / 400 lines | one frame of visible mismatch; shader and shadow passes | Sonnet / Opus | last |
 
+**O3a result (2026-12-23): tried and reverted.** Skipping meshes with unchanged inputs gained
+0 to 1 ms of a 10 to 20 ms rebuild (every crash rebuild bends the car), and `write_buffer_with`
+was no faster than `write_buffer`. The estimate of 3 to 8 ms was wrong. Details in the journal.
+
 **Later option, noted 2026-12-23 at the owner's earlier suggestion (not approved, not to be
 built now):** on strong PCs, compute the visible deformation (bent positions and normals) on
 the GPU. It is picture only: the simulation state, its hashes and the collision hulls stay on

@@ -691,98 +691,6 @@ struct Layouts {
     creases: wgpu::BindGroupLayout,
 }
 
-/// What the meshes of a car's body were last made from, to redo only what has changed.
-#[derive(Clone, Copy, PartialEq)]
-struct BodyInputs {
-    /// `CarSim::restarts`: after a rebuilt scene everything is made again.
-    restarts: u64,
-    /// `CarView::damage_version`, `Breakage::version` and `CarView::parts_version`.
-    version: (u64, u64, u64),
-    /// `Lattice::version`.
-    lattice: u64,
-    parts: [PartInputs; PART_COUNT],
-}
-
-/// What the meshes of one part were made from, beside the bend of the car.
-#[derive(Clone, Copy, PartialEq)]
-struct PartInputs {
-    state: PartState,
-    /// `Part::drawn_for`: which drawn points it has.
-    drawn_for: (u64, PartState),
-    /// The sum of the states of its panes while it is not attached; they only go up.
-    glass: u32,
-}
-
-/// Which meshes of the body have to be made again.
-#[derive(Debug, PartialEq)]
-struct Redo {
-    /// The body was dented or bent.
-    dent: bool,
-    /// The bend alone, which is all that moves the running gear and the seats.
-    lattice: bool,
-    /// A window or lamp cracked or broke.
-    glass: bool,
-    /// A part came loose or off the body.
-    missing: bool,
-    /// By part: its own meshes.
-    parts: [bool; PART_COUNT],
-}
-
-impl BodyInputs {
-    fn of(car: CarView, restarts: u64) -> Self {
-        let parts = car.detachable_parts();
-        let breakage = car.breakage();
-        Self {
-            restarts,
-            version: CarGpu::version_of(car),
-            lattice: car.lattice().version(),
-            parts: std::array::from_fn(|i| {
-                let part = &parts[i];
-                let detached = part.state() != PartState::Attached;
-                let own = breakage
-                    .panes()
-                    .iter()
-                    .filter(|pane| detached && pane.part == Some(part.kind()));
-                PartInputs {
-                    state: part.state(),
-                    drawn_for: part.drawn_for(),
-                    glass: own.map(|pane| pane.state as u32).sum(),
-                }
-            }),
-        }
-    }
-
-    /// What differs from `built`, which is `None` before the first upload.
-    fn redo(&self, built: Option<&Self>) -> Redo {
-        let Some(built) = built.filter(|built| built.restarts == self.restarts) else {
-            return Redo {
-                dent: true,
-                lattice: true,
-                glass: true,
-                missing: true,
-                parts: [true; PART_COUNT],
-            };
-        };
-        let lattice = built.lattice != self.lattice;
-        let attached = |part: &PartInputs| part.state == PartState::Attached;
-        Redo {
-            dent: lattice || built.version.0 != self.version.0,
-            lattice,
-            glass: built.version.1 != self.version.1,
-            missing: built
-                .parts
-                .iter()
-                .map(attached)
-                .ne(self.parts.iter().map(attached)),
-            // A hanging part is shaded with the car's bend; one that is off keeps its own.
-            parts: std::array::from_fn(|i| {
-                let now = &self.parts[i];
-                built.parts[i] != *now || (lattice && now.state == PartState::Loose)
-            }),
-        }
-    }
-}
-
 /// What the GPU holds of one car: the meshes of its body, wheels and interior made from
 /// its type's model, its instances, the buffers of its paint and side creases, and what
 /// rebuilding the body needs. Built again when the car's type changes
@@ -806,8 +714,9 @@ struct CarGpu {
     paint_buffer: wgpu::Buffer,
     paint_words: Vec<u32>,
     paint_version: Option<(u64, u64)>,
-    /// What the uploaded body was made from; `None` before the first upload.
-    body_inputs: Option<BodyInputs>,
+    /// `CarView::damage_version`, `Breakage::version` and `CarView::parts_version` of the
+    /// uploaded body; `None` before the first upload.
+    body_version: Option<(u64, u64, u64)>,
     /// `CarSim::restarts` when the body was last brought up to date or found so.
     body_restarts: u64,
     /// Frames the body's rebuild has been put off (`next_rebuild`).
@@ -1092,7 +1001,7 @@ impl CarGpu {
             paint_buffer,
             paint_words: Vec::with_capacity(points * PAINT_WORDS),
             paint_version: None,
-            body_inputs: None,
+            body_version: None,
             body_restarts: 0,
             body_waited: 0,
             modelled: model.is_some(),
@@ -1113,7 +1022,7 @@ impl CarGpu {
         })
     }
 
-    /// The version of the body as the car now has it; a rebuild is due when it changes.
+    /// The version of the body as the car now has it, as `body_version` keeps it.
     fn version_of(car: CarView) -> (u64, u64, u64) {
         (
             car.damage_version(),
@@ -1129,12 +1038,12 @@ impl CarGpu {
     fn rebuild_can_wait(&self, car: CarView, restarts: u64) -> bool {
         self.body_restarts == restarts
             && self
-                .body_inputs
-                .is_some_and(|built| built.version != Self::version_of(car))
+                .body_version
+                .is_some_and(|built| built != Self::version_of(car))
     }
 
-    /// Uploads the body and the parts if the shape differs from the uploaded one, leaving
-    /// the meshes whose inputs are as they were. Returns where the time went if it did.
+    /// Uploads the body and the parts if the shape differs from the uploaded one. Returns
+    /// where the time went if it did.
     fn update_body(
         &mut self,
         gpu: &Gpu,
@@ -1143,20 +1052,13 @@ impl CarGpu {
         out: &mut Vec<f32>,
     ) -> Option<RebuildTimes> {
         let breakage = car.breakage();
+        let version = Self::version_of(car);
         self.body_restarts = restarts;
         self.body_waited = 0;
-        let version = Self::version_of(car);
-        if self
-            .body_inputs
-            .is_some_and(|built| built.version == version)
-        {
+        if self.body_version == Some(version) {
             return None;
         }
-        let inputs = BodyInputs::of(car, restarts);
-        let redo = inputs.redo(self.body_inputs.as_ref());
-        self.body_inputs = Some(inputs);
-        // Most sections follow the shape and which parts are still on the body.
-        let reshaped = redo.dent || redo.missing;
+        self.body_version = Some(version);
         let mut times = RebuildTimes::default();
         let body = car.body();
         let rest = car.body_rest();
@@ -1200,18 +1102,12 @@ impl CarGpu {
             })
         });
         for (look, (mesh, faces)) in self.meshes.iter_mut().zip(&body.looks).enumerate() {
-            // Only the glass and the lamps have panes.
-            let paned = [GLASS, HEADLIGHT, TAILLIGHT].contains(&look);
-            if !(reshaped || redo.glass && paned) {
-                continue;
-            }
             out.clear();
             let keep = |index, part| !missing(part) && opaque(look, index);
             let first = starts.looks[look];
             shaded_vertices(shading, first, (shown, turns), &faces.parts, keep, out);
             mesh.write(gpu, out);
-            // The undamaged positions change only with the triangles that are drawn.
-            if look == PAINT && redo.missing {
+            if look == PAINT {
                 out.clear();
                 let keep = |index, part| !missing(part) && opaque(look, index);
                 rest_vertices(faces, rest, keep, out);
@@ -1220,58 +1116,51 @@ impl CarGpu {
                 });
             }
         }
-        if redo.dent {
-            timed(&mut times.writes, || {
-                write_creases(gpu, &self.crease_buffer, car)
-            });
-        }
-
+        timed(&mut times.writes, || {
+            write_creases(gpu, &self.crease_buffer, car)
+        });
+        // A model brings the dark faces under its parts. For the generated body they are
+        // made where parts are missing: the same triangles, dark and sunk in. Their
+        // borders stay, so there is no gap.
+        out.clear();
+        let interior = &self.interior;
         let model_bay: Option<&EngineBay> = car.model().map(|m| &m.bay);
+        for face in 0..body.inner.len() {
+            // The dark copy of the hood would cover the engine.
+            if model_bay.is_none_or(|bay| bay.under_hood.get(face) != Some(&true)) {
+                shading.push(starts.inner + face, shown, turns, out);
+            }
+        }
         let generated = car.model().is_none();
-        if reshaped {
-            // A model brings the dark faces under its parts. For the generated body they are
-            // made where parts are missing: the same triangles, dark and sunk in. Their
-            // borders stay, so there is no gap.
-            out.clear();
-            let interior = &self.interior;
-            for face in 0..body.inner.len() {
-                // The dark copy of the hood would cover the engine.
-                if model_bay.is_none_or(|bay| bay.under_hood.get(face) != Some(&true)) {
-                    shading.push(starts.inner + face, shown, turns, out);
-                }
-            }
-            let sunk = body
-                .triangles()
-                .filter(|&(_, part)| generated && missing(part))
-                .map(|(triangle, part)| {
-                    triangle.map(|i| {
-                        let point = shown[i as usize];
-                        match part {
-                            Some(kind) if interior[i as usize] == part => point + kind.inward(),
-                            _ => point,
-                        }
-                    })
-                });
-            flat_vertices(sunk, out);
-            self.meshes[INNER_MESH].write(gpu, out);
+        let sunk = body
+            .triangles()
+            .filter(|&(_, part)| generated && missing(part))
+            .map(|(triangle, part)| {
+                triangle.map(|i| {
+                    let point = shown[i as usize];
+                    match part {
+                        Some(kind) if interior[i as usize] == part => point + kind.inward(),
+                        _ => point,
+                    }
+                })
+            });
+        flat_vertices(sunk, out);
+        self.meshes[INNER_MESH].write(gpu, out);
 
-            // The cabin is seen through the windows: the jambs and door cards.
-            let lining_meshes = &mut self.meshes[LINING_MESH..INTERIOR_MESH];
-            let lining = body.lining.iter().zip(&starts.lining);
-            for (mesh, (faces, &first)) in lining_meshes.iter_mut().zip(lining) {
-                out.clear();
-                let keep = |_, part| !missing(part);
-                shaded_vertices(shading, first, (shown, turns), &faces.parts, keep, out);
-                mesh.write(gpu, out);
-            }
+        // The cabin is seen through the windows: the jambs and door cards.
+        let lining_meshes = &mut self.meshes[LINING_MESH..INTERIOR_MESH];
+        let lining = body.lining.iter().zip(&starts.lining);
+        for (mesh, (faces, &first)) in lining_meshes.iter_mut().zip(lining) {
+            out.clear();
+            let keep = |_, part| !missing(part);
+            shaded_vertices(shading, first, (shown, turns), &faces.parts, keep, out);
+            mesh.write(gpu, out);
         }
 
         // The engine bay is seen only once the hood is buckled, loose or off. It lies
         // under the hood, so it follows the body without the buckling.
         let under_hood = car.body_dented();
-        if let (Some(buffers), Some(bay)) = (&mut self.bay, model_bay)
-            && reshaped
-        {
+        if let (Some(buffers), Some(bay)) = (&mut self.bay, model_bay) {
             let [soft, block] = buffers;
             let meshes = &mut self.meshes[BAY_MESH..UNDERBODY_MESH];
             if missing(Some(PartKind::Hood)) || car.hood_height() > 0.0 {
@@ -1306,9 +1195,7 @@ impl CarGpu {
         }
 
         // The underbody bends like the bay, but is always seen.
-        if let (Some(soft), Some(model)) = (&mut self.underbody, car.model())
-            && redo.dent
-        {
+        if let (Some(soft), Some(model)) = (&mut self.underbody, car.model()) {
             let under = &model.underside;
             let meshes = &mut self.meshes[UNDERBODY_MESH..GEAR_MESH];
             let body = (under_hood, rest);
@@ -1327,9 +1214,7 @@ impl CarGpu {
             soft.upload(gpu, &under.soft, meshes, out);
         }
 
-        if let (Some(buffers), Some(model)) = (&mut self.gear, car.model())
-            && redo.lattice
-        {
+        if let (Some(buffers), Some(model)) = (&mut self.gear, car.model()) {
             let gear = &model.underside.gear;
             let meshes = &mut self.meshes[GEAR_MESH..CALIPER_MESH];
             for (point, &at) in buffers.points.iter_mut().zip(&gear.points) {
@@ -1343,51 +1228,44 @@ impl CarGpu {
             buffers.upload(gpu, gear, meshes, out);
         }
 
-        if redo.lattice {
-            // The generated body's seats and dashboard. The inside of the shell needs no
-            // mesh: the car's triangles are drawn from both sides.
-            out.clear();
-            if generated {
-                for (centre, half) in CABIN_BOXES {
-                    let (vertices, indices) = box_mesh(half);
-                    for &index in &indices {
-                        let at = index as usize * FLOATS_PER_VERTEX;
-                        let position = centre + Vec3::from_slice(&vertices[at..]);
-                        let position = position + lattice.offset(position);
-                        out.extend_from_slice(&position.to_array());
-                        out.extend_from_slice(&vertices[at + 3..at + 6]);
-                    }
+        // The generated body's seats and dashboard. The inside of the shell needs no
+        // mesh: the car's triangles are drawn from both sides.
+        out.clear();
+        if generated {
+            for (centre, half) in CABIN_BOXES {
+                let (vertices, indices) = box_mesh(half);
+                for &index in &indices {
+                    let at = index as usize * FLOATS_PER_VERTEX;
+                    let position = centre + Vec3::from_slice(&vertices[at..]);
+                    let position = position + lattice.offset(position);
+                    out.extend_from_slice(&position.to_array());
+                    out.extend_from_slice(&vertices[at + 3..at + 6]);
                 }
             }
-            self.meshes[CABIN_MESH].write(gpu, out);
+        }
+        self.meshes[CABIN_MESH].write(gpu, out);
 
-            // The model's seats and dashboard are rigid but for the bending of the body.
-            let interior_meshes = &mut self.meshes[INTERIOR_MESH..BAY_MESH];
-            for (mesh, cabin) in interior_meshes.iter_mut().zip(&mut self.cabin) {
-                times.turns += cabin.upload(gpu, lattice, mesh, out);
-            }
+        // The model's seats and dashboard are rigid but for the bending of the body.
+        let interior_meshes = &mut self.meshes[INTERIOR_MESH..BAY_MESH];
+        for (mesh, cabin) in interior_meshes.iter_mut().zip(&mut self.cabin) {
+            times.turns += cabin.upload(gpu, lattice, mesh, out);
         }
 
-        if reshaped || redo.glass {
-            let attached = |part| !missing(part);
-            for (panes, mesh) in [
-                (Panes::BrokenLamps, CRACK_MESH),
-                (Panes::Windows, WINDOW_MESH),
-            ] {
-                out.clear();
-                let normals = (&*shading, starts, turns);
-                pane_vertices(panes, body, normals, (shown, rest), breakage, attached, out);
-                self.meshes[mesh].write(gpu, out);
-            }
+        let attached = |part| !missing(part);
+        for (panes, mesh) in [
+            (Panes::BrokenLamps, CRACK_MESH),
+            (Panes::Windows, WINDOW_MESH),
+        ] {
+            out.clear();
+            let normals = (&*shading, starts, turns);
+            pane_vertices(panes, body, normals, (shown, rest), breakage, attached, out);
+            self.meshes[mesh].write(gpu, out);
         }
 
         let part_meshes = self.meshes[WINDOW_MESH + 1..]
             .as_chunks_mut::<PART_MESHES>()
             .0;
-        for ((part, meshes), again) in parts.iter().zip(part_meshes).zip(redo.parts) {
-            if !again {
-                continue;
-            }
+        for (part, meshes) in parts.iter().zip(part_meshes) {
             let kind = Some(part.kind());
             // Empty while the part is attached; then it has no triangles of its own.
             let points = part.drawn();
@@ -2878,78 +2756,6 @@ mod tests {
         assert_eq!(next_rebuild([None, Some(0), Some(0)], 0), Some(1));
         // A car that has waited goes before the driven one.
         assert_eq!(next_rebuild([Some(0), Some(1)], 0), Some(1));
-    }
-
-    #[test]
-    fn only_the_meshes_whose_inputs_changed_are_made_again() {
-        let attached = PartInputs {
-            state: PartState::Attached,
-            drawn_for: (0, PartState::Attached),
-            glass: 0,
-        };
-        let of = |state, lattice| PartInputs {
-            state,
-            drawn_for: (lattice, state),
-            glass: 0,
-        };
-        let mut built = BodyInputs {
-            restarts: 2,
-            version: (4, 1, 3),
-            lattice: 4,
-            parts: [attached; PART_COUNT],
-        };
-        built.parts[0] = of(PartState::Loose, 4);
-        built.parts[1] = of(PartState::Off, 2);
-        let nothing = Redo {
-            dent: false,
-            lattice: false,
-            glass: false,
-            missing: false,
-            parts: [false; PART_COUNT],
-        };
-        assert_eq!(built.redo(Some(&built)), nothing);
-        // The first build (also of a car of another type), and after a reset: everything.
-        let reset = BodyInputs {
-            restarts: 3,
-            ..built
-        };
-        for all in [built.redo(None), reset.redo(Some(&built))] {
-            assert!(all.dent && all.lattice && all.glass && all.missing);
-            assert_eq!(all.parts, [true; PART_COUNT]);
-        }
-        let glass = BodyInputs {
-            version: (4, 2, 3),
-            ..built
-        };
-        let expected = Redo {
-            glass: true,
-            ..nothing
-        };
-        assert_eq!(glass.redo(Some(&built)), expected);
-        // A dent without a bend leaves the running gear, the seats and the parts.
-        let dent = BodyInputs {
-            version: (5, 1, 3),
-            ..built
-        };
-        let redo = dent.redo(Some(&built));
-        assert!(redo.dent && !redo.lattice && !redo.glass && !redo.missing);
-        assert_eq!(redo.parts, [false; PART_COUNT]);
-        // With a bend the hanging part is made again, the one that is off is not.
-        let mut bent = BodyInputs { lattice: 5, ..dent };
-        bent.parts[0] = of(PartState::Loose, 5);
-        let redo = bent.redo(Some(&built));
-        assert!(redo.dent && redo.lattice && !redo.missing);
-        assert!(redo.parts[0] && !redo.parts[1] && !redo.parts[2]);
-        // A hanging part torn off changes its own meshes only.
-        let mut torn = built;
-        torn.parts[0] = of(PartState::Off, 4);
-        let redo = torn.redo(Some(&built));
-        assert!(!redo.dent && !redo.missing && redo.parts[0] && !redo.parts[1]);
-        // A part that comes off the body changes the body too.
-        let mut off = built;
-        off.parts[2] = of(PartState::Off, 4);
-        let redo = off.redo(Some(&built));
-        assert!(redo.missing && !redo.dent && redo.parts[2] && !redo.parts[0]);
     }
 
     #[test]
