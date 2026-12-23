@@ -1317,3 +1317,15 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Done: step 8 delegated to an Opus `deep-worker` agent (about 67 minutes, five commits); the test game read; merge with `claude/eager-bouman-a01e60` dry-run (four small conflicts: `car_app.rs`, `editor_ui/mod.rs`, `level/files.rs`, `JOURNAL.md`).
 - Verification (Windows, one GPU): fmt and clippy `-D warnings` clean with and without `editor`; 500 release tests pass, one ignored; three hashes unchanged; 10 reference pictures byte-identical; key trace equals the one from before step 3; `--frames 120` and a close request exit 0 for both scenes.
 - Not verified: Linux, other GPUs, a game in a window by the main session, resize and minimize after this step, the editor with a mouse.
+
+### 2026-12-23 - engine split step 9: pause, restart, level change, saved progress
+- Done: a game can pause (`paused_tick`, Esc, own or engine's pause menu), restart, change level, quit and keep progress (versioned file in the user's profile, written atomically, unusable files kept aside). Details in `PLAN_ENGINE_SPLIT.md`, "Done in step 9". Step 10 is postponed until the editor is ready (owner). No change to `EXPERIMENT.md`: the slice spec is not touched. Delegated to a Sonnet `standard-worker` agent. Checked: fmt, clippy with and without `editor`, 515 release tests (291 cars, 3 game, 2 third car, 190 engine, 29 slice), the three headless hashes, 10 recorded pictures identical, key script identical, `--frames 120` with and without `--car`; in a window with a temporary game outside the repository: Esc, the engine's menu (Resume, Restart, Quit), a level change, a game's own menu, and the save file.
+- Time spent: one agent session; not measured.
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns: none. Restart and level change are queued and done after the game's callbacks, as the plan said.
+- `unsafe` added: none.
+- Panics, crashes, failures: none. The window hang on close did not show in these runs.
+- AI-agent mistakes: struct update syntax (`..Self::default()`) on a type with `Drop` (compile error); `.count()` on what `World::props` returns, a slice (compile error); a test returned a `let` binding (clippy); an edit script assumed a line of a doc comment that is wrapped differently and stopped halfway.
+- Surprises: the engine's test stage never removed the props of the old level; the new level-change test found it.
+- Metrics recorded (if any): tests 500 to 515.

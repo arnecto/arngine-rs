@@ -1,6 +1,6 @@
 # Plan: separate the engine from the game
 
-Status: written 2026-12-23 from `main` at `41dcd57`, updated the same day for `b98c642` (optimization and physics steps 0 to 3 merged; the library's wheel model is gone). The owner approved starting the split; steps 1 to 8 are done (of 7a only the car list), the rest and the decisions of section 7 marked neither done nor decided are open. Line numbers in section 2 are those of `41dcd57`.
+Status: written 2026-12-23 from `main` at `41dcd57`, updated the same day for `b98c642` (optimization and physics steps 0 to 3 merged; the library's wheel model is gone). The owner approved starting the split; steps 1 to 9 are done (of 7a only the car list), step 10 is postponed until the editor is ready (owner, 2026-12-23), the rest and the decisions of section 7 marked neither done nor decided are open. Line numbers in section 2 are those of `41dcd57`.
 
 Priority (owner, 2026-12-23): **the engine first.** Car and deformation work is paused, and the game starts once the engine is usable for games.
 
@@ -188,8 +188,8 @@ Checks of **every** step: `cargo fmt --check`, clippy `-D warnings`, `cargo test
 | 7 | **Done.** Move: `git mv` into `crates/cars`; engine public API reduced to what is meant | M | low | Hashes and pictures; `cargo tree -p engine` shows no `cars`; a pure move in its own commit |
 | 7a | Tunables in data files: a game changes without rewriting the engine (below) | L | medium | Hashes and pictures with default files; a broken file never panics; fingerprint of the simulation data |
 | 8 | **Done.** Game API: `Game`, events (zones, timers, module events), camera follow, audio access | M | medium | Headless test: a small game in a test counts a zone entry and a part off, same result twice |
-| 9 | UI screens (the small wrapper is done in step 8), level change, restart, saved progress (written atomically; a broken save never panics) | M | low | Tests for broken and missing saves; a level change frees the old world |
-| 10 | `examples/wreck-minute`; `crates/game` with `sound_binding` | M | low | The example imports only `engine` and `cars`; CI builds it |
+| 9 | **Done.** UI screens (the small wrapper is done in step 8), level change, restart, saved progress (written atomically; a broken save never panics) | M | low | Tests for broken and missing saves; a level change frees the old world |
+| 10 | **Postponed** until the editor is ready; the example is then built in the editor. `examples/wreck-minute`; `crates/game` with `sound_binding` | M | low | The example imports only `engine` and `cars`; CI builds it |
 | 11 | For other users: licence, rustdoc on public items, a "first game" page | S | low | `cargo doc` without warnings; a fresh clone builds the example by the page |
 
 Expected friction (borrow checker, metric 7): the game context must lend the world and a module's state at the same time (steps 4 and 8). The plan is separate fields lent separately, not one shared object.
@@ -255,6 +255,15 @@ Done in step 8 (the sketch in section 4 is older; this is what there is):
 - **Cars:** `CarSim::step_inputs` takes a driver's input for each car (the first part of `PLAN_NETWORK.md`, step 1); `step` is that with one driver. The camera and the near shadow map can follow any car or obstacle.
 - **Car list:** a broken list is reported and the built-in one used, which is right for one player. A shared run has to refuse; there is none, so `game::Cars` only says so. A second game in one process may install the same list again.
 - **Open:** random numbers for games; a game's own state is not in `state_hash`; steering is keys only, no axis; bent wheels and engine damage are in the log but no events; `start` after the editor's R does not launch the cars that the level launches, as before; one module per game; the window has one player.
+
+**Order after step 9** (owner, 2026-12-23): step 10 waits for the editor, in which the example game is to be built. Step 11 does not depend on it except for the "builds the example by the page" part of its acceptance.
+
+Done in step 9:
+
+- **Pause.** `Tick::pause` and, in a window, Esc. A paused game gets `Game::paused_tick` instead of `event` and `tick`; nothing moves, time and timers stand, and buttons of the UI are actions there as usual. Events of the step before the pause arrive after it. `Game::pause_menu` draws the game's own menu; without one the engine shows Resume, Restart and Quit. Loops are silent while paused. In the editor (F1) Esc closes the window as before, and programs that are not games keep it (`App::escape`, `wants_exit`, `closing`).
+- **Restart and level change.** `Tick::restart_level`, `change_level(name)` and `quit`. Restart and change are done after the step in which they are asked for, instead of its simulation; then `Game::start` is called and the game is not paused. Both run like a fresh load (tests compare the hashes): the cars are launched as the level says, and held commands are dropped. A restart keeps what `load` added to the level (`Stage::restart`); a change of level does not. A name that cannot be one or a missing file is an error of `change_level`; a file that cannot be loaded is reported and the old level stays.
+- **Saved progress.** `save(key, value)`, `saved(key)`, `forget_saved` and `write_save` (`engine::SaveValue`: `bool`, number or text). One file per game, `<APPDATA>/arngine/<title>/save.json` (Linux: `$XDG_DATA_HOME` or `~/.local/share`, then the same): `{"version": 1, "values": {..}}`, at most 256 values, keys 64 bytes, texts 512 bytes, file 1 MiB. Written to `save.json.tmp` and renamed, when the game asks and when it pauses, restarts, changes level or ends. A file that cannot be used (broken, too large, newer version) is reported and renamed to `save.kept-<n>.json` before the first writing. A title that is no plain folder name is changed and gets its hash. A game without a window keeps its progress in memory unless `Program::saves` gives a folder.
+- **Not there:** the sketch's `Corner` labels and `cx.button` returning `bool` (a button stays an action); a way for a game to see that its save was unusable; several save slots; a change of the title loses the save.
 
 Notes on the risky steps:
 
