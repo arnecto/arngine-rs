@@ -1,6 +1,6 @@
 # Plan: separate the engine from the game
 
-Status: proposal for the owner, 2026-12-23, written from `main` at `41dcd57`. Nothing here is implemented.
+Status: written 2026-12-23 from `main` at `41dcd57`, updated the same day for `b98c642` (optimization and physics steps 0 to 3 merged; the library's wheel model is gone). The owner approved starting the split; steps 1 and 2 are approved, the rest and the decisions of section 7 except the first are open. Line numbers in section 2 are those of `41dcd57`.
 
 Goal: a game is written without touching the engine, and other people can use the engine for their own games. Games are written in Rust, later also in Lua (decision on branch `docs/languages`, commit `6f57211`); Lua itself is out of scope.
 
@@ -31,6 +31,8 @@ Paths are under `crates/engine/src/` unless noted.
 | `car_renderer.rs` (2,668 lines) | Camera, sun, shadows, sky, ground, obstacles, debris **and** car meshes, paint, glass | Split: scene renderer (engine), car layer (module) |
 | `car_renderer.rs:351`, `1784`, `2102` | Chase camera, uniform block with lamp colours and the shade under cars | Follow camera (engine); per-car data to the module |
 | `assets/shaders/car.wgsl` | Lighting and shadows mixed with paint wear, creases, glass, contact shade | Engine shader file plus car shader file |
+| `profile.rs` | Generic timing and histograms, but its phases name car work (crumple, lattice bend, hulls) and it takes `MAX_CARS` | Modules register their phases |
+| `vehicle/` (`bump_stop.rs`, `tyre.rs`, `wheels.rs`), `examples/physics_probe.rs` | The engine's own wheel and tyre model and its measurements | Move to `cars` |
 | `renderer.rs`, `sim.rs`, `physics.rs` | The sphere slice: demo content inside the engine. `sim.rs` also holds `DT`, `Accumulator`, the hash and the random generator, which are generic | Demo to `slice`; the generic items stay |
 | `sun.rs:6` | Takes `LIGHT_DIRECTION` from the sphere renderer | Own constant |
 | `editor.rs:44`, `130-190`, `470` | `Object::Car` or `Obstacle`, `Direction`, `Launch`, spin; `add_car`, `drive`, `set_car_type`; undo stores `Layout`; works on `CarSim` | Editor over a trait of editable objects |
@@ -164,8 +166,8 @@ Checks of **every** step: `cargo fmt --check`, clippy `-D warnings`, `cargo test
 
 | # | Step | Size | Risk | Extra acceptance |
 |---|---|---|---|---|
-| 0 | Settle open branches (decision 1) | S | low | `main` holds what will be kept |
-| 1 | Safety net: one test locks **all** hashes in process; a permanent developer flag saves a picture at tick N | S | low | Test fails if any hash changes; two runs give the same picture |
+| 0 | Settle open branches (decision 1): done for optimization and physics | S | low | `main` holds what will be kept |
+| 1 | Safety net: tests lock the hashes of **all** scene files (a new scene without a value fails); a permanent developer flag saves a picture at tick N | S | low | Test fails if any hash changes; two runs give the same picture |
 | 2 | Untangle leaves: `Pose`, `GRAVITY`, `DT`, hash, random generator, light direction to engine-side modules; sphere demo (`sim`, `physics`, `renderer`) to `slice`; boundary test | M | low | Hashes; sphere slice flags work as before |
 | 3 | Application trait: `window.rs` runs any program; car keys, logging, reload and editor keys move to a car app; input actions; the game states its folders | L | medium | Hashes; every key in the usage text still works; frame time within run-to-run spread |
 | 4 | World: the engine owns the rapier world, static props, ground fix, step, hook chain, object ids, events; cars become a simulation system | L | **high** | Hashes, with bodies added in today's order (ground, props, cars) |
@@ -188,8 +190,8 @@ Notes on the risky steps:
 
 | Work | Overlap | Proposed order |
 |---|---|---|
-| `claude/engine-optimization-0cfc33` (12 commits ahead) | `car.rs`, `car_model.rs`, `car_renderer.rs`, `window.rs`, `slice`, new `profile.rs` | Merge before step 2; `profile.rs` is engine code |
-| `feature/physics-steps` (9 ahead) | `car.rs`, `car_params.rs`, `vehicle.rs`, `slice`, an example | Merge before step 2 (the own tyres stay optional), or accept a manual rebase |
+| `claude/engine-optimization-0cfc33` | | Merged; `profile.rs` is engine code |
+| `feature/physics-steps` | | Merged with the engine's own wheels as the only model; further physics work comes after the split |
 | `feature/lod-select`, `feature/lod-simplify` | New files only (`lod.rs`, `simplify.rs`) | Any time; drawing with LOD (renderer changes) after step 5 |
 | `docs/PLAN_NETWORK.md` | Step 1 changes `CarSim::step`; step 5 changes `window.rs`, `editor.rs` | Its steps 1 to 4 after step 4 here, on the input actions of step 3; step 5 after step 6 |
 | `docs/PLAN_EDITOR.md` | Editor files | Finish open editor work before step 6 |
@@ -199,9 +201,9 @@ Notes on the risky steps:
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Merge optimization and physics branches before the split? | Yes, both first. Moving files under open branches costs more than merging |
+| 1 | Merge optimization and physics branches before the split? | **Done** (merged into `main`) |
 | 2 | Are the sheet, body-split and panel-cage branches still wanted? | Merge or drop them before step 7 |
-| 3 | Start now, or after more gameplay physics work? | Now: every feature added to the car scene first is moved twice |
+| 3 | Start now, or after more gameplay physics work? | **Decided:** split now, physics afterwards (owner, 2026-12-23) |
 | 4 | Crate names | `engine` and `cars` while private; a distinctive engine name (for example `arngine`) only if published to crates.io |
 | 5 | Where does the owner's game live? | In this repository until step 11, then its own repository that depends on the engine |
 | 6 | Game UI: raw `egui`, or an engine wrapper? | A small wrapper (text, button, bar, panel), which Lua can call; raw `egui` as a Rust-only escape |
