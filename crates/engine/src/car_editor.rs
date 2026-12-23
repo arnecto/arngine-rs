@@ -1,11 +1,11 @@
 //! The car scene in the engine's editor: `CarSim` as an `EditScene`, the launch keys and what
 //! the status line says of the cars.
 
-use glam::{Quat, Vec3};
+use glam::Vec3;
 
 use crate::base::Pose;
 use crate::car::launch::Launch;
-use crate::car::{CarId, CarSim, CarSpawn, Layout, Obstacle, ObstacleKind, RAMP_ANGLE_DEG};
+use crate::car::{CarId, CarSim, CarSpawn, Layout, Obstacle};
 use crate::car_objects::{self, Added, CATALOG, DIRECTION, DRIVEN, SPEED, TYPE};
 use crate::car_type::CarType;
 use crate::editor::{self, EditScene, Name, ObjectView, Spawn};
@@ -46,7 +46,7 @@ fn obstacle_view(obstacle: &Obstacle) -> ObjectView<'_> {
         obstacle.id.object(),
         Name::Numbered(kind.name(), number),
         obstacle.pose,
-        car_objects::obstacle_bounds(kind),
+        kind.bounds(),
     )
 }
 
@@ -154,37 +154,24 @@ impl EditScene for CarSim {
     /// where the camera looks. An obstacle stands on the ground at the point itself; a ramp
     /// rises along the driven car's heading, so that the car can drive up it.
     fn add(&mut self, addition: usize, spawn: Spawn) -> Option<ObjectId> {
-        let position = Vec3::new(spawn.at.x, 0.0, spawn.at.z);
         match Added::from_index(addition)? {
             Added::Car(car_type) => {
                 let along = Vec3::new(spawn.facing.x, 0.0, spawn.facing.z);
                 let upright = Pose {
-                    position,
+                    position: Vec3::new(spawn.at.x, 0.0, spawn.at.z),
                     rotation: facing(along.normalize_or(Vec3::X)),
                 };
                 let layout = self.layout();
                 let cars = layout.cars.iter().map(|c| (c.pose, c.car_type.bounds()));
                 let obstacles = layout.obstacles.iter();
-                let bounds = |o: &Obstacle| (o.pose, car_objects::obstacle_bounds(o.kind));
+                let bounds = |o: &Obstacle| (o.pose, o.kind.bounds());
                 let others = cars.chain(obstacles.map(bounds));
                 let pose = free_spot(others, upright, car_type.bounds());
                 let index = self.add_car(car_type, pose).ok()?;
                 Some(self.layout().cars[index].id.object())
             }
             Added::Obstacle(kind) => {
-                let rotation = match kind {
-                    ObstacleKind::Ramp => {
-                        facing(heading(self.car_pose().rotation))
-                            * Quat::from_rotation_z(RAMP_ANGLE_DEG.to_radians())
-                    }
-                    ObstacleKind::Wall
-                    | ObstacleKind::Pillar
-                    | ObstacleKind::ThinPillar
-                    | ObstacleKind::NarrowBarrier
-                    | ObstacleKind::LowBlock => Quat::IDENTITY,
-                };
-                let upright = Pose { position, rotation };
-                let pose = clamped(upright, car_objects::obstacle_bounds(kind));
+                let pose = kind.new_pose(spawn.at, heading(self.car_pose().rotation));
                 self.add_obstacle(kind, pose).map(|id| id.object())
             }
         }
@@ -336,15 +323,16 @@ pub(crate) fn add(editor: &mut Editor, sim: &mut CarSim, what: Added, at: Vec3, 
 mod tests {
     use std::f32::consts::PI;
 
+    use glam::Quat;
+
     use super::*;
     use crate::car::launch::{MAX_SPEED_KMH, MAX_SPIN_DPS};
-    use crate::car::{
-        CAR_REST_HEIGHT, DEFAULT_CAR, DEFAULT_PILLAR, DEFAULT_WALL, MAX_CARS, MAX_OBSTACLES, WALL,
-    };
-    use crate::car_objects::{SPIN, obstacle_bounds};
+    use crate::car::{CAR_REST_HEIGHT, DEFAULT_CAR, DEFAULT_PILLAR, DEFAULT_WALL, MAX_CARS, WALL};
+    use crate::car_objects::SPIN;
     use crate::car_params::CarFiles;
     use crate::editor::{Command, Ray, pick};
     use crate::editor_ui;
+    use crate::obstacle::{MAX_OBSTACLES, ObstacleKind, RAMP_ANGLE_DEG};
     use crate::placement::{AREA, MAX_HEIGHT, floor_height, footprints_overlap};
     use crate::vehicle::CarInput;
 
@@ -506,7 +494,7 @@ mod tests {
         let id = editor.selected().expect("the ramp is selected");
         let ramp = pose_of(&sim, id);
         // On the ground, rising towards where the car looks (-x).
-        let bounds = obstacle_bounds(ObstacleKind::Ramp);
+        let bounds = ObstacleKind::Ramp.bounds();
         assert!((ramp.position.y - floor_height(ramp.rotation, bounds)).abs() < 1e-5);
         let up = ramp.rotation * Vec3::X;
         assert!(up.x < -0.95 && (up.y - RAMP_ANGLE_DEG.to_radians().sin()).abs() < 1e-4);

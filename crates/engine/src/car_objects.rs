@@ -1,15 +1,14 @@
 //! What the car scene brings into levels and the editor (`object::Catalog`): the car and the
 //! obstacles, with their properties and limits.
 
-use glam::Vec3;
-
+use crate::car::MAX_CARS;
 use crate::car::launch::{Direction, Launch, MAX_SPEED_KMH, MAX_SPIN_DPS};
-use crate::car::{MAX_CARS, MAX_OBSTACLES, ObstacleKind};
 use crate::car_type::CarType;
 use crate::object::{
-    Addition, CUBE_ICON, Catalog, Choice, Group, Mark, ObjectKind, Part, Property, PropertyKind,
-    Section, Turns, Value, Values,
+    Addition, Catalog, Choice, Group, Mark, ObjectKind, Part, Property, PropertyKind, Section,
+    Turns, Value, Values,
 };
+use crate::obstacle::{self, ObstacleKind};
 use crate::scene_file;
 
 // The properties of a car.
@@ -46,25 +45,18 @@ pub static CATALOG: Catalog = Catalog {
             most: MAX_CARS,
             needed: "The last car cannot be deleted.",
         },
-        Group {
-            title: "OBSTACLES",
-            many: "obstacles",
-            icon: CUBE_ICON,
-            least: 0,
-            most: MAX_OBSTACLES,
-            needed: "",
-        },
+        obstacle::GROUP,
     ],
     kinds: &KINDS,
     additions: &[
         adds_car("Sedan"),
         adds_car("Crossover"),
-        adds_obstacle("Wall"),
-        adds_obstacle("Pillar"),
-        adds_obstacle("Ramp"),
-        adds_obstacle("Thin pillar"),
-        adds_obstacle("Narrow barrier"),
-        adds_obstacle("Low block"),
+        ObstacleKind::Wall.addition(OBSTACLES),
+        ObstacleKind::Pillar.addition(OBSTACLES),
+        ObstacleKind::Ramp.addition(OBSTACLES),
+        ObstacleKind::ThinPillar.addition(OBSTACLES),
+        ObstacleKind::NarrowBarrier.addition(OBSTACLES),
+        ObstacleKind::LowBlock.addition(OBSTACLES),
     ],
     older: Some(scene_file::read_older),
     keys: KEYS,
@@ -80,13 +72,6 @@ F/V pitch";
 
 const fn adds_car(label: &'static str) -> Addition {
     Addition { label, group: CARS }
-}
-
-const fn adds_obstacle(label: &'static str) -> Addition {
-    Addition {
-        label,
-        group: OBSTACLES,
-    }
 }
 
 /// What an entry of the Add menu adds.
@@ -117,52 +102,13 @@ static KINDS: [ObjectKind; 1 + ObstacleKind::ALL.len()] = [
         called: |values| car_type(values).name(),
         bounds: |values| car_type(values).bounds(),
     },
-    obstacle(
-        "wall",
-        |_| ObstacleKind::Wall.name(),
-        |_| obstacle_bounds(ObstacleKind::Wall),
-    ),
-    obstacle(
-        "pillar",
-        |_| ObstacleKind::Pillar.name(),
-        |_| obstacle_bounds(ObstacleKind::Pillar),
-    ),
-    obstacle(
-        "ramp",
-        |_| ObstacleKind::Ramp.name(),
-        |_| obstacle_bounds(ObstacleKind::Ramp),
-    ),
-    obstacle(
-        "thin-pillar",
-        |_| ObstacleKind::ThinPillar.name(),
-        |_| obstacle_bounds(ObstacleKind::ThinPillar),
-    ),
-    obstacle(
-        "narrow-barrier",
-        |_| ObstacleKind::NarrowBarrier.name(),
-        |_| obstacle_bounds(ObstacleKind::NarrowBarrier),
-    ),
-    obstacle(
-        "low-block",
-        |_| ObstacleKind::LowBlock.name(),
-        |_| obstacle_bounds(ObstacleKind::LowBlock),
-    ),
+    ObstacleKind::Wall.object_kind(OBSTACLES),
+    ObstacleKind::Pillar.object_kind(OBSTACLES),
+    ObstacleKind::Ramp.object_kind(OBSTACLES),
+    ObstacleKind::ThinPillar.object_kind(OBSTACLES),
+    ObstacleKind::NarrowBarrier.object_kind(OBSTACLES),
+    ObstacleKind::LowBlock.object_kind(OBSTACLES),
 ];
-
-const fn obstacle(
-    name: &'static str,
-    called: fn(&Values) -> &'static str,
-    bounds: fn(&Values) -> [Vec3; 2],
-) -> ObjectKind {
-    ObjectKind {
-        name,
-        group: OBSTACLES,
-        turns: Turns::Yaw,
-        sections: &[],
-        called,
-        bounds,
-    }
-}
 
 const CAR_SECTIONS: &[Section] = &[
     Section {
@@ -287,18 +233,6 @@ pub fn kind_of(kind: ObstacleKind) -> &'static ObjectKind {
     &KINDS[1 + index.unwrap_or(0)]
 }
 
-/// The obstacle that `kind` is; `None` for the car.
-pub fn obstacle_of(kind: &ObjectKind) -> Option<ObstacleKind> {
-    let index = KINDS[1..].iter().position(|k| k == kind)?;
-    ObstacleKind::ALL.get(index).copied()
-}
-
-/// Minimum and maximum corner of an obstacle in its own frame.
-pub fn obstacle_bounds(kind: ObstacleKind) -> [Vec3; 2] {
-    let half = kind.shape().half_extents;
-    [-half, half]
-}
-
 /// The values of a car.
 pub fn car_values(car_type: CarType, driven: bool, launch: Launch) -> Values {
     let value = |name| (name, car_value(name, car_type, driven, launch));
@@ -360,11 +294,11 @@ mod tests {
         }
         for kind in ObstacleKind::ALL {
             let described = kind_of(kind);
-            assert_eq!(obstacle_of(described), Some(kind));
+            assert_eq!(ObstacleKind::of(described), Some(kind));
             assert_eq!((described.called)(&Values::default()), kind.name());
             assert_eq!(described.name, kind.name().replace(' ', "-"));
         }
-        assert_eq!(obstacle_of(car_kind()), None);
+        assert_eq!(ObstacleKind::of(car_kind()), None);
         // The Add menu has every type and kind, under its name.
         for (index, addition) in CATALOG.additions.iter().enumerate() {
             let (group, name) = match Added::from_index(index) {

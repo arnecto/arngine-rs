@@ -103,14 +103,14 @@ pub(super) mod tests {
         let params = CarParams::default();
         let mut sim = CarSim::build(layout, velocity, Some(model(car_type)), params);
         if let Some(kind) = kind {
-            let shape = kind.shape();
+            let half = kind.half_extents();
             let x = if kind == ObstacleKind::Wall {
-                -shape.half_extents.x
+                -half.x
             } else {
                 0.0
             };
             let at = Pose {
-                position: Vec3::new(x, shape.half_extents.y, 0.0),
+                position: Vec3::new(x, half.y, 0.0),
                 rotation: Quat::IDENTITY,
             };
             assert!(sim.add_obstacle(kind, at).is_some());

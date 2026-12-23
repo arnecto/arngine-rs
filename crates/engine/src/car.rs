@@ -45,6 +45,7 @@ use crate::debris::{Debris, Material};
 use crate::hash::Fnv1a64;
 use crate::lattice::Lattice;
 use crate::level::Passive;
+use crate::obstacle::{MAX_OBSTACLES, ObstacleKind};
 use crate::paint_damage::{PaintDamage, PaintTopology, Rub};
 use crate::parts::{PART_GROUP, Part, PartState, Parts, WHEEL_GROUP};
 use crate::profile::{Phase, Profile};
@@ -77,8 +78,9 @@ pub const MAX_CARS: usize = 4;
 /// that a light push leaves it parked; faster it coasts.
 const PARKED_SPEED: f32 = 0.5;
 
+/// Of the ground and of the car's parts.
 const FRICTION: f32 = 0.6;
-/// Of the static boxes; the car's parts have none, so crushed metal does not bounce.
+/// Of the ground; the car's parts have none, so crushed metal does not bounce.
 const RESTITUTION: f32 = 0.1;
 
 /// Shallower crushing than this (m) in one step is ignored.
@@ -93,128 +95,30 @@ pub struct StaticBox {
     pub half_extents: Vec3,
 }
 
-impl StaticBox {
-    /// What the world needs to know of it.
-    fn prop(self, look: PropLook) -> PropSpec {
-        PropSpec {
-            half_extents: self.half_extents,
-            friction: FRICTION,
-            restitution: RESTITUTION,
-            look,
-        }
-    }
-}
-
 /// Ground slab; its top face is the plane y = 0.
 pub const GROUND: StaticBox = StaticBox {
     centre: Vec3::new(0.0, -0.5, 0.0),
     half_extents: Vec3::new(100.0, 0.5, 100.0),
 };
-const GROUND_LOOK: PropLook = PropLook {
-    colour: [0.35, 0.36, 0.34],
-    checker: 2.0,
+const GROUND_PROP: PropSpec = PropSpec {
+    half_extents: GROUND.half_extents,
+    friction: FRICTION,
+    restitution: RESTITUTION,
+    look: PropLook {
+        colour: [0.35, 0.36, 0.34],
+        checker: 2.0,
+    },
 };
-/// Wall across the car's path; the face towards the car is the plane x = 0.
+/// The wall of the default scene, across the car's path; the face towards the car is the plane x = 0.
 pub const WALL: StaticBox = StaticBox {
     centre: Vec3::new(-0.5, 1.5, 0.0),
-    half_extents: Vec3::new(0.5, 1.5, 8.0),
+    half_extents: ObstacleKind::Wall.half_extents(),
 };
-/// Square pillar beside the car's path.
+/// The pillar of the default scene, beside the car's path.
 pub const PILLAR: StaticBox = StaticBox {
     centre: Vec3::new(3.0, 2.0, -4.5),
-    half_extents: Vec3::new(0.4, 2.0, 0.4),
+    half_extents: ObstacleKind::Pillar.half_extents(),
 };
-
-/// Thin post, to crease the body along a narrow line. Like the other props added with it,
-/// its centre is not used: none stands in the default scene.
-pub const THIN_PILLAR: StaticBox = StaticBox {
-    centre: Vec3::ZERO,
-    half_extents: Vec3::new(0.125, 2.0, 0.125),
-};
-/// Narrow solid block, for hits on a part of the car's width; 0.6 m wide along z.
-pub const NARROW_BARRIER: StaticBox = StaticBox {
-    centre: Vec3::ZERO,
-    half_extents: Vec3::new(0.25, 0.5, 0.3),
-};
-/// Long low block, to hit the sill and the lower body; 2 m long along z.
-pub const LOW_BLOCK: StaticBox = StaticBox {
-    centre: Vec3::ZERO,
-    half_extents: Vec3::new(0.2, 0.175, 1.0),
-};
-
-/// A launch ramp: a thin plank, which the editor puts down tilted by `RAMP_ANGLE_DEG`.
-/// Its centre is not used: no ramp stands in the default scene.
-pub const RAMP: StaticBox = StaticBox {
-    centre: Vec3::ZERO,
-    half_extents: Vec3::new(2.5, 0.03, 1.5),
-};
-/// How steeply a new ramp rises, in degrees.
-pub const RAMP_ANGLE_DEG: f32 = 15.0;
-
-/// The most obstacles a layout can hold.
-pub const MAX_OBSTACLES: usize = 32;
-
-/// The kinds of static obstacle that can stand in the scene.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObstacleKind {
-    Wall,
-    Pillar,
-    Ramp,
-    ThinPillar,
-    NarrowBarrier,
-    LowBlock,
-}
-
-impl ObstacleKind {
-    /// Every kind, in declaration order (they are drawn in this order).
-    pub const ALL: [Self; 6] = [
-        Self::Wall,
-        Self::Pillar,
-        Self::Ramp,
-        Self::ThinPillar,
-        Self::NarrowBarrier,
-        Self::LowBlock,
-    ];
-
-    /// The box of this kind; its centre is where the default scene has it.
-    pub fn shape(self) -> StaticBox {
-        match self {
-            Self::Wall => WALL,
-            Self::Pillar => PILLAR,
-            Self::Ramp => RAMP,
-            Self::ThinPillar => THIN_PILLAR,
-            Self::NarrowBarrier => NARROW_BARRIER,
-            Self::LowBlock => LOW_BLOCK,
-        }
-    }
-
-    fn look(self) -> PropLook {
-        PropLook::plain(match self {
-            Self::Wall => [0.55, 0.5, 0.42],
-            Self::Pillar => [0.85, 0.6, 0.1],
-            Self::Ramp => [0.45, 0.32, 0.2],
-            Self::ThinPillar => [0.1, 0.45, 0.75],
-            Self::NarrowBarrier => [0.8, 0.8, 0.76],
-            Self::LowBlock => [0.2, 0.55, 0.3],
-        })
-    }
-
-    /// An obstacle of this kind for the world.
-    fn prop(self) -> PropSpec {
-        self.shape().prop(self.look())
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Wall => "wall",
-            Self::Pillar => "pillar",
-            Self::Ramp => "ramp",
-            Self::ThinPillar => "thin pillar",
-            Self::NarrowBarrier => "narrow barrier",
-            Self::LowBlock => "low block",
-        }
-    }
-}
 
 /// Identifies one obstacle for as long as it exists, including through undo and redo: the
 /// id of its prop in the world.
@@ -315,12 +219,12 @@ impl Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        let first = |id, kind: ObstacleKind| Obstacle {
+        let first = |id, kind, place: StaticBox| Obstacle {
             id,
             kind,
             number: 1,
             pose: Pose {
-                position: kind.shape().centre,
+                position: place.centre,
                 rotation: Quat::IDENTITY,
             },
         };
@@ -337,8 +241,8 @@ impl Default for Layout {
             }],
             driven: DEFAULT_CAR,
             obstacles: vec![
-                first(DEFAULT_WALL, ObstacleKind::Wall),
-                first(DEFAULT_PILLAR, ObstacleKind::Pillar),
+                first(DEFAULT_WALL, ObstacleKind::Wall, WALL),
+                first(DEFAULT_PILLAR, ObstacleKind::Pillar, PILLAR),
             ],
         }
     }
@@ -795,7 +699,7 @@ impl CarSim {
         mut kits: [Option<Kit>; CarType::ALL.len()],
     ) -> Self {
         layout.cars.truncate(builds.len().min(MAX_CARS));
-        let mut world = World::new(GROUND.prop(GROUND_LOOK), GROUND.centre);
+        let mut world = World::new(GROUND_PROP, GROUND.centre);
         // The default scene can come back at any time (`restore_default`).
         for id in [DEFAULT_WALL.0, DEFAULT_PILLAR.0, DEFAULT_CAR.0] {
             world.ids.use_up(id);
@@ -3725,7 +3629,7 @@ mod tests {
             assert_eq!(props[0].half_extents(), GROUND.half_extents);
             assert_eq!(props.len(), 1 + sim.layout().obstacles.len(), "{what}");
             for (prop, obstacle) in props[1..].iter().zip(&sim.layout().obstacles) {
-                let half = obstacle.kind.shape().half_extents;
+                let half = obstacle.kind.half_extents();
                 assert_eq!((prop.id(), prop.pose()), (obstacle.id.0, obstacle.pose));
                 assert_eq!(prop.half_extents(), half, "{what}");
                 let body = &sim.world.physics.bodies[prop.body()];

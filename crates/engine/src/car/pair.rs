@@ -526,10 +526,11 @@ mod tests {
 
     use super::*;
     use crate::base::GRAVITY;
-    use crate::car::{CAR_REST_HEIGHT, CarSim, CarSpawn, FRICTION, Layout, ObstacleKind, WALL};
+    use crate::car::{CAR_REST_HEIGHT, CarSim, CarSpawn, FRICTION, Layout, WALL};
     use crate::car_model::{self, CarModel};
     use crate::car_params::CarParams;
     use crate::car_type::CarType::{self, Crossover, Sedan};
+    use crate::obstacle::ObstacleKind;
     use crate::vehicle::CarInput;
     use crate::world::ObjectId;
 

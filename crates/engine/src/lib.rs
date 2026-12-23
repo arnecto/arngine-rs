@@ -35,6 +35,7 @@ pub mod input;
 mod lattice;
 pub mod level;
 pub mod object;
+pub mod obstacle;
 pub mod orbit_camera;
 pub mod paint_damage;
 pub mod panels;

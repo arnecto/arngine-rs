@@ -7,12 +7,13 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::base::Pose;
+use crate::car::CarSim;
 use crate::car::launch::Launch;
-use crate::car::{CarSim, ObstacleKind};
 use crate::car_objects::{self, CATALOG};
 use crate::car_type::CarType;
 use crate::level::{self, Draft, DraftObject, Level, LevelError, LevelObject, UnknownObjects};
 use crate::object::Value;
+use crate::obstacle::ObstacleKind;
 use crate::sun::Sun;
 use crate::zone::Zone;
 
@@ -277,7 +278,7 @@ impl From<Level> for SceneData {
         };
         for object in &level.objects {
             let LevelObject { number, pose, .. } = *object;
-            match car_objects::obstacle_of(object.kind) {
+            match ObstacleKind::of(object.kind) {
                 Some(kind) => scene.obstacles.push(SceneObstacle { kind, number, pose }),
                 None => {
                     if object.values.flag(car_objects::DRIVEN) {
@@ -405,11 +406,12 @@ mod tests {
 
     use super::*;
     use crate::car::launch::Direction;
-    use crate::car::{self, CAR_REST_HEIGHT, DEFAULT_CAR, MAX_CARS, MAX_OBSTACLES};
+    use crate::car::{self, CAR_REST_HEIGHT, DEFAULT_CAR, MAX_CARS};
     use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
     use crate::car_objects::{Added, SPEED, SPIN};
     use crate::editor::Command;
     use crate::level::{DIR_NAME, MAX_FILE_BYTES, list_levels};
+    use crate::obstacle::MAX_OBSTACLES;
     use crate::vehicle::CarInput;
 
     /// A fresh, empty directory for one test.

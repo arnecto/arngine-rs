@@ -184,9 +184,10 @@ mod tests {
     use super::*;
     use crate::base::{GRAVITY, Pose};
     use crate::car::launch::Launch;
-    use crate::car::{CAR_REST_HEIGHT, CarSim, ObstacleKind};
+    use crate::car::{CAR_REST_HEIGHT, CarSim};
     use crate::car_params::CarParams;
     use crate::car_type::CarType;
+    use crate::obstacle::ObstacleKind;
     use crate::vehicle::{CarInput, Vehicle, WHEEL_RADIUS};
 
     const NONE: CarInput = CarInput {

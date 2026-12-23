@@ -20,7 +20,7 @@ use winit::window::Window;
 
 use crate::base::Pose;
 use crate::breakage::{Breakage, PaneKind, PaneState};
-use crate::car::{CAR_REST_HEIGHT, CarSim, CarView, MAX_CARS, ObstacleKind};
+use crate::car::{CAR_REST_HEIGHT, CarSim, CarView, MAX_CARS};
 use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Faces, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PART_COUNT, PartKind,
     Surface, TAILLIGHT, TRIM,
@@ -34,6 +34,7 @@ use crate::fly_camera::{FlyCamera, FlyInput};
 use crate::follow_camera::FollowCamera;
 use crate::gpu::{Gpu, RenderOptions};
 use crate::lattice::{Lattice, Moved, NormalTurns};
+use crate::obstacle::ObstacleKind;
 use crate::orbit_camera::OrbitCamera;
 use crate::parts::PartState;
 use crate::profile::{Phase, RenderStats};
@@ -1424,7 +1425,7 @@ impl CarRenderer {
     ) -> Result<Self, String> {
         let has_assets = assets_dir.is_some();
         let mut scene = SceneRenderer::new(window, options, assets_dir)?;
-        scene.prepare_props(ObstacleKind::ALL.map(|kind| kind.shape().half_extents));
+        scene.prepare_props(ObstacleKind::ALL.map(ObstacleKind::half_extents));
         let layer = CarLayer::new(scene.gpu(), sim)?;
         let mut renderer = Self {
             scene,
