@@ -1,6 +1,6 @@
 //! Renderer of the car scene (spec section 3.12). `CarRenderer` is its front: the engine's
-//! scene renderer (`render`), the layer that draws the cars, the cameras (the chase camera,
-//! or a free one in edit mode), the highlight and the measurements.
+//! scene renderer (`render`), the layer that draws the cars, the camera (the engine's
+//! `ViewCamera`), the highlight and the measurements.
 //!
 //! `CarLayer` draws the cars and their debris in the scene: the body and wheels (from the
 //! loaded model, or generated in code), each mesh with its own vertex buffer, transform,
@@ -35,17 +35,13 @@ use crate::side_crease::MAX_RIDGES;
 use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 use engine::module::base::Pose;
 #[cfg(feature = "editor")]
-use engine::module::editor::gizmo::Camera;
+use engine::module::editor::Ray;
 #[cfg(feature = "editor")]
-use engine::module::editor::{self, Ray};
-use engine::module::fly_camera::{FlyCamera, FlyInput};
-use engine::module::follow_camera::FollowCamera;
+use engine::module::editor::gizmo::Camera;
+use engine::module::fly_camera::FlyInput;
 use engine::module::gpu::{Gpu, RenderOptions};
 use engine::module::log;
 use engine::module::obstacle::ObstacleKind;
-use engine::module::orbit_camera::OrbitCamera;
-#[cfg(feature = "editor")]
-use engine::module::render::FOV_Y_DEGREES;
 use engine::module::render::mesh::{
     FLOATS_PER_INSTANCE, FLOATS_PER_VERTEX, INSTANCE_LAYOUT, Mesh, VERTEX_LAYOUT, box_mesh,
     highlighted, instance, instance_buffer,
@@ -57,6 +53,7 @@ use engine::module::render::{
 use engine::module::stats::DrawCount;
 use engine::module::sun::Sun;
 use engine::module::ui_layer::UiLayer;
+use engine::module::view_camera::ViewCamera;
 use engine::module::world::ObjectId;
 
 /// File name of the cars' shader in `assets/shaders/`, joined after the engine's.
@@ -93,11 +90,6 @@ const DARK_METAL: f32 = -6.0;
 /// By look of the body surface: paint, glass (lenses), trim, chrome, lamps, dark.
 const LOOK_MATERIALS: [f32; LOOK_COUNT] =
     [GLOSSY_PAINT, LENS, MATTE, MIRROR_CHROME, LENS, LENS, MATTE];
-
-/// The camera sits this far to the side of straight behind, so the impact stays visible.
-const CHASE_SIDE_DEGREES: f32 = -25.0;
-/// How fast the camera swings after the car's heading, per second.
-const CHASE_TURN_RATE: f32 = 3.0;
 
 /// Floats per window vertex: position (3) + place in the pane and code (3) + normal (3).
 const FLOATS_PER_WINDOW_VERTEX: usize = 9;
@@ -736,19 +728,9 @@ struct CarLayer {
 pub struct CarRenderer {
     scene: SceneRenderer,
     layer: CarLayer,
-    camera: FollowCamera,
-    /// What the camera and the near shadows follow; `None` for the driven car.
-    follow: Option<ObjectId>,
-    /// `follow` and the driven car of the last frame: the chase camera snaps when they
-    /// change.
-    followed: (Option<ObjectId>, usize),
-    orbit: OrbitCamera,
-    /// Eye and target of the last frame, for picking; `None` before the first one.
-    view: Option<(Vec3, Vec3)>,
-    /// Whether the editor is in edit mode.
-    editing: bool,
-    /// The free camera of edit mode, from its first frame on.
-    fly: Option<FlyCamera>,
+    /// The chase camera, the free one of edit mode, and what they follow (which the near
+    /// shadows follow too).
+    camera: ViewCamera,
     highlight: Option<ObjectId>,
     /// What is measured, if `enable_stats` was called.
     stats: Option<Box<RenderStats>>,
@@ -1438,13 +1420,7 @@ impl CarRenderer {
         let mut renderer = Self {
             scene,
             layer,
-            camera: FollowCamera::new(CHASE_SIDE_DEGREES.to_radians(), CHASE_TURN_RATE),
-            follow: None,
-            followed: (None, 0),
-            orbit: OrbitCamera::default(),
-            view: None,
-            editing: false,
-            fly: None,
+            camera: ViewCamera::new(),
             highlight: None,
             stats: None,
         };
@@ -1478,113 +1454,79 @@ impl CarRenderer {
 
     /// A mouse drag in pixels: looks around with the free camera, else orbits the car.
     pub fn look(&mut self, dx: f32, dy: f32) {
-        match &mut self.fly {
-            Some(fly) => fly.look(dx, dy),
-            None => self.orbit.drag(dx, dy),
-        }
+        self.camera.look(dx, dy);
     }
 
     /// Wheel notches: moves the free camera, else zooms the orbit.
     pub fn scroll(&mut self, lines: f32) {
-        match &mut self.fly {
-            Some(fly) => fly.scroll(lines),
-            None => self.orbit.zoom(lines),
-        }
+        self.camera.scroll(lines);
     }
 
     /// Flies the free camera for a frame of `seconds`; does nothing outside edit mode.
     pub fn fly(&mut self, input: FlyInput, seconds: f32) {
-        if let Some(fly) = &mut self.fly {
-            fly.advance(input, seconds);
-        }
+        self.camera.fly(input, seconds);
     }
 
     /// C: the free camera centres on `point`; outside edit mode, back to the chase view.
     pub fn centre_view(&mut self, point: Vec3) {
-        match &mut self.fly {
-            Some(fly) => fly.centre_on(point),
-            None => self.orbit.reset(),
-        }
+        self.camera.centre_view(point);
     }
 
     /// What the editor wants to see: the free camera (`editing`) instead of the chase
     /// camera, and the object to highlight.
     pub fn set_edit_view(&mut self, editing: bool, highlight: Option<ObjectId>) {
-        self.editing = editing;
+        self.camera.set_editing(editing);
         self.highlight = highlight;
     }
 
     /// What the camera follows from the next frame on: a car or an obstacle, or with `None`
     /// (or something that is not there) the driven car.
     pub fn set_follow(&mut self, id: Option<ObjectId>) {
-        self.follow = id;
+        self.camera.set_follow(id);
     }
 
-    /// The index of the followed car, unless it is something else, and where it is.
-    fn subject(&self, sim: &CarSim) -> (Option<usize>, Pose) {
-        let followed = self
-            .follow
-            .and_then(|id| Some((sim.index_of_object(id), sim.pose_of_object(id)?)));
-        followed.unwrap_or_else(|| (Some(sim.driven_index()), sim.car_pose()))
-    }
-
-    /// The eye and the look-at point of this frame. The free camera starts from the view
-    /// of the frame before, so entering edit mode does not jump.
-    fn view(&mut self, sim: &CarSim) -> (Vec3, Vec3) {
-        // Another car is driven or followed now: the chase camera starts from its heading
-        // (the orbit offset stays).
-        let followed = (self.follow, sim.driven_index());
-        if followed != self.followed {
-            self.followed = followed;
-            self.camera.snap();
-        }
-        if self.editing
-            && let Some((eye, target)) = self.view
-        {
-            let fly = self
-                .fly
-                .get_or_insert_with(|| FlyCamera::from_view(eye, target));
-            return fly.view();
-        }
-        self.fly = None;
-        self.camera
-            .update(self.subject(sim).1, sim.time(), &self.orbit)
+    /// The followed thing: its id, the index of the car if it is one, and where it is.
+    fn subject(&self, sim: &CarSim) -> (Option<ObjectId>, Option<usize>, Pose) {
+        let followed = self.camera.follow().and_then(|id| {
+            let pose = sim.pose_of_object(id)?;
+            Some((Some(id), sim.index_of_object(id), pose))
+        });
+        followed.unwrap_or_else(|| {
+            let driven = sim.driven_index();
+            let id = sim.layout().cars.get(driven).map(|car| car.id.object());
+            (id, Some(driven), sim.car_pose())
+        })
     }
 
     /// The eye and the look-at point of the last drawn frame; `None` before the first.
     pub fn last_view(&self) -> Option<(Vec3, Vec3)> {
-        self.view
+        self.camera.last_view()
     }
 
     /// The camera of the picture being drawn: in edit mode the free camera as it is now,
     /// which this frame shows, else that of the last frame.
     #[cfg(feature = "editor")]
     pub fn camera(&self) -> Camera {
-        let free = self.fly.as_ref().filter(|_| self.editing);
-        let (eye, target) = free
-            .map(FlyCamera::view)
-            .or(self.view)
-            .unwrap_or((Vec3::ZERO, Vec3::X));
-        let config = &self.scene.gpu().config;
-        Camera {
-            eye,
-            target,
-            fov_y: FOV_Y_DEGREES.to_radians(),
-            size: (config.width as f32, config.height as f32),
-        }
+        self.camera.camera(self.size())
     }
 
     /// The ray from that camera through the window pixel `cursor`.
     #[cfg(feature = "editor")]
     pub fn cursor_ray(&self, cursor: (f64, f64)) -> Ray {
-        self.camera().ray(cursor)
+        self.camera.cursor_ray(cursor, self.size())
     }
 
     /// The point on the ground the camera of the last frame looks at.
     #[cfg(feature = "editor")]
     pub fn look_point(&self) -> Vec3 {
-        let (eye, target) = self.view.unwrap_or((Vec3::ZERO, Vec3::X));
-        editor::look_point(eye, target)
+        self.camera.look_point()
+    }
+
+    /// The size of the window surface in pixels.
+    #[cfg(feature = "editor")]
+    fn size(&self) -> (f32, f32) {
+        let config = &self.scene.gpu().config;
+        (config.width as f32, config.height as f32)
     }
 
     pub fn gpu_mut(&mut self) -> &mut Gpu {
@@ -1632,8 +1574,8 @@ impl CarRenderer {
         };
         let acquire_time = start.elapsed();
         let start = Instant::now();
-        let (eye, target) = self.view(sim);
-        self.view = Some((eye, target));
+        let (subject, _, pose) = self.subject(sim);
+        let (eye, target) = self.camera.update(subject, pose, sim.time());
         let gpu = self.scene.gpu();
         self.layer
             .update_lamps(gpu, [colours[HEADLIGHT], colours[TAILLIGHT]]);
@@ -1676,7 +1618,7 @@ impl CarRenderer {
         let start = Instant::now();
         let debris = self.layer.update_debris(gpu, sim, &colours);
         upload_time += start.elapsed();
-        let (near, focus) = self.subject(sim);
+        let (_, near, focus) = self.subject(sim);
         let view = SceneView {
             eye,
             target,

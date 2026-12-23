@@ -158,6 +158,10 @@ pub mod orbit_camera {
     pub use crate::orbit_camera::OrbitCamera;
 }
 
+pub mod view_camera {
+    pub use crate::view_camera::ViewCamera;
+}
+
 pub mod gpu {
     pub use crate::gpu::{
         CLEAR_COLOR, DEPTH_FORMAT, Frame, Gpu, RenderOptions, check_shader, create_shadow_sampler,

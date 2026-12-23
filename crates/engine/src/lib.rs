@@ -51,6 +51,7 @@ mod sun;
 mod texture;
 mod time;
 mod ui_layer;
+mod view_camera;
 mod window;
 mod world;
 mod zone;
