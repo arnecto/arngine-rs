@@ -26,6 +26,8 @@ use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundS
 use kira::track::{SpatialTrackBuilder, SpatialTrackHandle};
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Tween};
 
+use crate::log;
+
 /// Directory of the sound files inside `assets`.
 pub const SOUNDS_DIR: &str = "sounds";
 /// The most one-shots that play at the same time.
@@ -168,7 +170,10 @@ impl Audio {
                 ..Self::silent()
             },
             Err(err) => {
-                eprintln!("error: no audio output ({err}); running without sound");
+                log::error(
+                    "audio",
+                    format_args!("no audio output ({err}); running without sound"),
+                );
                 Self::silent()
             }
         }
@@ -199,7 +204,7 @@ impl Audio {
             match decode(path) {
                 Ok(data) => Some(data),
                 Err(err) => {
-                    eprintln!("error: {err}; that sound stays silent");
+                    log::error("audio", format_args!("{err}; that sound stays silent"));
                     None
                 }
             }

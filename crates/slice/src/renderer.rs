@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use engine::module::assets::{self, MeshData, TextureLoad};
 use engine::module::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu, RenderOptions};
+use engine::module::log;
 use engine::module::shader::ShaderSource;
 use engine::module::shadow;
 use engine::module::texture::{self, ImageRgba8};
@@ -205,7 +206,7 @@ impl Renderer {
                     Some(mesh)
                 }
                 Err(err) => {
-                    eprintln!("error: {err}");
+                    log::error("renderer", format_args!("{err}"));
                     None
                 }
             });
@@ -216,7 +217,7 @@ impl Renderer {
         {
             Some(Ok(view)) => view,
             Some(Err(err)) => {
-                eprintln!("error: {err}");
+                log::error("renderer", format_args!("{err}"));
                 white_view(device, queue)?
             }
             None => white_view(device, queue)?,
@@ -239,7 +240,7 @@ impl Renderer {
             ) {
                 Ok(pipelines) => Some(pipelines),
                 Err(err) => {
-                    eprintln!("error: {err}");
+                    log::error("renderer", format_args!("{err}"));
                     None
                 }
             }
@@ -530,7 +531,7 @@ fn image_to_use(texture_load: TextureLoad, no_textures: bool) -> Option<ImageRgb
         TextureLoad::Loaded(image) => Some(image),
         TextureLoad::None => None,
         TextureLoad::Failed(err) => {
-            eprintln!("error: {err}; using a white texture");
+            log::error("renderer", format_args!("{err}; using a white texture"));
             None
         }
     }

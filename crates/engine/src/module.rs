@@ -37,6 +37,10 @@ pub mod input {
     pub use crate::input::{Binding, Input, KeyCode};
 }
 
+pub mod log {
+    pub use crate::log::{error, info, warning};
+}
+
 pub mod ui_layer {
     pub use crate::ui_layer::UiLayer;
 }

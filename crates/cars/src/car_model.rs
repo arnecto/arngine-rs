@@ -30,6 +30,8 @@ use crate::panels::{Bands, Panel};
 use crate::underside::Underside;
 use crate::vehicle::WHEEL_COUNT;
 
+use engine::module::log;
+
 /// The nodes of the body and the part that each belongs to. The front fenders are not
 /// detachable: they are dented with the body.
 const BODY_NODES: [(&str, Option<PartKind>, NodePanel); 13] = [
@@ -274,7 +276,9 @@ impl CarLibrary {
                 .map(|dir| dir.join(car_type.model_file()));
             match load_one_line(path.as_deref(), car_type) {
                 Ok(model) => *slot = Some(model),
-                Err(error) => eprintln!("error: {error}; using the generated car body"),
+                Err(error) => {
+                    log::error("car", format_args!("{error}; using the generated car body"))
+                }
             }
         }
         slot.clone()

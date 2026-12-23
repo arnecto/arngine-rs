@@ -1294,3 +1294,13 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 
 ### 2026-12-23 - owner decisions on the full editor plan - planning session
 - Done: recorded in `docs/PLAN_EDITOR_FULL.md` (relayed by the coordinating session): the editor stays inside the game program; after part A, multi-select comes before own models; models are glTF/GLB only; roads before terrain. Editor code is put off until engine split step 7 is merged into `main`. No code changes.
+
+### 2026-12-23 - editor step A1, console - coder agent
+- Done: `engine::log` (stderr as before, plus 1,000 kept lines with repeat counts) replaces the `eprintln!` of the engine, the car library and the windowed code of `slice` (the usage, run-failure and unloadable-scene lines of `main` stay); a console panel with level switches, search, Copy, Clear and "Clear on play", opened from a button with the error and warning counts or by the backtick key, in both layouts. Messages of other libraries (`log` crate) are not captured, although the plan recommends it: it needs the owner's approval.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: about 35 minutes, much of it release builds and waiting for another session's build.
+- Blockers: none. Crates used: none new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes (metric 9): an edit script did not parse (a Rust `\u{..}` escape in a Python string); it also first put the new `use` lines outside their import groups, fixed before the commit.
+- Verification (Windows, one GPU): fmt and clippy `-D warnings` clean; `cargo test --release --workspace` 284 cars, 172 engine and 29 slice pass, 485 (before 476); sphere, `--physics` and `--car` hashes equal to those of a build of the previous commit; `--car --frames 120` exit 0.
+- Not verified: the panel was not seen on screen or used with a real mouse and keyboard (headless egui tests only); clipboard copy; the backtick key on a real keyboard; resize, minimize and close; frame time with the console open; Linux.

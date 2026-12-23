@@ -42,6 +42,8 @@ pub(crate) struct Settings {
     pub theme: ThemeName,
     /// Gizmo drags move in steps.
     pub snap: bool,
+    /// The console is emptied when the scene is played.
+    pub clear_on_play: bool,
 }
 
 /// The file. Keys that later versions of the editor add are passed over; a missing
@@ -55,6 +57,8 @@ struct Stored {
     theme: ThemeName,
     #[serde(default)]
     snap: bool,
+    #[serde(default)]
+    clear_on_play: bool,
 }
 
 #[derive(Debug)]
@@ -92,6 +96,7 @@ pub(crate) fn load(path: &Path) -> Result<Settings, SettingsError> {
         layout: stored.layout,
         theme: stored.theme,
         snap: stored.snap,
+        clear_on_play: stored.clear_on_play,
     })
 }
 
@@ -103,6 +108,7 @@ pub(crate) fn save(path: &Path, settings: Settings) -> Result<(), SettingsError>
         layout: settings.layout,
         theme: settings.theme,
         snap: settings.snap,
+        clear_on_play: settings.clear_on_play,
     };
     let text = serde_json::to_string_pretty(&stored).map_err(SettingsError::Json)?;
     let temporary = path.with_extension("json.tmp");
@@ -147,6 +153,7 @@ mod tests {
                     layout,
                     theme,
                     snap,
+                    clear_on_play: !snap,
                 };
                 save(&path, settings).expect("saves");
                 assert_eq!(load(&path).expect("loads"), settings);
@@ -185,11 +192,18 @@ mod tests {
             fs::write(&path, text).expect("writes");
             assert!(load(&path).is_err(), "{text}");
         }
-        // Keys of later versions are passed over, and a file without `snap` has it off.
+        // Keys of later versions are passed over, and a file without `snap` or
+        // `clear_on_play` has them off.
         fs::write(&path, "{\"version\": 1, \"other\": 3}").expect("writes");
         assert_eq!(load(&path).expect("loads"), Settings::default());
         fs::write(&path, "{\"version\": 1, \"snap\": true}").expect("writes");
         assert!(load(&path).expect("loads").snap);
+        // A file from before the console.
+        let old = "{\"version\": 1, \"layout\": \"float\", \"theme\": \"slate\", \"snap\": true}";
+        fs::write(&path, old).expect("writes");
+        let loaded = load(&path).expect("loads");
+        assert_eq!(loaded.layout, PanelLayout::Float);
+        assert!(!loaded.clear_on_play);
         fs::remove_dir_all(dir).expect("cleans up");
     }
 }

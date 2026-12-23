@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use notify::event::{AccessKind, AccessMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::log;
+
 /// Quiet period after the last change event before a reload runs. Editors often emit
 /// several events per save (truncate, write, rename); they are merged into one reload.
 pub(crate) const DEBOUNCE: Duration = Duration::from_millis(120);
@@ -240,10 +242,13 @@ impl AssetWatcher {
                     let changes = self.files.classify_event(&event.kind, &event.paths);
                     self.debouncer.record(changes, at);
                 }
-                Ok((_, Err(err))) => eprintln!("error: asset watcher: {err}"),
+                Ok((_, Err(err))) => log::error("assets", format_args!("asset watcher: {err}")),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    eprintln!("error: asset watcher stopped; hot reload is off");
+                    log::error(
+                        "assets",
+                        format_args!("asset watcher stopped; hot reload is off"),
+                    );
                     self.disconnected = true;
                 }
             }

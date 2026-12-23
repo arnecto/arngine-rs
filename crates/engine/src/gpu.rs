@@ -9,6 +9,7 @@ use std::sync::mpsc;
 
 use winit::window::Window;
 
+use crate::log;
 use crate::shader::ShaderSource;
 use crate::shadow::DEFAULT_SHADOW_MAP_SIZE;
 
@@ -147,7 +148,10 @@ impl Gpu {
             .ok_or("surface is not supported by the adapter")?;
         let capabilities = surface.get_capabilities(&adapter);
         config.present_mode = choose_present_mode(no_vsync, &capabilities.present_modes);
-        eprintln!("info: present mode {:?}", config.present_mode);
+        log::info(
+            "renderer",
+            format_args!("present mode {:?}", config.present_mode),
+        );
         surface.configure(&device, &config);
         let depth_view = create_depth_view(&device, config.width, config.height);
         Ok(Self {

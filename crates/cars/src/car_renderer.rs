@@ -39,6 +39,7 @@ use engine::module::editor::{self, Ray};
 use engine::module::fly_camera::{FlyCamera, FlyInput};
 use engine::module::follow_camera::FollowCamera;
 use engine::module::gpu::{Gpu, RenderOptions};
+use engine::module::log;
 use engine::module::obstacle::ObstacleKind;
 use engine::module::orbit_camera::OrbitCamera;
 use engine::module::render::mesh::{
@@ -1441,7 +1442,7 @@ impl CarRenderer {
         };
         // Without the folder the window has reported it.
         if has_assets && let Err(err) = renderer.reload_shader() {
-            eprintln!("error: {err}");
+            log::error("renderer", format_args!("{err}"));
         }
         Ok(renderer)
     }
@@ -1786,7 +1787,10 @@ impl CarLayer {
                 Ok(built) if index < self.cars.len() => self.cars[index] = built,
                 Ok(built) => self.cars.push(built),
                 Err(err) => {
-                    eprintln!("error: cannot build the meshes of the car: {err}");
+                    log::error(
+                        "renderer",
+                        format_args!("cannot build the meshes of the car: {err}"),
+                    );
                     return false;
                 }
             }

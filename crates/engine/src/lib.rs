@@ -27,6 +27,7 @@ mod hash;
 mod hot_reload;
 mod input;
 mod level;
+mod log;
 pub mod module;
 mod object;
 mod obstacle;

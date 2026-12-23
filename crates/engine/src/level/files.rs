@@ -8,6 +8,7 @@ use super::{
     DIR_NAME, LevelError, Passive, io_error, list_levels, load_file, path_in, plain_name, save_file,
 };
 use crate::editor::{self, EditScene, Editor};
+use crate::log;
 use crate::sun::Sun;
 
 /// A line for the panels.
@@ -88,7 +89,7 @@ impl<S: EditScene> LevelFiles<S> {
             .ok_or(LevelError::NoLevelsDir)
             .and_then(list_levels)
             .map_err(|error| {
-                eprintln!("error: cannot list the scenes: {error}");
+                log::error("scene", format_args!("cannot list the scenes: {error}"));
                 error.to_string()
             });
     }
@@ -121,9 +122,9 @@ impl<S: EditScene> LevelFiles<S> {
 
     fn report(&mut self, text: String, error: bool) {
         if error {
-            eprintln!("error: {text}");
+            log::error("scene", format_args!("{text}"));
         } else {
-            eprintln!("info: {text}");
+            log::info("scene", format_args!("{text}"));
         }
         self.message = Some(Message { text, error });
     }

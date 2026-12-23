@@ -9,6 +9,7 @@ use super::{Command, EditScene, Editor};
 use crate::app::KeyPress;
 use crate::input::{Input, KeyCode};
 use crate::level::files::LevelFiles;
+use crate::log;
 use crate::object::Catalog;
 use crate::sun::Sun;
 
@@ -108,12 +109,15 @@ pub fn press<S: EditScene>(target: Target<'_, S>, press: KeyPress, input: &mut I
         KeyCode::KeyE if !repeat => {
             editor.toggle();
             if editor.active() {
-                eprintln!("info: edit mode; {}", help(scene.catalog()));
+                log::info(
+                    "editor",
+                    format_args!("edit mode; {}", help(scene.catalog())),
+                );
             }
         }
         KeyCode::Enter | KeyCode::NumpadEnter if !repeat => {
             editor.start(scene);
-            eprintln!("info: {}", editor.status(scene));
+            log::info("editor", format_args!("{}", editor.status(scene)));
         }
         KeyCode::Backspace if !repeat => editor.restore_default(scene),
         KeyCode::KeyC => return Pressed::Centre(editor.centre(scene)),

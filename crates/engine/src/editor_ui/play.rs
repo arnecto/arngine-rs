@@ -7,6 +7,7 @@ use super::icons::Icon;
 use super::theme;
 use super::widgets::IconButton;
 use crate::editor::{EditScene, Editor, keys};
+use crate::log;
 use crate::object::Catalog;
 
 /// Width of the frame, in points.
@@ -34,7 +35,7 @@ pub(super) fn show<S: EditScene>(ui: &Ui, editor: &mut Editor<S>, catalog: &Cata
                     .unfocusable();
                 if ui.add(stop).clicked() {
                     editor.toggle();
-                    eprintln!("info: edit mode; {}", keys::help(catalog));
+                    log::info("editor", format_args!("edit mode; {}", keys::help(catalog)));
                 }
             });
         });

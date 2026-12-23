@@ -30,6 +30,7 @@ use engine::module::fly_camera::{self, FlyInput};
 use engine::module::gpu::{Gpu, RenderOptions};
 use engine::module::hot_reload::{FileSet, ReadyChanges, WatchList};
 use engine::module::input::{Binding, Input, KeyCode};
+use engine::module::log;
 use engine::module::render;
 use engine::module::sun::Sun;
 use engine::module::ui_layer::UiLayer;
@@ -155,9 +156,12 @@ impl CarApp {
                 }
                 None => String::new(),
             };
-            eprintln!(
-                "info: {who}hit at {:.1} m/s, {} zone, crushed {:.2} m over {} steps",
-                hit.speed, hit.zone, hit.depth, hit.steps
+            log::info(
+                "car",
+                format_args!(
+                    "{who}hit at {:.1} m/s, {} zone, crushed {:.2} m over {} steps",
+                    hit.speed, hit.zone, hit.depth, hit.steps
+                ),
             );
         }
         while let Some(event) = self.sim.take_event() {
@@ -169,7 +173,7 @@ impl CarApp {
     /// car's.
     fn sync_car_type(&mut self) {
         if let Some(car_type) = self.library.sync(&mut self.sim, &self.car_files) {
-            eprintln!("info: car rebuilt as {}", car_type.name());
+            log::info("car", format_args!("car rebuilt as {}", car_type.name()));
         }
     }
 
@@ -189,7 +193,10 @@ impl CarApp {
             KeyCode::Tab if !repeat && !editor.active() => {
                 sim.cycle_driven();
                 if sim.car_count() > 1 {
-                    eprintln!("info: driving {}", sim.car_name(sim.driven_index()));
+                    log::info(
+                        "car",
+                        format_args!("driving {}", sim.car_name(sim.driven_index())),
+                    );
                 }
             }
             _ => car_editor::launch_key(editor, sim, launch_key(key)?),
@@ -467,17 +474,22 @@ fn launch_key(key: KeyCode) -> Option<LaunchKey> {
 
 fn log_car_event(event: CarEvent) {
     match event {
-        CarEvent::Part(kind, PartState::Loose) => eprintln!("info: {} loose", kind.name()),
-        CarEvent::Part(kind, _) => eprintln!("info: {} off", kind.name()),
+        CarEvent::Part(kind, PartState::Loose) => {
+            log::info("car", format_args!("{} loose", kind.name()))
+        }
+        CarEvent::Part(kind, _) => log::info("car", format_args!("{} off", kind.name())),
         CarEvent::WheelBent { wheel, toe } => {
             let name = ["front left", "front right", "rear left", "rear right"][wheel];
-            eprintln!(
-                "info: {name} wheel bent, toe {:.1} degrees",
-                toe.to_degrees()
+            log::info(
+                "car",
+                format_args!("{name} wheel bent, toe {:.1} degrees", toe.to_degrees()),
             );
         }
         CarEvent::EnginePower(share) => {
-            eprintln!("info: engine damaged, power {:.0} %", share * 100.0);
+            log::info(
+                "car",
+                format_args!("engine damaged, power {:.0} %", share * 100.0),
+            );
         }
     }
 }
@@ -485,12 +497,15 @@ fn log_car_event(event: CarEvent) {
 fn log_car_reload(car_files: &CarFiles, car_type: CarType, first_change: Instant) {
     let status = car_files.status(car_type);
     if status.error {
-        eprintln!("error: {}", status.text);
+        log::error("car", format_args!("{}", status.text));
     } else {
-        eprintln!(
-            "info: car parameters {} reloaded ({} ms after change detected)",
-            car_type.data_file(),
-            first_change.elapsed().as_millis()
+        log::info(
+            "car",
+            format_args!(
+                "car parameters {} reloaded ({} ms after change detected)",
+                car_type.data_file(),
+                first_change.elapsed().as_millis()
+            ),
         );
     }
 }

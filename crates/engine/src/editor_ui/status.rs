@@ -1,12 +1,16 @@
 //! The bar at the bottom: mode and selection, keys, data files, frame rate and the result
 //! of the last file action.
 
+use std::sync::Mutex;
+
 use egui::{Sense, Ui, vec2};
 
+use super::console::Console;
 use super::icons::{self, Icon};
 use super::{DataReport, theme};
 use crate::editor::{EditScene, Editor};
 use crate::level::files::LevelFiles;
+use crate::log::Log;
 
 /// The keys that have no button in the editor.
 const HINTS: &str = "RMB look · WASD fly · wheel forward/back · C focus · Del delete · H hide UI · 1 select · 2 move · 3 rotate";
@@ -42,6 +46,7 @@ pub(super) fn show<S: EditScene>(
     files: &LevelFiles<S>,
     data: DataReport<'_>,
     seconds: f32,
+    (console, log): (&mut Console, &Mutex<Log>),
 ) {
     let theme = theme::of(ui.ctx());
     let id = egui::Id::unique("status frame rate");
@@ -53,6 +58,7 @@ pub(super) fn show<S: EditScene>(
     }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
+        console.button(ui, log);
         ui.label(editor.status(scene));
         ui.colored_label(theme.dim, HINTS);
         data_result(ui, data);

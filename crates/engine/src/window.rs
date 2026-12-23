@@ -19,6 +19,7 @@ use crate::bmp;
 use crate::gpu::{CaptureError, Gpu, RenderOptions};
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::input::Input;
+use crate::log;
 use crate::orbit_camera::MouseDrag;
 use crate::time::Accumulator;
 use crate::ui_layer::UiLayer;
@@ -84,13 +85,19 @@ struct Runner {
 
 fn log_shader_reload(result: Result<(), String>, first_change: Instant) {
     match result {
-        Ok(()) => eprintln!(
-            "info: shader reloaded ({} ms after change detected)",
-            first_change.elapsed().as_millis()
+        Ok(()) => log::info(
+            "shader",
+            format_args!(
+                "shader reloaded ({} ms after change detected)",
+                first_change.elapsed().as_millis()
+            ),
         ),
-        Err(err) => eprintln!(
-            "error: shader reload failed, keeping the last good shader: {}",
-            one_line(&err)
+        Err(err) => log::error(
+            "shader",
+            format_args!(
+                "shader reload failed, keeping the last good shader: {}",
+                one_line(&err)
+            ),
         ),
     }
 }
@@ -121,40 +128,46 @@ impl Runner {
             // A mesh reload also reloads the texture its material references.
             match self.app.reload_mesh() {
                 Some(Ok(texture_error)) => {
-                    eprintln!(
-                        "info: mesh reloaded ({} ms after change detected)",
-                        latency()
+                    log::info(
+                        "assets",
+                        format_args!("mesh reloaded ({} ms after change detected)", latency()),
                     );
                     if let Some(err) = texture_error {
-                        eprintln!(
-                            "error: texture reload failed, keeping the last good texture: {}",
-                            one_line(&err)
+                        log::error(
+                            "assets",
+                            format_args!(
+                                "texture reload failed, keeping the last good texture: {}",
+                                one_line(&err)
+                            ),
                         );
                     }
                 }
-                Some(Err(err)) => {
-                    eprintln!(
-                        "error: mesh reload failed, keeping the last good mesh: {}",
+                Some(Err(err)) => log::error(
+                    "assets",
+                    format_args!(
+                        "mesh reload failed, keeping the last good mesh: {}",
                         one_line(&err)
-                    )
-                }
+                    ),
+                ),
                 None => {}
             }
         } else if ready.changes.texture {
             match self.app.reload_texture() {
-                Some(Ok(true)) => {
-                    eprintln!(
-                        "info: texture reloaded ({} ms after change detected)",
-                        latency()
-                    )
-                }
-                Some(Ok(false)) => eprintln!("info: texture change ignored (--no-textures)"),
-                Some(Err(err)) => {
-                    eprintln!(
-                        "error: texture reload failed, keeping the last good texture: {}",
+                Some(Ok(true)) => log::info(
+                    "assets",
+                    format_args!("texture reloaded ({} ms after change detected)", latency()),
+                ),
+                Some(Ok(false)) => log::info(
+                    "assets",
+                    format_args!("texture change ignored (--no-textures)"),
+                ),
+                Some(Err(err)) => log::error(
+                    "assets",
+                    format_args!(
+                        "texture reload failed, keeping the last good texture: {}",
                         one_line(&err)
-                    )
-                }
+                    ),
+                ),
                 None => {}
             }
         }
@@ -453,14 +466,17 @@ pub fn run(config: WindowConfig, app: Box<dyn App>) -> Result<RunReport, String>
         Some(dir) => match AssetWatcher::start(dir, &app.watch_list()) {
             Ok(watcher) => Some(watcher),
             Err(err) => {
-                eprintln!("error: {err}; running without hot reload");
+                log::error("window", format_args!("{err}; running without hot reload"));
                 None
             }
         },
         None if capture.is_some() => None,
         None => {
-            eprintln!(
-                "error: could not find an `assets` directory; nothing will be drawn and hot reload is off"
+            log::error(
+                "window",
+                format_args!(
+                    "could not find an `assets` directory; nothing will be drawn and hot reload is off"
+                ),
             );
             None
         }

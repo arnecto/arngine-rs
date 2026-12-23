@@ -3,6 +3,7 @@
 //! follows from the scene's `object::Catalog`. They only read and call `Editor`, the scene,
 //! `Sun` and `LevelFiles`; the rules (limits, what moves, file checks) stay in those.
 
+mod console;
 mod floating;
 mod gizmo;
 mod icons;
@@ -16,6 +17,7 @@ mod toolbar;
 mod widgets;
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use egui::{Align2, Area, Event, Frame, Key, Margin, Panel, ScrollArea, Ui, vec2};
 
@@ -23,7 +25,9 @@ use crate::editor::gizmo::{Camera, GizmoView, Tool};
 use crate::editor::{EditScene, Editor, Spawn};
 use crate::editor_settings::{self, PanelLayout, Settings, ThemeName};
 use crate::level::files::{LevelFiles, Message};
+use crate::log::{self, Log};
 use crate::sun::Sun;
+use console::Console;
 use icons::Icon;
 use widgets::IconButton;
 
@@ -31,6 +35,9 @@ use widgets::IconButton;
 const SIDE_WIDTHS: std::ops::RangeInclusive<f32> = 200.0..=360.0;
 const OUTLINER_WIDTH: f32 = 220.0;
 const INSPECTOR_WIDTH: f32 = 310.0;
+/// Height of the console under the 3D view, and what it can be made.
+const CONSOLE_HEIGHT: f32 = 160.0;
+const CONSOLE_HEIGHTS: std::ops::RangeInclusive<f32> = 90.0..=400.0;
 
 /// What became of the data files of the scene's module, for the inspector and the status bar.
 #[derive(Clone, Copy, Debug, Default)]
@@ -81,6 +88,11 @@ pub struct EditorUi {
     file: Option<PathBuf>,
     /// H: no panels, only the way back.
     hidden: bool,
+    console: Console,
+    /// What the console shows.
+    log: &'static Mutex<Log>,
+    /// The newest line logged when a frame of edit mode began; `None` while playing.
+    edited_at: Option<u64>,
 }
 
 impl EditorUi {
@@ -91,7 +103,10 @@ impl EditorUi {
         let settings = match loaded {
             Some(Ok(settings)) => settings,
             Some(Err(error)) => {
-                eprintln!("error: cannot read the editor settings, using the defaults: {error}");
+                log::error(
+                    "editor",
+                    format_args!("cannot read the editor settings, using the defaults: {error}"),
+                );
                 Settings::default()
             }
             None => Settings::default(),
@@ -101,6 +116,9 @@ impl EditorUi {
             stored: settings,
             file,
             hidden: false,
+            console: Console::default(),
+            log: &log::LOG,
+            edited_at: None,
         }
     }
 
@@ -117,6 +135,14 @@ impl EditorUi {
             theme::install(root.ctx(), self.settings.theme);
             root.set_style(root.ctx().global_style());
         }
+        if model.editor.active() {
+            self.edited_at = Some(log::lock(self.log).newest());
+        } else if let Some(mark) = self.edited_at.take()
+            && self.settings.clear_on_play
+        {
+            // What the start of play itself logged stays.
+            log::lock(self.log).remove_through(mark);
+        }
         if !model.editor.active() {
             // H hides this too: E still goes back.
             if !self.hidden {
@@ -128,6 +154,9 @@ impl EditorUi {
             self.hidden = !self.hidden;
         }
         if !self.hidden {
+            if key_pressed(root, Key::Backtick) {
+                self.console.open = !self.console.open;
+            }
             for (key, tool) in [
                 (Key::Num1, Tool::Select),
                 (Key::Num2, Tool::Move),
@@ -207,8 +236,20 @@ impl EditorUi {
             );
         });
         Panel::bottom("editor status").frame(bar).show(root, |ui| {
-            status::show(ui, editor, scene, files, data, frame.seconds);
+            let console = (&mut self.console, self.log);
+            status::show(ui, editor, scene, files, data, frame.seconds, console);
         });
+        if self.console.open {
+            Panel::bottom("editor console")
+                .resizable(true)
+                .default_size(CONSOLE_HEIGHT)
+                .size_range(CONSOLE_HEIGHTS)
+                .frame(bar)
+                .show(root, |ui| {
+                    let clear_on_play = &mut self.settings.clear_on_play;
+                    self.console.show(ui, self.log, clear_on_play);
+                });
+        }
         Panel::left("editor outliner")
             .resizable(true)
             .default_size(OUTLINER_WIDTH)
@@ -240,7 +281,10 @@ impl EditorUi {
         if let Some(file) = &self.file
             && let Err(error) = editor_settings::save(file, self.settings)
         {
-            eprintln!("error: cannot save the editor settings: {error}");
+            log::error(
+                "editor",
+                format_args!("cannot save the editor settings: {error}"),
+            );
         }
     }
 }
@@ -369,11 +413,15 @@ mod tests {
                 })
             })
         });
-        for (settings, size) in cases {
+        let consoles = [false, true];
+        for ((settings, size), open) in cases.flat_map(|case| consoles.map(|open| (case, open))) {
             let context = egui::Context::default();
             install_theme(&context);
             let mut panels = EditorUi::open(None);
             panels.settings = settings;
+            panels.console.open = open;
+            panels.log = own_log();
+            log::lock(panels.log).push(log::Level::Error, "scene", "broken".to_string());
             let mut scene = Toy::default();
             let mut editor = Editor::default();
             editor.toggle();
@@ -423,7 +471,8 @@ mod tests {
                             if settings.layout == PanelLayout::Docked {
                                 let sides = OUTLINER_WIDTH + INSPECTOR_WIDTH;
                                 assert!(view.width() >= size.0 - sides - 8.0, "{view:?}");
-                                assert!(view.height() >= size.1 / 2.0, "{view:?}");
+                                let least = if open { 0.2 } else { 0.5 };
+                                assert!(view.height() >= size.1 * least, "{view:?}");
                             } else {
                                 // The cards float: the 3D view is the whole window.
                                 assert_eq!(view.size(), egui::vec2(size.0, size.1));
@@ -431,7 +480,8 @@ mod tests {
                         })
                         .drop_without_applying_deltas();
                 }
-                let shown = format!("{object:?} at {size:?} with {settings:?}");
+                let shown = format!("{object:?} at {size:?}, console {open}, {settings:?}");
+                assert_eq!(log::lock(panels.log).entries().len(), 1, "{shown}");
                 assert_eq!(scene.layout, layout, "{shown}");
                 assert_eq!(scene.world.passive, passive, "{shown}");
                 assert_eq!(sun, Sun::default());
@@ -494,6 +544,11 @@ mod tests {
         assert_eq!(rows[0].1, rows[2].1, "{rows:?}");
     }
 
+    /// An empty log that no other test writes to.
+    fn own_log() -> &'static Mutex<Log> {
+        Box::leak(Box::new(Mutex::new(Log::new(1000))))
+    }
+
     /// The editor's UI alone, fed with input events.
     struct Harness {
         context: egui::Context,
@@ -523,6 +578,8 @@ mod tests {
                 files,
                 size: egui::vec2(1280.0, 720.0),
             };
+            // A log of its own: tests run side by side.
+            harness.panels.log = own_log();
             // The first passes only measure the panels.
             for _ in 0..3 {
                 harness.frame(Vec::new());
@@ -632,6 +689,102 @@ mod tests {
             self.frame(vec![key(true)]);
             self.frame(vec![key(false)]);
             self.frame(Vec::new());
+        }
+    }
+
+    #[test]
+    fn the_console_opens_by_its_button_and_by_backtick() {
+        for layout in [PanelLayout::Docked, PanelLayout::Float] {
+            let mut harness = Harness::new();
+            harness.panels.settings.layout = layout;
+            harness.settle();
+            {
+                let mut log = log::lock(harness.panels.log);
+                log.push(log::Level::Error, "scene", "it broke".to_string());
+                log.push(log::Level::Error, "scene", "it broke".to_string());
+                log.push(log::Level::Info, "audio", "all well".to_string());
+            }
+            harness.settle();
+            let button = harness.place_of("Console \u{b7} 1 err");
+            harness.click(button);
+            harness.settle();
+            assert!(harness.panels.console.open, "{layout:?}");
+            let line = harness.place_of("\u{d7}2  [scene] it broke");
+            harness.place_of("[audio] all well");
+            assert!(harness.takes(line), "{layout:?}");
+            // A level switched off and a search hide lines.
+            let errors = harness.place_of("Errors 1");
+            harness.click(errors);
+            let texts = harness.frame(Vec::new());
+            assert!(!texts.iter().any(|(text, _)| text.contains("it broke")));
+            harness.click(errors);
+            let search = harness.place_of("Search log");
+            harness.click(search);
+            harness.frame(vec![Event::Text("WELL".to_string())]);
+            let texts = harness.frame(Vec::new());
+            assert!(!texts.iter().any(|(text, _)| text.contains("it broke")));
+            harness.place_of("[audio] all well");
+            // Typed into the search, the key closes nothing.
+            harness.press(Key::Backtick);
+            assert!(harness.panels.console.open);
+            let clear = harness.place_of("Clear");
+            harness.click(clear);
+            assert!(log::lock(harness.panels.log).entries().is_empty());
+            harness.click(egui::pos2(640.0, 250.0));
+            harness.press(Key::Backtick);
+            assert!(!harness.panels.console.open, "{layout:?}");
+            harness.press(Key::Backtick);
+            assert!(harness.panels.console.open);
+            harness.press_h();
+            assert_eq!(harness.frame(Vec::new()).len(), 1, "H hides it too");
+            harness.press(Key::Backtick);
+            assert!(harness.panels.console.open);
+        }
+    }
+
+    #[test]
+    fn the_floating_console_keeps_clear_of_the_other_cards() {
+        for size in [(853.0, 480.0), (1280.0, 720.0), (1920.0, 1080.0)] {
+            let mut harness = Harness::floating(size);
+            harness.panels.console.open = true;
+            for n in 0..50 {
+                log::lock(harness.panels.log).push(log::Level::Error, "scene", n.to_string());
+            }
+            harness.editor.select(Some(ROBOT));
+            harness.files.save(&harness.scene, harness.sun);
+            harness.settle();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, harness.size);
+            let console = harness.card(floating::CONSOLE);
+            assert!(screen.contains_rect(console), "{size:?}: {console:?}");
+            for name in [
+                floating::FILE,
+                floating::OUTLINER,
+                floating::INSPECTOR,
+                floating::ERRORS,
+                floating::BAR,
+            ] {
+                let card = harness.card(name);
+                assert!(screen.contains_rect(card), "{name} at {size:?}: {card:?}");
+                let common = card.intersect(console);
+                assert!(!common.is_positive(), "{name} at {size:?}: {card:?}");
+            }
+            // The newest line is the one in sight.
+            harness.place_of("[scene] 49");
+        }
+    }
+
+    #[test]
+    fn playing_empties_the_console_only_when_asked() {
+        for clear in [false, true] {
+            let mut harness = Harness::new();
+            harness.panels.settings.clear_on_play = clear;
+            log::lock(harness.panels.log).push(log::Level::Info, "scene", "before".to_string());
+            harness.frame(Vec::new());
+            harness.editor.start(&mut harness.scene);
+            log::lock(harness.panels.log).push(log::Level::Info, "scene", "playing".to_string());
+            harness.settle();
+            let left = log::lock(harness.panels.log).entries().len();
+            assert_eq!(left, if clear { 1 } else { 2 });
         }
     }
 

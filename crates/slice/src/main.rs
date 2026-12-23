@@ -24,6 +24,7 @@ use cars::scene_file::{self, SceneData};
 use engine::module::app::RunReport;
 use engine::module::assets::Folders;
 use engine::module::gpu::RenderOptions;
+use engine::module::log;
 use engine::module::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::module::stats::{WARM_UP_FRAMES, after_warm_up, frame_stats};
 use engine::module::window::{self, Screenshot, WindowConfig};
@@ -219,12 +220,12 @@ fn car_simulation(
     load.record(Phase::ModelLoad, model_time);
     load.record(Phase::SimBuild, build_time);
     if let Some(error) = error {
-        eprintln!("error: {error}; using the generated car body");
+        log::error("car", format_args!("{error}; using the generated car body"));
     }
     let car_files = CarFiles::start(dir, &mut sim);
     for status in CarType::ALL.map(|car_type| car_files.status(car_type)) {
         if status.error {
-            eprintln!("error: {}", status.text);
+            log::error("car", format_args!("{}", status.text));
         }
     }
     (sim, car_files)
@@ -268,7 +269,7 @@ fn main() -> ExitCode {
         Some(path) => match scene_file::load_file(path) {
             Ok(scene) => {
                 if let Some(warning) = scene.unknown.warning() {
-                    eprintln!("warning: scene {}: {warning}", path.display());
+                    log::warning("scene", format_args!("scene {}: {warning}", path.display()));
                 }
                 Some(scene)
             }
