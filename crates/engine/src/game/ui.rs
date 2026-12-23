@@ -7,8 +7,9 @@ use egui::{
     TextWrapMode, vec2,
 };
 
-use super::context::queries;
+use super::context::{queries, saved_queries};
 use super::event::TimerId;
+use super::save::SaveValue;
 use super::stage::{Context, Stage};
 use super::state::State;
 use crate::base::Pose;
@@ -75,6 +76,7 @@ pub struct Ui<'a> {
 }
 
 queries!(Ui);
+saved_queries!(Ui);
 
 impl Context for Ui<'_> {
     fn stage(&self) -> &dyn Stage {
@@ -99,7 +101,38 @@ impl<'a> Ui<'a> {
     }
 }
 
+/// What the engine's pause menu was told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Choice {
+    Resume,
+    Restart,
+    Quit,
+}
+
 impl Ui<'_> {
+    /// Whether the game is paused.
+    pub fn paused(&self) -> bool {
+        self.state.paused
+    }
+
+    /// The pause menu of a game that draws none.
+    pub(super) fn default_menu(&mut self) -> Option<Choice> {
+        let mut choice = None;
+        self.panel(Place::Centre, |panel| {
+            panel.title("Paused");
+            for (text, told) in [
+                ("Resume", Choice::Resume),
+                ("Restart", Choice::Restart),
+                ("Quit", Choice::Quit),
+            ] {
+                if panel.clickable(text) {
+                    choice = Some(told);
+                }
+            }
+        });
+        choice
+    }
+
     /// Draws a panel as large as what `content` puts into it, one below the other. A second
     /// panel at the same place goes below the first, or above it at the bottom.
     pub fn panel(&mut self, place: Place, content: impl FnOnce(&mut Panel)) {
@@ -194,17 +227,22 @@ impl Panel<'_> {
     /// the first player in the next step. Only the pointer reaches it, so that no key of the
     /// game clicks it.
     pub fn button(&mut self, action: &str, text: &str) {
-        let button = Button::new(RichText::new(text).size(TEXT_SIZE).color(TEXT))
-            .wrap_mode(TextWrapMode::Extend)
-            .corner_radius(CornerRadius::same(RADIUS))
-            .sense(Sense::CLICK);
-        if self.ui.add(button).clicked() {
+        if self.clickable(text) {
             let bit = self.actions.bit(action);
             if bit == 0 {
                 eprintln!("error: a button asks for the action \"{action}\", which there is not");
             }
             *self.clicked |= bit;
         }
+    }
+
+    /// Draws a button; whether it was clicked.
+    fn clickable(&mut self, text: &str) -> bool {
+        let button = Button::new(RichText::new(text).size(TEXT_SIZE).color(TEXT))
+            .wrap_mode(TextWrapMode::Extend)
+            .corner_radius(CornerRadius::same(RADIUS))
+            .sense(Sense::CLICK);
+        self.ui.add(button).clicked()
     }
 }
 

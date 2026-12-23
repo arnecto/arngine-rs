@@ -5,11 +5,11 @@ use glam::Vec3;
 use super::Error;
 use super::actions::PlayerId;
 use super::event::TimerId;
+use super::save::SaveValue;
 use super::stage::{Context, ContextMut, Stage};
-use super::state::State;
+use super::state::{Request, State, level_error};
 use crate::audio::{LoopId, PlayParams, SoundId};
 use crate::base::Pose;
-use crate::level;
 use crate::world::ObjectId;
 
 /// What a game can do before anything runs. A module may add to it.
@@ -52,13 +52,10 @@ impl Setup<'_> {
     /// Loads the level called `name`: a file of the folder of levels, without `.json`. A
     /// game that loads none has the scene that the module begins with.
     pub fn level(&mut self, name: &str) -> Result<(), Error> {
-        let failed = |why: String| Error::new(format!("level \"{}\": {why}", level::quoted(name)));
-        let folder = self.state.levels.as_ref();
-        let folder = folder.ok_or_else(|| failed("there is no folder of levels".to_string()))?;
-        let plain = level::plain_name(name).map_err(|error| failed(error.to_string()))?;
+        let path = self.state.level_path(name)?;
         self.stage
-            .load(&level::path_in(folder, plain))
-            .map_err(failed)
+            .load(&path)
+            .map_err(|why| level_error(name, &why))
     }
 
     /// Reads a sound of the folder `sounds` in the assets, for example `horn.wav`. One that
@@ -121,6 +118,50 @@ pub(super) use queries;
 
 queries!(Tick);
 
+/// What can be asked about the saved progress, at any time.
+macro_rules! saved_queries {
+    ($context:ident) => {
+        impl $context<'_> {
+            /// A value of the saved progress.
+            pub fn saved(&self, key: &str) -> Option<SaveValue> {
+                self.state.save.get(key)
+            }
+        }
+    };
+}
+pub(super) use saved_queries;
+
+/// What changes the saved progress.
+macro_rules! saved_commands {
+    ($context:ident) => {
+        impl $context<'_> {
+            /// Sets a value of the saved progress: a number, `bool` or text. It is written
+            /// to the disk by `write_save`, and by itself when the game is paused, restarts,
+            /// changes the level or ends. A name has 1 to 64 bytes, a text at most 512, and
+            /// there are at most 256 values.
+            pub fn save(&mut self, key: &str, value: impl Into<SaveValue>) -> Result<(), Error> {
+                Ok(self.state.save.set(key, value.into())?)
+            }
+
+            /// Takes a value out of the saved progress.
+            pub fn forget_saved(&mut self, key: &str) {
+                self.state.save.remove(key);
+            }
+
+            /// Writes the saved progress now, if it has changed. It is for moments, not for
+            /// every step: it waits for the disk.
+            pub fn write_save(&mut self) -> Result<(), Error> {
+                Ok(self.state.save.write()?)
+            }
+        }
+    };
+}
+
+saved_queries!(Setup);
+saved_queries!(Tick);
+saved_commands!(Setup);
+saved_commands!(Tick);
+
 impl Tick<'_> {
     /// Whether a player holds an action. One that the program does not have is never held.
     pub fn down(&self, player: PlayerId, action: &str) -> bool {
@@ -147,6 +188,40 @@ impl Tick<'_> {
     /// Stops a timer; there is no event of it.
     pub fn stop_timer(&mut self, timer: TimerId) {
         self.state.timers.stop(timer);
+    }
+
+    /// Whether the game is paused.
+    pub fn paused(&self) -> bool {
+        self.state.paused
+    }
+
+    /// Pauses the game or lets it go on, from the next step on (`Game::paused_tick`).
+    pub fn pause(&mut self, paused: bool) {
+        self.state.set_paused(paused);
+    }
+
+    /// Puts the level back to its beginning, as it was loaded, with what the game added to
+    /// it in `load`. It is done after this step; then `Game::start` is called and the game
+    /// is not paused.
+    pub fn restart_level(&mut self) {
+        self.state.request = Some(Request::Restart);
+    }
+
+    /// Changes to the level called `name` after this step, as `restart_level` does. A name
+    /// that cannot be one and a file that is not there are errors at once; a file that
+    /// cannot be loaded is reported when it is tried, and the old level stays.
+    pub fn change_level(&mut self, name: &str) -> Result<(), Error> {
+        let path = self.state.level_path(name)?;
+        if !path.is_file() {
+            return Err(level_error(name, "there is no such file"));
+        }
+        self.state.request = Some(Request::Level(path));
+        Ok(())
+    }
+
+    /// Ends the program: the window closes after this frame.
+    pub fn quit(&mut self) {
+        self.state.quit = true;
     }
 
     /// Lets the camera follow an object from behind.

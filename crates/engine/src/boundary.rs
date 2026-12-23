@@ -135,7 +135,7 @@ fn the_game_api_shows_no_type_of_a_library() {
     let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/game");
     let mut checked = 0;
     for file in [
-        "actions", "context", "event", "headless", "program", "ui", "../game",
+        "actions", "context", "event", "headless", "program", "save", "ui", "../game",
     ] {
         let path = game.join(format!("{file}.rs"));
         let source = std::fs::read_to_string(&path).expect("a file of the game API");

@@ -5,9 +5,12 @@ use std::path::PathBuf;
 
 use glam::Vec3;
 
+use super::Error;
 use super::actions::{Actions, Held, PlayerId, Players};
 use super::event::{Event, TimerId};
+use super::save::Save;
 use crate::audio::Audio;
+use crate::level;
 use crate::time::DT;
 use crate::world::ObjectId;
 use crate::zone::Zones;
@@ -24,6 +27,17 @@ pub(super) struct State {
     pub(super) audio: Audio,
     pub(super) levels: Option<PathBuf>,
     pub(super) sounds: Option<PathBuf>,
+    pub(super) paused: bool,
+    /// The game has asked for the program to end.
+    pub(super) quit: bool,
+    /// What the game has asked for the level, done after its step.
+    pub(super) request: Option<Request>,
+    pub(super) save: Save,
+}
+
+pub(super) enum Request {
+    Restart,
+    Level(PathBuf),
 }
 
 impl State {
@@ -34,7 +48,26 @@ impl State {
         self.timers.running.clear();
         self.presence.inside.clear();
         self.followed = None;
+        self.paused = false;
+        self.request = None;
         self.audio.stop_one_shots();
+    }
+
+    /// Pausing writes what has not been written of the save.
+    pub(super) fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        if paused {
+            self.save.write_or_report();
+        }
+    }
+
+    /// The file of the level called `name`.
+    pub(super) fn level_path(&self, name: &str) -> Result<PathBuf, Error> {
+        let failed = |why: &str| level_error(name, why);
+        let folder = self.levels.as_ref();
+        let folder = folder.ok_or_else(|| failed("there is no folder of levels"))?;
+        let plain = level::plain_name(name).map_err(|error| failed(&error.to_string()))?;
+        Ok(level::path_in(folder, plain))
     }
 
     pub(super) fn held(&self, player: PlayerId) -> Held {
@@ -47,6 +80,10 @@ impl State {
     pub(super) fn time(&self) -> f32 {
         self.steps as f32 * DT
     }
+}
+
+pub(super) fn level_error(name: &str, why: &str) -> Error {
+    Error::new(format!("level \"{}\": {why}", level::quoted(name)))
 }
 
 /// The timers that run, by the step after which each is done.

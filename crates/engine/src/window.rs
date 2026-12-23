@@ -189,6 +189,9 @@ impl Runner {
         }
         self.app.render(self.ui.as_mut());
         self.app.after_render(seconds, self.mouse.cursor());
+        if self.app.wants_exit() {
+            event_loop.exit();
+        }
         self.frames_rendered += 1;
         if let Some(limit) = self.config.frame_limit {
             if let Some(elapsed) = elapsed {
@@ -336,10 +339,15 @@ impl ApplicationHandler for Runner {
                     KeyEvent {
                         physical_key: PhysicalKey::Code(KeyCode::Escape),
                         state: ElementState::Pressed,
+                        repeat,
                         ..
                     },
                 ..
-            } if !consumed => event_loop.exit(),
+            } if !consumed => {
+                if !self.app.escape(repeat) {
+                    event_loop.exit();
+                }
+            }
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
@@ -413,6 +421,10 @@ impl ApplicationHandler for Runner {
             WindowEvent::RedrawRequested => self.frame(event_loop),
             _ => {}
         }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.app.closing();
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {

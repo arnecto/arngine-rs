@@ -14,6 +14,7 @@ mod event;
 mod headless;
 mod program;
 mod run;
+mod save;
 mod stage;
 mod state;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub use event::{Event, ModuleEvent, TimerId};
 pub use headless::Headless;
 pub use program::Program;
 pub use program::into_app;
+pub use save::SaveValue;
 pub use stage::{Context, ContextMut, Module, Stage, stage, stage_mut};
 pub use ui::{Panel, Place, Ui, raw_ui};
 
@@ -55,9 +57,21 @@ pub trait Game: 'static {
     /// Once in every step, after its events and before anything moves.
     fn tick(&mut self, _cx: &mut Tick) {}
 
+    /// Instead of `event` and `tick` in every step while the game is paused (`Tick::pause`,
+    /// or Esc in a window): nothing moves, the time and the timers stand, and `pressed`
+    /// tells which buttons of a menu were clicked.
+    fn paused_tick(&mut self, _cx: &mut Tick) {}
+
     /// Once in every drawn frame: what the game shows. It can change neither the game nor
     /// the simulation; a button of it is an action, which the next `tick` can ask for.
     fn ui(&self, _cx: &mut Ui) {}
+
+    /// Once in every drawn frame of a paused game, after `ui`: the game's own pause menu.
+    /// Returns whether there is one; else the engine shows its menu (resume, restart,
+    /// quit).
+    fn pause_menu(&self, _cx: &mut Ui) -> bool {
+        false
+    }
 }
 
 /// Why a game cannot go on, in words for the user.

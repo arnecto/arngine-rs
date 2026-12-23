@@ -6,7 +6,7 @@ use super::actions::Players;
 use super::context::{Setup, Tick};
 use super::event::Event;
 use super::stage::Stage;
-use super::state::State;
+use super::state::{Request, State};
 use super::{Error, Game};
 use crate::world::ObjectId;
 
@@ -55,23 +55,52 @@ impl<G: Game> Run<G> {
         });
     }
 
-    /// One step: the events of the last one and `Game::tick`, then the simulation.
+    /// One step: the events of the last one and `Game::tick`, then the simulation. A paused
+    /// game gets `Game::paused_tick` only.
     pub(super) fn step(&mut self, players: Players) {
         if self.stage.restarts() != self.restarts {
             self.start();
         }
         self.state.players = players;
+        let paused = self.state.paused;
         let mut cx = Tick {
             stage: &mut *self.stage,
             state: &mut self.state,
         };
-        for event in self.events.drain(..) {
-            self.game.event(&mut cx, event);
+        if paused {
+            self.game.paused_tick(&mut cx);
+        } else {
+            for event in self.events.drain(..) {
+                self.game.event(&mut cx, event);
+            }
+            self.game.tick(&mut cx);
         }
-        self.game.tick(&mut cx);
+        // A level that was put back begins with the next step, as after `load`.
+        if self.change_level() || paused {
+            return;
+        }
         self.stage.advance();
         self.state.steps += 1;
         self.collect();
+    }
+
+    /// Does what the game has asked for the level; whether it is at its beginning now.
+    fn change_level(&mut self) -> bool {
+        let Some(request) = self.state.request.take() else {
+            return false;
+        };
+        self.state.save.write_or_report();
+        match request {
+            Request::Restart => self.stage.restart(),
+            Request::Level(path) => {
+                if let Err(error) = self.stage.load(&path) {
+                    eprintln!("error: level {}: {error}", path.display());
+                    return false;
+                }
+            }
+        }
+        self.start();
+        true
     }
 
     /// Gathers what the step did.

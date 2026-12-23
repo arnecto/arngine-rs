@@ -32,6 +32,10 @@ pub trait Stage: App + Any {
     /// an error nothing has changed.
     fn load(&mut self, path: &Path) -> Result<(), String>;
 
+    /// Puts the level back as `load` left it, with what was added since, and drops what has
+    /// been commanded. It runs like a fresh load.
+    fn restart(&mut self);
+
     fn world(&self) -> &World;
 
     /// The object that the editor lists under `name`.

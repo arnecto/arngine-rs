@@ -1,6 +1,9 @@
 //! A game as the program of the window (`app::App`). The module's own program does the
 //! drawing, the reloading and the editing; the game takes the steps, the keys and the UI.
 //!
+//! Esc pauses the game and lets it go on; the game shows its pause menu, or else the
+//! engine's.
+//!
 //! With the feature `editor`, F1 opens the editor of the module, which pauses the game. In
 //! it all keys are the editor's. When it has put the level back, the game starts anew.
 
@@ -13,7 +16,9 @@ use winit::window::Window;
 use super::Game;
 use super::actions::Players;
 use super::run::Run;
-use super::ui::Ui;
+use super::stage::Stage;
+use super::state::{Request, State};
+use super::ui::{Choice, Ui};
 use crate::app::{App, KeyPress};
 use crate::gpu::{Gpu, RenderOptions};
 use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
@@ -33,6 +38,8 @@ pub(super) struct GameApp<G> {
     down: u32,
     /// Whether the editor was open in the last frame.
     edited: bool,
+    /// Whether the loops were silent in the last frame: in the editor and while paused.
+    quiet: bool,
 }
 
 impl<G: Game> GameApp<G> {
@@ -42,6 +49,7 @@ impl<G: Game> GameApp<G> {
             begun: 0,
             down: 0,
             edited: false,
+            quiet: false,
         }
     }
 
@@ -54,6 +62,17 @@ impl<G: Game> GameApp<G> {
         self.begun |= actions;
     }
 
+    /// What the engine's pause menu was told.
+    pub(super) fn choose(&mut self, choice: Choice) {
+        let state = &mut self.run.state;
+        match choice {
+            Choice::Resume => state.set_paused(false),
+            // Done by the next step.
+            Choice::Restart => state.request = Some(Request::Restart),
+            Choice::Quit => state.quit = true,
+        }
+    }
+
     /// The input of a step whose held keys are the actions `held`.
     fn players(&mut self, held: u32) -> Players {
         let begun = std::mem::take(&mut self.begun);
@@ -64,6 +83,23 @@ impl<G: Game> GameApp<G> {
         self.down = held;
         players
     }
+}
+
+/// Draws what the game shows, and its pause menu or else the engine's; what the latter was
+/// told.
+pub(super) fn show<G: Game>(
+    game: &G,
+    stage: &dyn Stage,
+    state: &State,
+    root: &mut egui::Ui,
+    clicked: &mut u32,
+) -> Option<Choice> {
+    let mut ui = Ui::new(stage, state, root, clicked);
+    game.ui(&mut ui);
+    if state.paused && !game.pause_menu(&mut ui) {
+        return ui.default_menu();
+    }
+    None
 }
 
 impl<G: Game> App for GameApp<G> {
@@ -110,7 +146,11 @@ impl<G: Game> App for GameApp<G> {
         if editing != self.edited {
             self.edited = editing;
             self.begun = 0;
-            self.run.state.audio.pause_loops(editing);
+        }
+        let quiet = editing || self.run.state.paused;
+        if quiet != self.quiet {
+            self.quiet = quiet;
+            self.run.state.audio.pause_loops(quiet);
         }
     }
 
@@ -130,10 +170,34 @@ impl<G: Game> App for GameApp<G> {
         let Some(gpu) = stage.gpu() else {
             return false;
         };
+        let mut choice = None;
         layer.run(window, gpu, |root| {
-            game.ui(&mut Ui::new(&**stage, state, root, begun));
+            choice = show(game, &**stage, state, root, begun);
         });
+        if let Some(choice) = choice {
+            self.choose(choice);
+        }
         false
+    }
+
+    fn escape(&mut self, repeat: bool) -> bool {
+        // In the editor it closes the window, as in other programs.
+        if self.editing() {
+            return false;
+        }
+        if !repeat {
+            let paused = !self.run.state.paused;
+            self.run.state.set_paused(paused);
+        }
+        true
+    }
+
+    fn wants_exit(&self) -> bool {
+        self.run.state.quit
+    }
+
+    fn closing(&mut self) {
+        self.run.state.save.write_or_report();
     }
 
     fn ui_takes_keys(&self) -> bool {

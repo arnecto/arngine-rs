@@ -54,8 +54,8 @@ mod zone;
 pub use audio::{LoopId, PlayParams, SoundId};
 pub use base::Pose;
 pub use game::{
-    Error, Event, Game, Headless, ModuleEvent, Panel, Place, PlayerId, Program, Setup, Tick,
-    TimerId, Ui,
+    Error, Event, Game, Headless, ModuleEvent, Panel, Place, PlayerId, Program, SaveValue, Setup,
+    Tick, TimerId, Ui,
 };
 pub use glam::{Quat, Vec3};
 pub use world::ObjectId;

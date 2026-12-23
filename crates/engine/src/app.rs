@@ -33,7 +33,7 @@ pub struct RunReport {
     pub measurements: Option<Box<dyn Any>>,
 }
 
-/// A program the window runs. The window owns the event loop, Esc and close, the fixed-step
+/// A program the window runs. The window owns the event loop, Esc (`escape`) and close, the fixed-step
 /// accumulator, the frame limit, `--screenshot`, the UI layer and the held keys and mouse
 /// buttons.
 ///
@@ -84,6 +84,20 @@ pub trait App {
     fn build_ui(&mut self, _layer: &mut UiLayer, _window: &Window, _seconds: f32) -> bool {
         false
     }
+
+    /// Esc was pressed (and not taken by the UI). Returns whether the program has used it;
+    /// else the window closes.
+    fn escape(&mut self, _repeat: bool) -> bool {
+        false
+    }
+
+    /// Whether the program asks for the window to close; looked at after each frame.
+    fn wants_exit(&self) -> bool {
+        false
+    }
+
+    /// The event loop is about to end.
+    fn closing(&mut self) {}
 
     /// Whether the UI may take keys. The pointer it takes is always its own.
     fn ui_takes_keys(&self) -> bool {

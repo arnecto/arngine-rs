@@ -120,6 +120,8 @@ pub struct CarApp {
     scenes: Option<PathBuf>,
     /// What a game (`stage`) holds in each car in the coming step.
     commands: [Option<CarInput>; MAX_CARS],
+    /// A game has loaded a level, so putting it back launches the cars.
+    level_launches: bool,
 }
 
 impl CarApp {
@@ -160,6 +162,7 @@ impl CarApp {
             #[cfg(feature = "editor")]
             scenes: folders.scenes.clone(),
             commands: [None; MAX_CARS],
+            level_launches: false,
         }
     }
 

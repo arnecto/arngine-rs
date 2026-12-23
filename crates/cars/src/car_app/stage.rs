@@ -9,6 +9,7 @@ use super::CarApp;
 #[cfg(feature = "editor")]
 use super::{Editor, SceneFiles};
 use crate::breakage::{PaneKind, PaneState};
+use crate::car::MAX_CARS;
 use crate::car::{CarSim, SimEvent};
 use crate::car_list;
 use crate::car_model;
@@ -106,6 +107,8 @@ impl Stage for CarApp {
         let types = scene.cars.iter().map(|car| car.car_type);
         self.library.provide(&mut self.sim, types, &self.car_files);
         scene.start(&mut self.sim);
+        self.commands = [None; MAX_CARS];
+        self.level_launches = true;
         self.sun = scene.sun;
         if let Some(renderer) = &mut self.renderer {
             *renderer.sun_mut() = scene.sun;
@@ -116,6 +119,15 @@ impl Stage for CarApp {
             self.files = SceneFiles::new(self.scenes.clone(), Some(path), &self.sim, scene.sun);
         }
         Ok(())
+    }
+
+    /// The layout anew; the cars of a level are launched as `load` launches them.
+    fn restart(&mut self) {
+        self.commands = [None; MAX_CARS];
+        self.sim.reset();
+        if self.level_launches {
+            self.sim.launch_all();
+        }
     }
 
     fn world(&self) -> &World {
@@ -320,6 +332,35 @@ mod tests {
         assert!(!watcher.parts.is_empty());
         let named = |e: &ModuleEvent| e.name.starts_with("cars.") && !e.part.is_empty();
         assert!(watcher.parts.iter().all(named), "{:?}", watcher.parts);
+    }
+
+    /// What the physics world holds does not grow with the levels that have been.
+    #[test]
+    fn a_change_of_level_and_a_restart_free_the_old_world() {
+        let folders = Folders::beside(root().join("assets"));
+        let open = || Box::new(Cars::new()).open(&folders).expect("it opens");
+        let held = |stage: &dyn Stage| {
+            let physics = &stage.world().physics;
+            (physics.bodies.len(), physics.colliders.len())
+        };
+        let level = |name: &str| root().join(format!("scenes/{name}.json"));
+        let load = |stage: &mut dyn Stage, name| stage.load(&level(name)).expect("a good scene");
+        let mut fresh = open();
+        load(&mut *fresh, "test-thin-side");
+        let mut stage = open();
+        load(&mut *stage, "test-four-idle");
+        stage.advance();
+        let four = held(&*stage);
+        for _ in 0..3 {
+            load(&mut *stage, "test-thin-side");
+            stage.advance();
+            assert_eq!(held(&*stage), held(&*fresh));
+            stage.restart();
+            assert_eq!(held(&*stage), held(&*fresh));
+            load(&mut *stage, "test-four-idle");
+            assert_eq!(held(&*stage), four);
+        }
+        assert!(four.0 > held(&*fresh).0);
     }
 
     #[test]

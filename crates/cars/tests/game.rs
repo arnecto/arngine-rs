@@ -5,7 +5,8 @@ use std::path::Path;
 
 use cars::game::{CarCommands, CarInput, CarQueries, CarSetup, Cars, PART_OFF};
 use engine::{
-    Error, Event, Game, ObjectId, Place, PlayerId, Pose, Program, Quat, Setup, Tick, Ui, Vec3,
+    Error, Event, Game, Headless, ObjectId, Place, PlayerId, Pose, Program, Quat, Setup, Tick, Ui,
+    Vec3,
 };
 
 /// Drive through the gate and lose as many parts as you can.
@@ -101,4 +102,114 @@ fn a_game_counts_a_zone_entry_and_a_part_that_comes_off_the_same_twice() {
     // Launched with 25 m/s, and the pedal was down.
     assert!(wreck.top_speed > 25.0, "{wreck:?}");
     assert_eq!(played(), first);
+}
+
+/// Drives the driven car while "gas" is held; "again" restarts the level and "next" goes on
+/// to another one.
+#[derive(Default)]
+struct Tries {
+    level: Option<&'static str>,
+    starts: u32,
+    parked: bool,
+}
+
+impl Game for Tries {
+    fn load(&mut self, cx: &mut Setup) -> Result<(), Error> {
+        if let Some(level) = self.level {
+            cx.level(level)?;
+        }
+        if self.parked {
+            let beside = Pose {
+                position: Vec3::new(0.0, 0.9, 12.0),
+                rotation: Quat::IDENTITY,
+            };
+            cx.add_car("crossover", beside)?;
+        }
+        Ok(())
+    }
+
+    fn start(&mut self, _cx: &mut Tick) {
+        self.starts += 1;
+    }
+
+    fn tick(&mut self, cx: &mut Tick) {
+        if cx.pressed(PlayerId::FIRST, "again") {
+            cx.restart_level();
+        }
+        if cx.pressed(PlayerId::FIRST, "next") {
+            cx.change_level("test-two-head-on").expect("it is there");
+        }
+        // Also in the step of a restart: the command must not reach the new try.
+        if let Some(car) = cx.driven_car() {
+            let input = CarInput {
+                throttle: cx.down(PlayerId::FIRST, "gas"),
+                ..CarInput::default()
+            };
+            cx.drive(car, input);
+        }
+    }
+}
+
+fn tries(level: Option<&'static str>, parked: bool) -> Headless<Tries> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let game = Tries {
+        level,
+        parked,
+        ..Tries::default()
+    };
+    Program::new("Tries", Cars::new())
+        .assets(root.join("assets"))
+        .levels(root.join("scenes"))
+        .action("gas", &["W"])
+        .action("again", &[])
+        .action("next", &[])
+        .headless(game)
+        .expect("it loads")
+}
+
+/// The hashes of a try of two seconds with the pedal down.
+fn a_try(game: &mut Headless<Tries>) -> Vec<u64> {
+    game.hold(PlayerId::FIRST, "gas", true);
+    (0..120)
+        .map(|_| {
+            game.steps(1);
+            game.state_hash()
+        })
+        .collect()
+}
+
+fn press(game: &mut Headless<Tries>, action: &str) {
+    assert!(game.hold(PlayerId::FIRST, action, true));
+    game.steps(1);
+    game.hold(PlayerId::FIRST, action, false);
+}
+
+/// Each case: a level or the scene the cars begin with, with a car added in `load` or not.
+#[test]
+fn a_restart_runs_like_a_fresh_load() {
+    for (level, parked) in [
+        (Some("test-two-head-on"), false),
+        (Some("test-two-sedans"), true),
+        (None, true),
+    ] {
+        let fresh = a_try(&mut tries(level, parked));
+        let mut game = tries(level, parked);
+        a_try(&mut game);
+        press(&mut game, "again");
+        assert_eq!(game.game().starts, 2);
+        assert_eq!(a_try(&mut game), fresh, "{level:?}");
+    }
+}
+
+#[test]
+fn a_change_of_level_runs_like_a_fresh_load_of_that_level() {
+    let fresh = a_try(&mut tries(Some("test-two-head-on"), false));
+    let mut game = tries(Some("test-thin-side"), true);
+    a_try(&mut game);
+    press(&mut game, "next");
+    assert_eq!(game.game().starts, 2);
+    assert_eq!(a_try(&mut game), fresh);
+    // And it is the new level that a restart puts back.
+    press(&mut game, "again");
+    assert_eq!(a_try(&mut game), fresh);
 }

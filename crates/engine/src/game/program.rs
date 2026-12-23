@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use super::actions::{Actions, Players};
 use super::headless::Headless;
 use super::run::Run;
+use super::save::Save;
 use super::stage::Module;
 use super::state::{Presence, State, Timers};
 use super::window::GameApp;
@@ -22,6 +23,7 @@ pub struct Program {
     module: Box<dyn Module>,
     assets: Option<PathBuf>,
     levels: Option<PathBuf>,
+    saves: Option<PathBuf>,
     actions: Actions,
     /// The first thing that was wrong with what the program was told.
     error: Option<String>,
@@ -34,6 +36,7 @@ impl Program {
             module: Box::new(module),
             assets: None,
             levels: None,
+            saves: None,
             actions: Actions::default(),
             error: None,
         }
@@ -49,6 +52,15 @@ impl Program {
     /// The folder of the levels. Without this it is the folder `scenes` beside the assets.
     pub fn levels(mut self, folder: impl Into<PathBuf>) -> Self {
         self.levels = Some(folder.into());
+        self
+    }
+
+    /// The folder of the saved progress. Without this it is a folder with the game's title
+    /// in the user's profile (`%APPDATA%\arngine` on Windows, `$XDG_DATA_HOME/arngine` or
+    /// `~/.local/share/arngine` elsewhere), and a game without a window keeps its progress
+    /// in memory only.
+    pub fn saves(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.saves = Some(folder.into());
         self
     }
 
@@ -94,6 +106,14 @@ impl Program {
             folders.editor_settings = None;
         }
         let stage = self.module.open(&folders)?;
+        let (save, told) = match self.saves {
+            Some(folder) => Save::open(folder),
+            None if heard => Save::of_profile(&self.title),
+            None => Default::default(),
+        };
+        if let Some(told) = told {
+            eprintln!("{told}");
+        }
         let state = State {
             actions: self.actions,
             players: Players::default(),
@@ -108,6 +128,10 @@ impl Program {
             },
             levels: folders.scenes.clone(),
             sounds: folders.assets.as_ref().map(|dir| dir.join(SOUNDS_DIR)),
+            paused: false,
+            quit: false,
+            request: None,
+            save,
         };
         Ok((folders, Run::new(game, stage, state)?))
     }

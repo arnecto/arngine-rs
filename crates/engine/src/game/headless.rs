@@ -38,6 +38,16 @@ impl<G: Game> Headless<G> {
         }
     }
 
+    /// Whether the game is paused.
+    pub fn paused(&self) -> bool {
+        self.run.state.paused
+    }
+
+    /// Whether the game has asked for the program to end.
+    pub fn quit_requested(&self) -> bool {
+        self.run.state.quit
+    }
+
     pub fn game(&self) -> &G {
         &self.run.game
     }

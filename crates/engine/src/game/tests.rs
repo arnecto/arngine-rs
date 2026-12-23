@@ -24,6 +24,8 @@ use crate::obstacle::{self, ObstacleKind, Obstacles};
 use crate::ui_layer::UiLayer;
 use crate::world::{ObjectId, PropLook, PropSpec, World};
 
+mod screens;
+
 static CATALOG: Catalog = Catalog {
     groups: &[obstacle::GROUP],
     kinds: &[ObstacleKind::Wall.object_kind(0)],
@@ -123,11 +125,23 @@ impl Stage for TrackStage {
             let kind = ObstacleKind::of(object.kind).unwrap_or(ObstacleKind::Wall);
             (kind, object.number, object.pose)
         });
+        // The old world goes; its ids are not used again.
+        let mut world = World::new(GROUND, Vec3::NEG_Y * 0.5);
+        world.ids.follow(self.world.ids);
+        self.world = world;
         self.obstacles = Obstacles::with_ids(obstacles, &mut self.world.ids);
         self.obstacles.build(&mut self.world);
         self.world.load_passive(&level.zones, level.unknown);
+        (self.x, self.speed, self.jumped) = (0.0, 0.0, false);
         self.restarts += 1;
         Ok(())
+    }
+
+    fn restart(&mut self) {
+        self.x = 0.0;
+        self.speed = 0.0;
+        self.jumped = false;
+        self.restarts += 1;
     }
 
     fn world(&self) -> &World {
