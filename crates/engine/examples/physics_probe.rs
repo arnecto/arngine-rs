@@ -16,13 +16,14 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use std::time::Instant;
 
 use engine::assets;
-use engine::car::{CAR_REST_HEIGHT, CarSim, GRAVITY, ObstacleKind, Pose, SimEvent};
+use engine::base::{GRAVITY, Pose};
+use engine::car::{CAR_REST_HEIGHT, CarSim, ObstacleKind, SimEvent};
 use engine::car_model::CarLibrary;
 use engine::car_params::CarFiles;
 use engine::car_type::CarType;
 use engine::editor::Launch;
 use engine::parts::PartState;
-use engine::sim::DT;
+use engine::time::DT;
 use engine::vehicle::{CarInput, WHEEL_RADIUS};
 use glam::{Quat, Vec3};
 

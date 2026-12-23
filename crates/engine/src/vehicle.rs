@@ -14,9 +14,10 @@ use rapier3d::prelude::{
     PhysicsWorld, QueryFilter, Ray, RigidBodyHandle, Rotation, Vector as RapierVec3,
 };
 
-use crate::car::{CAR_REST_HEIGHT, GRAVITY, Pose};
+use crate::base::{GRAVITY, Pose};
+use crate::car::CAR_REST_HEIGHT;
 use crate::car_params::{CarParams, SuspensionParams};
-use crate::sim::DT;
+use crate::time::DT;
 
 mod bump_stop;
 mod tyre;

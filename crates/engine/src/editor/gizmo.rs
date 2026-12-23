@@ -7,7 +7,8 @@ use std::f32::consts::{PI, TAU};
 use glam::{Quat, Vec3};
 
 use super::{ANGLE_STEP, Editor, HEIGHT_STEP, Object, Ray, clamped};
-use crate::car::{CarSim, Pose};
+use crate::base::Pose;
+use crate::car::CarSim;
 
 /// Length of an axis on screen, in points.
 const AXIS_LENGTH: f32 = 90.0;

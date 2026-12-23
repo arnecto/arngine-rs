@@ -1,5 +1,6 @@
 //! GPU plumbing shared by the renderers: the window surface, device, queue, window-sized
-//! depth buffer, shadow-map creation and readable shader errors.
+//! depth buffer, shadow-map creation, readable shader errors, the renderer settings and
+//! the read-back of a frame for `--screenshot`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -7,6 +8,8 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use winit::window::Window;
+
+use crate::shadow::DEFAULT_SHADOW_MAP_SIZE;
 
 /// Background clear colour from the spec: dark grey (0.05, 0.05, 0.08).
 pub const CLEAR_COLOR: wgpu::Color = wgpu::Color {
@@ -20,6 +23,30 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// Side length of the placeholder shadow map bound when shadows are disabled.
 const DISABLED_SHADOW_MAP_SIZE: u32 = 1;
+
+/// Renderer settings from the command line.
+#[derive(Clone, Copy, Debug)]
+pub struct RenderOptions {
+    /// Prefer a non-vsync present mode (Immediate, then Mailbox, else Fifo).
+    pub no_vsync: bool,
+    /// Skip the shadow pass and the shadow lookup (every fragment fully lit).
+    pub no_shadows: bool,
+    /// Side length of the square shadow map, in texels.
+    pub shadow_size: u32,
+    /// Use the 1 x 1 white texture instead of the mesh's base-colour texture.
+    pub no_textures: bool,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            no_vsync: false,
+            no_shadows: false,
+            shadow_size: DEFAULT_SHADOW_MAP_SIZE,
+            no_textures: false,
+        }
+    }
+}
 
 pub struct Gpu {
     surface: wgpu::Surface<'static>,

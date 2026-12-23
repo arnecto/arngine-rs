@@ -6,3 +6,9 @@ publish.workspace = true
 
 [dependencies]
 engine = { path = "../engine" }
+bytemuck = { workspace = true }
+glam = { workspace = true }
+hecs = { workspace = true }
+rapier3d = { workspace = true }
+wgpu = { workspace = true }
+winit = { workspace = true }

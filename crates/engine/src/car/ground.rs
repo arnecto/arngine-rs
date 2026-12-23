@@ -21,7 +21,8 @@ use rapier3d::prelude::{
     SolverContact,
 };
 
-use super::{GROUND, from_rapier, to_rapier};
+use super::GROUND;
+use crate::base::{from_rapier, to_rapier};
 
 /// Nearer than this (m) to the edges of the ground a contact may push sideways, and is left
 /// alone.

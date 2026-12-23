@@ -26,7 +26,8 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::assets;
-use crate::car::{CarSim, Layout, MAX_CARS, MAX_OBSTACLES, ObstacleKind, Pose};
+use crate::base::Pose;
+use crate::car::{CarSim, Layout, MAX_CARS, MAX_OBSTACLES, ObstacleKind};
 use crate::car_type::CarType;
 use crate::editor::{self, Direction, Editor, Launch};
 use crate::sun::{self, Sun};

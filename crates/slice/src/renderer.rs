@@ -1,18 +1,18 @@
-//! GPU renderer (slice spec section 3.2, milestone 2 shadows): surface, depth buffer,
+//! GPU renderer of the sphere demo (slice spec section 3.2, milestone 2 shadows): surface, depth buffer,
 //! one lit mesh drawn instanced for every entity, camera orbiting by simulation time,
 //! and a depth-only shadow pass for the directional light.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use engine::assets::{self, MeshData, TextureLoad};
+use engine::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu, RenderOptions};
+use engine::shadow;
+use engine::texture::{self, ImageRgba8};
 use glam::{Vec3, camera};
 use winit::window::Window;
 
-use crate::assets::{self, MeshData, TextureLoad};
-use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
-use crate::shadow::{self, DEFAULT_SHADOW_MAP_SIZE};
 use crate::sim::{Position, Scale, Simulation, Tint};
-use crate::texture::{self, ImageRgba8};
 
 /// Vertical field of view of the camera, in degrees.
 const FOV_Y_DEGREES: f32 = 60.0;
@@ -27,9 +27,9 @@ const CAMERA_ELEVATION_DEGREES: f32 = 20.0;
 /// Camera orbit speed around the Y axis, in degrees per second of simulation time.
 const ORBIT_DEGREES_PER_SECOND: f32 = 10.0;
 /// Direction from the surface towards the light (normalised in the shader).
-pub(crate) const LIGHT_DIRECTION: [f32; 3] = [0.5, 0.8, 0.4];
+const LIGHT_DIRECTION: [f32; 3] = [0.5, 0.8, 0.4];
 /// Constant ambient light intensity.
-pub(crate) const AMBIENT: f32 = 0.12;
+const AMBIENT: f32 = 0.12;
 
 /// Floats per vertex: position (3) + normal (3) + texture coordinates (2).
 const FLOATS_PER_VERTEX: usize = 8;
@@ -42,30 +42,6 @@ const FLOATS_PER_INSTANCE: usize = 7;
 ///   in `mesh.wgsl`; every member is 16-byte aligned there, so the layout has no
 ///   padding.
 const UNIFORM_FLOATS: usize = 48;
-/// Renderer settings from the command line.
-#[derive(Clone, Copy, Debug)]
-pub struct RenderOptions {
-    /// Prefer a non-vsync present mode (Immediate, then Mailbox, else Fifo).
-    pub no_vsync: bool,
-    /// Skip the shadow pass and the shadow lookup (every fragment fully lit).
-    pub no_shadows: bool,
-    /// Side length of the square shadow map, in texels.
-    pub shadow_size: u32,
-    /// Use the 1 x 1 white texture instead of the mesh's base-colour texture.
-    pub no_textures: bool,
-}
-
-impl Default for RenderOptions {
-    fn default() -> Self {
-        Self {
-            no_vsync: false,
-            no_shadows: false,
-            shadow_size: DEFAULT_SHADOW_MAP_SIZE,
-            no_textures: false,
-        }
-    }
-}
-
 /// The two pipelines built from `mesh.wgsl`; always replaced together.
 struct Pipelines {
     main: wgpu::RenderPipeline,

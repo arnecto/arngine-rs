@@ -168,7 +168,7 @@ Checks of **every** step: `cargo fmt --check`, clippy `-D warnings`, `cargo test
 |---|---|---|---|---|
 | 0 | Settle open branches (decision 1): done for optimization and physics | S | low | `main` holds what will be kept |
 | 1 | Safety net: tests lock the hashes of **all** scene files (a new scene without a value fails); a permanent developer flag saves a picture at tick N | S | low | Test fails if any hash changes; two runs give the same picture |
-| 2 | Untangle leaves: `Pose`, `GRAVITY`, `DT`, hash, random generator, light direction to engine-side modules; sphere demo (`sim`, `physics`, `renderer`) to `slice`; boundary test | M | low | Hashes; sphere slice flags work as before |
+| 2 | Untangle leaves: `Pose`, `GRAVITY`, `DT`, hash, random generator, light direction to engine-side modules; sphere demo (`sim`, `physics`, `renderer`) to `slice`, with a minimal trait (`window::Program`) through which the window runs it (the full application trait stays step 3); boundary test | M | low | Hashes; sphere slice flags work as before |
 | 3 | Application trait: `window.rs` runs any program; car keys, logging, reload and editor keys move to a car app; input actions; the game states its folders | L | medium | Hashes; every key in the usage text still works; frame time within run-to-run spread |
 | 4 | World: the engine owns the rapier world, static props, ground fix, step, hook chain, object ids, events; cars become a simulation system | L | **high** | Hashes, with bodies added in today's order (ground, props, cars) |
 | 5 | Renderer: scene renderer with render layers; `car.wgsl` split into engine and car files | L | **high** | Pictures of step 1 identical pixel for pixel; shader hot reload of both files; frame time |

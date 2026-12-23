@@ -1173,3 +1173,13 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes: none found.
 - Verification (agent, Windows): `cargo fmt --check`, clippy `-D warnings` clean; `cargo test --release --workspace` passed (385 engine, 16 binary). The binary prints the recorded hash for every scene, both car types, sphere and `--physics`. Four pictures taken twice each are byte-identical. `slice --car --frames 120` exit code 0.
 - Not verified: Linux; adapters without copy support; resize and close by hand.
+
+### 2026-12-23 - engine split step 2: leaves untangled, sphere demo to slice - delegated to a Sonnet coder agent
+- Done: new engine modules `base` (`Pose`, `GRAVITY`, integration parameters, rapier conversions), `time`, `hash`, `random`; `RenderOptions` to `gpu`; `sun` has its own light direction. `sim`, `physics`, `renderer` moved to `crates/slice` with their tests; the window runs the demo through `window::Program`. Test `boundary`: the listed engine-side files may name only each other (`hot_reload`, `profile`, `ui_layer` and `window` are not listed: they still name car or editor code).
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: none new; the ones both members use are now in `[workspace.dependencies]`, and `hecs` left the engine.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics: none.
+- AI-agent mistakes: none found beyond imports the compiler caught.
+- Verification (agent, Windows): fmt and clippy clean; `cargo test --release --workspace` passed (374 engine, 29 slice). Sphere, `--physics` and `--car` hashes and the four step 1 pictures unchanged; `--frames 120` with and without `--car` exit 0; shader, mesh and texture hot reload of the sphere demo logged after touching the files.
+- Not verified: Linux, resize and close by hand.

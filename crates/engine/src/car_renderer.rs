@@ -20,9 +20,10 @@ use std::time::{Duration, Instant};
 use glam::{Mat3A, Mat4, Quat, Vec3, camera};
 use winit::window::Window;
 
+use crate::base::Pose;
 use crate::breakage::{Breakage, PaneKind, PaneState};
 use crate::car::{
-    CAR_REST_HEIGHT, CarSim, CarView, GROUND, Layout, MAX_CARS, MAX_OBSTACLES, ObstacleKind, Pose,
+    CAR_REST_HEIGHT, CarSim, CarView, GROUND, Layout, MAX_CARS, MAX_OBSTACLES, ObstacleKind,
 };
 use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Faces, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PART_COUNT, PartKind,
@@ -34,12 +35,11 @@ use crate::editor::gizmo::Camera;
 use crate::editor::{self, Object, Ray};
 use crate::engine_bay::{self, BAY_COLOUR_COUNT, BayMesh, EngineBay};
 use crate::fly_camera::{FlyCamera, FlyInput};
-use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu};
+use crate::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu, RenderOptions};
 use crate::lattice::{Lattice, Moved, NormalTurns};
 use crate::orbit_camera::OrbitCamera;
 use crate::parts::PartState;
 use crate::profile::{DrawCount, Phase, RenderStats};
-use crate::renderer::RenderOptions;
 use crate::shading::{self, FaceStarts, Shading};
 use crate::shadow;
 use crate::side_crease::MAX_RIDGES;

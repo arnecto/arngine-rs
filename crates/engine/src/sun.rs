@@ -3,7 +3,8 @@
 
 use glam::Vec3;
 
-use crate::renderer::LIGHT_DIRECTION;
+/// The default direction from a surface towards the light (not of unit length).
+const LIGHT_DIRECTION: [f32; 3] = [0.5, 0.8, 0.4];
 
 /// Lowest and highest elevation above the horizon, in degrees.
 pub const MIN_ELEVATION: f32 = 5.0;

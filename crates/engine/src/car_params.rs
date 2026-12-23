@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::car::{CarSim, GRAVITY};
+use crate::base::GRAVITY;
+use crate::car::CarSim;
 use crate::car_type::CarType;
 use crate::debris::MAX_PIECES;
 use crate::vehicle::WHEEL_COUNT;

@@ -9,7 +9,8 @@ use std::f32::consts::PI;
 
 use glam::{EulerRot, Quat, Vec3};
 
-use crate::car::{self, CarId, CarSim, Layout, MAX_CARS, ObstacleId, ObstacleKind, Pose};
+use crate::base::Pose;
+use crate::car::{self, CarId, CarSim, Layout, MAX_CARS, ObstacleId, ObstacleKind};
 use crate::car_type::CarType;
 use crate::scene_file::SceneData;
 use crate::sun::Sun;

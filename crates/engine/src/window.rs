@@ -1,6 +1,6 @@
 //! Window and event loop (slice spec section 3.1): drives the fixed-step simulation
-//! and the renderer, polls the asset watcher for hot reload, and records frame times
-//! for `--frames <n>`.
+//! and the renderer of the car scene or of a `Program` from outside the engine, polls
+//! the asset watcher for hot reload, and records frame times for `--frames <n>`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,16 +24,15 @@ use crate::editor::{self, Command, Editor};
 use crate::editor_settings;
 use crate::editor_ui;
 use crate::fly_camera::FlyInput;
-use crate::gpu::{CaptureError, Gpu};
+use crate::gpu::{CaptureError, Gpu, RenderOptions};
 use crate::hooks::{CarHooks, FrameInfo};
 use crate::hot_reload::{AssetWatcher, ReadyChanges};
 use crate::orbit_camera::MouseDrag;
 use crate::parts::PartState;
 use crate::profile::RunReport;
-use crate::renderer::{RenderOptions, Renderer};
 use crate::scene_file::{self, SceneData, SceneFiles};
-use crate::sim::{Accumulator, Simulation};
 use crate::sun::Sun;
+use crate::time::Accumulator;
 use crate::ui_layer::UiLayer;
 use crate::vehicle::CarInput;
 
@@ -186,13 +185,41 @@ impl HeldKeys {
     }
 }
 
+/// A program of its own that the window runs (`run`): the simulation and renderer of
+/// something other than the car scene. It gets no input. Everything but `shader_name`,
+/// `create_renderer` and `step` does nothing until the renderer exists.
+pub trait Program {
+    /// Name of the program's shader file in `assets/shaders/`, watched for hot reload.
+    fn shader_name(&self) -> &'static str;
+    /// Called once, when the window exists.
+    fn create_renderer(
+        &mut self,
+        window: Arc<Window>,
+        options: RenderOptions,
+        assets_dir: Option<PathBuf>,
+    ) -> Result<(), String>;
+    /// Runs one fixed step of `time::DT`.
+    fn step(&mut self);
+    /// Draws one frame.
+    fn render(&mut self);
+    fn resize(&mut self, width: u32, height: u32);
+    /// The renderer's GPU; `None` before there is a renderer.
+    fn gpu_mut(&mut self) -> Option<&mut Gpu>;
+    /// Whether there is what it takes to draw (`--screenshot` fails otherwise).
+    fn ready(&self) -> bool;
+    /// Hot reload of the shader; on an error the last good one stays.
+    fn reload_shader(&mut self) -> Result<(), String>;
+    /// Hot reload of the mesh and its texture. `Ok(Some(..))`: the mesh was reloaded but
+    /// the texture failed.
+    fn reload_mesh(&mut self) -> Result<Option<String>, String>;
+    /// Hot reload of the texture alone; `Ok(false)` when textures are off.
+    fn reload_texture(&mut self) -> Result<bool, String>;
+}
+
 /// What the window shows. Each renderer is created once the window exists.
 enum Scene {
-    /// The slice: instanced spheres.
-    Slice {
-        sim: Box<Simulation>,
-        renderer: Option<Box<Renderer>>,
-    },
+    /// A program from outside the engine.
+    Program(Box<dyn Program>),
     /// The car crash prototype (`--car`).
     Car {
         sim: Box<CarSim>,
@@ -214,7 +241,7 @@ impl Scene {
     /// Name of this scene's file in `assets/shaders/`.
     fn shader_name(&self) -> &'static str {
         match self {
-            Scene::Slice { .. } => "mesh.wgsl",
+            Scene::Program(program) => program.shader_name(),
             Scene::Car { .. } => car_renderer::SHADER_FILE,
         }
     }
@@ -227,11 +254,7 @@ impl Scene {
         measure: bool,
     ) -> Result<(), String> {
         match self {
-            Scene::Slice { sim, renderer } => {
-                let capacity = sim.entity_count() as usize;
-                let new = Renderer::new(window, options, capacity, assets_dir)?;
-                *renderer = Some(Box::new(new));
-            }
+            Scene::Program(program) => program.create_renderer(window, options, assets_dir)?,
             Scene::Car {
                 sim,
                 renderer,
@@ -254,7 +277,7 @@ impl Scene {
     /// in edit mode.
     fn step(&mut self, input: CarInput) {
         match self {
-            Scene::Slice { sim, .. } => sim.step(),
+            Scene::Program(program) => program.step(),
             Scene::Car { editor, .. } if editor.active() => {}
             Scene::Car { sim, hooks, .. } => {
                 sim.step(input);
@@ -315,10 +338,7 @@ impl Scene {
 
     fn render(&mut self, ui: Option<&mut UiLayer>) {
         match self {
-            Scene::Slice {
-                sim,
-                renderer: Some(renderer),
-            } => renderer.render(sim),
+            Scene::Program(program) => program.render(),
             Scene::Car {
                 sim,
                 renderer: Some(renderer),
@@ -385,10 +405,7 @@ impl Scene {
 
     fn resize(&mut self, width: u32, height: u32) {
         match self {
-            Scene::Slice {
-                renderer: Some(renderer),
-                ..
-            } => renderer.resize(width, height),
+            Scene::Program(program) => program.resize(width, height),
             Scene::Car {
                 renderer: Some(renderer),
                 ..
@@ -438,7 +455,7 @@ impl Scene {
 
     fn gpu_mut(&mut self) -> Option<&mut Gpu> {
         match self {
-            Scene::Slice { renderer, .. } => renderer.as_mut().map(|r| r.gpu_mut()),
+            Scene::Program(program) => program.gpu_mut(),
             Scene::Car { renderer, .. } => renderer.as_mut().map(|r| r.gpu_mut()),
         }
     }
@@ -446,7 +463,7 @@ impl Scene {
     /// Whether the renderer exists and can draw the scene.
     fn ready(&self) -> bool {
         match self {
-            Scene::Slice { renderer, .. } => renderer.as_ref().is_some_and(|r| r.ready()),
+            Scene::Program(program) => program.ready(),
             Scene::Car { renderer, .. } => renderer.as_ref().is_some_and(|r| r.ready()),
         }
     }
@@ -575,7 +592,7 @@ impl Scene {
     fn status(&self) -> Option<String> {
         match self {
             Scene::Car { sim, editor, .. } => Some(editor.status(sim)),
-            Scene::Slice { .. } => None,
+            Scene::Program(_) => None,
         }
     }
 }
@@ -683,11 +700,8 @@ impl App {
                 }
             }
         }
-        let renderer = match &mut self.scene {
-            Scene::Slice {
-                renderer: Some(renderer),
-                ..
-            } => renderer,
+        let program = match &mut self.scene {
+            Scene::Program(program) => program,
             Scene::Car {
                 renderer: Some(renderer),
                 ..
@@ -701,13 +715,16 @@ impl App {
             }
             _ => return,
         };
+        if program.gpu_mut().is_none() {
+            return;
+        }
         if ready.changes.shader {
-            log_shader_reload(renderer.reload_shader(), ready.first_change);
+            log_shader_reload(program.reload_shader(), ready.first_change);
         }
         let latency = || ready.first_change.elapsed().as_millis();
         if ready.changes.mesh {
             // A mesh reload also reloads the texture its material references.
-            match renderer.reload_mesh() {
+            match program.reload_mesh() {
                 Ok(texture_error) => {
                     eprintln!(
                         "info: mesh reloaded ({} ms after change detected)",
@@ -728,7 +745,7 @@ impl App {
                 }
             }
         } else if ready.changes.texture {
-            match renderer.reload_texture() {
+            match program.reload_texture() {
                 Ok(true) => {
                     eprintln!(
                         "info: texture reloaded ({} ms after change detected)",
@@ -1054,17 +1071,11 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Opens the window and runs the event loop with `sim` until it is closed (or the
+/// Opens the window and runs the event loop with `program` until it is closed (or the
 /// frame limit is reached). Returns what was recorded; the first frame has no
 /// predecessor, so `--frames n` yields n - 1 frame times.
-pub fn run(config: WindowConfig, sim: Simulation) -> Result<RunReport, String> {
-    run_scene(
-        config,
-        Scene::Slice {
-            sim: Box::new(sim),
-            renderer: None,
-        },
-    )
+pub fn run(config: WindowConfig, program: Box<dyn Program>) -> Result<RunReport, String> {
+    run_scene(config, Scene::Program(program))
 }
 
 /// Like `run`, for the car scene; R resets it. `scene` is the scene file given at start

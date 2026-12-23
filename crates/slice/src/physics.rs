@@ -9,40 +9,20 @@
 //! rapier3d 0.36 uses its own `glam` (0.33, through `glamx`), which is a different crate
 //! version from ours (0.34). Values cross the boundary as `[f32; 3]` arrays.
 
+use engine::base::integration_parameters;
 use glam::Vec3;
 use hecs::{Entity, World};
 use rapier3d::prelude::{
-    CoefficientCombineRule, ColliderBuilder, IntegrationParameters, PhysicsWorld, RigidBodyBuilder,
-    RigidBodyHandle, Vector as RapierVec3,
+    CoefficientCombineRule, ColliderBuilder, PhysicsWorld, RigidBodyBuilder, RigidBodyHandle,
+    Vector as RapierVec3,
 };
 
-use crate::sim::{DT, HALF_EXTENT, Position, Scale, SpawnIndex, Velocity};
+use crate::sim::{HALF_EXTENT, Position, Scale, SpawnIndex, Velocity};
 
 /// Half-thickness of each static wall slab. The inner face of a wall lies exactly on
 /// `±HALF_EXTENT`; the slab extends outwards from there. A thick slab gives deep overlaps
 /// a clear outward normal and makes tunnelling through the wall impossible at these speeds.
 pub const WALL_HALF_THICKNESS: f32 = 5.0;
-
-/// Integration parameters used for every physics world, set explicitly so that a rapier
-/// upgrade that changes its defaults does not silently change the simulation.
-pub fn integration_parameters() -> IntegrationParameters {
-    IntegrationParameters {
-        dt: DT,
-        num_solver_iterations: 4,
-        num_internal_pgs_iterations: 1,
-        num_internal_stabilization_iterations: 1,
-        warmstart_coefficient: 1.0,
-        length_unit: 1.0,
-        normalized_allowed_linear_error: 0.005,
-        normalized_max_corrective_velocity: 3.0,
-        normalized_prediction_distance: 0.02,
-        normalized_max_linear_velocity: 400.0,
-        // CCD is not needed: the fastest initial body moves about 0.14 per step, far less
-        // than the smallest radius (0.5) and the wall thickness. `0` switches all CCD off.
-        max_ccd_substeps: 0,
-        ..IntegrationParameters::default()
-    }
-}
 
 fn to_rapier(v: Vec3) -> RapierVec3 {
     RapierVec3::from_array(v.to_array())
@@ -102,6 +82,7 @@ impl Physics {
     }
 
     /// Number of dynamic bodies (walls excluded).
+    #[cfg(test)]
     pub fn body_count(&self) -> usize {
         self.bodies.len()
     }
@@ -124,6 +105,7 @@ impl Physics {
 
     /// Number of bodies rapier disabled in the last step because their state went
     /// non-finite. Expected to stay zero.
+    #[cfg(test)]
     pub fn quarantined_bodies(&self) -> usize {
         self.world.quarantine().bodies().len()
     }

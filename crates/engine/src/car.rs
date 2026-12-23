@@ -17,9 +17,9 @@
 //! into each other are crushed together (`pair`). Accessors of `CarSim` that name no car
 //! read the driven one.
 //!
-//! Like `sim` and `physics`, this module has no window, GPU or wall-clock dependency, so
-//! it runs headless. Units are metres, kilograms and seconds. As in `physics`, values
-//! cross to rapier's own `glam` version as arrays.
+//! This module has no window, GPU or wall-clock dependency, so
+//! it runs headless. Units are metres, kilograms and seconds. Values cross to rapier's
+//! own `glam` version as arrays (`base`).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -29,10 +29,11 @@ use glam::{Quat, Vec3};
 use rapier3d::prelude::{
     CoefficientCombineRule, ColliderBuilder, ColliderHandle, Group, IntegrationParameters,
     InteractionGroups, InteractionTestMode, MassProperties, PhysicsWorld, Pose as RapierPose,
-    RigidBodyBuilder, RigidBodyHandle, Rotation as RapierRotation, SharedShape,
-    Vector as RapierVec3,
+    RigidBodyBuilder, RigidBodyHandle, SharedShape, Vector as RapierVec3,
 };
 
+use crate::base::integration_parameters;
+use crate::base::{GRAVITY, Pose, from_rapier, to_rapier, to_rapier_rotation};
 use crate::breakage::{Breakage, Impact, Pane, PaneKind, PaneState};
 use crate::car_body::{self, PART_COUNT, PartKind, Section, Surface};
 use crate::car_model::CarModel;
@@ -42,13 +43,13 @@ use crate::crease::Creases;
 use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
 use crate::debris::{Debris, Material};
 use crate::editor::{Launch, launch_velocity, spin_rad};
+use crate::hash::Fnv1a64;
 use crate::lattice::Lattice;
 use crate::paint_damage::{PaintDamage, PaintTopology, Rub};
 use crate::parts::{PART_GROUP, Part, PartState, Parts, SCENE_GROUP, WHEEL_GROUP};
-use crate::physics::integration_parameters;
 use crate::profile::{Phase, Profile};
 use crate::side_crease::Ridge;
-use crate::sim::{DT, Fnv1a64};
+use crate::time::DT;
 use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 
 mod friction;
@@ -56,8 +57,6 @@ mod ground;
 mod jam;
 mod pair;
 
-/// Gravitational acceleration, downwards, in m/s^2.
-pub const GRAVITY: f32 = 9.81;
 /// Height of the body centre above flat ground when the car rests on its wheels.
 pub const CAR_REST_HEIGHT: f32 = 0.845;
 /// The car starts here at rest, facing -x, towards the wall.
@@ -128,13 +127,6 @@ pub const RAMP: StaticBox = StaticBox {
 };
 /// How steeply a new ramp rises, in degrees.
 pub const RAMP_ANGLE_DEG: f32 = 15.0;
-
-/// Position and orientation of a body.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Pose {
-    pub position: Vec3,
-    pub rotation: Quat,
-}
 
 /// The most obstacles a layout can hold.
 pub const MAX_OBSTACLES: usize = 32;
@@ -3097,21 +3089,11 @@ fn hull(points: &[Vec3]) -> Option<SharedShape> {
     SharedShape::convex_hull(converted)
 }
 
-pub(crate) fn to_rapier(v: Vec3) -> RapierVec3 {
-    RapierVec3::from_array(v.to_array())
-}
-
-pub(crate) fn to_rapier_rotation(q: Quat) -> RapierRotation {
-    RapierRotation::from_array(q.to_array())
-}
-
-pub(crate) fn from_rapier(v: RapierVec3) -> Vec3 {
-    Vec3::from_array(v.to_array())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rapier3d::prelude::Rotation as RapierRotation;
+
     use crate::car_params::AirParams;
     use crate::panels::Panel;
     use crate::sheet::SheetTopology;

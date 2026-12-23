@@ -11,12 +11,13 @@ use glam::Vec3;
 use rapier3d::prelude::PhysicsWorld;
 
 use super::{
-    Against, Block, Car, Contact, Crush, IMPACT_GAP_STEPS, IMPACT_MIN_SPEED, MIN_DENT, Other, Pose,
-    Resistance, SimEvent, StepCarry, contacts_with, face_of, from_rapier, to_rapier,
+    Against, Block, Car, Contact, Crush, IMPACT_GAP_STEPS, IMPACT_MIN_SPEED, MIN_DENT, Other,
+    Resistance, SimEvent, StepCarry, contacts_with, face_of,
 };
+use crate::base::{Pose, from_rapier, to_rapier};
 use crate::debris::Debris;
 use crate::paint_damage::{PaintDamage, Rub};
-use crate::sim::DT;
+use crate::time::DT;
 
 /// The points of a car's collision parts within this distance (m) of the foremost one
 /// towards the other car are the face that is pressed into it. What lies farther back (the
@@ -524,9 +525,8 @@ mod tests {
     use glam::Quat;
 
     use super::*;
-    use crate::car::{
-        CAR_REST_HEIGHT, CarSim, CarSpawn, FRICTION, GRAVITY, Layout, ObstacleKind, WALL,
-    };
+    use crate::base::GRAVITY;
+    use crate::car::{CAR_REST_HEIGHT, CarSim, CarSpawn, FRICTION, Layout, ObstacleKind, WALL};
     use crate::car_model::{self, CarModel};
     use crate::car_params::CarParams;
     use crate::car_type::CarType::{self, Crossover, Sedan};

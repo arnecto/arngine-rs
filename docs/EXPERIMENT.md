@@ -26,6 +26,8 @@ Hypothesis to check (not a result): an ECS-style design (plain data in component
 
 ## 3. Vertical slice (language-neutral spec)
 
+Code location (2026-12-23): the sphere demo (`sim.rs`, `physics.rs`, `renderer.rs`) is in `crates/slice`, not in `crates/engine` (`docs/PLAN_ENGINE_SPLIT.md`, step 2).
+
 Goal: a small program that exercises the core engine loop. Any implementation (Rust now, C++ later) must satisfy every item below.
 
 ### 3.1 Window

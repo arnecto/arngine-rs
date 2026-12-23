@@ -5,21 +5,20 @@ version.workspace = true
 publish.workspace = true
 
 [dependencies]
-bytemuck = "1.25.2"
+bytemuck = { workspace = true }
 egui = { version = "0.38.1", default-features = false, features = ["default_fonts"] }
 egui-wgpu = { version = "0.38.1", default-features = false }
 egui-winit = { version = "0.38.1", default-features = false, features = ["clipboard"] }
-glam = { version = "0.34.3", features = ["libm"] }
+glam = { workspace = true }
 gltf = "1.4.1"
-hecs = "0.11.4"
 # Audio output and mixing; only the cpal backend and PCM WAV decoding (no realtime-priority
 # feature, which needs D-Bus on Linux).
 kira = { version = "0.12.6", default-features = false, features = ["cpal", "wav", "pcm"] }
 notify = "9.0.0"
-rapier3d = { version = "0.36.1", features = ["enhanced-determinism"] }
+rapier3d = { workspace = true }
 pollster = "1.0.3"
 serde = { version = "1.0.230", features = ["derive"] }
 # `float_roundtrip` parses each f32 exactly, so a saved scene loads bit for bit.
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
-wgpu = "30.0.2"
-winit = "0.30.13"
+wgpu = { workspace = true }
+winit = { workspace = true }

@@ -1,7 +1,12 @@
 //! Vertical-slice binary: parses the command line and runs either the windowed
-//! slice or the headless determinism check (spec sections 3.5 and 3.7).
+//! slice or the headless determinism check (spec sections 3.5 and 3.7). The sphere demo
+//! lives here (`sim`, `physics`, `renderer`, `sphere`); the car scene is in the engine.
 
+mod physics;
+mod renderer;
+mod sim;
 mod sound_binding;
+mod sphere;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,14 +17,16 @@ use engine::car::{self, CarSim};
 use engine::car_model::{self, CarLibrary};
 use engine::car_params::CarFiles;
 use engine::car_type::CarType;
+use engine::gpu::RenderOptions;
 use engine::hooks::{CarHooks, NoHooks};
 use engine::profile::{Phase, Profile, RunReport};
-use engine::renderer::RenderOptions;
 use engine::scene_file::{self, SceneData};
 use engine::shadow::DEFAULT_SHADOW_MAP_SIZE;
-use engine::sim::{DEFAULT_ENTITIES, Simulation};
 use engine::stats::{WARM_UP_FRAMES, after_warm_up, frame_stats};
 use engine::window::{self, Screenshot, WindowConfig};
+
+use crate::sim::{DEFAULT_ENTITIES, Simulation};
+use crate::sphere::SphereDemo;
 
 const USAGE: &str = "\
 usage: slice [options]
@@ -328,7 +335,7 @@ fn main() -> ExitCode {
         };
         window::run_car(config, sim, started, car_files, sounds)
     } else {
-        window::run(config, simulation(&args))
+        window::run(config, Box::new(SphereDemo::new(simulation(&args))))
     };
     match result {
         Ok(report) => {

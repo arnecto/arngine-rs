@@ -1,7 +1,11 @@
-//! Engine library: window, renderer, assets, simulation, scene (filled in step by step).
+//! Engine library: window, GPU setup, assets, audio, cameras, shadows, the fixed step
+//! and, for now, the car scene (being separated, `docs/PLAN_ENGINE_SPLIT.md`).
 pub mod assets;
 pub mod audio;
+pub mod base;
 mod bmp;
+#[cfg(test)]
+mod boundary;
 pub mod breakage;
 pub mod car;
 pub mod car_body;
@@ -18,6 +22,7 @@ pub mod editor_ui;
 pub mod engine_bay;
 pub mod fly_camera;
 pub mod gpu;
+pub mod hash;
 pub mod hooks;
 pub mod hot_reload;
 mod lattice;
@@ -25,18 +30,17 @@ pub mod orbit_camera;
 pub mod paint_damage;
 pub mod panels;
 pub mod parts;
-pub mod physics;
 pub mod profile;
-pub mod renderer;
+pub mod random;
 pub mod scene_file;
 pub mod shading;
 pub mod shadow;
 pub mod sheet;
 mod side_crease;
-pub mod sim;
 pub mod stats;
 pub mod sun;
 pub mod texture;
+pub mod time;
 pub mod ui_layer;
 pub mod underside;
 pub mod vehicle;

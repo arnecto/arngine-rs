@@ -15,7 +15,7 @@ use rapier3d::prelude::{RigidBody, Vector};
 
 use super::{WHEEL_COUNT, WheelState};
 use crate::car_params::SuspensionParams;
-use crate::sim::DT;
+use crate::time::DT;
 
 /// Rounds over the wheels.
 const ROUNDS: usize = 12;
@@ -182,7 +182,8 @@ mod tests {
     use rapier3d::prelude::{ColliderBuilder, MassProperties, PhysicsWorld, RigidBodyBuilder};
 
     use super::*;
-    use crate::car::{CAR_REST_HEIGHT, CarSim, GRAVITY, ObstacleKind, Pose};
+    use crate::base::{GRAVITY, Pose};
+    use crate::car::{CAR_REST_HEIGHT, CarSim, ObstacleKind};
     use crate::car_params::CarParams;
     use crate::car_type::CarType;
     use crate::editor::Launch;

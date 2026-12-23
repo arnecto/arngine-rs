@@ -5,7 +5,7 @@
 
 use glam::{Quat, Vec3};
 
-use crate::car::{GRAVITY, Pose};
+use crate::base::{GRAVITY, Pose};
 
 /// The most pieces the data file may ask for.
 pub const MAX_PIECES: u32 = 8192;

@@ -22,7 +22,7 @@ use rapier3d::prelude::{RigidBody, Vector};
 
 use super::{WHEEL_COUNT, WheelState, is_front};
 use crate::car_params::{CarParams, TyreParams};
-use crate::sim::DT;
+use crate::time::DT;
 
 /// Rounds over the wheels. The rubber gives way, so few are needed.
 const ROUNDS: usize = 10;

@@ -1,0 +1,64 @@
+//! Guards the split of engine and car game (`docs/PLAN_ENGINE_SPLIT.md`) until a crate
+//! boundary does: the files listed here may name only each other.
+//!
+//! The rule is textual and simple. Line comments are ignored (also what follows `//` in a
+//! string). Every `crate::<name>` has to name a listed module; `crate::{...}` is not
+//! allowed (one `use` a module), and nor is the car shader's file name. A path that
+//! reaches another module in another way is not seen.
+
+/// The modules that know nothing about cars, each a file `src/<name>.rs`.
+const ENGINE_SIDE: [&str; 15] = [
+    "assets",
+    "audio",
+    "base",
+    "bmp",
+    "editor_settings",
+    "fly_camera",
+    "gpu",
+    "hash",
+    "orbit_camera",
+    "random",
+    "shadow",
+    "stats",
+    "sun",
+    "texture",
+    "time",
+];
+
+/// What `source` names that an engine-side file must not.
+fn forbidden(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in source.lines() {
+        let code = line.split("//").next().unwrap_or_default();
+        if code.contains("car.wgsl") {
+            found.push("car.wgsl".to_string());
+        }
+        for after in code.split("crate::").skip(1) {
+            let name: String = after
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !ENGINE_SIDE.contains(&name.as_str()) {
+                found.push(format!("crate::{name}"));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn engine_side_files_name_no_other_module() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for module in ENGINE_SIDE {
+        let path = src.join(format!("{module}.rs"));
+        let source = std::fs::read_to_string(&path).expect("the listed module is a file");
+        assert_eq!(forbidden(&source), Vec::<String>::new(), "{module}.rs");
+    }
+}
+
+#[test]
+fn the_rule_finds_car_references() {
+    let source = "use crate::car::Pose;\nuse crate::{car_type, gpu};\n\
+                  let a = crate::gpu::X; // crate::car\nload(\"car.wgsl\");";
+    assert_eq!(forbidden(source), ["crate::car", "crate::", "car.wgsl"]);
+}

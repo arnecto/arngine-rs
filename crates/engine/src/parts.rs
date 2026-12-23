@@ -17,7 +17,7 @@ use rapier3d::prelude::{
     Rotation as RapierRotation, SharedShape,
 };
 
-use crate::car::{Pose, from_rapier, to_rapier, to_rapier_rotation};
+use crate::base::{Pose, from_rapier, to_rapier, to_rapier_rotation};
 use crate::car_body::{PART_COUNT, PartKind, Surface};
 use crate::car_params::{PartParams, PartsParams};
 use crate::lattice::Lattice;
