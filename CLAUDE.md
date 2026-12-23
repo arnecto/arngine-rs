@@ -31,8 +31,9 @@ A full game-engine project in Rust that is also an experiment: how well does Rus
 - New crate: add a row to the decision log in `docs/EXPERIMENT.md` with the reason.
 
 ## Layout
-The engine is being separated from the car game (`docs/PLAN_ENGINE_SPLIT.md`); this is the layout now, not the target.
-- `crates/engine`: library. Car-free: the window loop, the `app::App` trait a program implements, input actions, GPU setup, assets, audio, cameras, shadows, the physics world (`world.rs`: ground, static props, object ids, events; a module runs in its step as a `world::System`), fixed step (`boundary.rs` lists these modules and tests that they name no car module). Still in the same crate until the split is done: the car scene (`car_app.rs`, the car simulation, deformation and renderer, the editor and its panels, scene files).
-- `crates/slice`: binary (arguments, folders) and the sphere demo of the vertical slice (simulation, physics, renderer), a program run by the engine's window.
+The engine and the car code are separate crates (`docs/PLAN_ENGINE_SPLIT.md`, done through step 7).
+- `crates/engine`: library, car-free and independent of `cars` (`boundary.rs` tests it): the window loop, the `app::App` trait a program implements, input actions, GPU setup, scene renderer and shadows, assets, audio, cameras, the physics world (`world.rs`: ground, static props, object ids, events; a module runs in its step as a `world::System`), level files and zones, the editor base and its panels.
+- `crates/cars`: library on top of `engine`, optional for a game: the car simulation, deformation, parts, debris, paint and glass, the car renderer, the car app (`car_app.rs`), car editor sections and scene files.
+- `crates/slice`: binary (arguments, folders, sound binding) and the sphere demo of the vertical slice, both run by the engine's window.
 - `assets/`: models, meshes, shaders, car data and sounds loaded at runtime (shaders, meshes and car data hot reload).
 - `scenes/`: scene files of the car scene.
