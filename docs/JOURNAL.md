@@ -1079,3 +1079,10 @@ Add a short entry after every work session, newest at the bottom. Keep it brief:
 - AI-agent mistakes: the reach of a rolled tyre (above), in 3b. It was missed there because the whole test suite was not run with `own` as the default at the end of 3b, although the same check had found an error in 3a.
 - Verification (agent, Windows), after each commit: `cargo fmt --check`, clippy `--all-targets -- -D warnings` clean; `cargo test --release --workspace` passed (379 engine and 15 slice, then 375 and 14). Hashes printed twice, equal. `slice --car --frames 120` exit code 0.
 - Not verified: Linux (the new hashes are Windows values), hand driving and the look of rollovers after the correction.
+
+### 2026-12-23 - own wheels as the only model checked - main session
+- Done: the owner drove the new model and confirmed it. Reviewed both commits (default, removal) and every changed test limit, marked step 3 as done in the plan.
+- Verification (main session, Windows): fmt and clippy clean, 375 engine and 14 binary tests pass, all 13 hashes as recorded, `physics_probe all` as reported. `test-low-side` and `test-thin-front` open, resize, maximize, minimize, restore and close with exit code 0.
+- The owner drove the version before the fix of the tyre's reach in a rolling car (`5b23ba4`), so rollovers and sideways hits differ a little from what was driven.
+- AI mistakes: the main session accepted 3b without a run of the whole suite with the new model as the default, so the reach fault was found one step late.
+- Not verified: Linux (all car hashes are new), hand driving of the final version.

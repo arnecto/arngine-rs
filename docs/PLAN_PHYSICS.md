@@ -1,6 +1,6 @@
 # Plan: better world physics
 
-Status: **approved by the owner on 2026-12-22 (section 8). Steps 0, 1 and 2 are done on 2026-12-23 (branch `feature/physics-steps`); step 3 is built and waits for the owner's drive.** The findings in sections 1 to 4 describe the game before these steps.
+Status: **approved by the owner on 2026-12-22 (section 8). Steps 0 to 3 are done on 2026-12-23 (branch `feature/physics-steps`); step 4 is next.** The findings in sections 1 to 4 describe the game before these steps.
 
 The owner says the physics "feels so-so" but cannot say why. This plan is the result of reading the physics code, measuring it, and comparing it with open sources. Steps are ordered by how much a player should notice.
 
@@ -146,8 +146,8 @@ Result: spec 3.12 "Bump stop". The tyre is at most 0.02 m in the ground after a 
 - Expect: a tyre at most 3 cm in the ground after a 1.5 m drop or a 60 km/h ramp jump; a short, firm landing.
 - Risk: too stiff throws the car up again at 60 steps per second, so the force per step must be limited. Hard landings may start to dent the floor.
 
-### Step 3. Own tyre and wheel model (L) - built, waits for the owner's drive
-Result (2026-12-23): spec 3.12 "Own tyre model, 3a and 3b". Drive it with `--wheel-model own`; `library` is still the default, with unchanged hashes. Slightly off the expected values: the turn ends after 0.18 s at 50 km/h, the side force of the whole car peaks at 8 to 10 degrees, cornering at 110 km/h is 13 % lower. No driver aid was added. After the owner's confirmation: make `own` the default (hashes change), then remove the old model in a separate commit.
+### Step 3. Own tyre and wheel model (L) - done
+Result (2026-12-23): spec 3.12 "Wheels and tyres". The owner drove the new model and confirmed it; it is the only one now, the library's is removed (commit `7446c42`). Slightly off the expected values: the turn ends after 0.18 s at 50 km/h, the side force of the whole car peaks at 8 to 10 degrees, cornering at 110 km/h is 13 % lower. No driver aid was added. Open: the nose can be up to 0.03 m (rarely 0.04) inside a pillar in the step of first contact, and a car with a badly bent frame takes longer to 50 km/h (7.7 instead of 6.5 s after an 88 km/h side hit).
 
 - Both models stay in the program until the owner has driven the new one and confirmed it. The car data file names the model (`library` or `own`); its hot reload switches a running car, so the two can be compared on the same drive. `library` stays the default, and its hashes stay unchanged, until the owner confirms. Only then does the default change; removing the old model is a separate commit.
 - Do, in our own code on rapier ray casts, beside the library's vehicle controller:
