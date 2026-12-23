@@ -13,6 +13,8 @@ use crate::car::{CAR_REST_HEIGHT, GRAVITY, Pose};
 use crate::car_params::{CarParams, SuspensionParams};
 use crate::sim::DT;
 
+mod bump_stop;
+
 /// What the driver holds during one fixed step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CarInput {
@@ -103,6 +105,8 @@ pub struct Vehicle {
     damage: [WheelDamage; WHEEL_COUNT],
     /// `connection_height` of the current suspension.
     connection_y: f32,
+    /// See `bump_stop_impulses`.
+    bump_stops: [f32; WHEEL_COUNT],
 }
 
 impl Vehicle {
@@ -133,6 +137,7 @@ impl Vehicle {
             power: 1.0,
             damage: [WheelDamage::default(); WHEEL_COUNT],
             connection_y,
+            bump_stops: [0.0; WHEEL_COUNT],
         }
     }
 
@@ -187,6 +192,19 @@ impl Vehicle {
         );
         self.controller.update_vehicle(DT, queries);
         self.apply_body_roll(world, params.tyres.roll_influence);
+        // Last, as it has to know all that the wheels do to the body.
+        self.bump_stops = bump_stop::apply(
+            &mut world.bodies[self.controller.chassis],
+            self.controller.wheels(),
+            world.gravity,
+            &params.suspension,
+        );
+    }
+
+    /// Push of each wheel's bump stop in the last update (N s); 0 while the suspension is
+    /// clear of the end of its travel.
+    pub fn bump_stop_impulses(&self) -> [f32; WHEEL_COUNT] {
+        self.bump_stops
     }
 
     fn update_steering(&mut self, input: CarInput, speed: f32, params: &CarParams) {

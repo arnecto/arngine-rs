@@ -1738,6 +1738,11 @@ impl<'a> CarView<'a> {
     pub fn hub_poses(self) -> [Pose; WHEEL_COUNT] {
         self.car.vehicle.hub_poses(self.pose())
     }
+
+    /// Push of each wheel's bump stop in the last step (N s), 0 without one.
+    pub fn bump_stop_impulses(self) -> [f32; WHEEL_COUNT] {
+        self.car.vehicle.bump_stop_impulses()
+    }
 }
 
 impl Car {
@@ -3648,15 +3653,17 @@ mod tests {
     /// crossover`), built the way the binary builds them, keep the values recorded when the
     /// contacts with the ground were put right in every step (`ground`, 2026-12-22; until
     /// then those of before the split of `Car` from the scene), the crossover's again when
-    /// friction was fitted to the push that stays (`friction`, the same day). One value for Windows
-    /// and Linux (x86-64): they are equal since the engine's math comes from `libm`.
+    /// friction was fitted to the push that stays (`friction`, the same day), and both when
+    /// the suspension got its bump stops (`vehicle::bump_stop`, 2026-12-23): the rear drops
+    /// onto them after the crash. One value for Windows and Linux (x86-64): they are equal
+    /// since the engine's math comes from `libm`.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_scripted_runs_keep_their_recorded_hashes() {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let recorded = [
-            (CarType::Sedan, 0xb156_9cf3_10f6_30a1_u64),
-            (CarType::Crossover, 0x27d7_18cc_3ac4_cf4f),
+            (CarType::Sedan, 0x6f1c_021d_75bc_422c_u64),
+            (CarType::Crossover, 0xd150_1a7b_7455_ebcc),
         ];
         for (car_type, hash) in recorded {
             let model = assets.join(car_type.model_file());
@@ -5909,13 +5916,13 @@ mod tests {
         let assets = root.join("assets");
         let recorded = [
             ("test-thin-front", 0xf1c0_dc6b_2460_6fd2_u64),
-            ("test-thin-side", 0xa226_ce33_8ac1_2ce2),
+            ("test-thin-side", 0x0a22_3675_336f_b2db),
             ("test-offset-front", 0xc9e1_e88e_c5a9_af7f),
-            ("test-low-side", 0x502f_b84c_5dbd_0331),
-            ("test-two-idle", 0x84d7_d910_d230_1751),
-            ("test-two-sedans", 0x2d33_df4a_0575_79a5),
+            ("test-low-side", 0x71ff_4426_11f0_0a78),
+            ("test-two-idle", 0x5211_28f3_763a_e140),
+            ("test-two-sedans", 0x6650_6e09_4682_8ee8),
             // These two crash into each other.
-            ("test-two-tbone", 0xdafa_f0ea_6c7a_dbcc),
+            ("test-two-tbone", 0x29d6_33e3_8210_d33b),
             ("test-two-head-on", 0x12fb_82f6_1dcf_6e00),
         ];
         for (name, hash) in recorded {
@@ -6112,15 +6119,16 @@ mod tests {
     /// Steps that only change the drawing (D1, D3, D4 of `docs/PLAN_PANEL_CAGE.md`) must
     /// keep these. Recorded on Windows when the contacts with the ground were put right
     /// (`ground`, 2026-12-22), and again, all but the thin pillar's front hit and the
-    /// default, for `friction`; before that they were the same on Linux and Windows. If a
+    /// default, for `friction`, and the thin pillar's side hit and the default for the bump
+    /// stops (2026-12-23); before that they were the same on Linux and Windows. If a
     /// platform gives other values for an unchanged build, record them here.
     #[test]
     fn the_physics_digest_stays_as_recorded() {
         let expected: [(&str, u64, u64); 4] = [
             ("test-thin-front", 400, 0xf50b_859b_db91_9bd1),
             ("test-offset-front", 400, 0xa7bd_217d_f33a_ff6e),
-            ("test-thin-side", 400, 0xfdde_f833_948c_08ce),
-            ("default", 1000, 0xe64a_2827_a617_b0fd),
+            ("test-thin-side", 400, 0x66cd_d9e0_7a2c_d8f9),
+            ("default", 1000, 0xdee8_454f_4c27_4b3b),
         ];
         for (name, ticks, digest) in expected {
             let mut sim = scene_sim(name);

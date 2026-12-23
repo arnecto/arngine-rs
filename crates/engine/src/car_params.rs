@@ -26,7 +26,7 @@ use crate::debris::MAX_PIECES;
 use crate::vehicle::WHEEL_COUNT;
 
 /// The only version that can be read.
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 /// Larger files are not read.
 const MAX_FILE_BYTES: u64 = 1 << 16;
 
@@ -108,6 +108,14 @@ pub struct SuspensionParams {
     pub damping_compression_per_s: f32,
     pub damping_relaxation_per_s: f32,
     pub max_force_n: f32,
+    /// The bump stops work from this far before the end of the upward travel on.
+    pub bump_stop_length_m: f32,
+    /// How far beyond the end they let a wheel come: the give of rubber and tyre.
+    pub bump_stop_give_m: f32,
+    /// A stop pushes only once stopping the wheel in time takes more than this.
+    pub bump_stop_deceleration_mps2: f32,
+    /// The most that one stop bears; a harder fall brings the body down to the ground.
+    pub bump_stop_max_force_n: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -296,6 +304,10 @@ impl Default for CarParams {
                 damping_compression_per_s: 1.4,
                 damping_relaxation_per_s: 2.0,
                 max_force_n: 25_000.0,
+                bump_stop_length_m: 0.08,
+                bump_stop_give_m: 0.02,
+                bump_stop_deceleration_mps2: 30.0,
+                bump_stop_max_force_n: 40_000.0,
             },
             // The physical rolling moment (1) lets quick left-right steering lift two
             // wheels far off the ground.
@@ -573,6 +585,20 @@ impl CarParams {
             8.0,
         )?;
         check("max_force_n", s.max_force_n, 1000.0, 1_000_000.0)?;
+        check("bump_stop_length_m", s.bump_stop_length_m, 0.0, 0.3)?;
+        check("bump_stop_give_m", s.bump_stop_give_m, 0.0, 0.1)?;
+        check(
+            "bump_stop_deceleration_mps2",
+            s.bump_stop_deceleration_mps2,
+            0.0,
+            1000.0,
+        )?;
+        check(
+            "bump_stop_max_force_n",
+            s.bump_stop_max_force_n,
+            0.0,
+            10_000_000.0,
+        )?;
         require(
             s.travel_m <= s.rest_length_m,
             "travel_m must not exceed rest_length_m",
@@ -942,8 +968,8 @@ mod tests {
         assert!(matches!(error(""), ParamsError::Json(_)));
         assert!(matches!(error("{}"), ParamsError::Json(_)));
         assert!(matches!(
-            error(&edited("\"version\": 6", "\"version\": 7")),
-            ParamsError::UnsupportedVersion(7)
+            error(&edited("\"version\": 7", "\"version\": 8")),
+            ParamsError::UnsupportedVersion(8)
         ));
         assert!(matches!(
             error(&edited("\"mass_kg\": 1500.0", "\"mass\": 1500.0")),
@@ -960,6 +986,7 @@ mod tests {
             ("\"radius_m\": 0.45", "\"radius_m\": 0.0"),
             ("\"halving_speed_mps\": 6.5", "\"halving_speed_mps\": 0.0"),
             ("\"rate_radps\": 1.2", "\"rate_radps\": -1.2"),
+            ("\"bump_stop_give_m\": 0.02", "\"bump_stop_give_m\": -0.02"),
         ] {
             let error = error(&edited(from, to));
             assert!(
@@ -1152,6 +1179,10 @@ mod tests {
         low.suspension.damping_compression_per_s = 8.0;
         low.suspension.damping_relaxation_per_s = 8.0;
         low.suspension.max_force_n = 1_000_000.0;
+        low.suspension.bump_stop_length_m = 0.3;
+        low.suspension.bump_stop_give_m = 0.0;
+        low.suspension.bump_stop_deceleration_mps2 = 0.0;
+        low.suspension.bump_stop_max_force_n = 10_000_000.0;
         low.tyres.front_grip = 5.0;
         low.tyres.rear_grip = 5.0;
         low.tyres.roll_influence = 1.0;
@@ -1194,6 +1225,10 @@ mod tests {
         high.suspension.damping_compression_per_s = 0.0;
         high.suspension.damping_relaxation_per_s = 0.0;
         high.suspension.max_force_n = 1000.0;
+        high.suspension.bump_stop_length_m = 0.0;
+        high.suspension.bump_stop_give_m = 0.1;
+        high.suspension.bump_stop_deceleration_mps2 = 1000.0;
+        high.suspension.bump_stop_max_force_n = 1000.0;
         for params in [low, high] {
             params.validate().expect("in range");
             let mut sim = CarSim::new();

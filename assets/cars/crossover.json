@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 7,
   "mass": {
     "mass_kg": 1600.0,
     "centre_of_mass_height_m": 0.66,
@@ -32,7 +32,11 @@
     "stiffness_per_s2": 12.0,
     "damping_compression_per_s": 1.4,
     "damping_relaxation_per_s": 2.0,
-    "max_force_n": 25000.0
+    "max_force_n": 25000.0,
+    "bump_stop_length_m": 0.08,
+    "bump_stop_give_m": 0.02,
+    "bump_stop_deceleration_mps2": 30.0,
+    "bump_stop_max_force_n": 40000.0
   },
   "tyres": {
     "front_grip": 1.0,

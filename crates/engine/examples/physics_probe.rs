@@ -243,13 +243,18 @@ impl Bench {
         (self.rotation() * Vec3::Z).y.asin().to_degrees()
     }
 
-    /// How far the lowest tyre is below flat ground as drawn (m).
-    fn tyre_depth(&self) -> f32 {
-        let depths = self
-            .sim
-            .hub_poses()
-            .map(|hub| WHEEL_RADIUS - hub.position.y);
-        largest(depths)
+    /// How far the lowest tyre is below flat ground (m), as drawn, and as it was before the
+    /// step, in which the car was at `before`. The suspension is measured before the car
+    /// moves, so the drawn wheels also show how far the car fell in the step.
+    fn tyre_depths(&self, before: Pose) -> (f32, f32) {
+        let now = self.sim.car_pose();
+        let hubs = self.sim.hub_poses().map(|hub| hub.position);
+        let drawn = hubs.map(|hub| WHEEL_RADIUS - hub.y);
+        let measured = hubs.map(|hub| {
+            let local = now.rotation.inverse() * (hub - now.position);
+            WHEEL_RADIUS - (before.position + before.rotation * local).y
+        });
+        (largest(drawn), largest(measured))
     }
 
     /// Speed of the hardest impact reported in the last step, 0 without one.
@@ -265,6 +270,31 @@ impl Bench {
     fn deepest_dent(&self) -> f32 {
         let points = self.sim.body_dented().iter().zip(self.sim.body_rest());
         points.map(|(a, b)| a.distance(*b)).fold(0.0, f32::max)
+    }
+}
+
+/// How deep the lowest tyre was in flat ground, and for how many steps deeper than `SUNK`.
+#[derive(Default)]
+struct Depth {
+    drawn: (f32, u32),
+    measured: (f32, u32),
+}
+
+impl Depth {
+    /// To be called after a step, in which the car was at `before`.
+    fn add(&mut self, bench: &Bench, before: Pose) {
+        let (drawn, measured) = bench.tyre_depths(before);
+        for (most, now) in [(&mut self.drawn, drawn), (&mut self.measured, measured)] {
+            most.0 = most.0.max(now);
+            most.1 += u32::from(now > SUNK);
+        }
+    }
+
+    fn text(&self) -> String {
+        let ((drawn, drawn_steps), (measured, steps)) = (self.drawn, self.measured);
+        format!(
+            "tyres {measured:.3} m in the ground, {steps} steps below {SUNK} (as drawn {drawn:.3}, {drawn_steps})"
+        )
     }
 }
 
@@ -592,11 +622,11 @@ fn drops(bench: &mut Bench, car_type: CarType) {
         bench.load_one(car_type, start, &[]);
         let mut heights = Vec::new();
         let (mut up, mut load, mut impact) = (0_f32, 0_f32, 0_f32);
-        let (mut depth, mut sunk) = (0_f32, 0);
+        let mut depth = Depth::default();
         let (mut landed, mut in_air) = (false, 0);
         let (mut lowest, mut load_at_lowest) = (f32::MAX, 0.0);
         for step in 0..360 {
-            let before = bench.velocity().y;
+            let (pose, before) = (bench.sim.car_pose(), bench.velocity().y);
             bench.sim.step(IDLE);
             let push = (bench.velocity().y - before) / DT;
             load = load.max(push);
@@ -604,8 +634,7 @@ fn drops(bench: &mut Bench, car_type: CarType) {
             impact = impact.max(bench.impact());
             // In the first step the wheels cannot feel the ground yet and hang down.
             if step > 0 {
-                depth = depth.max(bench.tyre_depth());
-                sunk += u32::from(bench.tyre_depth() > SUNK);
+                depth.add(bench, pose);
             }
             let y = bench.position().y;
             heights.push(y);
@@ -626,7 +655,8 @@ fn drops(bench: &mut Bench, car_type: CarType) {
             .rposition(|y| (y - CAR_REST_HEIGHT).abs() > 0.01)
             .unwrap_or(0);
         println!(
-            "{height} m: tyres {depth:.3} m in the ground, {sunk} steps below {SUNK}, lowest {lowest:.3} (travel from rest {:.3}), rebound +{rebound:.3} m, up speed {up:.2}, peak acc {:.2} g, at the lowest point {:.2} g, settled(1cm) {:.2} s, body hit ground at {impact:.2} m/s, steps with a wheel in the air after landing {in_air}, dent {:.3}",
+            "{height} m: {}, lowest {lowest:.3} (travel from rest {:.3}), rebound +{rebound:.3} m, up speed {up:.2}, peak acc {:.2} g, at the lowest point {:.2} g, settled(1cm) {:.2} s, body hit ground at {impact:.2} m/s, steps with a wheel in the air after landing {in_air}, dent {:.3}",
+            depth.text(),
             CAR_REST_HEIGHT - lowest,
             load / GRAVITY,
             load_at_lowest / GRAVITY,
@@ -643,13 +673,13 @@ fn ramp(bench: &mut Bench) {
         bench.launch_forward(kmh);
         let (mut top, mut impact, mut loss) = (0_f32, 0_f32, 0_f32);
         let (mut lowest, mut highest) = (0_f32, 0_f32);
-        let (mut depth, mut sunk) = (0_f32, 0);
-        let mut in_air = 0;
+        let mut depth = Depth::default();
+        let (mut in_air, mut up, mut load) = (0, 0_f32, 0_f32);
         let mut flights = Vec::new();
         for _ in 0..300 {
-            let before = bench.speed();
+            let (pose, before) = (bench.sim.car_pose(), bench.velocity());
             bench.sim.step(IDLE);
-            loss = loss.max(before - bench.speed());
+            loss = loss.max(before.length() - bench.speed());
             top = top.max(bench.position().y);
             lowest = lowest.min(bench.pitch());
             highest = highest.max(bench.pitch());
@@ -660,14 +690,19 @@ fn ramp(bench: &mut Bench) {
                 flights.push(format!("{:.2}", seconds(in_air)));
                 in_air = 0;
             }
+            if !flights.is_empty() {
+                up = up.max(bench.velocity().y);
+                load = load.max((bench.velocity().y - before.y) / DT);
+            }
             // Past the ramp, where the ground is flat again.
             if bench.position().x < 50.0 {
-                depth = depth.max(bench.tyre_depth());
-                sunk += u32::from(bench.tyre_depth() > SUNK);
+                depth.add(bench, pose);
             }
         }
         println!(
-            "{kmh}: tyres {depth:.3} m in the ground, {sunk} steps below {SUNK}, top {top:.2} m, flights {flights:?} s, pitch {lowest:.0}..{highest:.0}, body hit {impact:.1} m/s, up.y {:.2}, end v {:.1}, power {:.2}, largest one-step loss {loss:.1}",
+            "{kmh}: {}, up speed {up:.2} and peak {:.2} g after landing, top {top:.2} m, flights {flights:?} s, pitch {lowest:.0}..{highest:.0}, body hit {impact:.1} m/s, up.y {:.2}, end v {:.1}, power {:.2}, largest one-step loss {loss:.1}",
+            depth.text(),
+            load / GRAVITY,
             bench.upright(),
             bench.speed() * 3.6,
             bench.sim.engine_power(),
