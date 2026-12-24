@@ -1,6 +1,8 @@
 # Plan: the engine's own scene (G1) and modules that add to it (G2)
 
-Status: **G1 is done** (2026-12-23, the seven commits of section 3; what is left to check by hand is in the journal); of G2, rows 1 to 9 are done (2026-12-24). The design below was written 2026-12-23 from `8f1ca13`, before any code. G1 and G2 are the steps of `PLAN_ENGINE_GAPS.md` section 4; both are approved, the choices marked **owner** in section 5 are not. One commit below is one brief for a Sonnet coder agent.
+Status: **G1 is done** (2026-12-23, the seven commits of section 3; what is left to check by hand is in the journal); **G2 is done** (2026-12-24, rows 1 to 11; what is left to check by hand is in the journal). The design below was written 2026-12-23 from `8f1ca13`, before any code. G1 and G2 are the steps of `PLAN_ENGINE_GAPS.md` section 4; both are approved, the choices marked **owner** in section 5 are not. One commit below is one brief for a Sonnet coder agent.
+
+What G2 changed for whoever uses the engine: a program takes several modules, in the order of the `.module()` calls, which is part of a run; `Module::open` gives a `SceneModule`, and `game::Stage` and `game::Opened` are gone (a module's extensions of a context reach it through `scene::module` and `scene::module_mut`); the scene owns the rules that were the car scene's (which car is driven, numbers of names, the heading of a new ramp); games can move cars with `Tick::place`; `cars::game::Cars` is no longer `Clone` or `Copy`.
 
 ## 1. Target shape
 

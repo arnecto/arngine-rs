@@ -301,11 +301,62 @@ fn what_cannot_be_loaded_is_an_error_with_the_name() {
     assert!(error.to_string().contains("two actions \"go\""), "{error}");
 }
 
+/// A second module, with nothing of its own.
+struct Still;
+
+static STILL: Catalog = Catalog {
+    groups: &[],
+    kinds: &[],
+    additions: &[],
+    older: None,
+    objects: "",
+    keys: "",
+};
+
+impl Module for Still {
+    fn open(self: Box<Self>, _folders: &Folders) -> Result<Box<dyn SceneModule>, String> {
+        Ok(Box::new(Still))
+    }
+}
+
+impl System for Still {
+    fn before_step(&mut self, _world: &mut World) {}
+
+    fn after_step(&mut self, _world: &mut World) {}
+
+    fn hash(&self, _world: &World, _hasher: &mut Fnv1a64) {}
+}
+
+impl SceneModule for Still {
+    fn catalog(&self) -> &'static Catalog {
+        &STILL
+    }
+
+    fn build(&mut self, _world: &mut World, _objects: &[SceneObject]) {}
+
+    fn change(&mut self, _world: &mut World, _objects: &[SceneObject]) {}
+
+    fn put(&mut self, _world: &mut World, _id: ObjectId, _pose: Pose) {}
+
+    fn pose(&self, _world: &World, _id: ObjectId) -> Option<Pose> {
+        None
+    }
+
+    fn movers(&self, _world: &World, _each: &mut dyn FnMut(ObjectId, Vec3)) {}
+}
+
 #[test]
-fn a_program_has_one_module_at_most() {
-    let two = program().module(Track).headless(Notes::default());
-    let error = two.err().expect("an error").to_string();
-    assert!(error.contains("one module"), "{error}");
+fn a_program_takes_several_modules_but_no_module_twice() {
+    let two = program().module(Still).headless(Notes::on_track());
+    let mut two = two.expect("they join");
+    two.steps(1);
+    assert!(two.game().starts == 1);
+    let twice = program().module(Track).headless(Notes::default());
+    let error = twice.err().expect("an error").to_string();
+    assert!(
+        error.contains("two modules have a kind \"test.runner\""),
+        "{error}"
+    );
 }
 
 /// The game as the window runs it, with the keys of a frame.

@@ -1,0 +1,23 @@
+{
+  "version": 3,
+  "sun": null,
+  "objects": [
+    { "kind": "cars.car", "number": 1,
+      "position": [0.0, 0.845, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0],
+      "properties": { "type": "sedan", "driven": true, "speed_kmh": 90, "direction": "forward",
+                      "spin_dps": [0, 0, 0] } },
+    { "kind": "cars.car", "number": 1,
+      "position": [0.0, 0.9, -12.0], "rotation": [0.0, 0.0, 0.0, 1.0],
+      "properties": { "type": "crossover", "driven": false, "speed_kmh": 50, "direction": "forward",
+                      "spin_dps": [0, 0, 0] } },
+    { "kind": "wall", "number": 1, "position": [30.0, 1.5, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
+    { "kind": "wall", "number": 2, "position": [0.0, 1.5, 20.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
+    { "kind": "pillar", "number": 1, "position": [18.0, 2.0, -12.0], "rotation": [0.0, 0.0, 0.0, 1.0] }
+  ],
+  "zones": [
+    { "name": "gate", "shape": "box", "half_extents": [3.0, 2.0, 5.0],
+      "position": [14.0, 2.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
+    { "name": "lane", "shape": "box", "half_extents": [2.0, 2.0, 3.0],
+      "position": [12.0, 2.0, 20.0], "rotation": [0.0, 0.0, 0.0, 1.0] }
+  ]
+}

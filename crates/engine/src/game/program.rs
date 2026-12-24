@@ -18,11 +18,11 @@ use crate::log;
 use crate::scene::SceneApp;
 use crate::window::{self, WindowConfig};
 
-/// A game's program: its title, the module it is played on if it has one, its folders and
+/// A game's program: its title, the modules it is played on if it has any, its folders and
 /// its keys. `run` opens the window and returns when it is closed.
 pub struct Program {
     title: String,
-    module: Option<Box<dyn Module>>,
+    modules: Vec<Box<dyn Module>>,
     assets: Option<PathBuf>,
     levels: Option<PathBuf>,
     saves: Option<PathBuf>,
@@ -37,7 +37,7 @@ impl Program {
     pub fn new(title: &str) -> Self {
         Self {
             title: title.to_string(),
-            module: None,
+            modules: Vec::new(),
             assets: None,
             levels: None,
             saves: None,
@@ -46,13 +46,12 @@ impl Program {
         }
     }
 
-    /// Puts the game on a module, which brings its own scene, for example that of the
-    /// cars. There can be one; a second is reported by `run`.
+    /// Adds a module to the scene of the game, for example the cars: it brings its own
+    /// kinds of objects and the scene that it begins with. The order of these calls is part
+    /// of a run: in another order it is another simulation. Modules that cannot be joined,
+    /// such as one that is added twice, are reported by `run`.
     pub fn module(mut self, module: impl Module + 'static) -> Self {
-        if self.module.replace(Box::new(module)).is_some() {
-            let second = "a program can have one module only".to_string();
-            self.error = self.error.or(Some(second));
-        }
+        self.modules.push(Box::new(module));
         self
     }
 
@@ -119,10 +118,8 @@ impl Program {
             // Without a window nothing of the editor is remembered.
             folders.editor_settings = None;
         }
-        let app = match self.module {
-            Some(module) => SceneApp::with_modules(&folders, vec![module.open(&folders)?])?,
-            None => SceneApp::new(&folders),
-        };
+        let modules = self.modules.into_iter().map(|module| module.open(&folders));
+        let app = SceneApp::with_modules(&folders, modules.collect::<Result<_, _>>()?)?;
         let (save, told) = match self.saves {
             Some(folder) => Save::open(folder),
             None if heard => Save::of_profile(&self.title),
