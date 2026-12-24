@@ -1610,3 +1610,15 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 
 ### 2026-12-24 - example effect removed - main session
 - The owner tried step 2 and asked for the example `crate-confetti.json` to be removed before the merge: the engine ships no effect files of its own.
+
+### 2026-12-24 - effects from code, step 3 of G12a - coder agent
+- Done: the game API of the effects (own `Effect`s in code, bursts, emitters, a per-particle `fn` behaviour, `Event::Impact`), shown in the `gate` example; G12a is done.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none; the effects are taken out of the scene while their emitters ask it where objects are. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): a search and replace broke an import list and missed a new field in a test; `PartialEq` derived over a function pointer (clippy); a test used a type that does not exist and a limit that rounding crossed; the first places of the example's effects were hidden by its wall or outside the view, seen in screenshots.
+- Choices: the behaviour is a plain `fn` on the effect, so it holds nothing of the game, costs no memory and is bounded by the number of particles; names are looked up in code, then built-in and files; the switches of the built-in effects are about impacts only; impacts are now read also while effects are off, so that the event does not depend on a switch; emitters end with their level, as timers do.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures are unchanged; the same hashes with and without emissions in headless tests; `gate` seen in screenshots.
+- Not verified: by the owner's eye in a window, the Space key with a real keyboard, resize with particles in view, frame time with emitters and behaviours, Linux.

@@ -218,7 +218,7 @@ Independent of each other; any can be taken as a break between large steps.
 | G9 | **Audio groups and music**: volumes for music and effects, a streamed track, Ogg | M | low | nothing | **features of `kira`** (`ogg`, which brings `symphonia`) | Volumes are kept between runs; a broken file is silent and reported |
 | G9b | **Window and quality settings** from a game: fullscreen, size, vsync, shadows | S | low | nothing | no | Changed at run time without a restart |
 | G11 | **Game UI**: pictures, own font, slider and toggle, menus; texts by key from a language file | L | low | nothing | no | An example shows a main menu in Ukrainian and English; the engine's pause menu can be translated |
-| G12a | **Own particle system with physical debris** (steps 1 and 2 of 3 done) (owner, 2026-12-24): sparks, debris, dust, smoke and shards that fall and bounce off the ground and still boxes; simulated by the engine, drawn instanced with `wgpu` | M to L | medium | G2 (done) | no | Visual only: never read by the simulation, in no hash, so lockstep is not affected; fixed upper number with frame time recorded at it; car pictures without emitters unchanged |
+| G12a | **Own particle system with physical debris** (G12a done) (owner, 2026-12-24): sparks, debris, dust, smoke and shards that fall and bounce off the ground and still boxes; simulated by the engine, drawn instanced with `wgpu` | M to L | medium | G2 (done) | no | Visual only: never read by the simulation, in no hash, so lockstep is not affected; fixed upper number with frame time recorded at it; car pictures without emitters unchanged |
 | G12b | Emitters placed in the editor and started by games | M | low | G12a | no | Saved in the level; a game starts a burst at a point; E4 adds an emitter to an object with G3 |
 
 About G12 (owner, 2026-12-24): heavy things stay bodies of Rapier (M2); particles are for the many small ones. No PhysX and no new crate. They are computed on the CPU first; a compute shader is possible later, since results need not agree between machines. The car's own debris and sparks (`crates/cars/src/debris.rs`) stay as they are while car work is paused.
@@ -227,7 +227,7 @@ G12a goes in three steps, so that effects work by default and a game can switch 
 
 1. **Core, built-in effects and switches: done.** Sparks, dust and shards (`effects.rs`), emitted on impacts of placed models, still or movable; on by default, switched in all or one by one by `Program` and the game contexts. Smoke is not among them yet.
 2. **Own effects described in data files, with hot reload: done.** `assets/effects/<name>.json` (`docs/EFFECTS.md`) changes a built-in effect or adds one with a trigger on the same impacts (least speed, model, built-in effects it replaces).
-3. A Rust game API to emit and program effects, without `wgpu` or `rapier` types: not started. No Lua.
+3. **A Rust game API to emit and program effects: done.** Bursts and emitters by name or from an `Effect` built in code, a `fn` behaviour per particle, `Event::Impact` (`docs/EFFECTS.md`); no `wgpu` or `rapier` types. No Lua.
 
 The owner started own models (M1 to M3 of `PLAN_EDITOR_FULL.md`, where their state is) on 2026-12-24, ahead of G12a. G12a was approved later that day, in the three steps above.
 
