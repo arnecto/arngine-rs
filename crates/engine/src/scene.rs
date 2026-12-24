@@ -6,7 +6,6 @@
 //! is not told, so `reset` puts it back.
 
 use glam::{Quat, Vec3};
-use rapier3d::prelude::PhysicsHooks;
 
 use crate::base::Pose;
 use crate::hash::Fnv1a64;
@@ -14,14 +13,16 @@ use crate::level::{Level, LevelObject};
 use crate::object::{Catalog, PropertyKind, Stands, Value};
 use crate::obstacle;
 use crate::placement::{clamped, free_spot};
-use crate::world::{Events, ObjectId, PropLook, PropSpec, System, World};
+use crate::world::{ObjectId, PropLook, PropSpec, System, World};
 
 mod app;
 #[cfg(feature = "editor")]
 mod edit;
+mod modules;
 mod objects;
 
 pub use app::SceneApp;
+use modules::Modules;
 pub use objects::{Layout, SceneObject};
 use objects::{change_to, insert_prop, is_called, keep_only_ones, next_number, prop_spec};
 
@@ -38,23 +39,6 @@ pub const GROUND: PropSpec = PropSpec {
 /// The middle of the ground.
 pub const GROUND_CENTRE: Vec3 = Vec3::new(0.0, -0.5, 0.0);
 
-/// What moves in a scene without modules: nothing.
-struct Still;
-
-impl System for Still {
-    type Event = ();
-
-    fn before_step(&mut self, _world: &mut World) {}
-
-    fn contact_hooks(&self) -> &dyn PhysicsHooks {
-        &()
-    }
-
-    fn after_step(&mut self, _world: &mut World, _events: &mut Events<()>) {}
-
-    fn hash(&self, _world: &World, _hasher: &mut Fnv1a64) {}
-}
-
 /// See the module's description.
 pub struct Scene {
     world: World,
@@ -64,7 +48,8 @@ pub struct Scene {
     catalog: &'static Catalog,
     /// The objects that were `put` since the level began.
     moved: Vec<ObjectId>,
-    events: Events<()>,
+    /// What moves in the scene; empty so far.
+    modules: Modules,
     restarts: u64,
     edits: u64,
 }
@@ -91,7 +76,7 @@ impl Scene {
             start: Layout::default(),
             catalog,
             moved: Vec::new(),
-            events: Events::with_capacity(0),
+            modules: Modules::default(),
             restarts: 0,
             edits: 0,
         }
@@ -343,13 +328,15 @@ impl Scene {
 
     /// Runs one fixed step.
     pub fn advance(&mut self) {
-        self.world.step(&mut Still, &mut self.events);
+        self.world.step(&mut self.modules);
     }
 
-    /// The hash of the state: of the objects that were `put`, their place in the layout and
-    /// their pose, in the order of the layout. Ids are not in it: a reload gives new ones.
+    /// The hash of the state: that of the modules, then of the objects that were `put`, their
+    /// place in the layout and their pose, in the order of the layout. Ids are not in it: a
+    /// reload gives new ones.
     pub fn state_hash(&self) -> u64 {
         let mut hasher = Fnv1a64::new();
+        self.modules.hash(&self.world, &mut hasher);
         for (index, object) in self.layout.own.iter().enumerate() {
             if !self.moved.contains(&object.id) {
                 continue;

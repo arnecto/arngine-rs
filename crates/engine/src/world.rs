@@ -2,10 +2,9 @@
 //! the props), the ids of its objects, and its fixed step.
 //!
 //! The world knows nothing of what lives in it: a module brings that along as a `System`,
-//! which the world calls before and after the physics step. World, system and events are held
-//! side by side by whoever runs them, not in each other, so that the world can lend itself
-//! to the system. There is no window, GPU or wall-clock dependency, so all of it runs
-//! headless.
+//! which the world calls before and after the physics step. World and system are held side by
+//! side by whoever runs them, not in each other, so that the world can lend itself to the
+//! system. There is no window, GPU or wall-clock dependency, so all of it runs headless.
 //!
 //! This is the module-author level of the engine: it shows `rapier` types and makes no
 //! promise to games, which see none.
@@ -143,9 +142,9 @@ impl Prop {
     }
 }
 
-/// What happened in the last step, as plain data of the system's own type, in the order in
-/// which the system reported it, which is the same in every run. Whoever listens reads it
-/// after the step.
+/// What happened in the last step, as plain data of a system's own type, in the order in
+/// which the system reported it, which is the same in every run. The system holds its events,
+/// clears them in `System::before_step` and whoever listens reads them after the step.
 #[derive(Debug)]
 pub struct Events<E> {
     list: Vec<E>,
@@ -161,6 +160,11 @@ impl<E> Events<E> {
 
     pub fn push(&mut self, event: E) {
         self.list.push(event);
+    }
+
+    /// Forgets the events; the room for them stays.
+    pub fn clear(&mut self) {
+        self.list.clear();
     }
 
     pub fn extend(&mut self, events: &[E])
@@ -182,9 +186,8 @@ impl<E> Events<E> {
 /// The same state and input must give the same step to the last bit, on every run: no clock,
 /// no random numbers but seeded ones, no order that a hash map gives.
 pub trait System {
-    type Event;
-
-    /// Before the physics step: input, forces, and which colliders ask `contact_hooks`.
+    /// Before the physics step: input, forces, and which colliders ask `contact_hooks`. The
+    /// events of the step before are forgotten here.
     fn before_step(&mut self, world: &mut World);
 
     /// What the physics step asks about contacts, for the colliders on which the system has
@@ -196,7 +199,7 @@ pub trait System {
     }
 
     /// After the physics step: what its contacts did, and what follows from it.
-    fn after_step(&mut self, world: &mut World, events: &mut Events<Self::Event>);
+    fn after_step(&mut self, world: &mut World);
 
     /// Writes the state that has to be the same in every run. What only looks stays out.
     fn hash(&self, world: &World, hasher: &mut Fnv1a64);
@@ -344,13 +347,8 @@ impl World {
         true
     }
 
-    /// Runs one fixed step of `time::DT` with `system` in it. `events` then holds what
-    /// happened in this step alone.
-    pub fn step<S>(&mut self, system: &mut S, events: &mut Events<S::Event>)
-    where
-        S: System + ?Sized,
-    {
-        events.list.clear();
+    /// Runs one fixed step of `time::DT` with `system` in it.
+    pub fn step(&mut self, system: &mut dyn System) {
         system.before_step(self);
         let hooks = StepHooks {
             ground: ground::UprightGround::new(&self.props[0]),
@@ -360,7 +358,7 @@ impl World {
         self.physics.step_with_events(&hooks, &());
         self.physics_time = start.elapsed();
         self.ticks += 1;
-        system.after_step(self, events);
+        system.after_step(self);
     }
 
     /// FNV-1a 64-bit hash of the state of `system`. The world itself adds nothing: its props
@@ -483,11 +481,9 @@ mod tests {
     struct Bodies(Vec<RigidBodyHandle>);
 
     impl System for Bodies {
-        type Event = ();
-
         fn before_step(&mut self, _world: &mut World) {}
 
-        fn after_step(&mut self, _world: &mut World, _events: &mut Events<()>) {}
+        fn after_step(&mut self, _world: &mut World) {}
 
         fn hash(&self, world: &World, hasher: &mut Fnv1a64) {
             for &body in &self.0 {
@@ -499,9 +495,8 @@ mod tests {
     }
 
     fn run(world: &mut World, steps: u32) {
-        let mut events = Events::with_capacity(0);
         for _ in 0..steps {
-            world.step(&mut Bodies::default(), &mut events);
+            world.step(&mut Bodies::default());
         }
     }
 
@@ -636,21 +631,21 @@ mod tests {
         struct Rocket {
             body: RigidBodyHandle,
             speed_before: f32,
+            events: Events<(u64, f32)>,
         }
         impl System for Rocket {
-            type Event = (u64, f32);
-
             fn before_step(&mut self, world: &mut World) {
+                self.events.clear();
                 let body = &mut world.physics.bodies[self.body];
                 self.speed_before = body.linvel().y;
                 let impulse = body.mass() * 1.0;
                 body.apply_impulse(to_rapier(Vec3::Y * impulse), true);
             }
 
-            fn after_step(&mut self, world: &mut World, events: &mut Events<Self::Event>) {
+            fn after_step(&mut self, world: &mut World) {
                 let speed = world.physics.bodies[self.body].linvel().y;
-                events.push((world.ticks(), speed - self.speed_before));
-                events.extend(&[(0, 0.0)]);
+                self.events.push((world.ticks(), speed - self.speed_before));
+                self.events.extend(&[(0, 0.0)]);
             }
 
             fn hash(&self, _world: &World, _hasher: &mut Fnv1a64) {}
@@ -660,15 +655,13 @@ mod tests {
         let mut rocket = Rocket {
             body,
             speed_before: 0.0,
+            events: Events::with_capacity(2),
         };
-        let mut events = Events::with_capacity(2);
-        assert!(events.all().is_empty());
+        assert!(rocket.events.all().is_empty());
         for tick in 1..=3 {
-            // Also through a trait object, as a list of modules would hold it.
-            let system: &mut dyn System<Event = (u64, f32)> = &mut rocket;
-            world.step(system, &mut events);
-            let [(seen, gained), (0, 0.0)] = *events.all() else {
-                panic!("the events of one step: {:?}", events.all());
+            world.step(&mut rocket);
+            let [(seen, gained), (0, 0.0)] = *rocket.events.all() else {
+                panic!("the events of one step: {:?}", rocket.events.all());
             };
             assert_eq!(seen, tick);
             assert!((gained - (1.0 - GRAVITY * DT)).abs() < 1e-4, "{gained}");
@@ -740,15 +733,13 @@ mod tests {
     }
 
     impl System for Asked {
-        type Event = ();
-
         fn before_step(&mut self, _world: &mut World) {}
 
         fn contact_hooks(&self) -> &dyn PhysicsHooks {
             self
         }
 
-        fn after_step(&mut self, _world: &mut World, _events: &mut Events<()>) {}
+        fn after_step(&mut self, _world: &mut World) {}
 
         fn hash(&self, _world: &World, _hasher: &mut Fnv1a64) {}
     }
@@ -770,7 +761,7 @@ mod tests {
         }
         let mut asked = Asked::default();
         for _ in 0..90 {
-            world.step(&mut asked, &mut Events::with_capacity(0));
+            world.step(&mut asked);
         }
         let asked = asked.0.into_inner().expect("no test thread has panicked");
         let about = |c| asked.iter().filter(move |a| a.0 == c || a.1 == c);

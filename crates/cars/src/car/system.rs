@@ -39,6 +39,8 @@ pub(super) struct CarSystem {
     pub(super) inputs: [Option<CarInput>; MAX_CARS],
     /// Wall-clock time of phases B and C of the last step. Measured only.
     pub(super) crush_time: Duration,
+    /// What happened to all cars in the last step, car by car.
+    pub(super) events: Events<SimEvent>,
 }
 
 impl CarSystem {
@@ -50,6 +52,7 @@ impl CarSystem {
             jams: Vec::new(),
             inputs: [None; MAX_CARS],
             crush_time: Duration::ZERO,
+            events: Events::with_capacity(32),
         };
         system.rebuild_hulls();
         system
@@ -100,10 +103,9 @@ impl CarSystem {
 }
 
 impl System for CarSystem {
-    type Event = SimEvent;
-
     /// Phase A.
     fn before_step(&mut self, world: &mut World) {
+        self.events.clear();
         let physics = &mut world.physics;
         for (index, car) in self.cars.iter_mut().enumerate() {
             let driven = self.inputs.get(index).copied().flatten();
@@ -119,7 +121,7 @@ impl System for CarSystem {
     }
 
     /// Phases B, C and D and the debris.
-    fn after_step(&mut self, world: &mut World, events: &mut Events<SimEvent>) {
+    fn after_step(&mut self, world: &mut World) {
         let crush_start = Instant::now();
         let (physics, props) = world.lend();
         for car in &mut self.cars {
@@ -136,7 +138,7 @@ impl System for CarSystem {
             car.finish_step(physics, props, &mut self.debris);
         }
         for car in &self.cars {
-            events.extend(&car.step_events);
+            self.events.extend(&car.step_events);
         }
         for car in &mut self.cars {
             let pose = car.pose(physics);

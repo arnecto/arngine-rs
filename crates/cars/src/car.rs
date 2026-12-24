@@ -53,7 +53,7 @@ use engine::module::level::Passive;
 use engine::module::obstacle::{MAX_OBSTACLES, Obstacle, ObstacleId, ObstacleKind, Obstacles};
 use engine::module::scene;
 use engine::module::time::DT;
-use engine::module::world::{Events, ObjectId, Prop, World, solved_on_ground};
+use engine::module::world::{ObjectId, Prop, World, solved_on_ground};
 
 mod friction;
 #[cfg(test)]
@@ -546,8 +546,6 @@ pub struct CarSim {
     /// The accessors that name no car (`car_pose`, `body`, ...) read the driven one of its
     /// cars.
     system: CarSystem,
-    /// What happened to all cars in the last step, car by car.
-    events: Events<SimEvent>,
     /// How often `reset` has rebuilt the scene; kept through it.
     restarts: u64,
     layout: Layout,
@@ -690,7 +688,6 @@ impl CarSim {
         Self {
             world,
             system: CarSystem::new(cars, Debris::new(max_pieces)),
-            events: Events::with_capacity(32),
             restarts: 0,
             layout,
             roster: 0,
@@ -1260,7 +1257,7 @@ impl CarSim {
     pub fn step_inputs(&mut self, inputs: [Option<CarInput>; MAX_CARS]) {
         let start = Instant::now();
         self.system.inputs = inputs;
-        self.world.step(&mut self.system, &mut self.events);
+        self.world.step(&mut self.system);
         self.record_step(start.elapsed());
     }
 
@@ -1339,7 +1336,7 @@ impl CarSim {
     /// What happened to all cars in the last step (nothing before the first one), car by
     /// car; each event names its car.
     pub fn step_events(&self) -> &[SimEvent] {
-        self.events.all()
+        self.system.events.all()
     }
 
     /// The driving state after the last step.
