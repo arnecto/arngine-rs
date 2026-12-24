@@ -277,12 +277,7 @@ fn main() -> ExitCode {
     // Read before anything else starts, so that a bad file stops the program at once.
     let scene: Option<SceneData> = match &args.scene {
         Some(path) => match scene_file::load_file(path) {
-            Ok(scene) => {
-                if let Some(warning) = scene.unknown.warning() {
-                    log::warning("scene", format_args!("scene {}: {warning}", path.display()));
-                }
-                Some(scene)
-            }
+            Ok(scene) => Some(scene),
             Err(err) => {
                 eprintln!("error: cannot load scene {}: {err}", path.display());
                 return ExitCode::FAILURE;
@@ -297,7 +292,13 @@ fn main() -> ExitCode {
         .or(args.car_type)
         .unwrap_or_default();
     if args.headless_hash {
-        // No window and no GPU: only the simulation runs.
+        // No window and no GPU: only the simulation runs. The window's program says itself
+        // what in the file it does not know; it knows more kinds than the cars alone.
+        if let (Some(path), Some(scene)) = (&args.scene, &scene)
+            && let Some(warning) = scene.unknown.warning()
+        {
+            log::warning("scene", format_args!("scene {}: {warning}", path.display()));
+        }
         let ticks = args.ticks.unwrap_or(0);
         let mut profile = Profile::default();
         let hash = if args.car {

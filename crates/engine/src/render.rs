@@ -27,6 +27,7 @@ use crate::ui_layer::UiLayer;
 use crate::world::{ObjectId, Prop};
 
 pub(crate) mod mesh;
+pub(crate) mod models;
 mod pipeline;
 mod props;
 mod shade;

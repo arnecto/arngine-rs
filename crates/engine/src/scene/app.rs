@@ -24,7 +24,9 @@ use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
 use crate::input::{Binding, Input, KeyCode};
 use crate::level;
 use crate::log;
+use crate::model_library::ModelLibrary;
 use crate::obstacle::ObstacleKind;
+use crate::render::models::{self, ModelLayer};
 use crate::render::{self, RenderLayer, SceneRenderer, SceneView, Stage as DrawStage};
 use crate::stats::DrawCount;
 use crate::sun::Sun;
@@ -60,6 +62,10 @@ pub struct SceneApp {
     #[cfg(feature = "editor")]
     report: Vec<Message>,
     renderer: Option<Box<SceneRenderer>>,
+    /// The model files of the level's objects.
+    library: ModelLibrary,
+    /// Draws the models; there with a renderer.
+    models: Option<Box<ModelLayer>>,
     /// The light of the level. The renderer is given it for each frame.
     sun: Sun,
     #[cfg(feature = "editor")]
@@ -80,8 +86,7 @@ impl SceneApp {
     }
 
     /// The program on the scene of `modules`, beginning with the level in the file
-    /// `start`, if there is one, else with the modules' first scene. Unlike `load`
-    /// it says nothing of what in the file is unknown: whoever named the file has read it.
+    /// `start`, if there is one, else with the modules' first scene.
     pub fn open(
         folders: &Folders,
         modules: Vec<Box<dyn SceneModule>>,
@@ -89,9 +94,7 @@ impl SceneApp {
     ) -> Result<Self, String> {
         let mut app = Self::with_modules(folders, modules)?;
         if let Some(path) = start {
-            let level =
-                level::load_file(path, app.scene.catalog()).map_err(|error| error.to_string())?;
-            app.begin_level(path, &level);
+            app.load(path)?;
         }
         Ok(app)
     }
@@ -130,7 +133,6 @@ impl SceneApp {
         &mut self.scene
     }
 
-    #[cfg_attr(not(feature = "editor"), expect(unused_variables))]
     fn of(scene: Scene, folders: &Folders) -> Self {
         let sun = Sun::default();
         #[cfg(feature = "editor")]
@@ -144,6 +146,8 @@ impl SceneApp {
             level_loaded: false,
             camera: ViewCamera::new(),
             renderer: None,
+            library: ModelLibrary::new(folders.assets.clone()),
+            models: None,
             sun,
             #[cfg(feature = "editor")]
             editor: Editor::default(),
@@ -349,7 +353,9 @@ impl App for SceneApp {
     }
 
     fn watch_list(&self) -> WatchList {
-        self.scene.modules.watch_list(render::SHADER_FILE)
+        let mut list = self.scene.modules.watch_list(render::SHADER_FILE);
+        list.shaders.push(models::SHADER_FILE);
+        list
     }
 
     fn create_renderer(
@@ -366,6 +372,7 @@ impl App for SceneApp {
         for module in &mut self.scene.modules.0 {
             module.create_layer(&self.scene.world, &renderer, measure)?;
         }
+        self.models = Some(Box::new(ModelLayer::new(renderer.gpu())));
         self.renderer = Some(Box::new(renderer));
         // Without the folder the window has reported it.
         if has_assets && let Err(error) = self.reload_shader() {
@@ -519,8 +526,19 @@ impl App for SceneApp {
             props: self.scene.world.props(),
             highlight,
         };
-        let mut layers: [&dyn RenderLayer; MAX_MODULES] = [&NoLayer; MAX_MODULES];
+        // The engine's models, then the modules.
+        let mut layers: [&dyn RenderLayer; MAX_MODULES + 1] = [&NoLayer; MAX_MODULES + 1];
         let mut count = 0;
+        if let Some(models) = &mut self.models {
+            models.prepare(
+                renderer.gpu(),
+                &mut self.library,
+                self.scene.layout.models(),
+                highlight,
+            );
+            layers[count] = &**models;
+            count += 1;
+        }
         for layer in self
             .scene
             .modules
@@ -661,10 +679,16 @@ impl App for SceneApp {
         };
         // All or nothing: the engine's pipelines and those of the modules fit together.
         let pipelines = renderer.build_pipelines()?;
+        if let Some(models) = &mut self.models {
+            models.load_shader(renderer)?;
+        }
         for module in &mut self.scene.modules.0 {
             module.load_shader(renderer)?;
         }
         renderer.use_pipelines(pipelines);
+        if let Some(models) = &mut self.models {
+            models.use_shader();
+        }
         for module in &mut self.scene.modules.0 {
             module.use_shader();
         }

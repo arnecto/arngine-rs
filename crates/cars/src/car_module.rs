@@ -915,7 +915,7 @@ pub(crate) mod tests {
     #[test]
     fn the_car_data_files_are_watched_by_type() {
         let list = app().watch_list();
-        assert_eq!(list.shaders, ["scene.wgsl", "car.wgsl"]);
+        assert_eq!(list.shaders, ["scene.wgsl", "car.wgsl", "model.wgsl"]);
         let files = WatchedFiles::new(Path::new("assets"), &list);
         for (index, car_type) in CarType::all().enumerate() {
             let path = Path::new("assets").join(car_type.data_file());
