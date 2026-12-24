@@ -210,6 +210,13 @@ pub fn load(path: &Path) -> Result<Model, ModelError> {
 
 /// The nodes of the scene, their `mesh` still numbered as in the file, and the meshes they
 /// use, each with its place in `Model::meshes`.
+/// The PNG or JPEG picture in `bytes`, if it has at most `most` texels and no side above
+/// the engine's limit.
+#[cfg(feature = "editor")]
+pub(crate) fn picture(bytes: Vec<u8>, most: u64) -> Result<ImageRgba8, String> {
+    images::picture(bytes, most)
+}
+
 fn read_nodes(root: &json::Root) -> Result<(Vec<Node>, BTreeMap<usize, usize>), ModelError> {
     if root.nodes.len() > MAX_NODES {
         return Err(too_large("nodes", MAX_NODES as u64));

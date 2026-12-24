@@ -129,6 +129,17 @@ impl Images {
     }
 }
 
+#[cfg(feature = "editor")]
+pub(super) fn picture(bytes: Vec<u8>, most: u64) -> Result<ImageRgba8, String> {
+    // The size is checked before the decoder makes room for the picture.
+    let (mime, width, height) = header(&bytes).ok_or("it is neither a PNG nor a JPEG picture")?;
+    check_size(width, height, 0)?;
+    if u64::from(width) * u64::from(height) > most {
+        return Err(format!("it is {width} x {height}, too large for a picture"));
+    }
+    decode(mime, bytes)
+}
+
 pub(super) fn check_size(width: u32, height: u32, texels: u64) -> Result<(), String> {
     if width > MAX_TEXTURE_SIDE || height > MAX_TEXTURE_SIDE {
         return Err(format!(

@@ -1559,3 +1559,17 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Choices: the links are beside the zones in the world (`hierarchy.rs`), so undo and "unsaved" cover them and modules need no change; a file names a parent as the list does ("wall 2", "zone:finish"); a turn that something under the object cannot make (pitch with a car or a box below) is refused; a build older than the field rejects a file that has parents.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures are unchanged. The tree was tried with pointer events in the headless egui tests.
 - Not verified: the tree in a real window with a real mouse and by eye (both layouts), a gizmo drag of a parent by hand, Linux.
+
+### 2026-12-24 - thumbnails in the asset browser (rest of E3) - coder agent
+- Done: pictures of models and textures in the asset browser; E3 is done.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: the owner's game was running from the worktree and locked its executable; built into a second target folder outside the repository.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none; a row of the list is taken out while it is drawn, so that it can ask for its picture. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): a time limit on the first release test run stopped the linker, so it was run again.
+- Choices: models are drawn by the processor on the picture thread, not by the renderer on the main thread: no GPU state of its own, testable without a window, and nothing to change in the renderer.
+- Metrics recorded: none.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures of the car scene are unchanged. Pictures of the shipped models and texture seen in the window (the folder was opened by a temporary change that is not committed).
+- Not verified: the tooltip and the picture in the drag hint by eye, a real mouse, the docked layout, a folder of 1,000 pictures timed in a window, Linux.
+

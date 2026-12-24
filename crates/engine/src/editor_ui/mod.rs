@@ -16,6 +16,7 @@ mod preview;
 mod settings;
 mod status;
 mod theme;
+mod thumbnails;
 mod toolbar;
 mod tree;
 mod widgets;
@@ -447,7 +448,8 @@ impl EditorUi {
                 (Some(_), None) => "No ground here for",
                 (None, _) => "Drag to the ground to place",
             };
-            drag_hint(ui, at, what, path);
+            let picture = self.browser.thumbnails.ready(path);
+            drag_hint(ui, at, what, path, picture);
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
     }
@@ -485,7 +487,7 @@ fn placing_hint(ui: &Ui, path: &str) {
 }
 
 /// Goes with the pointer while a model is dragged. It takes no input.
-fn drag_hint(ui: &Ui, at: Pos2, what: &str, path: &str) {
+fn drag_hint(ui: &Ui, at: Pos2, what: &str, path: &str, picture: Option<&egui::TextureHandle>) {
     Area::new(egui::Id::unique("editor drag hint"))
         .order(Order::Tooltip)
         .fixed_pos(at + vec2(16.0, 12.0))
@@ -494,6 +496,9 @@ fn drag_hint(ui: &Ui, at: Pos2, what: &str, path: &str) {
             Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let name = path.rsplit('/').next().unwrap_or(path);
+                    if let Some(picture) = picture {
+                        ui.image((picture.id(), vec2(32.0, 32.0)));
+                    }
                     ui.add(egui::Label::new(what).extend());
                     ui.add(egui::Label::new(name).extend());
                 });
@@ -1851,7 +1856,7 @@ mod tests {
         harness.click(folder);
         let name = harness.place_of("s.wav");
         // The button is at the left edge of the row, left of the name.
-        harness.click(egui::pos2(name.x - 30.0, name.y));
+        harness.click(egui::pos2(name.x - 34.0, name.y));
         harness.settle();
         harness.place_of("No sound output");
         assert_eq!(harness.panels.browser.preview.current(), None);

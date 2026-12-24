@@ -163,7 +163,7 @@ The owner asked for these on top of parts A to D. Where a step above already cov
 |---|---|---|---|---|---|
 | E1 | **Menus and project settings**: a menu bar (File, Edit, Add, View, Help) and one project file (name, start level, window, physics defaults, layer names) with its panel (Godot keeps these in Project Settings) | M | low | nothing | Every toolbar command is in a menu with its key; a missing or broken project file gives defaults and a console line; D1 reads it |
 | E2 | **Scene hierarchy**, simple variant: **done (2026-12-24)**. A tree in the object list, drag to re-parent, a child moves with its parent in the editor. An object only remembers its parent; positions stay in world space. **Attaching in play is not approved**: in play all objects are independent. Prefabs and the rest of G21 of `PLAN_ENGINE_GAPS.md` are not done | L | low (no hashes touched) | nothing | Old levels load flat and keep their hashes; one undo per drag; no cycles |
-| E3 | **File tree with thumbnails**: A3 has folders and files; **tree done (2026-12-24), thumbnails left**: add a tree and small pictures of models and textures, made off the UI thread and cached | M | low to medium | M1 for models | 1,000 files do not slow a frame; a broken file shows a mark; a changed file gets a new picture |
+| E3 | **File tree with thumbnails**: A3 has folders and files; **done (2026-12-24)**: add a tree and small pictures of models and textures, made off the UI thread and cached | M | low to medium | M1 for models | 1,000 files do not slow a frame; a broken file shows a mark; a changed file gets a new picture |
 | E4 | **"Add component" button** in the inspector for the parts of G3 (model, body, trigger, sound, light, particle emitter) | S | low | G3 | A part is added, edited, removed and undone without code |
 | E5 | **Game camera view**: a camera object in the level and a small view from it beside the scene view | M | medium (a second pass each frame) | G5 | Both views show the same level; frame time recorded; the view can be closed |
 | E6 | **Top, front and side views** (orthographic), a view gizmo and a floor grid (Godot snaps to an axis from its gizmo and toggles a grid) | M | low | nothing | Picking, gizmo and box select work in every view; the grid is not in the game |
@@ -172,7 +172,7 @@ The owner asked for these on top of parts A to D. Where a step above already cov
 | E10 | **Physics of an object** in the inspector, beyond C2's still or movable, mass, friction and bounce: body type (static, dynamic, moved by the game, trigger), damping, collider shape, physics material file, layer | M | medium to high | C2, M2 | Set without code; defaults leave old hashes unchanged; values are limited and checked on load |
 | E11 | **Physics of a level** (Godot: project settings): gravity, default material, named layers and which collide | M | medium (determinism) | E10, E1 | Stored in the level, so every player of a level has the same; the default is today's value and keeps the hashes. Car code computes debris and lattice with the constant gravity: changing that is car work, decided then |
 
-No new crate is planned. Whether thumbnails of PNG textures need an image decoder of their own is to be checked at E3.
+No new crate is planned. Thumbnails needed none (E3): PNG and JPEG are decoded by the `image` support of `gltf`.
 
 Suggested place: E6, E9 and E1 depend on nothing and can be taken between large steps; E3 after M1; E4 and E10 with G3 and C2; E11, E5, E7 and E2 after them.
 

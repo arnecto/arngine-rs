@@ -12,7 +12,8 @@ use egui::{
 use super::console::contains;
 use super::icons::{self, Icon};
 use super::preview::Preview;
-use super::theme::{self, ROW_HEIGHT};
+use super::theme;
+use super::thumbnails::{Picture, Thumbnails};
 use super::tree::Tree;
 use crate::asset_index::{ASSETS, AssetIndex, Entry, Kind, level_name};
 
@@ -23,6 +24,11 @@ const TREE_WIDTH: f32 = 190.0;
 const TREE_SHARE: f32 = 0.3;
 /// Room on each side of the line between the tree and the list.
 const TREE_GAP: f32 = 6.0;
+/// Height of a row of the file list, and the side of the picture in it.
+const LIST_ROW: f32 = 30.0;
+const PICTURE: f32 = 28.0;
+/// The side of the picture in the tooltip of a row.
+const LARGE_PICTURE: f32 = 96.0;
 /// Room for the size at the right end of a row.
 const SIZE_WIDTH: f32 = 72.0;
 
@@ -131,12 +137,15 @@ pub(super) struct Browser {
     made_folder: String,
     made_search: String,
     tree: Tree,
+    pub(super) thumbnails: Thumbnails,
 }
 
 impl Browser {
     pub(super) fn new(index: AssetIndex) -> Self {
+        let thumbnails = Thumbnails::new(index.roots().clone());
         Self {
             index,
+            thumbnails,
             ..Self::default()
         }
     }
@@ -161,6 +170,7 @@ impl Browser {
         if self.index.roots() != &Default::default() {
             self.index.start();
         }
+        self.thumbnails.poll(ui.ctx());
         self.header(ui);
         self.refresh();
 
@@ -205,7 +215,7 @@ impl Browser {
     }
 
     /// The file list, right of the tree.
-    fn list(&self, ui: &mut Ui) -> Option<Click> {
+    fn list(&mut self, ui: &mut Ui) -> Option<Click> {
         if self.rows.is_empty() {
             let why = if self.index.entries().is_empty() {
                 "No files"
@@ -218,9 +228,12 @@ impl Browser {
         ScrollArea::vertical()
             .id_salt("editor asset rows")
             .auto_shrink(false)
-            .show_rows(ui, ROW_HEIGHT, self.rows.len(), |ui, shown| {
-                for row in &self.rows[shown] {
-                    click = self.row(ui, row).or(click.take());
+            .show_rows(ui, LIST_ROW, self.rows.len(), |ui, shown| {
+                for place in shown {
+                    // Taken out so that a row can ask for a picture.
+                    let row = std::mem::replace(&mut self.rows[place], Row::File(0));
+                    click = self.row(ui, &row).or(click.take());
+                    self.rows[place] = row;
                 }
             });
         click
@@ -295,9 +308,9 @@ impl Browser {
         self.made_search.clone_from(&self.search);
     }
 
-    fn row(&self, ui: &mut Ui, row: &Row) -> Option<Click> {
+    fn row(&mut self, ui: &mut Ui, row: &Row) -> Option<Click> {
         let theme = theme::of(ui.ctx());
-        let size = vec2(ui.available_width(), ROW_HEIGHT);
+        let size = vec2(ui.available_width(), LIST_ROW);
         // Only a model can be dragged; elsewhere a drag scrolls the list.
         let draggable = matches!(row, Row::File(place)
             if self.index.entries().get(*place).and_then(placeable).is_some());
@@ -312,7 +325,7 @@ impl Browser {
             ui.painter().rect_filled(rect, 4.0, fill);
         }
         let icon_rect = Rect::from_center_size(
-            pos2(rect.left() + 12.0, rect.center().y),
+            pos2(rect.left() + 14.0, rect.center().y),
             vec2(icons::SIZE, icons::SIZE),
         );
         let text = |ui: &Ui, clip: Rect, at, align, text: &str, color: Color32| {
@@ -321,7 +334,7 @@ impl Browser {
                 .with_clip_rect(clip)
                 .text(at, align, text, font, color);
         };
-        let name_at = pos2(rect.left() + 26.0, rect.center().y);
+        let name_at = pos2(rect.left() + 34.0, rect.center().y);
         let label = |response: &Response, name: &str| {
             response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, name));
         };
@@ -336,6 +349,18 @@ impl Browser {
             Row::File(place) => *place,
         };
         let entry = self.index.entries().get(place)?;
+        let (texture, failed) = match self.thumbnails.of(entry) {
+            Picture::Ready(texture) => (Some(texture.id()), None),
+            Picture::Failed(why) => (None, Some(why.as_str())),
+            Picture::None => (None, None),
+        };
+        let picture_rect = Rect::from_center_size(icon_rect.center(), vec2(PICTURE, PICTURE));
+        // A file without a picture is marked by the colour of its icon.
+        let icon_color = if failed.is_some() {
+            theme.error
+        } else {
+            theme.dim
+        };
         // In a search the folder tells files of one name apart.
         let name = if self.search.is_empty() && self.filter.is_none() {
             entry.name()
@@ -397,7 +422,7 @@ impl Browser {
             } else {
                 (Icon::Play, "Play")
             };
-            let button = rect.with_max_x(rect.left() + 24.0);
+            let button = rect.with_max_x(rect.left() + 28.0);
             let button = ui.interact(button, response.id.with("play"), Sense::click());
             label(&button, hint);
             let color = if button.hovered() || playing {
@@ -414,20 +439,23 @@ impl Browser {
                 });
             }
         } else if let Some(path) = placeable(entry) {
-            let button = rect.with_max_x(rect.left() + 24.0);
+            let button = rect.with_max_x(rect.left() + 28.0);
             let button = ui.interact(button, response.id.with("place"), Sense::click());
             label(&button, "Place");
-            let color = if button.hovered() {
-                theme.text
-            } else {
-                theme.dim
-            };
-            let icon = if button.hovered() {
-                Icon::Plus
-            } else {
-                Icon::Cube
-            };
-            icons::paint(ui.painter(), icon_rect, icon, color);
+            match texture {
+                Some(texture) => {
+                    paint_picture(ui, texture, picture_rect);
+                    if button.hovered() {
+                        let back = theme.panel.gamma_multiply(0.7);
+                        ui.painter().rect_filled(picture_rect, 4.0, back);
+                        icons::paint(ui.painter(), icon_rect, Icon::Plus, theme.text);
+                    }
+                }
+                None if button.hovered() => {
+                    icons::paint(ui.painter(), icon_rect, Icon::Plus, theme.text);
+                }
+                None => icons::paint(ui.painter(), icon_rect, Icon::Cube, icon_color),
+            }
             if button.on_hover_text("Place in the level").clicked() || response.double_clicked() {
                 click = Some(Click::Place(path.to_string()));
             }
@@ -441,7 +469,10 @@ impl Browser {
                 Kind::Level => Icon::Flag,
                 Kind::Sound | Kind::Other => Icon::File,
             };
-            icons::paint(ui.painter(), icon_rect, icon, theme.dim);
+            match texture {
+                Some(texture) => paint_picture(ui, texture, picture_rect),
+                None => icons::paint(ui.painter(), icon_rect, icon, icon_color),
+            }
         }
         if response.double_clicked()
             && entry.kind == Kind::Level
@@ -451,6 +482,12 @@ impl Browser {
         }
         response.on_hover_ui(|ui| {
             ui.label(entry.path.as_str());
+            if let Some(texture) = texture {
+                ui.image((texture, vec2(LARGE_PICTURE, LARGE_PICTURE)));
+            }
+            if let Some(why) = failed {
+                ui.label(RichText::new(format!("No picture: {why}")).color(theme.error));
+            }
             match model {
                 Some(Err(error)) => {
                     ui.label(RichText::new(error).color(theme.error));
@@ -474,6 +511,11 @@ impl Browser {
         });
         click
     }
+}
+
+fn paint_picture(ui: &Ui, texture: egui::TextureId, rect: Rect) {
+    let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    ui.painter().image(texture, rect, whole, Color32::WHITE);
 }
 
 #[cfg(test)]
