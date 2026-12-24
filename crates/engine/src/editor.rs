@@ -14,7 +14,7 @@ use glam::{Quat, Vec3};
 
 use crate::base::Pose;
 use crate::level::{Level, LevelObject, Passive};
-use crate::object::{Catalog, Group, Property, Section, Turns, Value};
+use crate::object::{Catalog, Group, ModelRef, Property, Section, Turns, Value};
 use crate::placement::{clamped, euler_degrees, rotation_from_degrees};
 use crate::sun::Sun;
 use crate::world::{ObjectId, World};
@@ -132,6 +132,17 @@ pub trait EditScene {
 
     /// Adds what the entry `addition` of the catalog's Add menu says, near `spawn`.
     fn add(&mut self, addition: usize, spawn: Spawn) -> Option<ObjectId>;
+
+    /// Adds a model on the ground at `at`; `None` if the scene holds no models or has no
+    /// room for one more.
+    fn add_model(&mut self, _model: ModelRef, _at: Vec3) -> Option<ObjectId> {
+        None
+    }
+
+    /// The file that an object shows, relative to `assets`; `None` if it shows none.
+    fn model_path(&self, _id: ObjectId) -> Option<&str> {
+        None
+    }
 
     /// Takes an object out. Returns whether there was one.
     fn remove(&mut self, id: ObjectId) -> bool;
@@ -295,6 +306,11 @@ impl Ray {
             far = far.min(a.max(b));
         }
         (near <= far).then_some(near)
+    }
+
+    /// Where the ray meets the ground, within reach of a drag.
+    pub(crate) fn ground(&self) -> Option<Vec3> {
+        self.on_plane(0.0)
     }
 
     /// Where the ray meets the horizontal plane at `height`, within reach of a drag.
@@ -557,6 +573,24 @@ impl<S: EditScene> Editor<S> {
             }
         });
         self.commit();
+    }
+
+    /// Adds a model on the ground at `at` and selects it. Does nothing outside edit mode.
+    /// One undo step; returns whether it was added.
+    pub fn add_model(&mut self, scene: &mut S, model: ModelRef, at: Vec3) -> bool {
+        if !self.active {
+            return false;
+        }
+        self.end_step();
+        let mut added = false;
+        self.edit(scene, |editor, scene| {
+            if let Some(id) = scene.add_model(model, at) {
+                editor.choose_only(Some(id));
+                added = true;
+            }
+        });
+        self.commit();
+        added
     }
 
     /// Whether `delete` would remove the selection: not if its group would have too few.

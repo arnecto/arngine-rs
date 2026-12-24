@@ -77,6 +77,9 @@ pub struct SceneApp {
     /// The folder of the level files.
     #[cfg(feature = "editor")]
     levels: Option<PathBuf>,
+    /// `EditorUi::asset_revision` when the model files were last looked at.
+    #[cfg(feature = "editor")]
+    asset_revision: u64,
 }
 
 impl SceneApp {
@@ -157,6 +160,8 @@ impl SceneApp {
             panels: editor_ui::EditorUi::open(folders.editor_settings.clone()).browsing(folders),
             #[cfg(feature = "editor")]
             levels: folders.scenes.clone(),
+            #[cfg(feature = "editor")]
+            asset_revision: 0,
         }
     }
 
@@ -167,6 +172,27 @@ impl SceneApp {
         #[cfg(not(feature = "editor"))]
         let editing = false;
         editing
+    }
+
+    /// Places the model at `path` below `assets` where the ray through `cursor` meets the
+    /// ground; a click into the sky keeps waiting for one on it.
+    #[cfg(feature = "editor")]
+    fn place_model(&mut self, camera: &Camera, cursor: (f64, f64)) {
+        let Some(at) = camera.ray(cursor).ground() else {
+            return;
+        };
+        let Some(path) = self.panels.placing() else {
+            return;
+        };
+        match self.library.model_ref(path) {
+            Ok(model) => {
+                if !self.editor.add_model(&mut self.scene, model, at) {
+                    log::error("editor", format_args!("no room for one more model"));
+                }
+            }
+            Err(error) => log::error("editor", format_args!("cannot place {path}: {error}")),
+        }
+        self.panels.stop_placing();
     }
 
     /// The object that the editor shows as selected.
@@ -436,6 +462,8 @@ impl App for SceneApp {
             files,
             panels,
             report,
+            library,
+            asset_revision,
             ..
         } = self
         else {
@@ -470,7 +498,18 @@ impl App for SceneApp {
         if focus {
             camera.centre_view(editor.centre(scene));
         }
+        // A model file that changed is read again when it is next drawn.
+        let revision = panels.asset_revision();
+        if std::mem::replace(asset_revision, revision) != revision {
+            library.forget_changed();
+        }
         (editor.active(), editor.selected(), scene.edits()) != before
+    }
+
+    /// Esc ends the wait for a click that places a model.
+    #[cfg(feature = "editor")]
+    fn escape(&mut self, _repeat: bool) -> bool {
+        self.panels.stop_placing()
     }
 
     /// Only in edit mode.
@@ -647,6 +686,10 @@ impl App for SceneApp {
         match cursor {
             Some(cursor) if pressed => {
                 let camera = Self::picture_camera(&self.camera, renderer);
+                if self.editor.active() && self.panels.placing().is_some() {
+                    self.place_model(&camera, cursor);
+                    return true;
+                }
                 self.editor.press_view(&self.scene, &camera, cursor)
             }
             _ => {

@@ -181,9 +181,9 @@ impl<G: Game> App for GameApp<G> {
     }
 
     fn escape(&mut self, repeat: bool) -> bool {
-        // In the editor it closes the window, as in other programs.
+        // In the editor it closes the window, as in other programs, unless the editor uses it.
         if self.editing() {
-            return false;
+            return self.run.app.escape(repeat);
         }
         if !repeat {
             let paused = !self.run.state.paused;

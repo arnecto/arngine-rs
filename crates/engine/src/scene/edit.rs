@@ -7,7 +7,7 @@ use super::{Layout, Scene, SceneObject};
 use crate::base::Pose;
 use crate::editor::{EditScene, Name, ObjectView, Spawn};
 use crate::level::LevelObject;
-use crate::object::{Catalog, Value};
+use crate::object::{Catalog, ModelRef, Value};
 use crate::world::{ObjectId, World};
 
 impl Scene {
@@ -70,6 +70,15 @@ impl EditScene for Scene {
 
     fn add(&mut self, addition: usize, spawn: Spawn) -> Option<ObjectId> {
         self.add(addition, spawn.at, spawn.facing)
+    }
+
+    fn add_model(&mut self, model: ModelRef, at: Vec3) -> Option<ObjectId> {
+        self.add_model(model, at)
+    }
+
+    fn model_path(&self, id: ObjectId) -> Option<&str> {
+        let model = self.layout.get(id)?.object.values.model()?;
+        Some(&model.path)
     }
 
     fn remove(&mut self, id: ObjectId) -> bool {
@@ -172,6 +181,26 @@ mod tests {
         editor.redo(&mut scene, &mut sun);
         assert_eq!(names(&scene), ["wall 1"]);
         assert_eq!(scene.world().props().len(), 2);
+    }
+
+    #[test]
+    fn a_placed_model_is_selected_and_one_undo_takes_it_away() {
+        let (mut editor, mut scene, mut sun) = editing();
+        let model = ModelRef {
+            path: "models/crate.glb".into(),
+            bounds: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+        };
+        assert!(editor.add_model(&mut scene, model, Vec3::new(2.0, 0.0, 1.0)));
+        let id = editor.selected().expect("the new one is selected");
+        assert_eq!(EditScene::model_path(&scene, id), Some("models/crate.glb"));
+        assert_eq!(names(&scene), ["model 1"]);
+        editor.undo(&mut scene, &mut sun);
+        assert!(names(&scene).is_empty());
+        editor.redo(&mut scene, &mut sun);
+        assert_eq!(scene.pose(id).map(|p| p.position.y), Some(0.5));
+        editor.select(Some(id));
+        editor.delete(&mut scene);
+        assert!(names(&scene).is_empty());
     }
 
     #[test]

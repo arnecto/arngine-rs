@@ -3,13 +3,17 @@
 //! be used is remembered as that, with one line in the log. No GPU types.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use glam::{Mat3, Mat4, Vec3};
 
 use crate::log;
 use crate::model::{self, Model};
+use crate::model_object;
+use crate::object::ModelRef;
 use crate::texture::ImageRgba8;
 
 /// The triangles of one material.
@@ -30,12 +34,18 @@ pub(crate) struct Part {
 pub(crate) struct Geometry {
     pub(crate) parts: Vec<Part>,
     pub(crate) images: Vec<ImageRgba8>,
+    /// Minimum and maximum corner.
+    pub(crate) bounds: [Vec3; 2],
 }
+
+/// Length and time of the last change of a file; `None` without one.
+type Stamp = Option<(u64, Option<SystemTime>)>;
 
 /// One file that has been asked for.
 #[derive(Debug)]
 pub(crate) struct Loaded {
     path: Arc<str>,
+    stamp: Stamp,
     /// Differs between any two reads.
     pub(crate) serial: u64,
     /// Why it cannot be drawn, else what is drawn.
@@ -71,6 +81,7 @@ impl ModelLibrary {
             }
             self.loaded.push(Loaded {
                 path: path.clone(),
+                stamp: file.as_deref().and_then(stamp),
                 serial: self.reads,
                 geometry,
             });
@@ -79,9 +90,44 @@ impl ModelLibrary {
         &self.loaded[index]
     }
 
+    /// The model of the file at `path`, to make an object of; an error if it cannot be drawn
+    /// or a level cannot hold it.
+    #[cfg_attr(
+        not(feature = "editor"),
+        allow(dead_code, reason = "only the editor places, and tests")
+    )]
+    pub(crate) fn model_ref(&mut self, path: &str) -> Result<ModelRef, String> {
+        let path: Arc<str> = path.into();
+        let bounds = match &self.load(&path).geometry {
+            Ok(geometry) => geometry.bounds,
+            Err(error) => return Err(error.clone()),
+        };
+        let model = ModelRef { path, bounds };
+        model_object::check(&model)?;
+        Ok(model)
+    }
+
+    /// Forgets the files that have changed, appeared or gone, so that they are read again.
+    #[cfg_attr(
+        not(feature = "editor"),
+        allow(dead_code, reason = "only the editor places, and tests")
+    )]
+    pub(crate) fn forget_changed(&mut self) {
+        let assets = self.assets.as_deref();
+        self.loaded.retain(|loaded| {
+            let file = assets.map(|assets| assets.join(&*loaded.path));
+            file.as_deref().and_then(stamp) == loaded.stamp
+        });
+    }
+
     fn file(&self, path: &str) -> Option<PathBuf> {
         Some(self.assets.as_ref()?.join(path))
     }
+}
+
+fn stamp(file: &Path) -> Stamp {
+    let metadata = fs::metadata(file).ok()?;
+    Some((metadata.len(), metadata.modified().ok()))
 }
 
 fn read(file: Option<&Path>) -> Result<Geometry, String> {
@@ -95,7 +141,7 @@ fn read(file: Option<&Path>) -> Result<Geometry, String> {
 
 /// The meshes of `model` where its nodes put them, joined by material.
 fn bake(model: Model) -> Result<Geometry, String> {
-    model.bounds.ok_or("it has no triangles")?;
+    let bounds = model.bounds.ok_or("it has no triangles")?;
     let mut parts: BTreeMap<Option<usize>, Part> = BTreeMap::new();
     let mut world: Vec<Mat4> = Vec::with_capacity(model.nodes.len());
     for node in &model.nodes {
@@ -135,6 +181,7 @@ fn bake(model: Model) -> Result<Geometry, String> {
             .filter(|p| !p.indices.is_empty())
             .collect(),
         images: model.images,
+        bounds: [bounds.min, bounds.max],
     })
 }
 
@@ -142,10 +189,38 @@ fn bake(model: Model) -> Result<Geometry, String> {
 mod tests {
     use super::*;
 
+    fn assets() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+    }
+
     #[test]
-    fn a_missing_file_is_an_error() {
-        let mut library = ModelLibrary::new(Some(std::env::temp_dir()));
-        let loaded = library.load(&"arngine-no-such-model.glb".into());
-        assert!(loaded.geometry.is_err());
+    fn the_sample_crate_is_read_once_and_stands_on_its_bottom() {
+        let mut library = ModelLibrary::new(Some(assets()));
+        let model = library.model_ref("models/crate.glb").expect("it loads");
+        assert_eq!(model.bounds, [Vec3::splat(-0.5), Vec3::splat(0.5)]);
+        let serial = library.load(&model.path).serial;
+        library.forget_changed();
+        assert_eq!(library.load(&model.path).serial, serial);
+        let Ok(geometry) = &library.load(&model.path).geometry else {
+            panic!("it loads");
+        };
+        assert_eq!(geometry.parts.len(), 1);
+        assert_eq!(geometry.parts[0].indices.len(), 36);
+        assert_eq!(geometry.images.len(), 1);
+    }
+
+    #[test]
+    fn a_missing_or_broken_file_is_an_error_until_it_changes() {
+        let name = format!("arngine-model-library-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir_all(&dir).expect("made");
+        let mut library = ModelLibrary::new(Some(dir.clone()));
+        assert!(library.model_ref("a.glb").is_err());
+        fs::write(dir.join("a.glb"), b"no model").expect("written");
+        let serial = library.load(&"a.glb".into()).serial;
+        library.forget_changed();
+        assert_ne!(library.load(&"a.glb".into()).serial, serial);
+        assert!(library.model_ref("a.glb").is_err());
+        let _ = fs::remove_dir_all(dir);
     }
 }

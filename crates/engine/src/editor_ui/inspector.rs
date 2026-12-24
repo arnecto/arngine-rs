@@ -47,6 +47,14 @@ pub(super) fn show<S: EditScene>(
             editor.delete(scene);
             return;
         }
+        if let Some(path) = scene.model_path(id) {
+            spaced(ui, "File", |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.add(egui::Label::new(path).truncate());
+                });
+            });
+        }
         spaced(ui, "Transform", |ui| {
             transform(ui, editor, scene, pose, turns);
         });

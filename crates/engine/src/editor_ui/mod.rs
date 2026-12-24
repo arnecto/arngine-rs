@@ -33,7 +33,7 @@ use crate::level::files::LevelFiles;
 use crate::level::message::Message;
 use crate::log::{self, Log};
 use crate::sun::Sun;
-use browser::Browser;
+use browser::{Asked, Browser};
 use console::Console;
 use icons::Icon;
 use widgets::IconButton;
@@ -111,6 +111,8 @@ pub struct EditorUi {
     log: &'static Mutex<Log>,
     /// The newest line logged when a frame of edit mode began; `None` while playing.
     edited_at: Option<u64>,
+    /// The model that the next click on the ground places, by its path below `assets`.
+    placing: Option<String>,
 }
 
 impl EditorUi {
@@ -139,6 +141,7 @@ impl EditorUi {
             bottom: None,
             log: &log::LOG,
             edited_at: None,
+            placing: None,
         }
     }
 
@@ -147,6 +150,21 @@ impl EditorUi {
     pub fn browsing(mut self, folders: &Folders) -> Self {
         self.browser = Browser::new(AssetIndex::new(Roots::of(folders)));
         self
+    }
+
+    /// The model that waits for a click on the ground.
+    pub(crate) fn placing(&self) -> Option<&str> {
+        self.placing.as_deref()
+    }
+
+    /// Ends the wait for a click; whether there was one.
+    pub(crate) fn stop_placing(&mut self) -> bool {
+        self.placing.take().is_some()
+    }
+
+    /// Changes when the files that the asset browser lists do, once it has been opened.
+    pub(crate) fn asset_revision(&self) -> u64 {
+        self.browser.index.revision()
     }
 
     /// Draws the panels of one frame; while the scene is played, only the way back to the
@@ -172,6 +190,7 @@ impl EditorUi {
             log::lock(self.log).remove_through(mark);
         }
         if !model.editor.active() {
+            self.placing = None;
             self.browser.preview.stop();
             // H hides this too: E still goes back.
             if !self.hidden {
@@ -234,6 +253,9 @@ impl EditorUi {
             scale: root.ctx().pixels_per_point(),
         });
         gizmo::draw(root, editor, scene, &frame.camera);
+        if let Some(path) = &self.placing {
+            placing_hint(root, path);
+        }
         // A field being dragged is one undo step; a new press starts the next one.
         if root.input(|i| !i.pointer.any_down() || i.pointer.any_pressed()) {
             editor.commit();
@@ -322,11 +344,11 @@ impl EditorUi {
                 let clear_on_play = &mut self.settings.clear_on_play;
                 self.console.show(ui, self.log, clear_on_play);
             }
-            Some(Tab::Assets) => {
-                if let Some(name) = self.browser.show(ui) {
-                    files.load(&name, scene, editor, sun);
-                }
-            }
+            Some(Tab::Assets) => match self.browser.show(ui) {
+                Some(Asked::Open(name)) => files.load(&name, scene, editor, sun),
+                Some(Asked::Place(path)) => self.placing = Some(path),
+                None => {}
+            },
             None => {}
         }
     }
@@ -346,6 +368,21 @@ impl EditorUi {
             );
         }
     }
+}
+
+/// Says at the top of the view what the next click does. It takes no input, so the click
+/// reaches the ground behind it.
+fn placing_hint(ui: &Ui, path: &str) {
+    Area::new(egui::Id::unique("editor placing hint"))
+        .anchor(Align2::CENTER_TOP, vec2(0.0, 52.0))
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let text = format!("Click the ground to place {name} (Esc cancels)");
+                ui.add(egui::Label::new(text).extend());
+            });
+        });
 }
 
 /// Whether `wanted` was pressed, by its place on the keyboard. Not while a text field has

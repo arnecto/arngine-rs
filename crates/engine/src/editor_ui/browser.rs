@@ -12,7 +12,7 @@ use super::console::contains;
 use super::icons::{self, Icon};
 use super::preview::Preview;
 use super::theme::{self, ROW_HEIGHT};
-use crate::asset_index::{AssetIndex, Entry, Kind, level_name};
+use crate::asset_index::{ASSETS, AssetIndex, Entry, Kind, level_name};
 
 /// Narrower lists leave the dimensions of a model to its tooltip.
 const WIDE: f32 = 460.0;
@@ -42,6 +42,22 @@ enum Click {
     Open(String),
     Play(usize),
     Stop,
+    Place(String),
+}
+
+/// What the browser asks the editor for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Asked {
+    /// To open the scene of this name.
+    Open(String),
+    /// To place the model at this path below `assets`.
+    Place(String),
+}
+
+/// The path below `assets` of a model that can be placed.
+fn placeable(entry: &Entry) -> Option<&str> {
+    let below = entry.path.strip_prefix(ASSETS)?.strip_prefix('/')?;
+    (entry.kind == Kind::Model).then_some(below)
 }
 
 /// The list: the folders and files of `folder`, or, with a search or a filter, every file
@@ -129,8 +145,8 @@ impl Browser {
         ui.add(button).on_hover_text("Assets (B)").clicked()
     }
 
-    /// Fills the height it is given. Returns the name of a scene to open.
-    pub(super) fn show(&mut self, ui: &mut Ui) -> Option<String> {
+    /// Fills the height it is given. Returns what was asked of the editor.
+    pub(super) fn show(&mut self, ui: &mut Ui) -> Option<Asked> {
         if self.index.roots() != &Default::default() {
             self.index.start();
         }
@@ -155,7 +171,8 @@ impl Browser {
             });
         match click? {
             Click::Enter(folder) => self.folder = folder,
-            Click::Open(name) => return Some(name),
+            Click::Open(name) => return Some(Asked::Open(name)),
+            Click::Place(path) => return Some(Asked::Place(path)),
             Click::Play(place) => {
                 let path = &self.index.entries().get(place)?.path;
                 // Looked at again: it may have gone or become a link.
@@ -341,6 +358,24 @@ impl Browser {
                     Click::Play(place)
                 });
             }
+        } else if let Some(path) = placeable(entry) {
+            let button = rect.with_max_x(rect.left() + 24.0);
+            let button = ui.interact(button, response.id.with("place"), Sense::click());
+            label(&button, "Place");
+            let color = if button.hovered() {
+                theme.text
+            } else {
+                theme.dim
+            };
+            let icon = if button.hovered() {
+                Icon::Plus
+            } else {
+                Icon::Cube
+            };
+            icons::paint(ui.painter(), icon_rect, icon, color);
+            if button.on_hover_text("Place in the level").clicked() || response.double_clicked() {
+                click = Some(Click::Place(path.to_string()));
+            }
         } else {
             let icon = match entry.kind {
                 Kind::Model => Icon::Cube,
@@ -374,6 +409,9 @@ impl Browser {
             }
             if entry.kind == Kind::Level {
                 ui.label("Double click to open");
+            }
+            if placeable(entry).is_some() {
+                ui.label("Double click to place");
             }
         });
         click
