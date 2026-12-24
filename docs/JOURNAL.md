@@ -1573,3 +1573,12 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures of the car scene are unchanged. Pictures of the shipped models and texture seen in the window (the folder was opened by a temporary change that is not committed).
 - Not verified: the tooltip and the picture in the drag hint by eye, a real mouse, the docked layout, a folder of 1,000 pictures timed in a window, Linux.
 
+### 2026-12-24 - light and sky (C5) - coder agent
+- Done: sun colour and strength, sky colours, ambient tint and strength and fog, in the inspector and in level files; C5 is done.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): the first shader mixed fog by 0 into the light before the highlights are rounded off, which changed one pixel by one level in 8 of the 45 reference pictures; `chunks_exact_mut` with a constant size and items unused in the build without the editor failed clippy.
+- Choices: the light and sky are a field of `Sun`, so that undo, "unsaved", loading and saving cover them without new plumbing; a colour that is not set follows the height of the sun as before; ambient colour is a tint (white changes nothing); a wrong value in the section is a warning, unlike a wrong sun angle, which still rejects the file; an Esc with a popup open closes the popup, not the program.

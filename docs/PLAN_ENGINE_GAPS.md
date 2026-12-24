@@ -84,7 +84,7 @@ Paths are under `crates/engine/src/` unless noted. "Have" means it is in the cod
 | Instanced meshes, module render layers, shader hot reload | have | `render/`, `shader.rs` |
 | Materials | partly | one colour and a checker per prop (`PropLook`); no textures in the engine's scene renderer (the sphere demo has one, `crates/slice/src/renderer.rs`) |
 | Sun azimuth and elevation in a level | have | `sun.rs` |
-| Sun colour and strength, sky colours, fog | missing | constants in `scene.wgsl`; C5 |
+| Sun colour and strength, sky colours, ambient light, fog | have | `environment.rs`, the `environment` section of a level (C5) |
 | Point and spot lights | missing | C6 |
 | Anti-aliasing | missing | `sample_count: 1` (`gpu.rs`) |
 | HDR, tone mapping, bloom, ambient occlusion | missing | `shoulder` in `scene.wgsl` only rounds off highlights |
