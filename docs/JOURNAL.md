@@ -1521,3 +1521,16 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Choices: the collider is per object, not per asset (no asset settings before M3); solids are a list beside the props, so that props keep their places and old hashes; a hull or mesh shapes a dent by its box only where the contacts are on the sides of the box.
 - Verification (Windows): see the commit; fmt, clippy `-D warnings` with and without default features, release tests, `--frames 120` of `slice`, `slice --car` and `gate`, and the 45 reference pictures unchanged.
 - Not verified: a real mouse and keys, the two new buttons of the inspector by hand, a concave mesh under a car, many movable models at once, how driving over a low movable model looks (the wheels stand on still things only), Linux.
+
+### 2026-12-24 - multi-select, copy and duplicate (S1, S2) - coder agent
+- Done: S1 and S2 of `docs/PLAN_EDITOR_FULL.md`, delegated by the main session to a Sonnet coder (`standard-worker` tier). Selection by Ctrl, Shift range and box; group move, turn, delete and shared properties; Ctrl+D, Ctrl+C, Ctrl+V and right-click menus. Headless tests for each.
+- Time spent: not measured; most of it waiting for builds and tests (a release test run of the workspace takes well over 10 minutes on the reference machine).
+- Blockers: none.
+- Crates used: none new.
+- Borrow-checker redesigns: none; a drag now takes its state out of the editor while it changes the scene.
+- `unsafe` added: none.
+- Panics, crashes, failures: none.
+- AI-agent mistakes: assumed `egui::RawInput` has a `modifiers` field (egui 0.38 takes `Event::ModifiersChanged`); first limited the Ctrl camera rule to when something was selected, which the window showed to still move the camera on a first Ctrl+click.
+- Surprises: in edit mode the free camera took a held Ctrl as "down", so a Ctrl+click would have moved it.
+- Metrics recorded: none.
+
