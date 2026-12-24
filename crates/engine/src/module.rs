@@ -113,8 +113,8 @@ pub mod editor_ui {
 
 pub mod scene {
     pub use crate::scene::{
-        GROUND, GROUND_CENTRE, KeyAction, KeyContext, LayerFrame, Layout, MAX_MODULES, Scene,
-        SceneApp, SceneModule, SceneObject, module, module_mut,
+        FrameEnd, GROUND, GROUND_CENTRE, KeyAction, KeyContext, LayerFrame, Layout, MAX_MODULES,
+        Scene, SceneApp, SceneModule, SceneObject, module, module_mut,
     };
 }
 

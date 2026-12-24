@@ -111,6 +111,28 @@ pub(super) fn keep_only_ones(objects: &mut [SceneObject], kind: &ObjectKind) {
     }
 }
 
+/// After an object of `kind` was taken out at `place` among its kind: gives what only one
+/// has, if it was that one's, to the object now in that place, else to the last.
+pub(super) fn hand_on_only_ones(objects: &mut [SceneObject], kind: &ObjectKind, place: usize) {
+    for property in kind.properties() {
+        if !matches!(property.kind, PropertyKind::OnlyOne { .. }) {
+            continue;
+        }
+        let of_kind = |o: &&mut SceneObject| o.object.kind == kind;
+        if objects
+            .iter()
+            .any(|o| o.object.kind == kind && o.object.values.flag(property.name))
+        {
+            continue;
+        }
+        let count = objects.iter_mut().filter(of_kind).count();
+        let at = place.min(count.saturating_sub(1));
+        if let Some(next) = objects.iter_mut().filter(of_kind).nth(at) {
+            next.object.values.set(property.name, Value::Flag(true));
+        }
+    }
+}
+
 /// Gives the property `name`, that only one object of a kind has, to `id` and takes it
 /// from the others.
 pub(super) fn give_only_one(objects: &mut [SceneObject], id: ObjectId, name: &str) {

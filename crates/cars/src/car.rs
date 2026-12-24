@@ -121,6 +121,11 @@ pub const DEFAULT_PILLAR: ObstacleId = ObstacleId::from_object(ObjectId::from_ra
 pub struct CarId(ObjectId);
 
 impl CarId {
+    /// The car that is the object `id` of a scene.
+    pub(crate) const fn of(id: ObjectId) -> Self {
+        Self(id)
+    }
+
     pub const fn object(self) -> ObjectId {
         self.0
     }
@@ -3162,6 +3167,15 @@ mod tests {
     /// undo and redo, moved, then a reset and a loaded scene. The values are those of the
     /// build before the engine got its own `World` (Windows, 2026-12-23).
     #[cfg(target_arch = "x86_64")]
+    const EDIT_HASHES: [u64; 5] = [
+        0xf796_8508_ac09_a2bf,
+        0x0ffb_4f1e_767b_ad48,
+        0x4f40_1273_9a7d_22ad,
+        0x0509_888f_c0af_9fe6,
+        0x26ab_9d83_0630_8c21,
+    ];
+
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn a_run_with_edits_and_undo_keeps_its_recorded_hashes() {
         let pose = |x: f32, y: f32, z: f32| Pose {
@@ -3211,14 +3225,87 @@ mod tests {
         run(&mut sim, NONE, 120);
         assert!(sim.damage_version() > 0, "it missed the barrier");
         note(&sim);
-        let recorded = [
-            0xf796_8508_ac09_a2bf_u64,
-            0x0ffb_4f1e_767b_ad48,
-            0x4f40_1273_9a7d_22ad,
-            0x0509_888f_c0af_9fe6,
-            0x26ab_9d83_0630_8c21,
-        ];
-        assert_eq!(hashes, recorded, "{hashes:#018x?}");
+        assert_eq!(hashes, EDIT_HASHES, "{hashes:#018x?}");
+    }
+
+    /// The same run through the engine's scene with the car module.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_run_with_edits_and_undo_keeps_them_in_the_engines_scene() {
+        use crate::car_module::CarModule;
+        use crate::car_module::tests::{drive, scene, view};
+        use crate::scene_file::{SceneCar, SceneData, SceneObstacle};
+        use engine::module::object::Value;
+        use engine::module::scene::Scene;
+
+        let pose = |x: f32, y: f32, z: f32| Pose {
+            position: Vec3::new(x, y, z),
+            rotation: Quat::from_rotation_y(0.2),
+        };
+        let launch = |scene: &mut Scene, velocity| {
+            let (cars, world) = scene.module_mut::<CarModule>().expect("there");
+            cars.cars_mut().launch(world, velocity);
+        };
+        let mut scene = scene(None, CarType::SEDAN);
+        let mut hashes = Vec::new();
+        let mut note = |scene: &Scene| hashes.push(scene.state_hash());
+        launch(&mut scene, Vec3::NEG_X * 20.0);
+        drive(&mut scene, NONE, 60);
+        let before = scene.layout().clone();
+        let pole = scene.add_object("thin-pillar", &[], pose(15.0, 2.0, 0.3));
+        let pole = pole.expect("there is room");
+        let pillar = scene.object("pillar 1").expect("of the default scene");
+        assert!(scene.remove(pillar));
+        let block = scene.add_object("low-block", &[], pose(10.0, 0.175, 5.0));
+        assert!(block.is_some());
+        let beside = pose(16.0, CAR_REST_HEIGHT, -2.0);
+        let crossover = Value::Choice(CarType::CROSSOVER.index());
+        let added = scene.add_object("cars.car", &[("type", crossover)], beside);
+        assert!(added.is_some());
+        drive(&mut scene, NONE, 90);
+        assert!(view(&scene).damage_version() > 0, "it missed the pole");
+        note(&scene);
+        let edited = scene.layout().clone();
+        scene.set_layout(&before);
+        drive(&mut scene, THROTTLE, 60);
+        note(&scene);
+        scene.set_layout(&edited);
+        scene.place(pole, pose(6.0, 2.0, 0.0));
+        launch(&mut scene, Vec3::NEG_X * 15.0);
+        drive(&mut scene, NONE, 120);
+        note(&scene);
+        scene.reset();
+        launch(&mut scene, Vec3::NEG_X * 30.0);
+        drive(&mut scene, NONE, 120);
+        note(&scene);
+        let first = view(&scene).layout().cars[0];
+        let obstacle = |kind, pose| SceneObstacle {
+            kind,
+            number: 1,
+            pose,
+        };
+        let data = SceneData {
+            cars: vec![SceneCar {
+                car_type: first.car_type,
+                number: first.number,
+                pose: first.pose,
+                launch: first.launch,
+            }],
+            driven: 0,
+            obstacles: vec![
+                obstacle(ObstacleKind::NarrowBarrier, pose(20.0, 0.5, 0.5)),
+                obstacle(ObstacleKind::Wall, pose(0.0, 1.5, 0.0)),
+            ],
+            zones: Vec::new(),
+            unknown: Default::default(),
+            sun: Default::default(),
+        };
+        scene.load(&data.to_level());
+        launch(&mut scene, Vec3::NEG_X * 25.0);
+        drive(&mut scene, NONE, 120);
+        assert!(view(&scene).damage_version() > 0, "it missed the barrier");
+        note(&scene);
+        assert_eq!(hashes, EDIT_HASHES, "{hashes:#018x?}");
     }
 
     /// The world's props are the ground and the obstacles of the layout, in its order, with
@@ -5516,22 +5603,86 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_scripted_runs_of_every_scene_keep_their_recorded_hashes() {
-        assert_recorded_hashes(|scene| scene);
+        assert_recorded_hashes(|scene| scene, run_sim);
     }
 
     /// The same runs of the scenes as the editor would save them now.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn scenes_saved_again_keep_their_recorded_hashes() {
-        assert_recorded_hashes(|scene| {
-            let text = scene.to_json().expect("serializes");
-            crate::scene_file::SceneData::from_json(&text).expect("loads")
-        });
+        assert_recorded_hashes(
+            |scene| {
+                let text = scene.to_json().expect("serializes");
+                crate::scene_file::SceneData::from_json(&text).expect("loads")
+            },
+            run_sim,
+        );
+    }
+
+    /// The same runs through the engine's scene with the car module.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_engines_scene_runs_every_scene_to_the_same_hashes() {
+        use crate::car_module::tests::{drive, scene};
+        assert_recorded_hashes(
+            |data| data,
+            |assets, data| {
+                let mut scene = scene(Some(assets.to_path_buf()), data.driven_type());
+                scene.load(&data.to_level());
+                scene.begin();
+                for tick in 0..1000 {
+                    drive(&mut scene, scripted_input(tick), 1);
+                }
+                scene.state_hash()
+            },
+        );
+    }
+
+    /// `--car --headless-hash` through the engine's scene, without a level.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_engines_scene_begins_as_the_car_scene_does() {
+        use crate::car_module::tests::{drive, scene};
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        for car_type in [CarType::SEDAN, CarType::CROSSOVER] {
+            let model = assets.join(car_type.model_file());
+            let (mut sim, _) = crate::car_model::sim_with_model_or_fallback(car_type, Some(&model));
+            let _files = crate::car_params::CarFiles::start(Some(assets.clone()), &mut sim);
+            let mut scene = scene(Some(assets.clone()), car_type);
+            for tick in 0..1000 {
+                sim.step(scripted_input(tick));
+                drive(&mut scene, scripted_input(tick), 1);
+            }
+            assert_eq!(scene.state_hash(), sim.state_hash(), "{}", car_type.name());
+        }
+    }
+
+    /// A scene file, run as the program on `CarSim` runs it.
+    #[cfg(target_arch = "x86_64")]
+    fn run_sim(assets: &std::path::Path, scene: crate::scene_file::SceneData) -> u64 {
+        let driven = scene.driven_type();
+        let model = assets.join(driven.model_file());
+        let (mut sim, error) = crate::car_model::sim_with_model_or_fallback(driven, Some(&model));
+        assert_eq!(error, None);
+        let files = crate::car_params::CarFiles::start(Some(assets.to_path_buf()), &mut sim);
+        for car_type in CarType::all() {
+            let status = files.status(car_type);
+            assert!(!status.error, "{}", status.text);
+        }
+        let types = scene.cars.iter().map(|car| car.car_type);
+        crate::car_model::CarLibrary::new(Some(assets.to_path_buf()), &sim)
+            .provide(&mut sim, types, &files);
+        scene.start(&mut sim);
+        for tick in 0..1000 {
+            sim.step(scripted_input(tick));
+        }
+        sim.state_hash()
     }
 
     #[cfg(target_arch = "x86_64")]
     fn assert_recorded_hashes(
         before_start: impl Fn(crate::scene_file::SceneData) -> crate::scene_file::SceneData,
+        run: impl Fn(&std::path::Path, crate::scene_file::SceneData) -> u64,
     ) {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let assets = root.join("assets");
@@ -5568,25 +5719,7 @@ mod tests {
         for (name, hash) in recorded {
             let path = root.join(format!("scenes/{name}.json"));
             let scene = crate::scene_file::load_file(&path).expect("the scene loads");
-            let scene = before_start(scene);
-            let driven = scene.driven_type();
-            let model = assets.join(driven.model_file());
-            let (mut sim, error) =
-                crate::car_model::sim_with_model_or_fallback(driven, Some(&model));
-            assert_eq!(error, None);
-            let files = crate::car_params::CarFiles::start(Some(assets.clone()), &mut sim);
-            for car_type in CarType::all() {
-                let status = files.status(car_type);
-                assert!(!status.error, "{}", status.text);
-            }
-            let types = scene.cars.iter().map(|car| car.car_type);
-            crate::car_model::CarLibrary::new(Some(assets.clone()), &sim)
-                .provide(&mut sim, types, &files);
-            scene.start(&mut sim);
-            for tick in 0..1000 {
-                sim.step(scripted_input(tick));
-            }
-            assert_eq!(sim.state_hash(), hash, "{name}");
+            assert_eq!(run(&assets, before_start(scene)), hash, "{name}");
         }
     }
 

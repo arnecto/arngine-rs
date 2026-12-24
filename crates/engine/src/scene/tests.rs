@@ -295,11 +295,13 @@ fn numbers_the_only_one_and_limits_hold_for_any_kind() {
     assert_eq!(leads(&scene), [yes, no, no]);
     scene.set_value(b, "leads", Value::Flag(true));
     assert_eq!(leads(&scene), [no, yes, no]);
-    // It cannot be taken away, and goes on when its holder is removed.
+    // It cannot be taken away, and goes on to the one in its place when its holder is
+    // removed.
     scene.set_value(b, "leads", Value::Flag(false));
     assert_eq!(leads(&scene), [no, yes, no]);
     assert!(scene.remove(b));
-    assert_eq!(scene.value(a, "leads"), yes);
+    assert_eq!(scene.value(c, "leads"), yes);
+    assert_eq!(scene.value(a, "leads"), no);
     // A value is limited, and a taller one is lifted out of the ground.
     scene.set_value(a, "size", Value::Choice(9));
     assert_eq!(scene.value(a, "size"), Some(Value::Choice(0)));

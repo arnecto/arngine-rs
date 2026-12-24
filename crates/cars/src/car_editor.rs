@@ -220,41 +220,15 @@ impl EditScene for CarSim {
         self.car_pose().position
     }
 
-    /// The driven car and the launch of `launch_target`, named when there are several cars.
+    /// See `car_objects::status`.
     fn status(&self, editing: bool, selected: Option<ObjectId>) -> String {
-        let several = self.car_count() > 1;
-        let driving = if several {
-            let driven = self.car_name(self.driven_index());
-            let hint = if editing { "" } else { " (Tab switches)" };
-            format!(" | driving {driven}{hint}")
-        } else {
-            String::new()
-        };
-        let target = target_of(self, selected);
-        let whose = match self.layout().index_of(target) {
-            Some(index) if several => format!(" of {}", self.car_name(index)),
-            _ => String::new(),
-        };
-        let launch = self.layout().car(target).map(|c| c.launch);
-        let launch = launch.unwrap_or_default();
-        let [pitch, roll, yaw] = launch.spin_dps;
-        let spin = if launch.spin_dps == [0; 3] {
-            String::new()
-        } else {
-            format!(", spin pitch {pitch} roll {roll} yaw {yaw} deg/s")
-        };
-        format!(
-            "{driving} | launch{whose} {} km/h {}{spin}",
-            launch.speed_kmh,
-            launch.direction.name()
-        )
+        car_objects::status(self.layout(), editing, selected)
     }
 }
 
-/// The car whose launch the keys change: the selected one, else the driven one.
+/// See `car_objects::target`.
 fn target_of(sim: &CarSim, selected: Option<ObjectId>) -> CarId {
-    let selected = selected.and_then(|id| car(sim, id));
-    selected.map_or(sim.layout().driven, |spawn| spawn.id)
+    car_objects::target(sim.layout(), selected)
 }
 
 /// The car whose launch the keys change: the selected one in edit mode, else the driven

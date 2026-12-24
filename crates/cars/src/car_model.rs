@@ -265,6 +265,14 @@ impl CarLibrary {
         Self { assets, models }
     }
 
+    /// A library that has read nothing yet.
+    pub(crate) fn empty(assets: Option<PathBuf>) -> Self {
+        Self {
+            assets,
+            models: vec![None; CarType::count()],
+        }
+    }
+
     /// The model of `car_type`; `None` (the generated body, one error line logged) if it
     /// cannot be read.
     fn model(&mut self, car_type: CarType) -> Option<Arc<CarModel>> {

@@ -10,16 +10,16 @@ use std::time::Instant;
 
 use winit::window::Window;
 
-use crate::car::{self, CarEvent, CarSim, MAX_CARS};
+use crate::car::{self, CarSim, MAX_CARS};
 #[cfg(feature = "editor")]
 use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
 use crate::car_model::CarLibrary;
+use crate::car_module::{self, car_input, log_car_event, log_car_reload, log_hit};
 use crate::car_params::CarFiles;
 use crate::car_profile::{Profile, RenderStats};
 use crate::car_renderer::{self, CarRenderer};
 use crate::car_type::CarType;
 use crate::hooks::{CarHooks, FrameInfo};
-use crate::parts::PartState;
 use crate::scene_file::SceneData;
 use crate::vehicle::CarInput;
 use engine::module::app::{App, KeyPress, RunReport};
@@ -43,22 +43,15 @@ mod stage;
 
 pub use stage::Cars;
 
-// The held actions of the car scene. The arrows drive but do not fly: in edit mode they are
-// editor commands.
-const THROTTLE: &str = "throttle";
-const REVERSE: &str = "reverse";
-const LEFT: &str = "left";
-const RIGHT: &str = "right";
-const HANDBRAKE: &str = "handbrake";
-
 const BINDINGS: &[Binding] = &{
     let [forward, back, left, right, up, fast] = fly_camera::BINDINGS;
+    let [throttle, reverse, steer_left, steer_right, handbrake] = car_module::BINDINGS;
     [
-        Binding::new(THROTTLE, &[KeyCode::KeyW, KeyCode::ArrowUp]),
-        Binding::new(REVERSE, &[KeyCode::KeyS, KeyCode::ArrowDown]),
-        Binding::new(LEFT, &[KeyCode::KeyA, KeyCode::ArrowLeft]),
-        Binding::new(RIGHT, &[KeyCode::KeyD, KeyCode::ArrowRight]),
-        Binding::new(HANDBRAKE, &[KeyCode::Space]),
+        throttle,
+        reverse,
+        steer_left,
+        steer_right,
+        handbrake,
         forward,
         back,
         left,
@@ -67,16 +60,6 @@ const BINDINGS: &[Binding] = &{
         fast,
     ]
 };
-
-fn car_input(input: &Input) -> CarInput {
-    CarInput {
-        throttle: input.down(THROTTLE),
-        reverse: input.down(REVERSE),
-        left: input.down(LEFT),
-        right: input.down(RIGHT),
-        handbrake: input.down(HANDBRAKE),
-    }
-}
 
 /// What the car scene measured, for `--frames` and `--profile`.
 #[derive(Debug, Default)]
@@ -189,23 +172,7 @@ impl CarApp {
     fn after_step(&mut self) {
         self.hooks.after_step(self.sim.view());
         while let Some(hit) = self.sim.take_hit_report() {
-            let who = match hit.other_car {
-                Some(other) => {
-                    format!(
-                        "{} against {}, ",
-                        self.sim.car_name(hit.car),
-                        self.sim.car_name(other)
-                    )
-                }
-                None => String::new(),
-            };
-            log::info(
-                "car",
-                format_args!(
-                    "{who}hit at {:.1} m/s, {} zone, crushed {:.2} m over {} steps",
-                    hit.speed, hit.zone, hit.depth, hit.steps
-                ),
-            );
+            log_hit(self.sim.view(), &hit);
         }
         while let Some(event) = self.sim.take_event() {
             log_car_event(event);
@@ -559,47 +526,11 @@ fn launch_key(key: KeyCode) -> Option<LaunchKey> {
     })
 }
 
-fn log_car_event(event: CarEvent) {
-    match event {
-        CarEvent::Part(kind, PartState::Loose) => {
-            log::info("car", format_args!("{} loose", kind.name()))
-        }
-        CarEvent::Part(kind, _) => log::info("car", format_args!("{} off", kind.name())),
-        CarEvent::WheelBent { wheel, toe } => {
-            let name = ["front left", "front right", "rear left", "rear right"][wheel];
-            log::info(
-                "car",
-                format_args!("{name} wheel bent, toe {:.1} degrees", toe.to_degrees()),
-            );
-        }
-        CarEvent::EnginePower(share) => {
-            log::info(
-                "car",
-                format_args!("engine damaged, power {:.0} %", share * 100.0),
-            );
-        }
-    }
-}
-
-fn log_car_reload(car_files: &CarFiles, car_type: CarType, first_change: Instant) {
-    let status = car_files.status(car_type);
-    if status.error {
-        log::error("car", format_args!("{}", status.text));
-    } else {
-        log::info(
-            "car",
-            format_args!(
-                "car parameters {} reloaded ({} ms after change detected)",
-                car_type.data_file(),
-                first_change.elapsed().as_millis()
-            ),
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "editor")]
+    use crate::car_module::REVERSE;
     use crate::hooks::NoHooks;
     use engine::module::hot_reload::WatchedFiles;
 

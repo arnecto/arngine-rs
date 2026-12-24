@@ -9,6 +9,7 @@ pub mod car_body;
 pub mod car_editor;
 pub mod car_list;
 pub mod car_model;
+pub mod car_module;
 pub mod car_objects;
 pub mod car_params;
 pub mod car_profile;

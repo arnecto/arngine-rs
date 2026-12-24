@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
+use rapier3d::prelude::PhysicsHooks;
 
 use super::system::CarSystem;
 use super::{
@@ -26,7 +27,8 @@ use crate::parts::Part;
 use crate::vehicle::CarInput;
 use crate::vehicle::WHEEL_COUNT;
 use engine::module::base::Pose;
-use engine::module::world::{ObjectId, World};
+use engine::module::hash::Fnv1a64;
+use engine::module::world::{ObjectId, System, World};
 
 /// The assets a car of one type is built from.
 #[derive(Clone)]
@@ -307,6 +309,74 @@ impl<'a> CarsView<'a> {
     /// (see `Car::hash_state`).
     pub fn state_hash(self) -> u64 {
         self.world.state_hash(&self.set.moving)
+    }
+}
+
+/// What a module of an engine's scene does with its cars: their layout is a part of the
+/// scene's, the obstacles are the engine's, and the world is stepped by the scene.
+impl CarSet {
+    /// No cars yet (`rebuild`).
+    pub(crate) fn empty() -> Self {
+        let layout = Layout {
+            cars: Vec::new(),
+            driven: CarId::of(ObjectId::GROUND),
+            obstacles: Default::default(),
+        };
+        Self::new(layout, Vec::new())
+    }
+
+    /// Builds the cars of `layout` into a fresh `world`, as a reset does; how long the
+    /// cars took.
+    pub(crate) fn rebuild(&mut self, world: &mut World, layout: Layout) -> Duration {
+        let ids = |layout: &Layout| layout.cars.iter().map(|c| c.id).collect::<Vec<_>>();
+        let changed = ids(&layout) != ids(&self.layout);
+        self.layout = layout;
+        let builds = self.builds_for_layout();
+        let start = Instant::now();
+        self.fill(world, builds);
+        let took = start.elapsed();
+        self.restarted(took);
+        if changed {
+            self.replaced();
+        }
+        took
+    }
+
+    /// Moves car `id` as `place_car` does, but not in the layout.
+    pub(crate) fn put_car(&mut self, world: &mut World, id: CarId, pose: Pose) {
+        if let Some(index) = self.layout.index_of(id) {
+            self.moving.cars[index].place(&mut world.physics, pose);
+        }
+    }
+
+    /// The part of a step before the physics, with `inputs` for the cars.
+    pub(crate) fn before_step(&mut self, world: &mut World, inputs: [Option<CarInput>; MAX_CARS]) {
+        self.moving.inputs = inputs;
+        self.moving.before_step(world);
+    }
+
+    /// See `CarsView::layout`.
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// See `CarsView::step_events`.
+    pub(crate) fn step_events(&self) -> &[SimEvent] {
+        self.moving.events.all()
+    }
+
+    pub(crate) fn contact_hooks(&self) -> &dyn PhysicsHooks {
+        self.moving.contact_hooks()
+    }
+
+    /// The part of a step after the physics; the step began at `started`.
+    pub(crate) fn after_step(&mut self, world: &mut World, started: Instant) {
+        self.moving.after_step(world);
+        self.record_step(world, started.elapsed());
+    }
+
+    pub(crate) fn hash(&self, world: &World, hasher: &mut Fnv1a64) {
+        self.moving.hash(world, hasher);
     }
 }
 

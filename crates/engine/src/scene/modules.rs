@@ -2,7 +2,7 @@
 //! system that its world is stepped with.
 
 use std::any::Any;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use glam::Vec3;
 use rapier3d::prelude::{ContactModificationContext, PairFilterContext, PhysicsHooks, SolverFlags};
@@ -33,6 +33,18 @@ pub struct LayerFrame<'a> {
     pub highlight: Option<ObjectId>,
     /// The point the scene is about, on which the shadow maps are centred.
     pub focus: Vec3,
+}
+
+/// What a module is told after a frame was drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameEnd {
+    /// Length of the frame.
+    pub seconds: f32,
+    /// Whether the editor is open.
+    pub editing: bool,
+    /// Where the camera of the frame stood and what it looked at.
+    pub eye: Vec3,
+    pub target: Vec3,
 }
 
 /// Where a key was pressed.
@@ -75,6 +87,12 @@ pub trait SceneModule: System + Any + Sync {
 
     /// The scene until a level is loaded; only its objects are used.
     fn start(&self) -> Option<Level> {
+        None
+    }
+
+    /// The scene the program begins with, if that is another than `start`, which the
+    /// editor brings back as the default one.
+    fn first(&self) -> Option<Level> {
         None
     }
 
@@ -147,8 +165,15 @@ pub trait SceneModule: System + Any + Sync {
         None
     }
 
+    /// The renderer and its shaders are ready, after `took`; called only if the program
+    /// measures.
+    fn renderer_created(&mut self, _took: Duration) {}
+
     /// What the frame that was just drawn took.
     fn drawn(&mut self, _cost: &FrameCost) {}
+
+    /// After a frame, for what follows the picture, such as sounds.
+    fn after_frame(&mut self, _world: &World, _frame: &FrameEnd) {}
 
     /// Its shader files and data files, which must not change while the program runs.
     fn watch_list(&self) -> WatchList {
@@ -173,6 +198,10 @@ pub trait SceneModule: System + Any + Sync {
 
     /// The input of the step `tick` of a scripted run.
     fn scripted(&mut self, _tick: u64) {}
+
+    /// A key was pressed, whoever uses it: not for repeats and not for R, which starts
+    /// the scene again.
+    fn key_pressed(&mut self, _key: KeyCode) {}
 
     /// A key that the editor does not use; `None` if the module does not use it either.
     fn key(&mut self, _key: KeyCode, _context: &KeyContext) -> Option<KeyAction> {

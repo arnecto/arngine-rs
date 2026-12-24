@@ -17,9 +17,9 @@ use crate::game::{Context, ContextMut, ModuleEvent, stage, stage_mut};
 use crate::hash::Fnv1a64;
 use crate::hot_reload::FileSet;
 use crate::level::{Level, LevelObject};
-use crate::object::{self, Catalog, ObjectKind, PropertyKind, Stands, Value};
+use crate::object::{self, Catalog, ObjectKind, PropertyKind, Stands, Value, Values};
 use crate::obstacle;
-use crate::placement::{clamped, free_spot};
+use crate::placement::{clamped, free_spot, heading};
 use crate::world::{ObjectId, PropLook, PropSpec, System, World};
 
 mod app;
@@ -30,7 +30,7 @@ mod objects;
 
 pub use app::SceneApp;
 use modules::Modules;
-pub use modules::{KeyAction, KeyContext, LayerFrame, MAX_MODULES, SceneModule};
+pub use modules::{FrameEnd, KeyAction, KeyContext, LayerFrame, MAX_MODULES, SceneModule};
 pub use objects::{Layout, SceneObject};
 use objects::{change_to, insert_prop, is_called, keep_only_ones, next_number, prop_spec};
 
@@ -94,7 +94,7 @@ impl Scene {
     /// theirs joined with the engine's; an error if they cannot be joined, or if there are
     /// more modules than `MAX_MODULES` or more files to watch than `FileSet::MAX`. It
     /// begins with the objects of the modules' `start`.
-    pub(crate) fn with_modules(modules: Vec<Box<dyn SceneModule>>) -> Result<Self, String> {
+    pub fn with_modules(modules: Vec<Box<dyn SceneModule>>) -> Result<Self, String> {
         if modules.len() > MAX_MODULES {
             return Err(format!("there can be {MAX_MODULES} modules at most"));
         }
@@ -113,9 +113,23 @@ impl Scene {
             .filter_map(|module| module.start())
             .flat_map(|level| level.objects)
             .collect();
+        let mut first = false;
+        let firsts: Vec<LevelObject> = modules
+            .iter()
+            .filter_map(|module| {
+                let level = module.first();
+                first |= level.is_some();
+                level.or_else(|| module.start())
+            })
+            .flat_map(|level| level.objects)
+            .collect();
         scene.modules = Modules(modules);
-        scene.layout = scene.layout_of(&objects);
-        scene.start = scene.layout.clone();
+        scene.start = scene.layout_of(&objects);
+        scene.layout = if first {
+            scene.layout_of(&firsts)
+        } else {
+            scene.start.clone()
+        };
         scene.build();
         Ok(scene)
     }
@@ -153,9 +167,23 @@ impl Scene {
     }
 
     /// `load` for the objects alone; the zones stay. What is too many of a group, or of a
-    /// kind that nothing here has, is left out.
+    /// kind that nothing here has, is left out; what a group lacks of its `least` is taken
+    /// from the start scene.
     fn load_objects(&mut self, objects: &[LevelObject]) {
-        self.layout = self.layout_of(objects);
+        let mut layout = self.layout_of(objects);
+        for object in self.start.all() {
+            let kind = object.object.kind;
+            let least = self.catalog.groups.get(kind.group).map_or(0, |g| g.least);
+            if count_of(&layout, kind.group) < least
+                && let Some(owner) = self.owner(kind)
+            {
+                layout.list_mut(owner).push(SceneObject {
+                    id: self.world.ids.issue(),
+                    object: object.object.clone(),
+                });
+            }
+        }
+        self.layout = layout;
         self.edits += 1;
         self.reset();
     }
@@ -193,6 +221,12 @@ impl Scene {
                     ..object.clone()
                 },
             });
+        }
+        // Exactly one of a kind has what only one has.
+        for kind in self.catalog.kinds {
+            for list in std::iter::once(&mut layout.own).chain(&mut layout.modules) {
+                keep_only_ones(list, kind);
+            }
         }
         layout
     }
@@ -266,8 +300,44 @@ impl Scene {
                     .map(|o| (o.object.pose, (o.object.kind.bounds)(&o.object.values)));
                 free_spot(others, wanted, bounds)
             }
-            Stands::AtPoint | Stands::Rising(_) => clamped(wanted, bounds),
+            Stands::AtPoint => clamped(wanted, bounds),
+            // Along the heading of what the camera follows, so that it can drive up.
+            Stands::Rising(_) => {
+                let subject = self.subject().and_then(|id| self.pose(id));
+                let along = subject.map_or(along, |pose| heading(pose.rotation));
+                let rotation = kind.stands.rotation(along);
+                clamped(Pose { rotation, ..wanted }, bounds)
+            }
         };
+        Some(self.insert(owner, kind, values, pose))
+    }
+
+    /// Adds an object of the kind called `kind` at exactly `pose`, with the defaults of the
+    /// kind and `values`, as a game or a program does. `None` without such a kind or
+    /// without room in its group.
+    pub fn add_object(
+        &mut self,
+        kind: &str,
+        values: &[(&'static str, Value)],
+        pose: Pose,
+    ) -> Option<ObjectId> {
+        let kind = self.catalog.kind(kind)?;
+        let owner = self.owner(kind)?;
+        let most = self.catalog.groups.get(kind.group)?.most;
+        if count_of(&self.layout, kind.group) >= most {
+            return None;
+        }
+        Some(self.insert(owner, kind, objects::values_of(kind, values), pose))
+    }
+
+    /// Puts a new object, for which there is room, into the layout and the world.
+    fn insert(
+        &mut self,
+        owner: Option<usize>,
+        kind: &'static ObjectKind,
+        values: Values,
+        pose: Pose,
+    ) -> ObjectId {
         let number = next_number(self.layout.all(), kind, &values);
         let object = SceneObject {
             id: self.world.ids.issue(),
@@ -293,12 +363,12 @@ impl Scene {
             None => {}
         }
         self.edits += 1;
-        Some(id)
+        id
     }
 
     /// Takes an object out. Returns whether there was one that could go: not one of the
     /// last that its group needs. The props after it move up one place; what only one of
-    /// its kind has goes to the first that is left.
+    /// its kind has goes to the one now in its place, else to the last.
     pub fn remove(&mut self, id: ObjectId) -> bool {
         let Some(kind) = self.layout.get(id).map(|o| o.object.kind) else {
             return false;
@@ -309,8 +379,12 @@ impl Scene {
         }
         let owner = self.layout.module_of(id);
         let list = self.layout.list_mut(owner);
+        let place = list
+            .iter()
+            .filter(|o| o.object.kind == kind)
+            .position(|o| o.id == id);
         list.retain(|o| o.id != id);
-        keep_only_ones(list, kind);
+        objects::hand_on_only_ones(list, kind, place.unwrap_or(0));
         match owner {
             Some(index) => self.change_module(index),
             None => {
@@ -395,10 +469,18 @@ impl Scene {
             }
             return;
         }
+        let mut values = object.object.values.clone();
+        values.set(known.name, value);
+        // Another name: the number after those of that name.
+        let renumbered = ((kind.called)(&values) != (kind.called)(&object.object.values))
+            .then(|| next_number(self.layout.all().filter(|o| o.id != id), kind, &values));
         let Some(object) = self.layout.get_mut(id) else {
             return;
         };
-        object.object.values.set(known.name, value);
+        object.object.values = values;
+        if let Some(number) = renumbered {
+            object.object.number = number;
+        }
         let pose = object.object.pose;
         let lifted = clamped(pose, (kind.bounds)(&object.object.values));
         self.edits += 1;

@@ -3,8 +3,10 @@
 
 use std::sync::OnceLock;
 
-use crate::car::MAX_CARS;
+use engine::module::world::ObjectId;
+
 use crate::car::launch::{Direction, Launch, MAX_SPEED_KMH, MAX_SPIN_DPS};
+use crate::car::{CarId, Layout, MAX_CARS};
 use crate::car_type::CarType;
 use crate::scene_file;
 use engine::module::object::{
@@ -53,6 +55,65 @@ const CAR_GROUP: Group = Group {
 pub fn catalog() -> &'static Catalog {
     static CATALOG: OnceLock<Catalog> = OnceLock::new();
     CATALOG.get_or_init(build_catalog)
+}
+
+/// What the cars alone add to the engine's scene: their group, kind and Add entries, and
+/// the reader of older files. The obstacles are the engine's there.
+pub fn module_catalog() -> &'static Catalog {
+    static CATALOG: OnceLock<Catalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let full = catalog();
+        Catalog {
+            groups: &full.groups[..1],
+            kinds: &full.kinds[..1],
+            additions: &full.additions[..CarType::all().count()],
+            older: full.older,
+            objects: "car",
+            keys: KEYS,
+        }
+    })
+}
+
+/// What the cars add to the status line: the driven car and the launch of the one that the
+/// keys change, which is the selected one, else the driven one; both named when there are
+/// several cars.
+pub(crate) fn status(layout: &Layout, editing: bool, selected: Option<ObjectId>) -> String {
+    let several = layout.cars.len() > 1;
+    let name = |index: usize| {
+        let car = &layout.cars[index];
+        format!("{} {}", car.car_type.name(), car.number)
+    };
+    let driving = if several {
+        let driven = name(layout.driven_index());
+        let hint = if editing { "" } else { " (Tab switches)" };
+        format!(" | driving {driven}{hint}")
+    } else {
+        String::new()
+    };
+    let target = target(layout, selected);
+    let whose = match layout.index_of(target) {
+        Some(index) if several => format!(" of {}", name(index)),
+        _ => String::new(),
+    };
+    let launch = layout.car(target).map(|c| c.launch);
+    let launch = launch.unwrap_or_default();
+    let [pitch, roll, yaw] = launch.spin_dps;
+    let spin = if launch.spin_dps == [0; 3] {
+        String::new()
+    } else {
+        format!(", spin pitch {pitch} roll {roll} yaw {yaw} deg/s")
+    };
+    format!(
+        "{driving} | launch{whose} {} km/h {}{spin}",
+        launch.speed_kmh,
+        launch.direction.name()
+    )
+}
+
+/// The car whose launch the keys change: the selected one, else the driven one.
+pub(crate) fn target(layout: &Layout, selected: Option<ObjectId>) -> CarId {
+    let selected = selected.and_then(|id| layout.cars.iter().find(|c| c.id.object() == id));
+    selected.map_or(layout.driven, |spawn| spawn.id)
 }
 
 /// `build_catalog` runs once, so what it leaks is bounded.

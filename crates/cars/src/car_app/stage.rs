@@ -8,16 +8,14 @@ use glam::Vec3;
 use super::CarApp;
 #[cfg(feature = "editor")]
 use super::{Editor, SceneFiles};
-use crate::breakage::{PaneKind, PaneState};
+use crate::car::CarSim;
 use crate::car::MAX_CARS;
-use crate::car::{CarSim, SimEvent};
 use crate::car_list;
 use crate::car_model;
+use crate::car_module::module_event;
 use crate::car_params::CarFiles;
 use crate::car_type::CarType;
-use crate::game;
 use crate::hooks::NoHooks;
-use crate::parts::PartState;
 use crate::scene_file;
 use crate::vehicle::CarInput;
 use engine::ModuleEvent;
@@ -164,7 +162,7 @@ impl Stage for CarApp {
 
     fn events(&self, each: &mut dyn FnMut(ModuleEvent)) {
         for event in self.sim.step_events() {
-            if let Some(event) = module_event(&self.sim, event) {
+            if let Some(event) = module_event(self.sim.layout(), event) {
                 each(event);
             }
         }
@@ -197,69 +195,10 @@ impl Stage for CarApp {
     }
 }
 
-/// An event of the simulation as a game gets it (`game` has the names); `None` for one that
-/// says that nothing is broken.
-fn module_event(sim: &CarSim, event: &SimEvent) -> Option<ModuleEvent> {
-    let object = |car: usize| sim.layout().cars.get(car).map(|car| car.id.object());
-    let mut told = ModuleEvent {
-        name: "",
-        object: object(event.car())?,
-        other: None,
-        part: "",
-        position: Vec3::ZERO,
-        amount: 0.0,
-    };
-    (told.name, told.part, told.position) = match *event {
-        SimEvent::Impact {
-            other_car,
-            position,
-            speed,
-            ground,
-            ..
-        } => {
-            let ground = ground.then_some(ObjectId::GROUND);
-            told.other = other_car.and_then(object).or(ground);
-            told.amount = speed;
-            (game::IMPACT, "", position)
-        }
-        SimEvent::Pane {
-            kind,
-            state,
-            position,
-            ..
-        } => {
-            let name = match state {
-                PaneState::Intact => return None,
-                PaneState::Cracked => game::PANE_CRACKED,
-                PaneState::Broken => game::PANE_BROKEN,
-            };
-            let pane = match kind {
-                PaneKind::Window => "window",
-                PaneKind::Headlight => "headlight",
-                PaneKind::TailLamp => "tail lamp",
-            };
-            (name, pane, position)
-        }
-        SimEvent::Part {
-            kind,
-            state,
-            position,
-            ..
-        } => {
-            let name = match state {
-                PartState::Attached => return None,
-                PartState::Loose => game::PART_LOOSE,
-                PartState::Off => game::PART_OFF,
-            };
-            (name, kind.name(), position)
-        }
-    };
-    Some(told)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game;
     use engine::{Error, Event, Game, Headless, Program, Setup, Tick};
     use std::path::PathBuf;
 

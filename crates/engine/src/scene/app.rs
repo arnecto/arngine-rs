@@ -8,11 +8,12 @@
 use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use glam::{Quat, Vec3};
 use winit::window::Window;
 
-use super::{KeyAction, KeyContext, LayerFrame, MAX_MODULES, Scene, SceneModule};
+use super::{FrameEnd, KeyAction, KeyContext, LayerFrame, MAX_MODULES, Scene, SceneModule};
 use crate::app::{App, KeyPress};
 use crate::assets::Folders;
 use crate::base::Pose;
@@ -198,6 +199,12 @@ impl SceneApp {
         true
     }
 
+    fn tell_key(&mut self, key: KeyCode) {
+        for module in &mut self.scene.modules.0 {
+            module.key_pressed(key);
+        }
+    }
+
     /// The object the camera follows and where it is: the one it was told, else the
     /// modules' own choice.
     fn followed(&self) -> Option<(ObjectId, Pose)> {
@@ -237,6 +244,7 @@ impl App for SceneApp {
         assets_dir: Option<PathBuf>,
         measure: bool,
     ) -> Result<(), String> {
+        let start = Instant::now();
         let has_assets = assets_dir.is_some();
         let mut renderer = SceneRenderer::new(window, options, assets_dir)?;
         renderer.prepare_props(ObstacleKind::ALL.map(ObstacleKind::half_extents));
@@ -247,6 +255,11 @@ impl App for SceneApp {
         // Without the folder the window has reported it.
         if has_assets && let Err(error) = self.reload_shader() {
             log::error("renderer", format_args!("{error}"));
+        }
+        if measure {
+            for module in &mut self.scene.modules.0 {
+                module.renderer_created(start.elapsed());
+            }
         }
         Ok(())
     }
@@ -408,9 +421,26 @@ impl App for SceneApp {
         }
     }
 
-    /// A grabbed object stays under a still cursor while the camera moves.
-    #[cfg(feature = "editor")]
-    fn after_render(&mut self, _seconds: f32, cursor: Option<(f64, f64)>) {
+    /// Tells the modules of the frame; then a grabbed object follows a still cursor while
+    /// the camera moves.
+    #[cfg_attr(not(feature = "editor"), expect(unused_variables))]
+    fn after_render(&mut self, seconds: f32, cursor: Option<(f64, f64)>) {
+        let editing = self.is_editing();
+        if self.renderer.is_none() {
+            return;
+        }
+        if let Some((eye, target)) = self.camera.last_view() {
+            let frame = FrameEnd {
+                seconds,
+                editing,
+                eye,
+                target,
+            };
+            for module in &mut self.scene.modules.0 {
+                module.after_frame(&self.scene.world, &frame);
+            }
+        }
+        #[cfg(feature = "editor")]
         if let (Some(renderer), Some(cursor)) = (&self.renderer, cursor) {
             let camera = Self::picture_camera(&self.camera, renderer);
             self.editor.drag_view(&mut self.scene, &camera, cursor);
@@ -440,7 +470,9 @@ impl App for SceneApp {
             files: &mut self.files,
             sun: Some(&mut self.sun),
         };
-        match keys::press(target, press, input) {
+        let pressed = keys::press(target, press, input);
+        let restarted = matches!(pressed, keys::Pressed::Restarted);
+        let status = match pressed {
             keys::Pressed::Restarted => None,
             keys::Pressed::Unused => {
                 if self.module_key(press.key, press.repeat) {
@@ -454,13 +486,21 @@ impl App for SceneApp {
                 self.camera.centre_view(point);
                 self.status()
             }
+        };
+        // The modules do not hear of a restart.
+        if !restarted && !press.repeat {
+            self.tell_key(press.key);
         }
+        status
     }
 
     #[cfg(not(feature = "editor"))]
     fn key(&mut self, press: KeyPress, _input: &mut Input) -> Option<String> {
         if press.pressed {
             self.scene_key(press.key, press.repeat);
+            if !press.repeat {
+                self.tell_key(press.key);
+            }
         }
         None
     }

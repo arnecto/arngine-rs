@@ -835,18 +835,28 @@ impl CarFiles {
     /// values given to `set`, the cars of `world`. The flag is whether the driven car's type
     /// has a file, so that the owner of the world has to build the scene anew.
     pub fn open(assets: Option<PathBuf>, set: &mut CarSet, world: &mut World) -> (Self, bool) {
+        let files = Self::read_all(assets);
+        let mut rebuild = false;
+        for car_type in CarType::all() {
+            if !files.status(car_type).error {
+                set.set_type_params(world, car_type, files.params(car_type));
+                rebuild |= car_type == CarsView::new(set, world).car_type();
+            }
+        }
+        (files, rebuild)
+    }
+
+    /// Reads the file of every type, for cars that are still to be built.
+    pub(crate) fn read_all(assets: Option<PathBuf>) -> Self {
         let mut files = Self {
             assets,
             params: vec![CarParams::default(); CarType::count()],
             statuses: vec![Message::default(); CarType::count()],
         };
-        let mut rebuild = false;
         for car_type in CarType::all() {
             files.statuses[car_type.index()] = match files.read(car_type) {
                 Ok(params) => {
                     files.params[car_type.index()] = params;
-                    set.set_type_params(world, car_type, params);
-                    rebuild |= car_type == CarsView::new(set, world).car_type();
                     Self::loaded_status(car_type)
                 }
                 Err(error) => Message {
@@ -855,7 +865,7 @@ impl CarFiles {
                 },
             };
         }
-        (files, rebuild)
+        files
     }
 
     /// The values that cars of `car_type` are built from.
