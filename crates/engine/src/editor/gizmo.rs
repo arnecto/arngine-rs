@@ -432,7 +432,8 @@ impl<S: EditScene> Editor<S> {
         let ahead = front + normal.cross(towards) * (world_radius * 0.1);
         let ([x, y], [to_x, to_y]) = (camera.project(front)?, camera.project(ahead)?);
         let length = (to_x - x).hypot(to_y - y);
-        (length > 1e-3).then(|| Turning::Screen {
+        // A length too short to divide by is dropped together with what it made.
+        (length > 1e-3).then_some(Turning::Screen {
             press: [cursor.0 as f32, cursor.1 as f32],
             along: [(to_x - x) / length, (to_y - y) / length],
             radius,
