@@ -1492,3 +1492,7 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Tests removed: none of behaviour. `game::tests::a_program_has_one_module_at_most` is replaced by `a_program_takes_several_modules_but_no_module_twice`, as the rule is gone; the ignored doc example of `Context` moved with its file. `car_editor::tests` and `scene_file::tests` keep their names.
 - Verification (Windows): fmt and clippy `-D warnings` with and without default features clean and release tests pass at both commits; `--car --frames 120` exit 0; no recorded hash edited. After row 11 the 45 reference pictures of the car scene are byte for byte the same; `slice --car`, `slice` and `gate` were resized, minimized, restored and closed by script.
 - Not verified: a real mouse and keys, saving from the panels by hand, gizmo drags, sounds by ear, two real modules in one window, Linux.
+
+### 2026-12-24 - editor additions and particles in the plans - side session
+- Done: `PLAN_EDITOR_FULL.md` section 6E (E1 to E11: menus and project settings, hierarchy, file tree, add component, camera view, orthographic views and grid, materials, profiler, physics of objects and levels); `PLAN_ENGINE_GAPS.md` G12 split into G12a and G12b and proposed next. Documents only.
+- Delegated: reading of Godot and Fyrox documentation pages (web-fetch agent). Thumbnails, a material editor and a profiler panel were not described on the pages read.

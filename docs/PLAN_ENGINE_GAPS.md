@@ -88,7 +88,7 @@ Paths are under `crates/engine/src/` unless noted. "Have" means it is in the cod
 | Point and spot lights | missing | C6 |
 | Anti-aliasing | missing | `sample_count: 1` (`gpu.rs`) |
 | HDR, tone mapping, bloom, ambient occlusion | missing | `shoulder` in `scene.wgsl` only rounds off highlights |
-| Particles | missing | G12 |
+| Particles | missing | G12a, G12b |
 | Level of detail | missing in `main` | unmerged: `feature/lod-select`, `feature/lod-simplify` with `PLAN_LOD.md` |
 | View culling | missing | none found by search; shadow maps have a test (`render.rs`) |
 | Terrain, roads | missing | C7 to C9 |
@@ -168,7 +168,7 @@ From the [feature list](https://docs.godotengine.org/en/stable/about/list_of_fea
 |---|---|
 | A scene tree; a player or an enemy saved as a scene and instanced | flat list, no instancing from games (G1, G4, S3) |
 | Character, rigid, static bodies; areas; joints | static boxes and point zones (M2, G4, G6, G7) |
-| PBR materials, omni and spot lights, sky, fog, tone mapping, glow, anti-aliasing, particles | sun, one colour per box (M1, C5, C6, G12, G13) |
+| PBR materials, omni and spot lights, sky, fog, tone mapping, glow, anti-aliasing, particles | sun, one colour per box (M1, C5, C6, G12a, G13) |
 | Animation of characters and properties | none (G17, G18) |
 | Audio buses; WAV, Ogg, MP3 | WAV one-shots and loops (G9) |
 | Input map with gamepads and remapping | keys (G10) |
@@ -218,7 +218,12 @@ Independent of each other; any can be taken as a break between large steps.
 | G9 | **Audio groups and music**: volumes for music and effects, a streamed track, Ogg | M | low | nothing | **features of `kira`** (`ogg`, which brings `symphonia`) | Volumes are kept between runs; a broken file is silent and reported |
 | G9b | **Window and quality settings** from a game: fullscreen, size, vsync, shadows | S | low | nothing | no | Changed at run time without a restart |
 | G11 | **Game UI**: pictures, own font, slider and toggle, menus; texts by key from a language file | L | low | nothing | no | An example shows a main menu in Ukrainian and English; the engine's pause menu can be translated |
-| G12 | **Particles**: emitters as data, drawn by the engine | M to L | medium | M1 | no | Never read by the simulation; frame time recorded at the limit |
+| G12a | **Own particle system with physical debris** (owner, 2026-12-24): sparks, debris, dust, smoke and shards that fall and bounce off the ground and still boxes; simulated by the engine, drawn instanced with `wgpu` | M to L | medium | G2 (done) | no | Visual only: never read by the simulation, in no hash, so lockstep is not affected; fixed upper number with frame time recorded at it; car pictures without emitters unchanged |
+| G12b | Emitters placed in the editor and started by games | M | low | G12a | no | Saved in the level; a game starts a burst at a point; E4 adds an emitter to an object with G3 |
+
+About G12 (owner, 2026-12-24): heavy things stay bodies of Rapier (M2); particles are for the many small ones. No PhysX and no new crate. They are computed on the CPU first; a compute shader is possible later, since results need not agree between machines. The car's own debris and sparks (`crates/cars/src/debris.rs`) stay as they are while car work is paused.
+
+**Proposed: take G12a next**, before M1: it needs no model loading, it shows at once and it serves the destruction side. The owner confirms the order.
 
 ### Stage 4: how it looks
 
@@ -270,7 +275,9 @@ Suggested earlier: objects and components; own models with materials and physics
 | Export and licence were missing | They are what "others can use it" means |
 | Animation and Lua last: right | Animation needs M1 to M3; Lua needs a game API that has stopped changing |
 
-**Proposed path to the first game made in the editor:** G1, G2, S1, S2, M1, M2, M3, G4, G3, C1, C4, C3, then split 10 (the example game, built in the editor), then split 11 and D1. G5, G10, G9, G11 and C5 are fitted in between. That is about 15 steps, several of them L.
+The editor additions E1 to E11 are in `PLAN_EDITOR_FULL.md` section 6E.
+
+**Proposed path to the first game made in the editor:** G1, G2, G12a, S1, S2, M1, M2, M3, G4, G3, C1, C4, C3, then split 10 (the example game, built in the editor), then split 11 and D1. G5, G10, G9, G11 and C5 are fitted in between. That is about 15 steps, several of them L.
 
 After that step 10 follows the editor being ready, as the owner asked.
 
