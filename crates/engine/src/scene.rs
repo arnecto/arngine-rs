@@ -17,9 +17,9 @@ use crate::game::{Context, ContextMut, ModuleEvent};
 use crate::hash::Fnv1a64;
 use crate::hot_reload::FileSet;
 use crate::level::{Level, LevelObject};
-use crate::object::{self, Catalog, ObjectKind, PropertyKind, Stands, Value, Values};
-use crate::obstacle;
-use crate::placement::{clamped, free_spot, heading};
+use crate::model_object;
+use crate::object::{self, Catalog, ModelRef, ObjectKind, PropertyKind, Stands, Value, Values};
+use crate::placement::{clamped, floor_height, free_spot, heading};
 use crate::world::{ObjectId, PropLook, PropSpec, System, World};
 
 mod app;
@@ -32,7 +32,9 @@ pub use app::SceneApp;
 use modules::Modules;
 pub use modules::{FrameEnd, KeyAction, KeyContext, LayerFrame, MAX_MODULES, SceneModule};
 pub use objects::{Layout, SceneObject};
-use objects::{change_to, insert_prop, is_called, keep_only_ones, next_number, prop_spec};
+use objects::{
+    change_to, insert_prop, is_called, is_model, keep_only_ones, next_number, prop_spec,
+};
 
 /// The ground of every scene, a slab whose top face is the plane y = 0.
 pub const GROUND: PropSpec = PropSpec {
@@ -64,13 +66,12 @@ pub struct Scene {
 
 impl Default for Scene {
     fn default() -> Self {
-        Self::with_catalog(&obstacle::CATALOG)
+        Self::with_catalog(&model_object::CATALOG)
     }
 }
 
 impl Scene {
-    /// A scene with nothing but the ground, which holds the obstacles of
-    /// `obstacle::CATALOG`.
+    /// A scene with nothing but the ground, which holds obstacles and models.
     pub fn new() -> Self {
         Self::default()
     }
@@ -106,7 +107,7 @@ impl Scene {
             ));
         }
         let mut parts: Vec<&'static Catalog> = modules.iter().map(|m| m.catalog()).collect();
-        parts.push(&obstacle::CATALOG);
+        parts.push(&model_object::CATALOG);
         let mut scene = Self::with_catalog(object::join(&parts)?);
         let objects: Vec<LevelObject> = modules
             .iter()
@@ -177,7 +178,7 @@ impl Scene {
             if count_of(&layout, kind.group) < least
                 && let Some(owner) = self.owner(kind)
             {
-                layout.list_mut(owner).push(SceneObject {
+                layout.list_of(kind, owner).push(SceneObject {
                     id: self.world.ids.issue(),
                     object: object.object.clone(),
                 });
@@ -193,7 +194,7 @@ impl Scene {
         let mut modules = self.modules.0.iter();
         match modules.position(|module| module.catalog().kind(kind.name).is_some()) {
             Some(index) => Some(Some(index)),
-            None => prop_spec(kind).map(|_| None),
+            None => (is_model(kind) || prop_spec(kind).is_some()).then_some(None),
         }
     }
 
@@ -201,6 +202,7 @@ impl Scene {
     fn layout_of(&mut self, objects: &[LevelObject]) -> Layout {
         let mut layout = Layout {
             own: Vec::new(),
+            models: Vec::new(),
             modules: self.modules.0.iter().map(|_| Vec::new()).collect(),
         };
         for object in objects {
@@ -214,7 +216,7 @@ impl Scene {
             if count_of(&layout, kind.group) >= most {
                 continue;
             }
-            layout.list_mut(owner).push(SceneObject {
+            layout.list_of(kind, owner).push(SceneObject {
                 id: self.world.ids.issue(),
                 object: LevelObject {
                     kind,
@@ -321,13 +323,37 @@ impl Scene {
         values: &[(&'static str, Value)],
         pose: Pose,
     ) -> Option<ObjectId> {
-        let kind = self.catalog.kind(kind)?;
+        // A model needs its file: `add_model`.
+        let kind = self.catalog.kind(kind).filter(|kind| !is_model(kind))?;
         let owner = self.owner(kind)?;
         let most = self.catalog.groups.get(kind.group)?.most;
         if count_of(&self.layout, kind.group) >= most {
             return None;
         }
         Some(self.insert(owner, kind, objects::values_of(kind, values), pose))
+    }
+
+    /// Adds a model, resting with the bottom of its box on the ground at `at`. `None`
+    /// without room for one more, or for a path or a box that a level cannot hold.
+    pub fn add_model(&mut self, model: ModelRef, at: Vec3) -> Option<ObjectId> {
+        model_object::check(&model).ok()?;
+        let kind = self.catalog.kind(model_object::KIND_NAME)?;
+        let most = self.catalog.groups.get(kind.group)?.most;
+        if count_of(&self.layout, kind.group) >= most {
+            return None;
+        }
+        let values = objects::values_of(kind, &[]).with_model(Some(model));
+        let bounds = (kind.bounds)(&values);
+        let mut pose = clamped(
+            Pose {
+                position: Vec3::new(at.x, 0.0, at.z),
+                rotation: Quat::IDENTITY,
+            },
+            bounds,
+        );
+        // The box stands on the ground also where the origin is below it.
+        pose.position.y = floor_height(pose.rotation, bounds);
+        Some(self.insert(None, kind, values, pose))
     }
 
     /// Puts a new object, for which there is room, into the layout and the world.
@@ -349,11 +375,11 @@ impl Scene {
             },
         };
         let id = object.id;
-        if owner.is_none() {
+        if owner.is_none() && !is_model(kind) {
             let place = self.layout.own.len() + 1;
             insert_prop(&mut self.world, place, &object);
         }
-        let list = self.layout.list_mut(owner);
+        let list = self.layout.list_of(kind, owner);
         list.push(object);
         keep_only_ones(list, kind);
         match owner {
@@ -378,7 +404,7 @@ impl Scene {
             return false;
         }
         let owner = self.layout.module_of(id);
-        let list = self.layout.list_mut(owner);
+        let list = self.layout.list_of(kind, owner);
         let place = list
             .iter()
             .filter(|o| o.object.kind == kind)
@@ -387,6 +413,7 @@ impl Scene {
         objects::hand_on_only_ones(list, kind, place.unwrap_or(0));
         match owner {
             Some(index) => self.change_module(index),
+            None if is_model(kind) => {}
             None => {
                 self.world.remove_prop(id);
                 self.moved.retain(|&other| other != id);
@@ -431,6 +458,10 @@ impl Scene {
         }
         let object = &object.object;
         let pose = clamped(pose, (object.kind.bounds)(&object.values));
+        // Models do not move in a running level.
+        if is_model(object.kind) {
+            return false;
+        }
         if let Some(index) = self.layout.module_of(id) {
             let module = &mut self.modules.0[index];
             module.put(&mut self.world, id, pose);
@@ -477,12 +508,18 @@ impl Scene {
         let Some(object) = self.layout.get_mut(id) else {
             return;
         };
-        object.object.values = values;
+        let before = std::mem::replace(&mut object.object.values, values);
         if let Some(number) = renumbered {
             object.object.number = number;
         }
-        let pose = object.object.pose;
-        let lifted = clamped(pose, (kind.bounds)(&object.object.values));
+        let mut pose = object.object.pose;
+        let bounds = (kind.bounds)(&object.object.values);
+        // A model keeps the height of its bottom when its size changes.
+        if is_model(kind) {
+            pose.position.y += floor_height(pose.rotation, bounds)
+                - floor_height(pose.rotation, (kind.bounds)(&before));
+        }
+        let lifted = clamped(pose, bounds);
         self.edits += 1;
         match owner {
             // One change for both.
@@ -490,7 +527,7 @@ impl Scene {
                 object.object.pose = lifted;
                 self.change_module(index);
             }
-            None if lifted != pose => self.place(id, lifted),
+            None if lifted != object.object.pose => self.place(id, lifted),
             None => {}
         }
     }
@@ -508,9 +545,10 @@ impl Scene {
 
     /// Where the object `id` is now.
     pub fn pose(&self, id: ObjectId) -> Option<Pose> {
-        self.layout.get(id)?;
+        let object = self.layout.get(id)?;
         match self.layout.module_of(id) {
             Some(index) => self.modules.0[index].pose(&self.world, id),
+            None if is_model(object.object.kind) => Some(object.object.pose),
             None => self.world.prop(id).map(|prop| prop.pose()),
         }
     }
@@ -586,6 +624,7 @@ impl Scene {
             module.change(&mut self.world, objects);
         }
         self.layout.modules.clone_from(&layout.modules);
+        self.layout.models.clone_from(&layout.models);
         self.props_changed();
         change_to(&mut self.world, &mut self.layout, layout);
         self.moved.retain(|&id| layout.get(id).is_some());

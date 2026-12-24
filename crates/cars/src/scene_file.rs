@@ -220,6 +220,7 @@ fn draft_car(car: &CarV2, driven: bool) -> Result<DraftObject, LevelError> {
             ),
             (car_objects::SPIN, Value::Integers(launch.spin_dps)),
         ],
+        model: None,
     })
 }
 
@@ -230,6 +231,7 @@ fn draft_obstacle(obstacle: &ObstacleV1) -> DraftObject {
         position: obstacle.position,
         rotation: obstacle.rotation,
         values: Vec::new(),
+        model: None,
     }
 }
 

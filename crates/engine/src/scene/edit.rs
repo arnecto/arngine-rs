@@ -209,7 +209,7 @@ mod tests {
         for _ in 0..MAX_OBSTACLES {
             editor.add(&mut scene, WALL, at(500.0));
         }
-        let group = &obstacle::CATALOG.groups[0];
+        let group = &scene.catalog().groups[0];
         assert_eq!(count(&scene, group), MAX_OBSTACLES);
         assert!(!can_add(&scene, PILLAR));
         editor.add(&mut scene, PILLAR, at(0.0));

@@ -3,6 +3,7 @@
 //! and how the props of the world follow the list.
 
 use crate::level::LevelObject;
+use crate::model_object;
 use crate::object::{MAX_NUMBER, ObjectKind, PropertyKind, Value, Values};
 use crate::obstacle::ObstacleKind;
 use crate::world::{ObjectId, PropSpec, World};
@@ -19,20 +20,31 @@ pub struct SceneObject {
 pub struct Layout {
     /// The engine's own objects, in the order in which their bodies are added.
     pub(super) own: Vec<SceneObject>,
+    /// The engine's models, which have no body in the world.
+    pub(super) models: Vec<SceneObject>,
     /// Those of each module, in the order of the modules.
     pub(super) modules: Vec<Vec<SceneObject>>,
 }
 
 impl Layout {
-    /// The engine's own objects, in their order.
+    /// The engine's models, in their order.
+    pub fn models(&self) -> &[SceneObject] {
+        &self.models
+    }
+
+    /// The engine's own objects with bodies, in their order.
     pub fn objects(&self) -> &[SceneObject] {
         &self.own
     }
 
     /// All objects, in the order of level files and of the object list: those of the
-    /// modules, then the engine's own.
+    /// modules, then the engine's own, then its models.
     pub(super) fn all(&self) -> impl Iterator<Item = &SceneObject> + Clone {
-        self.modules.iter().flatten().chain(&self.own)
+        self.modules
+            .iter()
+            .flatten()
+            .chain(&self.own)
+            .chain(&self.models)
     }
 
     pub(super) fn get(&self, id: ObjectId) -> Option<&SceneObject> {
@@ -40,7 +52,8 @@ impl Layout {
     }
 
     pub(super) fn get_mut(&mut self, id: ObjectId) -> Option<&mut SceneObject> {
-        let mut all = self.modules.iter_mut().flatten().chain(&mut self.own);
+        let engine = self.own.iter_mut().chain(&mut self.models);
+        let mut all = self.modules.iter_mut().flatten().chain(engine);
         all.find(|object| object.id == id)
     }
 
@@ -57,6 +70,23 @@ impl Layout {
             None => &mut self.own,
         }
     }
+
+    /// The list that holds the objects of `kind`, which `module` owns.
+    pub(super) fn list_of(
+        &mut self,
+        kind: &ObjectKind,
+        module: Option<usize>,
+    ) -> &mut Vec<SceneObject> {
+        match module {
+            None if is_model(kind) => &mut self.models,
+            module => self.list_mut(module),
+        }
+    }
+}
+
+/// Whether objects of this kind are the engine's models.
+pub(super) fn is_model(kind: &ObjectKind) -> bool {
+    kind.name == model_object::KIND_NAME
 }
 
 /// The body that an object of this kind has in the world; `None` if the engine has none

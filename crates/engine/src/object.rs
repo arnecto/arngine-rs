@@ -4,6 +4,8 @@
 //! lists, adds and shows them by it, so a module writes no file and no UI code for them.
 //! No UI types.
 
+use std::sync::Arc;
+
 use glam::{Quat, Vec3};
 
 use crate::level::{Draft, LevelError};
@@ -306,13 +308,33 @@ impl Property {
     }
 }
 
-/// The values of an object's properties, by name.
+/// The model file that an object shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelRef {
+    /// Relative to the `assets` folder, with `/`.
+    pub path: Arc<str>,
+    /// Minimum and maximum corner of the model at the size of the file, as it was when the
+    /// object was placed.
+    pub bounds: [Vec3; 2],
+}
+
+/// The values of an object's properties, by name, and the model that it shows, if any.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Values(Vec<(&'static str, Value)>);
+pub struct Values(Vec<(&'static str, Value)>, Option<ModelRef>);
 
 impl Values {
     pub fn new(values: Vec<(&'static str, Value)>) -> Self {
-        Self(values)
+        Self(values, None)
+    }
+
+    /// These values with the model `model`.
+    pub fn with_model(mut self, model: Option<ModelRef>) -> Self {
+        self.1 = model;
+        self
+    }
+
+    pub fn model(&self) -> Option<&ModelRef> {
+        self.1.as_ref()
     }
 
     pub fn get(&self, name: &str) -> Option<Value> {

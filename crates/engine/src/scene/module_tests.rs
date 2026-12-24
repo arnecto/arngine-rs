@@ -201,7 +201,7 @@ fn catalogs_join_and_the_bodies_are_built_in_order() {
     let (_, mut scene) = filled();
     let catalog = scene.catalog();
     let titles: Vec<_> = catalog.groups.iter().map(|group| group.title).collect();
-    assert_eq!(titles, ["BALLS", "CUBES", "OBSTACLES"]);
+    assert_eq!(titles, ["BALLS", "CUBES", "OBSTACLES", "MODELS"]);
     assert_eq!(catalog.objects, "obstacle or ball or cube");
     assert_eq!(catalog.keys, "B throws");
     assert_eq!(names(&scene), ["ball 1", "cube 1", "wall 1"]);

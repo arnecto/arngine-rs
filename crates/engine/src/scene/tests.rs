@@ -2,7 +2,7 @@ use glam::{Quat, Vec3};
 
 use super::*;
 use crate::object::{Choice, Group, ObjectKind, Property, Section, Turns};
-use crate::obstacle::{ObstacleKind, RAMP_ANGLE_DEG};
+use crate::obstacle::{self, ObstacleKind, RAMP_ANGLE_DEG};
 use crate::placement::AREA;
 
 /// Entries of the engine's Add menu, in the order of `ObstacleKind::ALL`.
@@ -309,4 +309,71 @@ fn numbers_the_only_one_and_limits_hold_for_any_kind() {
     assert_eq!(scene.pose(a).map(|p| p.position.y), Some(3.0));
     scene.set_value(a, "unknown", Value::Choice(1));
     assert_eq!(scene.value(a, "unknown"), None);
+}
+
+fn crate_model() -> ModelRef {
+    ModelRef {
+        path: "models/crate.glb".into(),
+        // The origin is not in the middle: it is half a metre above the bottom.
+        bounds: [Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, 1.5, 0.5)],
+    }
+}
+
+#[test]
+fn a_model_rests_on_its_bottom_and_has_no_body() {
+    let mut scene = Scene::new();
+    let props = scene.world().props().len();
+    let id = scene
+        .add_model(crate_model(), Vec3::new(3.0, 7.0, -2.0))
+        .expect("there is room");
+    assert_eq!(scene.world().props().len(), props);
+    assert_eq!(scene.object("model 1"), Some(id));
+    let pose = scene.pose(id).expect("it is there");
+    assert_eq!(pose.position, Vec3::new(3.0, 0.5, -2.0));
+    // Twice the size, on the same bottom.
+    scene.set_value(id, "scale", Value::Integer(200));
+    assert_eq!(scene.pose(id).map(|pose| pose.position.y), Some(1.0));
+    // A game cannot move it, and it is no part of the hash.
+    let hash = scene.state_hash();
+    assert!(!scene.put(id, pose));
+    assert_eq!(scene.state_hash(), hash);
+    scene.reset();
+    assert_eq!(scene.pose(id).map(|pose| pose.position.x), Some(3.0));
+    assert!(scene.remove(id));
+    assert!(scene.layout().models().is_empty());
+}
+
+#[test]
+fn a_level_with_a_model_is_read_back_as_it_was_written() {
+    let mut scene = Scene::new();
+    scene
+        .add_model(crate_model(), Vec3::new(3.0, 0.0, 0.0))
+        .expect("there is room");
+    let level = Level {
+        objects: scene.capture(),
+        ..Level::default()
+    };
+    let text = level.to_json().expect("written");
+    let read = Level::from_json(&text, scene.catalog()).expect("read");
+    assert_eq!(read, level);
+    let mut other = Scene::new();
+    other.load(&read);
+    assert_eq!(other.capture(), level.objects);
+    let refused = |text: &str, why: &str| {
+        let error = Level::from_json(text, scene.catalog()).expect_err("refused");
+        assert!(error.to_string().contains(why), "{error}");
+    };
+    refused(
+        &text.replace("models/crate.glb", "../crate.glb"),
+        "inside `assets`",
+    );
+    let object = |kind: &str, model: &str| {
+        format!(
+            r#"{{"version": 3, "objects": [{{"kind": "{kind}", "number": 1,
+            "position": [0, 2, 0], "rotation": [0, 0, 0, 1]{model}}}]}}"#
+        )
+    };
+    let model = r#", "model": {"path": "a.glb", "min": [-1, -1, -1], "max": [1, 1, 1]}"#;
+    refused(&object("wall", model), "only a model");
+    refused(&object("model", ""), "it has no model");
 }

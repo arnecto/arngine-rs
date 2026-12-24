@@ -1,0 +1,168 @@
+//! A model file as an object of a level: its kind, group and the engine's catalog of the
+//! scene (the obstacles and the models). The object names its file relative to `assets` and
+//! keeps the box of the model at the size of the file (`object::ModelRef`), so that a level
+//! loads, is checked and is picked without the file. Models have no body in the world.
+
+use glam::Vec3;
+
+use crate::object::{
+    CUBE_ICON, Catalog, Group, ModelRef, ObjectKind, Property, PropertyKind, Section, Stands,
+    Turns, Value, Values,
+};
+use crate::obstacle::{self, ObstacleKind};
+
+/// The name of the kind in level files.
+pub(crate) const KIND_NAME: &str = "model";
+/// The size of an object in percent of the size of its file.
+pub(crate) const SCALE: &str = "scale";
+/// The most model objects a level can hold.
+pub(crate) const MAX_MODELS: usize = 500;
+const MAX_PATH_CHARS: usize = 200;
+/// How far from its origin a model may reach along each axis, in metres at scale 100.
+const MAX_EXTENT: f32 = 100.0;
+
+pub(crate) const GROUP: Group = Group {
+    title: "MODELS",
+    many: "models",
+    icon: CUBE_ICON,
+    least: 0,
+    most: MAX_MODELS,
+    needed: "",
+};
+
+const SECTIONS: &[Section] = &[Section {
+    title: "Model",
+    properties: &[Property {
+        name: SCALE,
+        label: "Scale %",
+        hint: "Size in percent of the size in the file",
+        kind: PropertyKind::Integer {
+            least: 10,
+            most: 1000,
+            drag: 1.0,
+        },
+        default: Value::Integer(100),
+    }],
+}];
+
+/// The kind of a model object; `group` is the place of `GROUP` in `Catalog::groups`.
+pub(crate) const fn kind(group: usize) -> ObjectKind {
+    ObjectKind {
+        name: KIND_NAME,
+        group,
+        turns: Turns::Free,
+        stands: Stands::AtPoint,
+        sections: SECTIONS,
+        called: |_| KIND_NAME,
+        bounds,
+    }
+}
+
+/// The catalog of a scene that no module adds to: the obstacles and the models. Models have
+/// no entry in the Add menu, as each needs a file.
+pub(crate) static CATALOG: Catalog = Catalog {
+    groups: &[obstacle::GROUP, GROUP],
+    kinds: &[
+        ObstacleKind::Wall.object_kind(0),
+        ObstacleKind::Pillar.object_kind(0),
+        ObstacleKind::Ramp.object_kind(0),
+        ObstacleKind::ThinPillar.object_kind(0),
+        ObstacleKind::NarrowBarrier.object_kind(0),
+        ObstacleKind::LowBlock.object_kind(0),
+        kind(1),
+    ],
+    additions: obstacle::CATALOG.additions,
+    older: None,
+    objects: obstacle::CATALOG.objects,
+    keys: "",
+};
+
+/// How much larger than its file an object with these values is.
+pub(crate) fn scale(values: &Values) -> f32 {
+    match values.integer(SCALE) {
+        0 => 1.0,
+        percent => percent as f32 / 100.0,
+    }
+}
+
+/// The box of an object with these values, in its own frame.
+fn bounds(values: &Values) -> [Vec3; 2] {
+    let factor = scale(values);
+    values.model().map_or([Vec3::ZERO; 2], |model| {
+        model.bounds.map(|corner| corner * factor)
+    })
+}
+
+/// Why `path` cannot name a model below `assets`.
+fn check_path(path: &str) -> Result<(), &'static str> {
+    if path.is_empty() || path.chars().count() > MAX_PATH_CHARS {
+        return Err("the path must be of 1 to 200 characters");
+    }
+    if path
+        .chars()
+        .any(|c| c.is_control() || c == '\\' || c == ':')
+    {
+        return Err("the path must be relative to `assets`, with `/`");
+    }
+    if path
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err("the path must stay inside `assets`");
+    }
+    let lower = path.to_ascii_lowercase();
+    if !(lower.ends_with(".glb") || lower.ends_with(".gltf")) {
+        return Err("the file must be a .glb or .gltf");
+    }
+    Ok(())
+}
+
+/// Why `model` cannot be that of an object.
+pub(crate) fn check(model: &ModelRef) -> Result<(), String> {
+    check_path(&model.path)?;
+    let [min, max] = model.bounds;
+    let within = |v: Vec3| v.is_finite() && v.abs().max_element() <= MAX_EXTENT;
+    if !(within(min) && within(max) && min.cmple(max).all()) {
+        return Err(format!(
+            "the box of the model must lie within {MAX_EXTENT} m of its origin"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(path: &str, max: f32) -> ModelRef {
+        ModelRef {
+            path: path.into(),
+            bounds: [Vec3::splat(-1.0), Vec3::splat(max)],
+        }
+    }
+
+    #[test]
+    fn a_path_stays_inside_assets() {
+        assert!(check(&model("models/crate.glb", 1.0)).is_ok());
+        for bad in [
+            "",
+            "/models/a.glb",
+            "../a.glb",
+            "models/../../a.glb",
+            "models\\a.glb",
+            "C:/a.glb",
+            "models//a.glb",
+            "./a.glb",
+            "models/a.png",
+        ] {
+            assert!(check(&model(bad, 1.0)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_box_is_finite_and_limited() {
+        for bad in [f32::NAN, f32::INFINITY, 101.0, -2.0] {
+            assert!(check(&model("a.glb", bad)).is_err(), "{bad}");
+        }
+    }
+}

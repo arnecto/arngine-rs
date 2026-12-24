@@ -54,8 +54,9 @@ use serde_json::Value as Json;
 
 use crate::assets;
 use crate::base::Pose;
+use crate::model_object;
 use crate::object::{
-    Catalog, Group, MAX_NUMBER, ObjectKind, Property, PropertyKind, Value, Values,
+    Catalog, Group, MAX_NUMBER, ModelRef, ObjectKind, Property, PropertyKind, Value, Values,
 };
 use crate::placement;
 use crate::sun::{self, Sun};
@@ -208,6 +209,8 @@ pub struct DraftObject {
     pub rotation: [f32; 4],
     /// May lack properties, which then have their defaults, and be out of range.
     pub values: Vec<(&'static str, Value)>,
+    /// Of an object of the kind `model`, else `None`.
+    pub model: Option<ModelRef>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -250,6 +253,26 @@ struct ObjectV3 {
     rotation: [Exact; 4],
     #[serde(default)]
     properties: serde_json::Map<String, Json>,
+    #[serde(default)]
+    model: Option<ModelV3>,
+}
+
+/// The model of an object of the kind `model`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelV3 {
+    /// Relative to `assets`, with `/`.
+    path: String,
+    /// The box of the model at the size of its file.
+    min: [Exact; 3],
+    max: [Exact; 3],
+}
+
+#[derive(Serialize)]
+struct ModelOut<'a> {
+    path: &'a str,
+    min: [f32; 3],
+    max: [f32; 3],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -313,6 +336,8 @@ struct ObjectOut<'a> {
     number: u32,
     position: [f32; 3],
     rotation: [f32; 4],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<ModelOut<'a>>,
     #[serde(skip_serializing_if = "PropertiesOut::is_empty")]
     properties: PropertiesOut<'a>,
 }
@@ -472,6 +497,11 @@ impl Level {
                 number: object.number,
                 position: object.pose.position.to_array(),
                 rotation: object.pose.rotation.to_array(),
+                model: object.values.model().map(|model| ModelOut {
+                    path: &model.path,
+                    min: model.bounds[0].to_array(),
+                    max: model.bounds[1].to_array(),
+                }),
                 properties: PropertiesOut {
                     kind: object.kind,
                     values: &object.values,
@@ -602,6 +632,11 @@ fn read_object(kind: &'static ObjectKind, object: ObjectV3) -> Result<DraftObjec
         position: object.position.map(|value| value.0),
         rotation: object.rotation.map(|value| value.0),
         values,
+        model: object.model.map(|model| ModelRef {
+            path: model.path.into(),
+            bounds: [model.min, model.max]
+                .map(|corner| Vec3::from_array(corner.map(|value| value.0))),
+        }),
     })
 }
 
@@ -716,9 +751,19 @@ fn checked(draft: Draft, catalog: &Catalog) -> Result<Level, LevelError> {
                     (property.name, given.map_or(property.default, |g| g.1))
                 })
                 .collect(),
-        );
+        )
+        .with_model(object.model);
         let called = (kind.called)(&values);
         let what = format!("{called} {}", object.number);
+        let wrong = match values.model() {
+            Some(model) if kind.name == model_object::KIND_NAME => model_object::check(model).err(),
+            Some(_) => Some("only a model has a model file".to_string()),
+            None if kind.name == model_object::KIND_NAME => Some("it has no model".to_string()),
+            None => None,
+        };
+        if let Some(detail) = wrong {
+            return Err(LevelError::OutOfRange { what, detail });
+        }
         if !(1..=MAX_NUMBER).contains(&object.number) {
             return Err(LevelError::OutOfRange {
                 what,

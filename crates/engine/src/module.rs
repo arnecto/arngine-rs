@@ -131,7 +131,7 @@ pub mod level {
 
 pub mod object {
     pub use crate::object::{
-        Addition, Catalog, Choice, Group, Mark, ObjectKind, OlderReader, Part, Property,
+        Addition, Catalog, Choice, Group, Mark, ModelRef, ObjectKind, OlderReader, Part, Property,
         PropertyKind, Section, Stands, Turns, Value, Values,
     };
 }
