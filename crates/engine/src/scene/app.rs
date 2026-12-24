@@ -178,9 +178,16 @@ impl SceneApp {
         let Some(at) = camera.ray(cursor).ground() else {
             return;
         };
-        let Some(path) = self.panels.placing() else {
+        let Some(path) = self.panels.placing().map(str::to_owned) else {
             return;
         };
+        self.add_model_at(&path, at);
+        self.panels.stop_placing();
+    }
+
+    /// Puts the model at `path` below `assets` on the ground at `at`.
+    #[cfg(feature = "editor")]
+    fn add_model_at(&mut self, path: &str, at: Vec3) {
         match self.scene.library.model_ref(path) {
             Ok(model) => {
                 if !self.editor.add_model(&mut self.scene, model, at) {
@@ -189,7 +196,16 @@ impl SceneApp {
             }
             Err(error) => log::error("editor", format_args!("cannot place {path}: {error}")),
         }
-        self.panels.stop_placing();
+    }
+
+    /// Places a model that was dragged from the asset browser and let go over the view.
+    #[cfg(feature = "editor")]
+    fn drop_model(&mut self, camera: &Camera) {
+        if let Some((path, pixel)) = self.panels.take_dropped()
+            && let Some(at) = camera.ray(pixel).ground()
+        {
+            self.add_model_at(&path, at);
+        }
     }
 
     /// The object that the editor shows as selected.
@@ -486,6 +502,7 @@ impl App for SceneApp {
             seconds,
             camera: Self::picture_camera(camera, renderer),
         };
+        let picture = frame.camera;
         let mut focus = false;
         layer.run(window, renderer.gpu(), |ui| {
             let model = editor_ui::Model {
@@ -508,15 +525,16 @@ impl App for SceneApp {
         if std::mem::replace(asset_revision, revision) != revision {
             scene.library.forget_changed();
         }
+        self.drop_model(&picture);
         (
-            editor.active(),
-            editor.selected(),
-            editor.selection().len(),
-            scene.edits(),
+            self.editor.active(),
+            self.editor.selected(),
+            self.editor.selection().len(),
+            self.scene.edits(),
         ) != before
     }
 
-    /// Esc ends the wait for a click that places a model.
+    /// Esc ends the wait for a click that places a model, and a drag of one.
     #[cfg(feature = "editor")]
     fn escape(&mut self, _repeat: bool) -> bool {
         self.panels.close_view_menu() || self.panels.stop_placing()
@@ -818,6 +836,51 @@ mod tests {
 
     fn walls(app: &SceneApp) -> usize {
         app.scene.layout().objects().len()
+    }
+
+    #[test]
+    fn a_dropped_model_rests_on_the_ground_selected_and_is_one_undo_step() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut app = SceneApp::new(&Folders {
+            assets: Some(assets),
+            ..Folders::default()
+        });
+        let mut input = Input::default();
+        press(&mut app, KeyCode::KeyE, &mut input);
+        // Straight down but for a little, at the middle of the picture.
+        let camera = Camera {
+            eye: Vec3::new(3.0, 10.0, 2.01),
+            target: Vec3::new(3.0, 0.0, 2.0),
+            fov_y: 1.0,
+            size: (1280.0, 720.0),
+        };
+        app.panels.drop_at("models/crate.glb", (640.0, 360.0));
+        app.drop_model(&camera);
+        let id = app.editor.selected().expect("the new one is selected");
+        let pose = app.scene.pose(id).expect("placed");
+        assert!((pose.position.x - 3.0).abs() < 0.01 && (pose.position.z - 2.0).abs() < 0.01);
+        let bottom = app
+            .scene
+            .library
+            .model_ref("models/crate.glb")
+            .expect("reads");
+        assert!(
+            (pose.position.y + bottom.bounds[0].y).abs() < 1e-4,
+            "{pose:?}"
+        );
+        app.editor.undo(&mut app.scene, &mut app.sun);
+        assert!(app.scene.objects().next().is_none());
+        assert!(!app.editor.can_undo());
+
+        // Above the horizon nothing is placed.
+        let level = Camera {
+            target: Vec3::new(30.0, 10.0, 2.0),
+            ..camera
+        };
+        app.panels.drop_at("models/crate.glb", (640.0, 100.0));
+        app.drop_model(&level);
+        assert!(app.scene.objects().next().is_none());
+        assert!(!app.editor.can_undo());
     }
 
     #[test]

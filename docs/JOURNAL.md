@@ -1534,3 +1534,16 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Surprises: in edit mode the free camera took a held Ctrl as "down", so a Ctrl+click would have moved it.
 - Metrics recorded: none.
 
+### 2026-12-24 - folder tree and drag into the view (first part of E3) - coder agent
+- Done: the asset browser has a folder tree beside the file list, and a model is dragged from it onto the ground. Thumbnails of E3 are left; no level format change, no new nesting of objects.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): a test used a folder named after the cars, which the engine's boundary test forbids.
+- Surprises: Esc of the window closes the program unless something uses it, so a drag had to be cancelled by the window's Esc too; posted mouse messages without the real cursor over the window are lost or leak to the view (Windows reports the mouse as gone between them), so the drag was tried with the cursor moved over the window.
+- Metrics recorded: none.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures of the car scene are unchanged. In `slice --car` with the cursor over the window and posted buttons: a crate dragged into the view and placed, a drag cancelled with Esc.
+- Not verified: a real mouse by hand, the docked layout by eye, a release over a panel in the window (tested headless), Linux.
+

@@ -1,21 +1,28 @@
-//! The asset browser: the folders and files of the index, a search and a kind filter. It
-//! only reads files; a double click on a scene asks for it to be opened.
+//! The asset browser: a folder tree, the folders and files of the index, a search and a kind
+//! filter. It only reads files; a double click on a scene asks for it to be opened, and a
+//! model is dragged from it into the view.
 
 use std::collections::BTreeSet;
 
 use egui::{
     Align2, Button, Color32, ComboBox, Rect, Response, RichText, ScrollArea, Sense, Stroke,
-    TextEdit, TextStyle, Ui, WidgetInfo, pos2, vec2,
+    TextEdit, TextStyle, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 
 use super::console::contains;
 use super::icons::{self, Icon};
 use super::preview::Preview;
 use super::theme::{self, ROW_HEIGHT};
+use super::tree::Tree;
 use crate::asset_index::{ASSETS, AssetIndex, Entry, Kind, level_name};
 
 /// Narrower lists leave the dimensions of a model to its tooltip.
 const WIDE: f32 = 460.0;
+/// The widest the folder tree is, and the share of the panel it takes at most.
+const TREE_WIDTH: f32 = 190.0;
+const TREE_SHARE: f32 = 0.3;
+/// Room on each side of the line between the tree and the list.
+const TREE_GAP: f32 = 6.0;
 /// Room for the size at the right end of a row.
 const SIZE_WIDTH: f32 = 72.0;
 
@@ -43,6 +50,7 @@ enum Click {
     Play(usize),
     Stop,
     Place(String),
+    Drag(String),
 }
 
 /// What the browser asks the editor for.
@@ -52,6 +60,8 @@ pub(super) enum Asked {
     Open(String),
     /// To place the model at this path below `assets`.
     Place(String),
+    /// That model is being dragged, to be let go over the ground.
+    Drag(String),
 }
 
 /// The path below `assets` of a model that can be placed.
@@ -120,6 +130,7 @@ pub(super) struct Browser {
     made: Option<(u64, Option<Kind>)>,
     made_folder: String,
     made_search: String,
+    tree: Tree,
 }
 
 impl Browser {
@@ -152,6 +163,49 @@ impl Browser {
         }
         self.header(ui);
         self.refresh();
+
+        let area = ui.available_rect_before_wrap();
+        let width = TREE_WIDTH.min(area.width() * TREE_SHARE);
+        let left = area.with_max_x(area.left() + width);
+        let right = area.with_min_x(left.right() + 2.0 * TREE_GAP);
+        let line = Stroke::new(1.0, theme::of(ui.ctx()).line);
+        ui.painter()
+            .vline(left.right() + TREE_GAP, area.y_range(), line);
+        let entered = ui
+            .scope_builder(UiBuilder::new().max_rect(left), |ui| {
+                ui.shrink_clip_rect(left);
+                self.tree.show(ui, &self.folder)
+            })
+            .inner;
+        let click = ui
+            .scope_builder(UiBuilder::new().max_rect(right), |ui| {
+                ui.shrink_clip_rect(right);
+                self.list(ui)
+            })
+            .inner;
+        if let Some(folder) = entered {
+            self.folder = folder;
+        }
+
+        match click? {
+            Click::Enter(folder) => self.folder = folder,
+            Click::Open(name) => return Some(Asked::Open(name)),
+            Click::Place(path) => return Some(Asked::Place(path)),
+            Click::Drag(path) => return Some(Asked::Drag(path)),
+            Click::Play(place) => {
+                let path = &self.index.entries().get(place)?.path;
+                // Looked at again: it may have gone or become a link.
+                if let Some(file) = self.index.roots().resolve(path) {
+                    self.preview.play(path, file);
+                }
+            }
+            Click::Stop => self.preview.stop(),
+        }
+        None
+    }
+
+    /// The file list, right of the tree.
+    fn list(&self, ui: &mut Ui) -> Option<Click> {
         if self.rows.is_empty() {
             let why = if self.index.entries().is_empty() {
                 "No files"
@@ -169,20 +223,7 @@ impl Browser {
                     click = self.row(ui, row).or(click.take());
                 }
             });
-        match click? {
-            Click::Enter(folder) => self.folder = folder,
-            Click::Open(name) => return Some(Asked::Open(name)),
-            Click::Place(path) => return Some(Asked::Place(path)),
-            Click::Play(place) => {
-                let path = &self.index.entries().get(place)?.path;
-                // Looked at again: it may have gone or become a link.
-                if let Some(file) = self.index.roots().resolve(path) {
-                    self.preview.play(path, file);
-                }
-            }
-            Click::Stop => self.preview.stop(),
-        }
-        None
+        click
     }
 
     /// The way to the folder shown, the search and the filter.
@@ -223,6 +264,8 @@ impl Browser {
 
     /// Brings `rows` up to date.
     fn refresh(&mut self) {
+        self.tree
+            .refresh(self.index.entries(), self.index.revision());
         let key = (self.index.revision(), self.filter);
         if self.made == Some(key)
             && self.made_folder == self.folder
@@ -242,6 +285,10 @@ impl Browser {
             let above = self.folder.rfind('/').unwrap_or(0);
             self.folder.truncate(above);
         }
+        // The folder that is shown gets a row in the tree, once: it can be closed after.
+        if self.made_folder != self.folder {
+            self.tree.reveal(&self.folder);
+        }
         self.rows = rows(entries, &self.folder, &self.search, self.filter);
         self.made = Some(key);
         self.made_folder.clone_from(&self.folder);
@@ -251,7 +298,15 @@ impl Browser {
     fn row(&self, ui: &mut Ui, row: &Row) -> Option<Click> {
         let theme = theme::of(ui.ctx());
         let size = vec2(ui.available_width(), ROW_HEIGHT);
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        // Only a model can be dragged; elsewhere a drag scrolls the list.
+        let draggable = matches!(row, Row::File(place)
+            if self.index.entries().get(*place).and_then(placeable).is_some());
+        let sense = if draggable {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let (rect, response) = ui.allocate_exact_size(size, sense);
         if response.hovered() {
             let fill = ui.visuals().widgets.hovered.weak_bg_fill;
             ui.painter().rect_filled(rect, 4.0, fill);
@@ -376,6 +431,9 @@ impl Browser {
             if button.on_hover_text("Place in the level").clicked() || response.double_clicked() {
                 click = Some(Click::Place(path.to_string()));
             }
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                click = Some(Click::Drag(path.to_string()));
+            }
         } else {
             let icon = match entry.kind {
                 Kind::Model => Icon::Cube,
@@ -411,7 +469,7 @@ impl Browser {
                 ui.label("Double click to open");
             }
             if placeable(entry).is_some() {
-                ui.label("Double click to place");
+                ui.label("Drag into the view or double click to place");
             }
         });
         click

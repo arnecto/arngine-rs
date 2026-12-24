@@ -17,12 +17,16 @@ mod settings;
 mod status;
 mod theme;
 mod toolbar;
+mod tree;
 mod widgets;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use egui::{Align2, Area, Event, Frame, Key, Margin, Panel, ScrollArea, Ui, vec2};
+use egui::{
+    Align2, Area, CursorIcon, Event, Frame, Key, Margin, Order, Panel, PointerButton, Pos2, Rect,
+    ScrollArea, Ui, vec2,
+};
 
 use crate::asset_index::{AssetIndex, Roots};
 use crate::assets::Folders;
@@ -114,6 +118,10 @@ pub struct EditorUi {
     edited_at: Option<u64>,
     /// The model that the next click on the ground places, by its path below `assets`.
     placing: Option<String>,
+    /// The model that is dragged from the asset browser, by its path below `assets`.
+    dragging: Option<String>,
+    /// A model that was let go over the view, and the pixel of the window it was let go at.
+    dropped: Option<(String, (f64, f64))>,
     /// The menu of a right click in the 3D view, while it is open.
     view_menu: Option<menu::ViewMenu>,
 }
@@ -145,6 +153,8 @@ impl EditorUi {
             log: &log::LOG,
             edited_at: None,
             placing: None,
+            dragging: None,
+            dropped: None,
             view_menu: None,
         }
     }
@@ -161,9 +171,21 @@ impl EditorUi {
         self.placing.as_deref()
     }
 
-    /// Ends the wait for a click; whether there was one.
+    /// Ends the wait for a click and a drag of a model; whether there was one.
     pub(crate) fn stop_placing(&mut self) -> bool {
-        self.placing.take().is_some()
+        let dragged = self.dragging.take().is_some();
+        self.placing.take().is_some() || dragged
+    }
+
+    /// As if the model at `path` had been let go at `pixel`.
+    #[cfg(test)]
+    pub(crate) fn drop_at(&mut self, path: &str, pixel: (f64, f64)) {
+        self.dropped = Some((path.to_string(), pixel));
+    }
+
+    /// The model that was let go over the view, once, and the pixel it was let go at.
+    pub(crate) fn take_dropped(&mut self) -> Option<(String, (f64, f64))> {
+        self.dropped.take()
     }
 
     /// Opens the menu of the selection at a pixel of the window.
@@ -204,7 +226,7 @@ impl EditorUi {
             log::lock(self.log).remove_through(mark);
         }
         if !model.editor.active() {
-            self.placing = None;
+            self.stop_placing();
             self.view_menu = None;
             self.browser.preview.stop();
             // H hides this too: E still goes back.
@@ -268,6 +290,12 @@ impl EditorUi {
             scale: root.ctx().pixels_per_point(),
         });
         gizmo::draw(root, editor, scene, &frame.camera);
+        if self.hidden {
+            self.dragging = None;
+        }
+        // What the panels along the edges leave of the window.
+        let view = root.available_rect_before_wrap();
+        self.drag_model(root, view, &frame.camera);
         if let Some(path) = &self.placing {
             placing_hint(root, path);
         }
@@ -367,9 +395,60 @@ impl EditorUi {
             Some(Tab::Assets) => match self.browser.show(ui) {
                 Some(Asked::Open(name)) => files.load(&name, scene, editor, sun),
                 Some(Asked::Place(path)) => self.placing = Some(path),
+                Some(Asked::Drag(path)) => {
+                    self.placing = None;
+                    self.dragging = Some(path);
+                }
                 None => {}
             },
             None => {}
+        }
+    }
+
+    /// Follows a model that is dragged from the asset browser: says at the pointer what
+    /// letting go would do, and remembers where it was let go over the `view`. Letting go
+    /// over a panel, above the horizon or Esc ends the drag without placing.
+    fn drag_model(&mut self, ui: &Ui, view: Rect, camera: &Camera) {
+        if self.dragging.is_none() {
+            return;
+        }
+        if key_pressed(ui, Key::Escape) {
+            self.dragging = None;
+            return;
+        }
+        let (pointer, released, held) = ui.input(|input| {
+            (
+                input.pointer.interact_pos(),
+                input.pointer.button_released(PointerButton::Primary),
+                input.pointer.button_down(PointerButton::Primary) && input.focused,
+            )
+        });
+        let scale = f64::from(ui.ctx().pixels_per_point());
+        // Over the view: not over a panel, a card or a menu.
+        let pixel = pointer
+            .filter(|&at| {
+                view.contains(at)
+                    && ui
+                        .ctx()
+                        .layer_id_at(at)
+                        .is_none_or(|layer| layer.order == Order::Background)
+            })
+            .map(|at| (f64::from(at.x) * scale, f64::from(at.y) * scale));
+        let ground = pixel.filter(|&pixel| camera.ray(pixel).ground().is_some());
+        if released {
+            let path = self.dragging.take();
+            self.dropped = path.zip(ground);
+        } else if !held {
+            // The release never came.
+            self.dragging = None;
+        } else if let (Some(at), Some(path)) = (pointer, &self.dragging) {
+            let what = match (pixel, ground) {
+                (_, Some(_)) => "Release to place",
+                (Some(_), None) => "No ground here for",
+                (None, _) => "Drag to the ground to place",
+            };
+            drag_hint(ui, at, what, path);
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
     }
 
@@ -401,6 +480,23 @@ fn placing_hint(ui: &Ui, path: &str) {
                 let name = path.rsplit('/').next().unwrap_or(path);
                 let text = format!("Click the ground to place {name} (Esc cancels)");
                 ui.add(egui::Label::new(text).extend());
+            });
+        });
+}
+
+/// Goes with the pointer while a model is dragged. It takes no input.
+fn drag_hint(ui: &Ui, at: Pos2, what: &str, path: &str) {
+    Area::new(egui::Id::unique("editor drag hint"))
+        .order(Order::Tooltip)
+        .fixed_pos(at + vec2(16.0, 12.0))
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    ui.add(egui::Label::new(what).extend());
+                    ui.add(egui::Label::new(name).extend());
+                });
             });
         });
 }
@@ -1535,6 +1631,93 @@ mod tests {
         }
     }
 
+    fn pointer(at: egui::Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Presses on the row of `name` and moves to `to` without letting go; returns what is
+    /// drawn then.
+    fn drag_row(harness: &mut Harness, name: &str, to: egui::Pos2) -> Vec<(String, egui::Pos2)> {
+        let from = harness.place_of(name);
+        harness.frame(vec![Event::PointerMoved(from)]);
+        harness.frame(vec![pointer(from, true)]);
+        harness.frame(vec![Event::PointerMoved(to)]);
+        harness.frame(Vec::new())
+    }
+
+    #[test]
+    fn a_model_dragged_into_the_view_is_dropped_there_and_nowhere_else() {
+        // Where the test camera sees ground, and where only the panel is.
+        let view = egui::pos2(640.0, 400.0);
+        for layout in [PanelLayout::Docked, PanelLayout::Float] {
+            let temp = Temp::new(&format!("drag-{layout:?}"));
+            temp.write("assets/crate.glb", b"1");
+            let mut harness = Harness::new();
+            harness.panels.settings.layout = layout;
+            browsing(&mut harness, &temp);
+            let folder = harness.place_of("assets");
+            harness.click(folder);
+
+            let texts = drag_row(&mut harness, "crate.glb", view);
+            let hint = |texts: &[(String, egui::Pos2)]| {
+                texts.iter().any(|(text, _)| text == "Release to place")
+            };
+            assert!(hint(&texts), "{texts:?}");
+            assert!(harness.context.egui_is_using_pointer(), "not the program's");
+            assert_eq!(harness.panels.take_dropped(), None, "still held");
+            harness.frame(vec![pointer(view, false)]);
+            let dropped = Some(("crate.glb".to_string(), (640.0, 400.0)));
+            assert_eq!(harness.panels.take_dropped(), dropped, "{layout:?}");
+            assert_eq!(harness.panels.dragging, None);
+            assert_eq!(harness.panels.placing(), None);
+
+            // Over the panel it came from.
+            harness.settle();
+            let back = harness.place_of("crate.glb") + egui::vec2(60.0, 0.0);
+            drag_row(&mut harness, "crate.glb", back);
+            harness.frame(vec![pointer(back, false)]);
+            assert_eq!(harness.panels.take_dropped(), None, "{layout:?}");
+
+            // Esc, then letting go over the view.
+            harness.settle();
+            drag_row(&mut harness, "crate.glb", view);
+            assert!(harness.panels.stop_placing(), "the window's Esc is used");
+            harness.frame(vec![pointer(view, false)]);
+            assert_eq!(harness.panels.take_dropped(), None);
+
+            harness.settle();
+            drag_row(&mut harness, "crate.glb", view);
+            harness.press(Key::Escape);
+            harness.frame(vec![pointer(view, false)]);
+            assert_eq!(harness.panels.take_dropped(), None);
+        }
+    }
+
+    #[test]
+    fn a_folder_of_the_tree_shows_its_files_and_opens_and_closes() {
+        let temp = Temp::new("tree");
+        temp.write("assets/models/parts/a.txt", b"1");
+        temp.write("assets/top.txt", b"1");
+        let mut harness = Harness::new();
+        browsing(&mut harness, &temp);
+        // `models` is in the tree, as `assets` begins open; `parts` is not yet.
+        assert!(drawn(&mut harness, "models"));
+        assert!(!drawn(&mut harness, "parts"));
+        let models = harness.place_of("models");
+        harness.click(models);
+        assert!(drawn(&mut harness, "parts"), "the list shows the folder");
+        let parts = harness.place_of("parts");
+        harness.click(parts);
+        harness.settle();
+        harness.place_of("a.txt");
+        assert!(!drawn(&mut harness, "top.txt"));
+    }
+
     #[test]
     fn a_sound_has_a_play_button_and_no_output_is_no_error() {
         let temp = Temp::new("sound");
@@ -1544,8 +1727,8 @@ mod tests {
         let folder = harness.place_of("assets");
         harness.click(folder);
         let name = harness.place_of("s.wav");
-        // The button is at the left edge of the row, inside the margin of the panel.
-        harness.click(egui::pos2(20.0, name.y));
+        // The button is at the left edge of the row, left of the name.
+        harness.click(egui::pos2(name.x - 30.0, name.y));
         harness.settle();
         harness.place_of("No sound output");
         assert_eq!(harness.panels.browser.preview.current(), None);
