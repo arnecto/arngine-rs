@@ -766,6 +766,31 @@ pub(crate) mod tests {
         (hashes, depth)
     }
 
+    /// The sun, sky and fog of a level are looks alone.
+    #[test]
+    fn the_light_and_sky_of_a_level_change_no_state() {
+        let hashes = |extra: &str| {
+            let mut scene = scene(None, CarType::SEDAN);
+            let text = format!(
+                r#"{{"version": 3, {extra} "objects": [{{"kind": "cars.car", "number": 1,
+                "position": [0, 0.845, 0], "rotation": [0, 0, 0, 1],
+                "properties": {{"type": "sedan", "driven": true, "speed_kmh": 60,
+                "direction": "forward", "spin_dps": [0, 0, 0]}}}},
+                {{"kind": "wall", "number": 1, "position": [8, 1.5, 0],
+                "rotation": [0, 0, 0, 1]}}]}}"#
+            );
+            let level = Level::from_json(&text, scene.catalog()).expect("a level");
+            scene.load(&level);
+            scene.begin();
+            crash(&mut scene).0
+        };
+        let changed = r#""sun": {"azimuth_deg": 250, "elevation_deg": 8},
+            "environment": {"sun_colour": [1, 0, 0], "sun_strength": 3, "zenith_colour": [0, 1, 0],
+            "horizon_colour": [0, 0, 1], "ambient_colour": [0.2, 0.2, 0.2], "ambient_strength": 0,
+            "fog": {"on": true, "start": 1, "end": 5}},"#;
+        assert_eq!(hashes(""), hashes(changed));
+    }
+
     #[test]
     fn a_car_under_a_wall_drives_as_one_on_its_own() {
         const WALL: &str = r#"{"kind": "wall", "number": 1, "position": [8, 1.5, 0],

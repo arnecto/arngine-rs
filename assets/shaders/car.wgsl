@@ -31,7 +31,7 @@ fn fs_car(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) 
 fn car_lit(in: VertexOutput, front: bool, rise: vec2<f32>, finish: vec3<f32>) -> vec4<f32> {
     var material = in.colour.a;
     if (material == GLOW) {
-        return vec4<f32>(in.colour.rgb, 1.0);
+        return vec4<f32>(fogged(in.colour.rgb, in.world_position), 1.0);
     }
     var albedo = in.colour.rgb;
     // A back face is the inside of the car; it is lit on the side that is seen.
@@ -528,7 +528,10 @@ fn fs_glass(in: PaneOutput, @builtin(front_facing) front: bool) -> @location(0) 
     let crack = vec3<f32>(0.82, 0.88, 0.9) * (vec3<f32>(0.5) + 0.45 * light);
     colour = mix(colour, crack, cover);
     alpha = mix(alpha, 1.0, cover);
-    return vec4<f32>(min(colour, vec3<f32>(1.0)), alpha);
+    // Premultiplied: the fog covers only the part that the pane covers.
+    let clear = min(colour, vec3<f32>(1.0));
+    let haze = fog_amount(in.world_position);
+    return vec4<f32>(mix(clear, shoulder(fog_colour()) * alpha, haze), alpha);
 }
 
 // A broken lamp: a dark hollow with jagged remains of its lens.
@@ -553,5 +556,5 @@ fn fs_lamp(in: PaneOutput) -> @location(0) vec4<f32> {
             colour = mix(colour, vec3<f32>(0.8, 0.85, 0.88), 0.6);
         }
     }
-    return vec4<f32>(colour, 1.0);
+    return vec4<f32>(fogged(colour, in.world_position), 1.0);
 }

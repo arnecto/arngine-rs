@@ -249,8 +249,8 @@ fn place<S: EditScene>(scene: &mut S, id: ObjectId, pose: Pose) {
 struct Snapshot<L> {
     layout: L,
     passive: Passive,
-    /// Only in a step that also changed the sun (loading a level); other steps leave the
-    /// sun alone.
+    /// Only in a step that also changed the sun or the light and sky; other steps leave them
+    /// alone.
     sun: Option<Sun>,
 }
 
@@ -522,6 +522,24 @@ impl<S: EditScene> Editor<S> {
         }
     }
 
+    /// Changes the sun, light and sky to `new`, as part of the current undo step (so that
+    /// one drag of a control is one step). Does nothing outside edit mode.
+    pub fn set_sun(&mut self, scene: &S, sun: &mut Sun, new: Sun) {
+        if !self.active || *sun == new {
+            return;
+        }
+        if !self.history.merging {
+            let before = self.snapshot(scene);
+            self.history.push(before);
+            self.history.redo.clear();
+            self.history.merging = true;
+        }
+        if let Some(step) = self.history.undo.back_mut() {
+            step.sun.get_or_insert(*sun);
+        }
+        *sun = new;
+    }
+
     /// Ends the current undo step, unless an object is being dragged.
     pub fn commit(&mut self) {
         if self.grab.is_none() && self.handle.is_none() {
@@ -543,7 +561,7 @@ impl<S: EditScene> Editor<S> {
         !self.history.redo.is_empty()
     }
 
-    /// Takes back the last change of the scene (and the sun, if a loaded level changed it).
+    /// Takes back the last change of the scene or of the sun.
     /// Only in edit mode.
     pub fn undo(&mut self, scene: &mut S, sun: &mut Sun) {
         if !self.active {
@@ -553,7 +571,10 @@ impl<S: EditScene> Editor<S> {
         let mut current = self.snapshot(scene);
         // A drag that ended where it began leaves a step that changes nothing.
         while let Some(previous) = self.history.undo.pop_back() {
-            if previous != current {
+            // A step holds the sun only if it changed it.
+            let same_sun = previous.sun.is_none_or(|earlier| earlier == *sun);
+            if previous.layout != current.layout || previous.passive != current.passive || !same_sun
+            {
                 if let Some(earlier) = previous.sun {
                     current.sun = Some(*sun);
                     *sun = earlier;
@@ -1295,6 +1316,47 @@ mod tests {
         editor.select(Some(ROBOT));
         press(&mut editor, &mut scene, Command::Raise, 1);
         assert!(!editor.can_redo());
+    }
+
+    #[test]
+    fn a_change_of_the_sun_or_sky_is_undone_drag_by_drag() {
+        let mut scene = Toy::default();
+        let mut editor = editing();
+        let mut sun = Sun::default();
+        let with = |strength: f32| {
+            let mut sun = Sun::default();
+            sun.environment.sun_strength = strength;
+            sun
+        };
+        // One drag of a slider, then one of another control.
+        for strength in [1.5, 2.0, 2.5] {
+            editor.set_sun(&scene, &mut sun, with(strength));
+        }
+        editor.commit();
+        let mut foggy = with(2.5);
+        foggy.environment.fog.on = true;
+        editor.set_sun(&scene, &mut sun, foggy);
+        editor.commit();
+        // Setting what is there is no step.
+        editor.set_sun(&scene, &mut sun, foggy);
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(sun, with(2.5));
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(sun, Sun::default());
+        assert!(!editor.can_undo());
+        editor.redo(&mut scene, &mut sun);
+        editor.redo(&mut scene, &mut sun);
+        assert_eq!(sun, foggy);
+        // A drag that ends where it began leaves nothing to take back before the last step.
+        editor.set_sun(&scene, &mut sun, with(1.0));
+        editor.set_sun(&scene, &mut sun, foggy);
+        editor.commit();
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(sun, with(2.5));
+        // Outside edit mode nothing changes.
+        editor.toggle();
+        editor.set_sun(&scene, &mut sun, Sun::default());
+        assert_eq!(sun, with(2.5));
     }
 
     #[test]

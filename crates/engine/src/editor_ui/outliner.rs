@@ -1,4 +1,4 @@
-//! The object list: a search field, then the groups of objects, the zones and the sun. What
+//! The object list: a search field, then the groups of objects, the zones and the environment. What
 //! has a parent is listed under it, not in its own group, and moves with it. A row dragged
 //! onto another puts it (or the selection it is part of) under that one; dragged onto a
 //! heading or the empty space it is taken out again.
@@ -372,14 +372,15 @@ fn tag<S: EditScene>(
     })
 }
 
-/// The sun is not an object of the editor: choosing it selects nothing, which shows the
-/// sun in the inspector. The row is marked only if it was chosen itself.
+/// The sun and sky are no object of the editor: choosing their row selects nothing, which
+/// shows them in the inspector. The row is marked only if it was chosen itself.
 fn sun_row<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, query: &str) {
     let id = egui::Id::unique("outliner sun chosen");
     let nothing = editor.selected().is_none();
     let chosen = nothing && ui.data(|data| data.get_temp(id).unwrap_or(false));
     let mut now = chosen;
-    if matches("sun", query) && row(ui, Icon::Sun, "Sun", chosen, None, 0.0).clicked() {
+    let found = matches("environment", query) || matches("sun", query);
+    if found && row(ui, Icon::Sun, "Environment", chosen, None, 0.0).clicked() {
         editor.select(None);
         now = true;
     } else if !nothing {

@@ -23,6 +23,13 @@
 //! }
 //! ```
 //!
+//! The light and sky around the sun (`environment`) are in an optional `"environment"`
+//! section, written only if it differs from the default: `sun_colour`, `sun_strength`,
+//! `zenith_colour`, `horizon_colour`, `ambient_colour`, `ambient_strength` and `fog` (`on`,
+//! `colour`, `start`, `end`); colours are three numbers from 0 to 1 in linear light. A wrong
+//! value there is a warning and has its default. Builds older than the section reject a file
+//! that has it.
+//!
 //! An object or zone that the editor lists under another one has that one's name in
 //! `"parent"` (`hierarchy`). It is left out where there is none, so a level without parents
 //! is written as before. A parent that is not there, is the object itself or closes a circle
@@ -70,6 +77,7 @@ use crate::sun::{self, Sun};
 use crate::world::ObjectIds;
 use crate::zone::{self, MAX_NAME_CHARS, MAX_ZONES, Zone, ZoneShape, Zones};
 
+mod environment;
 #[cfg(feature = "editor")]
 pub(crate) mod files;
 pub(crate) mod message;
@@ -216,6 +224,8 @@ pub struct Draft {
     pub zones: Vec<Zone>,
     /// Azimuth and elevation in degrees; `None` for the default light.
     pub sun: Option<[f32; 2]>,
+    /// The `"environment"` section as it is; it is checked value by value.
+    pub environment: Option<Json>,
     /// The parents as named, not yet checked.
     pub parents: Vec<(Child, String)>,
 }
@@ -253,6 +263,8 @@ struct FileV3 {
     /// `null` (or left out) is the default light.
     #[serde(default)]
     sun: Option<SunV3>,
+    #[serde(default)]
+    environment: Option<Json>,
     /// Each is read once more when its kind is known.
     objects: Vec<Json>,
     #[serde(default)]
@@ -350,6 +362,8 @@ impl<'de> Deserialize<'de> for Exact {
 struct FileOut<'a> {
     version: u32,
     sun: Option<SunV3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    environment: Option<environment::EnvironmentOut>,
     objects: Vec<AnyObjectOut<'a>>,
     zones: Vec<ZoneV3>,
 }
@@ -554,6 +568,7 @@ impl Level {
                     azimuth_deg,
                     elevation_deg,
                 }),
+            environment: environment::written(&self.sun.environment),
             objects: known.chain(unknown).collect(),
             zones: self
                 .zones
@@ -609,6 +624,7 @@ fn read_v3(text: &str, catalog: &Catalog) -> Result<Draft, LevelError> {
     let file: FileV3 = serde_json::from_str(text).map_err(LevelError::Json)?;
     let mut draft = Draft {
         sun: file.sun.map(|sun| [sun.azimuth_deg, sun.elevation_deg]),
+        environment: file.environment,
         ..Draft::default()
     };
     for (index, mut zone) in file.zones.into_iter().enumerate() {
@@ -850,7 +866,11 @@ fn checked(draft: Draft, catalog: &Catalog) -> Result<Level, LevelError> {
         unknown: UnknownObjects(draft.unknown.into()),
         zones,
         parents,
-        sun: checked_sun(draft.sun)?,
+        sun: {
+            let mut sun = checked_sun(draft.sun)?;
+            sun.environment = environment::read(draft.environment.as_ref());
+            sun
+        },
     })
 }
 

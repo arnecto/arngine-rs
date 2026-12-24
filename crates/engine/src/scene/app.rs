@@ -534,10 +534,11 @@ impl App for SceneApp {
         ) != before
     }
 
-    /// Esc ends the wait for a click that places a model, and a drag of one.
+    /// Esc ends the wait for a click that places a model, and a drag of one, or closes an
+    /// open popup.
     #[cfg(feature = "editor")]
     fn escape(&mut self, _repeat: bool) -> bool {
-        self.panels.close_view_menu() || self.panels.stop_placing()
+        self.panels.close_view_menu() || self.panels.stop_placing() || self.panels.popup_open()
     }
 
     /// Only in edit mode.

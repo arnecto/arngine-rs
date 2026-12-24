@@ -12,6 +12,7 @@ use super::widgets::{IconButton, Tag, field, number_style, section, segmented, s
 use super::{Actions, DataReport};
 use crate::base::Pose;
 use crate::editor::{self, EditScene, Editor, ObjectView};
+use crate::environment::{self, Colour, FOG_END, FOG_MIN_DEPTH, FOG_START, STRENGTH};
 use crate::object::{Property, PropertyKind, Turns, Value};
 use crate::placement;
 use crate::sun::{self, Sun};
@@ -29,8 +30,10 @@ pub(super) fn show<S: EditScene>(
     ui.spacing_mut().item_spacing.y = 0.0;
     let selected = editor.selected();
     let Some(id) = selected.filter(|&id| editor::view(scene, id).is_some()) else {
-        title(ui, Icon::Sun, "Sun", |_| {});
-        spaced(ui, "Light", |ui| sun_controls(ui, sun));
+        title(ui, Icon::Sun, "Environment", |_| {});
+        let mut new = *sun;
+        environment_sections(ui, &mut new);
+        editor.set_sun(scene, sun, new);
         if !data.lines.is_empty() {
             spaced(ui, data.title, |ui| data_lines(ui, data));
         }
@@ -498,6 +501,61 @@ fn property_field<S: EditScene>(
     }
 }
 
+/// The sun, the sky, the light from all around and fog of the level.
+fn environment_sections(ui: &mut Ui, sun: &mut Sun) {
+    let colours = environment::default_colours(sun.direction());
+    spaced(ui, "Light", |ui| {
+        sun_controls(ui, sun);
+        let env = &mut sun.environment;
+        optional_colour(
+            ui,
+            "Colour",
+            "Colour of the sunlight",
+            &mut env.sun_colour,
+            colours.sun,
+        );
+        strength(ui, "Strength of the sunlight", &mut env.sun_strength);
+    });
+    spaced(ui, "Sky", |ui| {
+        let env = &mut sun.environment;
+        optional_colour(
+            ui,
+            "Zenith",
+            "The sky straight up",
+            &mut env.zenith,
+            colours.zenith,
+        );
+        optional_colour(
+            ui,
+            "Horizon",
+            "The sky at the horizon, into which the far ground fades",
+            &mut env.horizon,
+            colours.horizon,
+        );
+    });
+    spaced(ui, "Ambient", |ui| {
+        let env = &mut sun.environment;
+        colour(
+            ui,
+            "Colour",
+            "Tint of the light from all around",
+            &mut env.ambient_colour,
+        );
+        strength(
+            ui,
+            "Strength of the light from all around",
+            &mut env.ambient_strength,
+        );
+    });
+    spaced(ui, "Fog", |ui| fog_controls(ui, sun, colours.horizon));
+    let reset = IconButton::new(Icon::Reset, "Reset to defaults")
+        .boxed()
+        .min_width(ui.available_width());
+    if ui.add(reset).clicked() {
+        sun.reset();
+    }
+}
+
 /// Azimuth and elevation of the sun.
 fn sun_controls(ui: &mut Ui, sun: &mut Sun) {
     let (azimuth, elevation) = sun.angles();
@@ -523,12 +581,90 @@ fn sun_controls(ui: &mut Ui, sun: &mut Sun) {
             },
         );
     }
-    let reset = IconButton::new(Icon::Reset, "Reset sun")
-        .boxed()
-        .min_width(ui.available_width());
-    if ui.add(reset).clicked() {
-        sun.reset();
+}
+
+/// A colour with a picker.
+fn colour(ui: &mut Ui, label: &str, hint: &str, value: &mut Colour) {
+    field(ui, label, hint, |ui| {
+        let mut picked = *value;
+        if ui.color_edit_button_rgb(&mut picked).changed() {
+            *value = picked.map(|part| part.clamp(0.0, 1.0));
+        }
+    });
+}
+
+/// A colour that is `default` until one is picked.
+fn optional_colour(
+    ui: &mut Ui,
+    label: &str,
+    hint: &str,
+    value: &mut Option<Colour>,
+    default: Colour,
+) {
+    let mut shown = value.unwrap_or(default);
+    let before = shown;
+    colour(ui, label, hint, &mut shown);
+    if shown != before {
+        *value = Some(shown);
     }
+}
+
+/// A factor of the default strength.
+fn strength(ui: &mut Ui, hint: &str, value: &mut f32) {
+    field(ui, "Strength", hint, |ui| {
+        let mut new = f64::from(*value);
+        let limits = f64::from(*STRENGTH.start())..=f64::from(*STRENGTH.end());
+        if slider(ui, &mut new, limits) {
+            *value = new as f32;
+        }
+    });
+}
+
+fn fog_controls(ui: &mut Ui, sun: &mut Sun, horizon: Colour) {
+    let fog = &mut sun.environment.fog;
+    ui.checkbox(&mut fog.on, "Fog on");
+    // Without a colour of its own it has that of the horizon.
+    let horizon = sun.environment.horizon.unwrap_or(horizon);
+    let fog = &mut sun.environment.fog;
+    ui.add_enabled_ui(fog.on, |ui| {
+        optional_colour(ui, "Colour", "Colour of the fog", &mut fog.colour, horizon);
+        if distance(
+            ui,
+            "Start",
+            "Where the fog begins, m",
+            &mut fog.start,
+            FOG_START,
+        ) {
+            fog.end = fog.end.max(fog.start + FOG_MIN_DEPTH);
+        }
+        if distance(
+            ui,
+            "End",
+            "Where the fog hides everything, m",
+            &mut fog.end,
+            FOG_END,
+        ) {
+            fog.start = fog.start.min(fog.end - FOG_MIN_DEPTH);
+        }
+    });
+}
+
+/// A distance in metres. Returns whether the user changed it.
+fn distance(
+    ui: &mut Ui,
+    label: &str,
+    hint: &str,
+    value: &mut f32,
+    limits: RangeInclusive<f32>,
+) -> bool {
+    let mut changed = false;
+    field(ui, label, hint, |ui| {
+        number_style(ui);
+        let size = vec2(ui.available_width(), ROW_HEIGHT);
+        let widget = DragValue::new(value).range(limits).speed(1.0);
+        changed = ui.add_sized(size, widget).changed();
+    });
+    changed
 }
 
 /// A slider with its value, filling the width. Returns whether the user changed it.

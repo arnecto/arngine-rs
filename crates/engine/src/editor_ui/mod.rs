@@ -125,6 +125,8 @@ pub struct EditorUi {
     dropped: Option<(String, (f64, f64))>,
     /// The menu of a right click in the 3D view, while it is open.
     view_menu: Option<menu::ViewMenu>,
+    /// Whether a popup (a menu or a colour picker) was open in the last frame.
+    popup_open: bool,
 }
 
 impl EditorUi {
@@ -157,6 +159,7 @@ impl EditorUi {
             dragging: None,
             dropped: None,
             view_menu: None,
+            popup_open: false,
         }
     }
 
@@ -199,6 +202,11 @@ impl EditorUi {
         self.view_menu.take().is_some()
     }
 
+    /// Whether a popup is open, which an Esc closes (egui does so itself).
+    pub(crate) fn popup_open(&self) -> bool {
+        self.popup_open
+    }
+
     /// Changes when the files that the asset browser lists do, once it has been opened.
     pub(crate) fn asset_revision(&self) -> u64 {
         self.browser.index.revision()
@@ -213,6 +221,7 @@ impl EditorUi {
         frame: FrameContext,
     ) -> Actions {
         let mut actions = Actions::default();
+        self.popup_open = false;
         if theme::installed(root.ctx()) != self.settings.theme {
             theme::install(root.ctx(), self.settings.theme);
             root.set_style(root.ctx().global_style());
@@ -309,6 +318,7 @@ impl EditorUi {
         if root.input(|i| !i.pointer.any_down() || i.pointer.any_pressed()) {
             editor.commit();
         }
+        self.popup_open = egui::Popup::is_any_open(root.ctx());
         self.remember();
         actions
     }
@@ -925,6 +935,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_environment_panel_changes_the_level_in_undoable_steps() {
+        let mut harness = Harness::new();
+        harness.size = egui::vec2(1280.0, 1000.0);
+        harness.settle();
+        for label in [
+            "Environment",
+            "Light",
+            "Sky",
+            "Ambient",
+            "Fog",
+            "Zenith",
+            "End",
+        ] {
+            harness.place_of(label);
+        }
+        assert!(!harness.files.unsaved(&harness.scene, harness.sun));
+        let at = harness.place_of("Fog on");
+        harness.click(at);
+        assert!(harness.sun.environment.fog.on);
+        assert!(harness.files.unsaved(&harness.scene, harness.sun));
+        let at = harness.place_of("Reset to defaults");
+        harness.click(at);
+        assert_eq!(harness.sun, Sun::default());
+        harness.editor.undo(&mut harness.scene, &mut harness.sun);
+        assert!(harness.sun.environment.fog.on);
+        harness.editor.undo(&mut harness.scene, &mut harness.sun);
+        assert_eq!(harness.sun, Sun::default());
+        assert!(!harness.editor.can_undo());
+    }
+
     impl Harness {
         /// The row of the object list called `label`: the leftmost text that says so.
         fn row_of(&mut self, label: &str) -> egui::Pos2 {
@@ -1027,7 +1068,7 @@ mod tests {
         harness.editor.select(None);
         harness.settle();
 
-        let empty = harness.row_of("Sun") + egui::vec2(0.0, 200.0);
+        let empty = harness.row_of("Environment") + egui::vec2(0.0, 200.0);
         harness.drag_row("post 1", empty);
         assert_eq!(harness.parent(POST), None);
         assert_eq!(harness.parent(BLOCK), Some(ROBOT));

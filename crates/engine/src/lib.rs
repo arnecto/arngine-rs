@@ -26,6 +26,7 @@ mod editor;
 mod editor_settings;
 #[cfg(feature = "editor")]
 mod editor_ui;
+mod environment;
 mod fly_camera;
 mod follow_camera;
 mod game;

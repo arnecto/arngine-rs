@@ -43,6 +43,20 @@ struct Uniforms {
     // x: how many entries of `shades` are in use.
     shade_count: vec4<f32>,
     shades: array<GroundShade, MAX_GROUND_SHADES>,
+    // The light and sky of the level (`environment.rs`). With nothing set, the factors are 1
+    // and every other value 0, which leaves the colours below exactly as they are.
+    // rgb: the colour of the sun; a: 1 where it takes the place of the one by its height.
+    sun_tint: vec4<f32>,
+    // As `sun_tint`: the sky straight up and at the horizon.
+    zenith_tint: vec4<f32>,
+    horizon_tint: vec4<f32>,
+    // rgb: factor of the ambient light; w: factor of the sunlight.
+    strength: vec4<f32>,
+    // As `sun_tint`; without one, fog has the colour of the horizon.
+    fog_tint: vec4<f32>,
+    // x: 1 with fog; y: where it begins (m); z: 1 / its depth; w: its share of the sky at
+    // the horizon.
+    fog_range: vec4<f32>,
 }
 
 // Set to false at pipeline creation by `--no-shadows`.
@@ -114,15 +128,18 @@ fn daylight() -> f32 {
 
 // A low sun is warmer.
 fn sun_colour() -> vec3<f32> {
-    return mix(vec3<f32>(1.0, 0.52, 0.24), vec3<f32>(0.92, 0.87, 0.80), daylight());
+    let by_height = mix(vec3<f32>(1.0, 0.52, 0.24), vec3<f32>(0.92, 0.87, 0.80), daylight());
+    return mix(by_height, u.sun_tint.rgb, u.sun_tint.a) * u.strength.w;
 }
 
 fn horizon_colour() -> vec3<f32> {
-    return mix(vec3<f32>(0.62, 0.40, 0.30), vec3<f32>(0.50, 0.61, 0.76), daylight());
+    let by_height = mix(vec3<f32>(0.62, 0.40, 0.30), vec3<f32>(0.50, 0.61, 0.76), daylight());
+    return mix(by_height, u.horizon_tint.rgb, u.horizon_tint.a);
 }
 
 fn sky_above(height: f32) -> vec3<f32> {
-    let zenith = mix(vec3<f32>(0.09, 0.14, 0.32), vec3<f32>(0.15, 0.29, 0.60), daylight());
+    let by_height = mix(vec3<f32>(0.09, 0.14, 0.32), vec3<f32>(0.15, 0.29, 0.60), daylight());
+    let zenith = mix(by_height, u.zenith_tint.rgb, u.zenith_tint.a);
     return mix(horizon_colour(), zenith, sqrt(clamp(height, 0.0, 1.0)));
 }
 
@@ -136,7 +153,24 @@ fn surroundings(direction: vec3<f32>) -> vec3<f32> {
 fn ambient(n: vec3<f32>) -> vec3<f32> {
     let sky = mix(vec3<f32>(0.25, 0.25, 0.30), vec3<f32>(0.26, 0.31, 0.41), daylight());
     let ground = vec3<f32>(0.18, 0.155, 0.125) * mix(0.7, 1.0, daylight());
-    return mix(ground, sky, n.y * 0.5 + 0.5);
+    return mix(ground, sky, n.y * 0.5 + 0.5) * u.strength.rgb;
+}
+
+fn fog_colour() -> vec3<f32> {
+    return mix(horizon_colour(), u.fog_tint.rgb, u.fog_tint.a);
+}
+
+// The share of fog between the camera and the point `world`.
+fn fog_amount(world: vec3<f32>) -> f32 {
+    let distance = length(u.eye.xyz - world);
+    return u.fog_range.x * clamp((distance - u.fog_range.y) * u.fog_range.z, 0.0, 1.0);
+}
+
+// `colour`, of the point `world` and as it goes to the screen, seen through the fog. It comes
+// after all other arithmetic: mixed into the light before `shoulder`, even by 0, it made a
+// driver round a few pixels another way.
+fn fogged(colour: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    return colour + (shoulder(fog_colour()) - colour) * fog_amount(world);
 }
 
 // Leaves colours as they are and rounds off the highlights above 0.8.
@@ -243,7 +277,7 @@ fn lit(world: vec3<f32>, n: vec3<f32>, flat_normal: vec3<f32>, open: f32, s: Sur
     // The far ground fades into the horizon.
     let distance = length(u.eye.xyz - world);
     colour = mix(colour, horizon_colour(), 1.0 - exp(-max(distance - 40.0, 0.0) / 220.0));
-    return vec4<f32>(shoulder(colour), 1.0);
+    return vec4<f32>(fogged(shoulder(colour), world), 1.0);
 }
 
 // The engine's own things: closed matte boxes, some with a checker. The checkered ones are
@@ -286,5 +320,8 @@ fn fs_sky(in: SkyOutput) -> @location(0) vec4<f32> {
     let direction = normalize(far.xyz / far.w - u.eye.xyz);
     let towards = max(dot(direction, normalize(u.light_dir.xyz)), 0.0);
     let sun = sun_colour() * (pow(towards, 3000.0) + 0.12 * pow(towards, 40.0));
-    return vec4<f32>(shoulder(sky_above(direction.y) + sun), 1.0);
+    // The fog of the far ground goes on into the sky and thins out above the horizon.
+    let haze = u.fog_range.w * (1.0 - smoothstep(0.0, 0.35, direction.y));
+    let colour = mix(sky_above(direction.y) + sun, fog_colour(), haze);
+    return vec4<f32>(shoulder(colour), 1.0);
 }

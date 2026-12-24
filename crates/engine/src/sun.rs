@@ -1,7 +1,10 @@
 //! The sun of a scene (spec section 3.12): the direction of its directional light
-//! as azimuth and elevation. Visual only: the simulation and its hash never see it.
+//! as azimuth and elevation, and with it the light and sky around it (`environment`).
+//! Visual only: the simulation and its hash never see it.
 
 use glam::Vec3;
+
+use crate::environment::Environment;
 
 /// The default direction from a surface towards the light (not of unit length).
 const LIGHT_DIRECTION: [f32; 3] = [0.5, 0.8, 0.4];
@@ -28,12 +31,13 @@ fn direction_of(azimuth: f32, elevation: f32) -> Vec3 {
     )
 }
 
-/// Where the sun stands.
+/// Where the sun stands, and the light and sky of the scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sun {
     /// Azimuth and elevation in degrees; `None` is exactly the default light direction,
     /// without a round trip through angles.
     angles: Option<(f32, f32)>,
+    pub environment: Environment,
 }
 
 impl Sun {
@@ -56,9 +60,9 @@ impl Sun {
         ));
     }
 
-    /// Back to the default light.
+    /// Back to the default light and sky.
     pub fn reset(&mut self) {
-        self.angles = None;
+        *self = Self::default();
     }
 
     /// From a surface towards the sun (not necessarily unit length).

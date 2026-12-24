@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use glam::{Mat4, Vec3, camera};
 use winit::window::Window;
 
+use crate::environment;
 use crate::gpu::{self, CLEAR_COLOR, Frame, Gpu, RenderOptions};
 use crate::shader::ShaderSource;
 use crate::shadow;
@@ -75,8 +76,10 @@ const MATTE: [f32; 4] = [0.02, 12.0, 0.0, 0.0];
 
 /// Where the shades on the ground begin in the uniform block.
 const SHADES_START: usize = 84;
+/// Where the light and sky of the level begin in the uniform block.
+const ENVIRONMENT_START: usize = SHADES_START + SHADES_FLOATS;
 /// Floats in the uniform block; mirrors `Uniforms` in `scene.wgsl`.
-const UNIFORM_FLOATS: usize = SHADES_START + SHADES_FLOATS;
+const UNIFORM_FLOATS: usize = ENVIRONMENT_START + environment::UNIFORM_FLOATS;
 
 /// The two shadow maps, both around the point the scene is about: the sharp one, and the
 /// wide one, which the shader reads only outside of the sharp one.
@@ -412,7 +415,8 @@ impl SceneRenderer {
         data[76..80].copy_from_slice(&MATTE);
         // All of the sky light where nothing shades.
         data[80] = 1.0;
-        data[SHADES_START..].copy_from_slice(shades.data());
+        data[SHADES_START..ENVIRONMENT_START].copy_from_slice(shades.data());
+        data[ENVIRONMENT_START..].copy_from_slice(&self.sun.environment.uniforms());
         self.gpu
             .queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::cast_slice(&data));

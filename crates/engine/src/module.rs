@@ -204,6 +204,7 @@ pub mod shadow {
 }
 
 pub mod sun {
+    pub use crate::environment::{Colour, Environment, Fog};
     pub use crate::sun::Sun;
 }
 
