@@ -16,7 +16,7 @@ use crate::audio::{Audio, SOUNDS_DIR};
 use crate::effects::BuiltinEffect;
 use crate::gpu::RenderOptions;
 use crate::log;
-use crate::scene::SceneApp;
+use crate::scene::{Contacts, SceneApp};
 use crate::window::{self, WindowConfig};
 
 /// A game's program: its title, the modules it is played on if it has any, its folders and
@@ -163,6 +163,7 @@ impl Program {
             steps: 0,
             timers: Timers::default(),
             presence: Presence::default(),
+            contacts: Contacts::default(),
             followed: None,
             audio: if heard && folders.assets.is_some() {
                 Audio::new()

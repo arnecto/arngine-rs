@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
-use rapier3d::prelude::PhysicsHooks;
+use rapier3d::prelude::{PhysicsHooks, RigidBodyHandle};
 
 use super::system::CarSystem;
 use super::{
@@ -23,10 +23,10 @@ use crate::car_profile::{Phase, Profile};
 use crate::car_type::CarType;
 use crate::debris::Debris;
 use crate::paint_damage::PaintDamage;
-use crate::parts::Part;
+use crate::parts::{Part, PartState};
 use crate::vehicle::CarInput;
 use crate::vehicle::WHEEL_COUNT;
-use engine::module::base::Pose;
+use engine::module::base::{Pose, from_rapier};
 use engine::module::hash::Fnv1a64;
 use engine::module::world::{ObjectId, System, World};
 
@@ -373,6 +373,28 @@ impl CarSet {
     pub(crate) fn after_step(&mut self, world: &mut World, started: Instant) {
         self.moving.after_step(world);
         self.record_step(world, started.elapsed());
+    }
+
+    /// The car that `body` belongs to: its own body, its wheel shapes or a part that hangs
+    /// on it. A part that came off belongs to none.
+    pub(crate) fn car_of_body(&self, body: RigidBodyHandle) -> Option<ObjectId> {
+        let car = self.moving.cars.iter().find(|car| {
+            car.car == body
+                || car.wheel_shapes.contains(&body)
+                || car
+                    .detachable
+                    .all()
+                    .iter()
+                    .any(|part| part.state() == PartState::Loose && part.body() == Some(body))
+        })?;
+        Some(car.id.object())
+    }
+
+    /// The linear and the angular velocity of car `id`.
+    pub(crate) fn velocity_of_car(&self, world: &World, id: CarId) -> Option<(Vec3, Vec3)> {
+        let car = self.moving.cars.iter().find(|car| car.id == id)?;
+        let body = &world.physics.bodies[car.car];
+        Some((from_rapier(body.linvel()), from_rapier(body.angvel())))
     }
 
     pub(crate) fn hash(&self, world: &World, hasher: &mut Fnv1a64) {

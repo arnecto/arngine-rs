@@ -6,6 +6,7 @@ use super::Error;
 use super::actions::PlayerId;
 use super::event::TimerId;
 use super::module::{Context, ContextMut};
+use super::objects::ModelSpawn;
 use super::save::SaveValue;
 use super::state::{Request, State, level_error};
 use crate::audio::{LoopId, PlayParams, SoundId};
@@ -120,6 +121,55 @@ macro_rules! queries {
                 self.app.object(name)
             }
 
+            /// All objects of the running level: those of the level in the order of its
+            /// layout (modules' first, then obstacles, then models), then the spawned ones in
+            /// the order of their spawning. Removed ones are not in it, nor are zones.
+            /// Collect the ids before changing the level.
+            pub fn objects(&self) -> impl Iterator<Item = ObjectId> + '_ {
+                self.app.scene().object_ids()
+            }
+
+            /// The name of an object in the editor's list, the reverse of `object`.
+            pub fn name(&self, id: ObjectId) -> Option<String> {
+                self.app.scene().name(id)
+            }
+
+            /// The kind of an object, as level files call it, for example `wall` or `model`.
+            pub fn kind(&self, id: ObjectId) -> Option<&'static str> {
+                self.app.scene().kind(id)
+            }
+
+            /// The model file of an object, relative to `assets`; `None` for one that is no
+            /// model.
+            pub fn model_of(&self, id: ObjectId) -> Option<&str> {
+                self.app.scene().model_of(id)
+            }
+
+            /// Whether forces move it: a movable model, or what a module moves, such as a car.
+            pub fn is_movable(&self, id: ObjectId) -> bool {
+                self.app.scene().is_movable(id)
+            }
+
+            /// How fast an object moves and turns; `None` for what has no velocity.
+            pub fn velocity(&self, id: ObjectId) -> Option<super::objects::Velocity> {
+                self.app.scene().velocity(id)
+            }
+
+            /// The first thing that a ray from `from` along `direction`, of any length but 0,
+            /// hits within `max_distance` metres, leaving out the object `ignore`. It sees
+            /// where things are now, also what was spawned, removed or placed in this step.
+            /// A ray that starts inside a thing hits it at distance 0. `None` also for values
+            /// that are no numbers.
+            pub fn ray(
+                &self,
+                from: glam::Vec3,
+                direction: glam::Vec3,
+                max_distance: f32,
+                ignore: Option<ObjectId>,
+            ) -> Option<super::objects::RayHit> {
+                self.app.scene().ray(from, direction, max_distance, ignore)
+            }
+
             /// The zone with this name.
             pub fn zone(&self, name: &str) -> Option<ObjectId> {
                 self.app.world().passive.zones.id_of(name)
@@ -199,6 +249,37 @@ saved_commands!(Setup);
 saved_commands!(Tick);
 
 impl Tick<'_> {
+    /// Puts a model into the running level: the `.glb` or `.gltf` file at `model`, relative
+    /// to `assets`. It is drawn, hit, moved and hashed as a model of the level. It is gone
+    /// after a restart, another level or the editor; the level is not changed. The first
+    /// spawn of a file reads it from the disk.
+    ///
+    /// An error for a file that is missing or broken, a path, pose or scale that is not
+    /// allowed, or when there are 500 models.
+    pub fn spawn(&mut self, model: &str, spawn: ModelSpawn) -> Result<ObjectId, Error> {
+        Ok(self.app.scene_mut().spawn_model(model, &spawn)?)
+    }
+
+    /// Takes an object of the engine's out of the running level: one of the level or a
+    /// spawned one. A restart brings the level's back. Returns whether it did: not for an
+    /// object of a module (a car), a zone or the ground, nor for one that is gone.
+    pub fn remove(&mut self, object: ObjectId) -> bool {
+        self.app.scene_mut().despawn(object)
+    }
+
+    /// Gives a movable model a push (N·s) at its centre of mass. Returns whether it did: not
+    /// for anything else, such as a car or a still model, nor for values that are not finite
+    /// or are over 10 million.
+    pub fn apply_impulse(&mut self, object: ObjectId, impulse: Vec3) -> bool {
+        self.app.scene_mut().apply_impulse(object, impulse, None)
+    }
+
+    /// `apply_impulse` at a point of the world, which also turns the model.
+    pub fn apply_impulse_at(&mut self, object: ObjectId, impulse: Vec3, point: Vec3) -> bool {
+        let scene = self.app.scene_mut();
+        scene.apply_impulse(object, impulse, Some(point))
+    }
+
     /// One burst of the effect called `name`. An error if there is none of that name. While
     /// all effects are switched off (`set_effects`) nothing is seen.
     pub fn emit(&mut self, name: &str, emission: Emission) -> Result<(), Error> {

@@ -27,12 +27,15 @@ const DENSITY: f32 = 100.0;
 /// The least and the most that a movable model weighs (kg).
 const MASS: (f32, f32) = (5.0, 2000.0);
 
-/// What a model object collides as: the choices of its property, in their order.
+/// What a model collides as: the choices of its property, in their order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ColliderKind {
+pub enum ColliderKind {
+    /// The box around the model.
     #[default]
     Box,
+    /// The model wrapped tight, without hollows.
     Hull,
+    /// Every triangle of the model; a movable one gets the hull instead.
     Mesh,
 }
 

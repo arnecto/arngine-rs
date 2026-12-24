@@ -13,6 +13,7 @@ mod context;
 mod event;
 mod headless;
 mod module;
+mod objects;
 mod program;
 mod run;
 mod save;
@@ -27,6 +28,7 @@ pub use context::{Setup, Tick};
 pub use event::{Event, ModuleEvent, TimerId};
 pub use headless::Headless;
 pub use module::{Context, ContextMut, Module};
+pub use objects::{ModelSpawn, RayHit, Velocity};
 pub use program::Program;
 pub use program::into_app;
 pub use save::SaveValue;
@@ -51,7 +53,8 @@ pub trait Game: 'static {
     fn start(&mut self, _cx: &mut Tick) {}
 
     /// Something happened in the step before. One call for each event: first those of the
-    /// module in its order, then the impacts of models, then the zones in the order of the level, then the timers.
+    /// module in its order, then the impacts of models, then the contacts that ended and
+    /// began, then the zones in the order of the level, then the timers.
     fn event(&mut self, _cx: &mut Tick, _event: Event) {}
 
     /// Once in every step, after its events and before anything moves.

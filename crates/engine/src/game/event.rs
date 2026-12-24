@@ -27,6 +27,21 @@ pub enum Event {
         position: Vec3,
         speed: f32,
     },
+    /// Two things began to touch: `object` is a movable model or an object of a module (a
+    /// car), and `other` the object it touches, `None` for something without an id (a part
+    /// that came off a car). Contacts with the ground are not told. Of two movable ones,
+    /// `object` has the smaller id. They count as touching from about two centimetres. No
+    /// speed comes with it: `Impact` tells of hard hits.
+    ContactBegan {
+        object: ObjectId,
+        other: Option<ObjectId>,
+    },
+    /// They no longer touch, or one of the two is gone (removed). The pairs that ended in a
+    /// step come before those that began, each in the order of the ids.
+    ContactEnded {
+        object: ObjectId,
+        other: Option<ObjectId>,
+    },
     /// Something that the module reports, for example that a part came off.
     Module(ModuleEvent),
 }

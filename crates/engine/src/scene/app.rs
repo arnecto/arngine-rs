@@ -483,6 +483,10 @@ impl App for SceneApp {
     }
 
     fn update(&mut self, input: &Input, seconds: f32) {
+        // The editor shows and changes the level as loaded, without what a game did to it.
+        if self.editing() {
+            self.scene.drop_runtime();
+        }
         #[cfg_attr(not(feature = "editor"), expect(unused_mut))]
         let mut fly = FlyInput::held(input);
         #[cfg(feature = "editor")]
@@ -632,7 +636,7 @@ impl App for SceneApp {
             models.prepare(
                 renderer.gpu(),
                 &mut self.scene.library,
-                self.scene.layout.models(),
+                self.scene.runtime.models(&self.scene.layout),
                 &self.scene.world,
                 highlight,
             );

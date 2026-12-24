@@ -74,8 +74,9 @@ pub use effects::{
     Behaviour, BuiltinEffect, Effect, Emission, Emitter, EmitterId, ParticleShape, ParticleView,
 };
 pub use game::{
-    Error, Event, Game, Headless, ModuleEvent, Panel, Place, PlayerId, Program, SaveValue, Setup,
-    Tick, TimerId, Ui,
+    Error, Event, Game, Headless, ModelSpawn, ModuleEvent, Panel, Place, PlayerId, Program, RayHit,
+    SaveValue, Setup, Tick, TimerId, Ui, Velocity,
 };
 pub use glam::{Quat, Vec3};
+pub use model_collider::ColliderKind;
 pub use world::ObjectId;

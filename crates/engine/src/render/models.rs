@@ -149,11 +149,11 @@ impl ModelLayer {
     /// Brings the instances up to date with `objects`, reading and uploading the files that
     /// are new. Those of `highlight` are shown as selected. Allocates nothing once the files
     /// are there and the buffers are large enough.
-    pub(crate) fn prepare(
+    pub(crate) fn prepare<'a>(
         &mut self,
         gpu: &Gpu,
         library: &mut ModelLibrary,
-        objects: &[SceneObject],
+        objects: impl Iterator<Item = &'a SceneObject>,
         world: &World,
         highlight: &[ObjectId],
     ) {

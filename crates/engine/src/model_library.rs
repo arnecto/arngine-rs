@@ -128,10 +128,6 @@ impl ModelLibrary {
 
     /// The model of the file at `path`, to make an object of; an error if it cannot be drawn
     /// or a level cannot hold it.
-    #[cfg_attr(
-        not(feature = "editor"),
-        allow(dead_code, reason = "only the editor places, and tests")
-    )]
     pub(crate) fn model_ref(&mut self, path: &str) -> Result<ModelRef, String> {
         let path: Arc<str> = path.into();
         let bounds = match &self.load(&path).geometry {

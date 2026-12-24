@@ -146,7 +146,7 @@ fn bounds(values: &Values) -> [Vec3; 2] {
 }
 
 /// Why `path` cannot name a model below `assets`.
-fn check_path(path: &str) -> Result<(), &'static str> {
+pub(crate) fn check_path(path: &str) -> Result<(), &'static str> {
     if path.is_empty() || path.chars().count() > MAX_PATH_CHARS {
         return Err("the path must be of 1 to 200 characters");
     }

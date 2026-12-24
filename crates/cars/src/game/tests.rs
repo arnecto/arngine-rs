@@ -6,7 +6,7 @@ use crate::scene_file;
 use engine::module::level;
 use engine::module::scene::Scene;
 use engine::module::world::World;
-use engine::{Event, Game, Headless, ModuleEvent, Program, Quat, Tick, Vec3};
+use engine::{Event, Game, Headless, ModelSpawn, ModuleEvent, Program, Quat, Tick, Vec3};
 use std::path::{Path, PathBuf};
 
 #[derive(Default)]
@@ -178,4 +178,57 @@ fn cars_are_added_and_driven_by_name() {
     // The command was for one step only.
     game.steps(2);
     assert_eq!(game.game().throttle, Some(false));
+}
+
+/// The engine's object API sees the cars: rays, velocity, contacts; it cannot take them
+/// out or push them.
+#[derive(Default)]
+struct Objects {
+    step: u32,
+    contacts: Vec<Event>,
+}
+
+impl Game for Objects {
+    fn event(&mut self, _cx: &mut Tick, event: Event) {
+        if matches!(event, Event::ContactBegan { .. }) {
+            self.contacts.push(event);
+        }
+    }
+
+    fn tick(&mut self, cx: &mut Tick) {
+        let car = cx.object("sedan 1").expect("the car of the module");
+        if self.step == 0 {
+            assert_eq!(cx.objects().next(), Some(car));
+            assert!(cx.is_movable(car));
+            assert!(cx.velocity(car).is_some());
+            assert!(!cx.remove(car));
+            assert!(!cx.apply_impulse(car, Vec3::X));
+            let above = cx.pose(car).expect("there").position + Vec3::Y * 8.0;
+            let hit = cx.ray(above, -Vec3::Y, 20.0, None).expect("the car");
+            assert_eq!(hit.object, Some(car));
+            let below = cx.ray(above, -Vec3::Y, 20.0, Some(car)).expect("ground");
+            assert_eq!(below.object, None);
+            let spawn = ModelSpawn {
+                movable: true,
+                ..ModelSpawn::at(Pose {
+                    position: above - Vec3::Y * 5.0,
+                    rotation: Quat::IDENTITY,
+                })
+            };
+            cx.spawn("models/crate.glb", spawn).expect("spawned");
+        }
+        self.step += 1;
+    }
+}
+
+#[test]
+fn a_crate_dropped_on_a_car_is_a_contact_of_both() {
+    let mut run = program(Objects::default());
+    run.steps(120);
+    let contacts = &run.game().contacts;
+    let Some(&Event::ContactBegan { object, other }) = contacts.first() else {
+        panic!("no contact: {contacts:?}");
+    };
+    // The car has the smaller id.
+    assert!(other.is_some_and(|other| object < other), "{contacts:?}");
 }

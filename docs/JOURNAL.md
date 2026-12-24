@@ -1634,3 +1634,14 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Gaps of the engine (details and possible additions in `examples/wreck-minute/README.md`): no list of a level's objects or whether one is movable; zones cannot be made or seen in the editor; no frame limit or screenshot for a game; no scripted input or UI screenshot in a window; a game does not hear of an edit; car sounds are in `slice`; no repair or damage switch; UI texts need strings; no folders beside the executable; new models are `Still`.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace clean (687 passed); `--frames 120` of `wreck-minute`, `slice`, `slice --car` and `gate` exit 0; play and win seen in pictures of the window with `--demo`, which wins in 20.9 s.
 - Not verified: driving by hand, the editor round trip by hand, a real keyboard, resize, Linux.
+
+### 2026-12-25 - game API for objects, G4 without random numbers - coder agent
+- Done: a game lists and names objects, reads velocity, spawns and removes models, pushes movable ones, casts rays and gets `ContactBegan`/`ContactEnded`. Spawns and removals live apart from the layout, so a restart, another level or the editor gives the level as loaded. Seeded random numbers and game values in the state hash are not part of this step.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none.
+- AI-agent mistakes (metric 9): imports missing in the query macro that the UI context shares; a test level with a wall below the editor's limits; a test that expected the same ids after a restart.
+- Choices: the ray tries every collider and not rapier's broad phase, which only knows the world of the last step; contacts are read from the narrow phase, so no event hooks are switched on; a change of the layout first undoes what a game spawned or removed.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace clean, with the recorded hashes untouched; `slice --car --frames 120` and `wreck-minute --frames 120` exit 0. Not verified: reference pictures, the editor and the new calls by hand in a window, Linux.

@@ -5,7 +5,9 @@ use std::any::Any;
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
-use rapier3d::prelude::{ContactModificationContext, PairFilterContext, PhysicsHooks, SolverFlags};
+use rapier3d::prelude::{
+    ColliderHandle, ContactModificationContext, PairFilterContext, PhysicsHooks, SolverFlags,
+};
 
 use super::SceneObject;
 use crate::base::Pose;
@@ -118,6 +120,17 @@ pub trait SceneModule: System + Any + Sync {
     /// Gives `each` the objects that move, which are those that zones notice, in an order
     /// that is the same in every run, with the middle of each.
     fn movers(&self, world: &World, each: &mut dyn FnMut(ObjectId, Vec3));
+
+    /// The object that a collider of the module belongs to, for rays and contact events;
+    /// `None` for one of no object and for those that are not the module's.
+    fn object_of(&self, _world: &World, _collider: ColliderHandle) -> Option<ObjectId> {
+        None
+    }
+
+    /// The linear and the angular velocity of an object; `None` for one without.
+    fn velocity(&self, _world: &World, _id: ObjectId) -> Option<(Vec3, Vec3)> {
+        None
+    }
 
     /// Gives `each` what happened in the last step, in its order.
     fn events(&self, _each: &mut dyn FnMut(ModuleEvent)) {}

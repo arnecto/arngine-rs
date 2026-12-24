@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use glam::Vec3;
-use rapier3d::prelude::PhysicsHooks;
+use rapier3d::prelude::{ColliderHandle, PhysicsHooks};
 
 use crate::breakage::{PaneKind, PaneState};
 use crate::car::{
@@ -345,6 +345,15 @@ impl SceneModule for CarModule {
         for (spawn, car) in view.layout().cars.iter().zip(view.cars()) {
             each(spawn.id.object(), car.pose().position);
         }
+    }
+
+    fn object_of(&self, world: &World, collider: ColliderHandle) -> Option<ObjectId> {
+        let body = world.physics.colliders.get(collider)?.parent()?;
+        self.set.car_of_body(body)
+    }
+
+    fn velocity(&self, world: &World, id: ObjectId) -> Option<(Vec3, Vec3)> {
+        self.set.velocity_of_car(world, CarId::of(id))
     }
 
     fn events(&self, each: &mut dyn FnMut(ModuleEvent)) {

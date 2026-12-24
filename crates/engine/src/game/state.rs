@@ -11,6 +11,7 @@ use super::event::{Event, TimerId};
 use super::save::Save;
 use crate::audio::Audio;
 use crate::level;
+use crate::scene::Contacts;
 use crate::time::DT;
 use crate::world::ObjectId;
 use crate::zone::Zones;
@@ -22,6 +23,8 @@ pub(super) struct State {
     pub(super) steps: u64,
     pub(super) timers: Timers,
     pub(super) presence: Presence,
+    /// Which objects touched after the last step.
+    pub(super) contacts: Contacts,
     /// What the camera follows; `None` leaves it to the module.
     pub(super) followed: Option<ObjectId>,
     pub(super) audio: Audio,
@@ -47,6 +50,7 @@ impl State {
         self.steps = 0;
         self.timers.running.clear();
         self.presence.inside.clear();
+        self.contacts.clear();
         self.followed = None;
         self.paused = false;
         self.request = None;

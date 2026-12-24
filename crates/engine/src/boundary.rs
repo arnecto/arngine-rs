@@ -143,6 +143,7 @@ fn the_game_api_shows_no_type_of_a_library() {
         "context",
         "event",
         "headless",
+        "objects",
         "program",
         "save",
         "ui",

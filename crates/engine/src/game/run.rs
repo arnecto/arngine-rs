@@ -119,6 +119,15 @@ impl<G: Game> Run<G> {
                 speed: impact.speed,
             })
         }));
+        state
+            .contacts
+            .update(app.scene(), &mut |began, object, other| {
+                events.push(if began {
+                    Event::ContactBegan { object, other }
+                } else {
+                    Event::ContactEnded { object, other }
+                });
+            });
         movers.clear();
         app.movers(&mut |id, position| movers.push((id, position)));
         let zones = &app.world().passive.zones;

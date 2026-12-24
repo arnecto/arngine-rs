@@ -32,6 +32,8 @@ mod app;
 mod edit;
 mod modules;
 mod objects;
+mod queries;
+mod runtime;
 
 pub use app::SceneApp;
 use modules::Modules;
@@ -41,6 +43,8 @@ use objects::{
     change_models, change_to, insert_model, insert_prop, is_called, is_model, keep_only_ones,
     next_number, prop_spec, rank,
 };
+pub(crate) use queries::Contacts;
+use runtime::Runtime;
 
 /// The ground of every scene, a slab whose top face is the plane y = 0.
 pub const GROUND: PropSpec = PropSpec {
@@ -62,6 +66,8 @@ pub struct Scene {
     /// The scene that the program starts with, whose ids stay its own.
     start: Layout,
     catalog: &'static Catalog,
+    /// What a game has spawned and removed since the level began.
+    runtime: Runtime,
     /// The objects that were `put` since the level began.
     moved: Vec<ObjectId>,
     /// What moves in the scene.
@@ -94,6 +100,7 @@ impl Scene {
             layout: Layout::default(),
             start: Layout::default(),
             catalog,
+            runtime: Runtime::default(),
             moved: Vec::new(),
             modules: Modules::default(),
             library: ModelLibrary::default(),
@@ -295,6 +302,7 @@ impl Scene {
         }
         world.passive = std::mem::take(&mut self.world.passive);
         self.world = world;
+        self.runtime.clear();
         self.moved.clear();
         self.effects.clear();
     }
@@ -314,6 +322,7 @@ impl Scene {
     /// the ground that the camera looks at and `facing` its view, of any length. `None` if
     /// there is no such entry or no room in its group.
     pub fn add(&mut self, addition: usize, at: Vec3, facing: Vec3) -> Option<ObjectId> {
+        self.drop_runtime();
         let entry = self.catalog.additions.get(addition)?;
         let kind = self.catalog.kind(entry.kind)?;
         let owner = self.owner(kind)?;
@@ -357,6 +366,7 @@ impl Scene {
         values: &[(&'static str, Value)],
         pose: Pose,
     ) -> Option<ObjectId> {
+        self.drop_runtime();
         // A model needs its file: `add_model`.
         let kind = self.catalog.kind(kind).filter(|kind| !is_model(kind))?;
         let owner = self.owner(kind)?;
@@ -371,6 +381,7 @@ impl Scene {
     /// without room for one more, or for a path or a box that a level cannot hold.
     pub fn add_model(&mut self, model: ModelRef, at: Vec3) -> Option<ObjectId> {
         model_object::check(&model).ok()?;
+        self.drop_runtime();
         let kind = self.catalog.kind(model_object::KIND_NAME)?;
         let most = self.catalog.groups.get(kind.group)?.most;
         if count_of(&self.layout, kind.group) >= most {
@@ -395,6 +406,7 @@ impl Scene {
     /// or without room in its group.
     #[cfg(feature = "editor")]
     pub(crate) fn insert_copy(&mut self, object: &LevelObject) -> Option<ObjectId> {
+        self.drop_runtime();
         let kind = self.catalog.kind(object.kind.name)?;
         let owner = self.owner(kind)?;
         let most = self.catalog.groups.get(kind.group)?.most;
@@ -469,6 +481,7 @@ impl Scene {
     /// last that its group needs. The props after it move up one place; what only one of
     /// its kind has goes to the one now in its place, else to the last.
     pub fn remove(&mut self, id: ObjectId) -> bool {
+        self.drop_runtime();
         let Some(kind) = self.layout.get(id).map(|o| o.object.kind) else {
             return false;
         };
@@ -504,6 +517,7 @@ impl Scene {
     /// module that the layout already has there, but that has moved away since, is only
     /// `put` back.
     pub fn place(&mut self, id: ObjectId, pose: Pose) {
+        self.drop_runtime();
         let owner = self.layout.module_of(id);
         let Some(object) = self.layout.get_mut(id) else {
             return;
@@ -529,7 +543,7 @@ impl Scene {
     /// was moved: not without such an object, for a position that is not finite or for a
     /// rotation that is not of length 1.
     pub fn put(&mut self, id: ObjectId, pose: Pose) -> bool {
-        let Some(object) = self.layout.get(id) else {
+        let Some(object) = self.find(id) else {
             return false;
         };
         if !pose.position.is_finite() || !pose.rotation.is_normalized() {
@@ -556,6 +570,7 @@ impl Scene {
     /// cannot be taken away. An object that no longer fits where it stands is moved within
     /// the limits of `placement`.
     pub fn set_value(&mut self, id: ObjectId, property: &str, value: Value) {
+        self.drop_runtime();
         let Some(object) = self.layout.get(id) else {
             return;
         };
@@ -632,13 +647,13 @@ impl Scene {
 
     /// The object that the user calls `name`, for example "wall 2".
     pub fn object(&self, name: &str) -> Option<ObjectId> {
-        let mut all = self.layout.all();
+        let mut all = self.live();
         all.find(|o| is_called(&o.object, name)).map(|o| o.id)
     }
 
     /// Where the object `id` is now.
     pub fn pose(&self, id: ObjectId) -> Option<Pose> {
-        self.layout.get(id)?;
+        self.find(id)?;
         match self.layout.module_of(id) {
             Some(index) => self.modules.0[index].pose(&self.world, id),
             None => self.still_pose(id),
@@ -655,6 +670,7 @@ impl Scene {
     /// in the order of the layout.
     fn moved(&self) -> impl Iterator<Item = (ObjectId, Pose)> + '_ {
         let all = self.layout.own.iter().chain(&self.layout.models);
+        let all = all.chain(self.runtime.spawned());
         // The loose ones are apart: they move by themselves.
         let moved = all.filter(|o| self.moved.contains(&o.id) && !self.is_loose(o.id));
         moved.filter_map(|o| Some((o.id, self.still_pose(o.id)?)))
@@ -724,6 +740,7 @@ impl Scene {
 
     /// Changes the scene to `layout` (undo and redo). What stays keeps its state.
     pub fn set_layout(&mut self, layout: &Layout) {
+        self.drop_runtime();
         // The modules first, as their things may leave places that the props take.
         for (module, objects) in self.modules.0.iter_mut().zip(&layout.modules) {
             module.change(&mut self.world, objects);
@@ -751,8 +768,8 @@ impl Scene {
             self.pose(id).or_else(zone)
         });
         self.effects = effects;
-        let layout = &self.layout;
-        let model = |id| Some(&*layout.get(id)?.object.values.model()?.path);
+        let (layout, runtime) = (&self.layout, &self.runtime);
+        let model = |id| Some(&*runtime.find(layout, id)?.object.values.model()?.path);
         self.effects.after_step(&self.world, DT, model);
     }
 
@@ -788,10 +805,12 @@ impl Scene {
     /// The hash of the state: that of the modules, then of the engine's objects that were
     /// `put`, their place in the layout and their pose, in the order of the layout, then of
     /// the loose models, with their velocities. Ids are not in it: a reload gives new ones.
+    /// Spawned models come after those of the layout, in the order of their spawning.
     pub fn state_hash(&self) -> u64 {
         let mut hasher = Fnv1a64::new();
         self.modules.hash(&self.world, &mut hasher);
         let engine = self.layout.own.iter().chain(&self.layout.models);
+        let engine = engine.chain(self.runtime.spawned());
         // At most as many objects as their groups hold.
         for (index, object) in (0_u32..).zip(engine) {
             if !self.moved.contains(&object.id) || self.is_loose(object.id) {
@@ -802,7 +821,8 @@ impl Scene {
             }
         }
         let first = self.layout.own.len() as u32;
-        for (index, object) in (first..).zip(&self.layout.models) {
+        let models = self.layout.models.iter().chain(self.runtime.spawned());
+        for (index, object) in (first..).zip(models) {
             let loose = self.world.loose().iter().find(|s| s.id() == object.id);
             let (Some(solid), Some(pose)) = (loose, self.world.solid_pose(object.id)) else {
                 continue;
