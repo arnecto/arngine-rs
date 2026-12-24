@@ -1,0 +1,14 @@
+[package]
+name = "wreck-minute"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["editor"]
+# F1 opens the editor of the level. A shipped game leaves it out.
+editor = ["cars/editor"]
+
+[dependencies]
+cars = { path = "../../crates/cars", default-features = false }
+engine = { path = "../../crates/engine", default-features = false }
