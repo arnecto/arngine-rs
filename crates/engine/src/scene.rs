@@ -150,6 +150,7 @@ impl Scene {
     /// Says where the `assets` folder is, from which the colliders of models come. Without
     /// it they are boxes.
     pub fn set_assets(&mut self, assets: Option<PathBuf>) {
+        self.effects.load(assets.as_deref());
         self.library = ModelLibrary::new(assets);
         if !self.layout.models.is_empty() {
             self.build();
@@ -744,7 +745,14 @@ impl Scene {
     pub fn advance(&mut self) {
         self.effects.before_step(&self.world);
         self.world.step(&mut self.modules);
-        self.effects.after_step(&self.world, DT);
+        let layout = &self.layout;
+        let model = |id| Some(&*layout.get(id)?.object.values.model()?.path);
+        self.effects.after_step(&self.world, DT, model);
+    }
+
+    /// Reads the effect files again (`effects`); a run is the same before and after.
+    pub(crate) fn reload_effects(&mut self) {
+        self.effects.load(self.library.assets());
     }
 
     /// Switches all effects (`effects`), which are on at first. A restart keeps the switch.

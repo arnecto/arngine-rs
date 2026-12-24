@@ -10,13 +10,12 @@
 use glam::Vec3;
 use rapier3d::prelude::{ColliderHandle, ContactManifold, ContactPair};
 
+use super::library::MIN_SPEED;
 use crate::base::from_rapier;
-use crate::world::World;
+use crate::world::{ObjectId, World};
 
 /// A pair that touches again after fewer steps without than this is the same touch.
 const QUIET_STEPS: u64 = 10;
-/// The least closing speed (m/s) of an impact.
-const MIN_SPEED: f32 = 2.0;
 /// The most impacts of one step.
 const MOST: usize = 16;
 
@@ -32,6 +31,8 @@ pub(super) struct Impact {
     /// Whether it may make sparks: not where a module's body strikes a still model, as the
     /// module has its own effects there.
     pub sparks: bool,
+    /// The objects of the two sides that are models.
+    pub models: [Option<ObjectId>; 2],
 }
 
 /// What a collider is, to tell which pairs are the engine's.
@@ -41,8 +42,17 @@ enum Owner {
     Other,
     /// The ground or a prop.
     Prop,
-    Still,
-    Loose,
+    Still(ObjectId),
+    Loose(ObjectId),
+}
+
+impl Owner {
+    fn model(self) -> Option<ObjectId> {
+        match self {
+            Self::Still(id) | Self::Loose(id) => Some(id),
+            Self::Other | Self::Prop => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -116,8 +126,7 @@ impl Impacts {
         self.touches.retain(|t| tick - t.last <= QUIET_STEPS);
         for pair in world.physics.narrow_phase.contact_pairs() {
             let [a, b] = [pair.collider1, pair.collider2].map(|c| self.owner(c));
-            let model = |owner| matches!(owner, Owner::Still | Owner::Loose);
-            if !(model(a) || model(b)) {
+            if a.model().is_none() && b.model().is_none() {
                 continue;
             }
             let Some(touch) = self.pressing(world, pair) else {
@@ -156,7 +165,8 @@ impl Impacts {
                 },
                 carry,
                 speed,
-                sparks: !(struck == Owner::Still && striker == Owner::Other),
+                sparks: !(matches!(struck, Owner::Still(_)) && striker == Owner::Other),
+                models: [a.model(), b.model()],
             });
         }
         &self.found
@@ -176,10 +186,10 @@ impl Impacts {
             set(prop.collider(), Owner::Prop);
         }
         for solid in world.solids() {
-            set(solid.collider(), Owner::Still);
+            set(solid.collider(), Owner::Still(solid.id()));
         }
         for solid in world.loose() {
-            set(solid.collider(), Owner::Loose);
+            set(solid.collider(), Owner::Loose(solid.id()));
         }
     }
 

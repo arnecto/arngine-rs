@@ -454,6 +454,8 @@ fn thrown_crate(height: f32, velocity: Vec3) -> (Scene, ObjectId) {
     let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
     let mut scene = Scene::new();
     scene.set_assets(Some(assets));
+    // The built-in effects alone, whatever files the assets have.
+    scene.effects.load(None);
     scene.add(WALL, at(4.0), Vec3::X).expect("room");
     let model = scene.library.model_ref("models/crate.glb").expect("reads");
     let id = scene.add_model(model, at(0.0)).expect("there is room");
@@ -553,4 +555,47 @@ fn what_is_no_model_makes_no_effects_where_it_hits() {
         .expect("room");
     let (counts, _) = watch(&mut scene, 120);
     assert_eq!(counts.iter().max(), Some(&0));
+}
+
+/// An own effect of a file is emitted for its model only, is read again, and neither it nor
+/// the switch of all effects changes a run.
+#[test]
+fn an_own_effect_file_is_emitted_read_again_and_changes_no_run() {
+    let folder = std::env::temp_dir().join(format!("arngine-scene-effects-{}", std::process::id()));
+    let effects = folder.join("effects");
+    std::fs::create_dir_all(&effects).expect("a folder for a test");
+    let write = |text: &str| std::fs::write(effects.join("own.json"), text).expect("written");
+    let run = |text: &str, on: bool| {
+        write(text);
+        let (mut scene, _) = thrown_crate(2.0, Vec3::X * 9.0);
+        scene.effects.load(Some(&folder));
+        for effect in [
+            BuiltinEffect::Sparks,
+            BuiltinEffect::Dust,
+            BuiltinEffect::Shards,
+        ] {
+            scene.set_effect(effect, false);
+        }
+        scene.set_effects(on);
+        let (counts, hash) = watch(&mut scene, 120);
+        (counts.into_iter().max().unwrap_or(0), hash, scene)
+    };
+    let of = |model: &str| {
+        format!(r#"{{"shape": "dust", "count": 40, "trigger": {{"model": "{model}"}}}}"#)
+    };
+    let (most, hash, mut scene) = run(&of("models/crate.glb"), true);
+    assert!(most > 0);
+    let other = run(&of("models/other.glb"), true);
+    let off = run(&of("models/crate.glb"), false);
+    assert_eq!((other.0, off.0), (0, 0));
+    assert_eq!((other.1, off.1), (hash, hash));
+
+    // Read again: the next impacts are of the new file.
+    write(r#"{"shape": "dust", "count": 0, "trigger": {}}"#);
+    scene.effects.load(Some(&folder));
+    scene.reset();
+    let body = scene.world.loose()[0].body();
+    scene.world.physics.bodies[body].set_linvel(crate::base::to_rapier(Vec3::X * 9.0), true);
+    assert_eq!(watch(&mut scene, 120).0.into_iter().max(), Some(0));
+    std::fs::remove_dir_all(&folder).expect("removed");
 }

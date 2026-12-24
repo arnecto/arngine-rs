@@ -1,0 +1,16 @@
+{
+  "shape": "shard",
+  "count": 60,
+  "speed": [3.0, 7.0],
+  "spread_degrees": 70,
+  "lifetime": [2.0, 3.5],
+  "size": [0.1, 0.18],
+  "colour": [[1.0, 0.1, 0.7, 1.0], [0.1, 0.8, 1.0, 1.0]],
+  "gravity": 0.5,
+  "drag": 0.6,
+  "bounce": 0.5,
+  "trigger": {
+    "min_speed": 3.0,
+    "model": "models/crate.glb"
+  }
+}

@@ -15,13 +15,15 @@ use std::time::{Duration, Instant};
 use notify::event::{AccessKind, AccessMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::effects::EFFECTS_DIR;
 use crate::log;
 
 /// Quiet period after the last change event before a reload runs. Editors often emit
 /// several events per save (truncate, write, rename); they are merged into one reload.
 pub(crate) const DEBOUNCE: Duration = Duration::from_millis(120);
 
-/// The files a program watches, besides the meshes and textures in `meshes/`.
+/// The files a program watches, besides the meshes and textures in `meshes/` and the effect
+/// files in `effects/`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WatchList {
     /// Names of its shader files in `shaders/`. A change of one reloads the shaders as a
@@ -66,11 +68,13 @@ pub struct Changes {
     pub texture: bool,
     /// The program's own files, by their place in `WatchList::files`.
     pub files: FileSet,
+    /// An effect file, or the folder of them.
+    pub effects: bool,
 }
 
 impl Changes {
     pub fn any(self) -> bool {
-        self.shader || self.mesh || self.texture || !self.files.is_empty()
+        self.shader || self.mesh || self.texture || !self.files.is_empty() || self.effects
     }
 
     fn merge(&mut self, other: Changes) {
@@ -78,6 +82,7 @@ impl Changes {
         self.mesh |= other.mesh;
         self.texture |= other.texture;
         self.files.merge(other.files);
+        self.effects |= other.effects;
     }
 }
 
@@ -86,6 +91,7 @@ impl Changes {
 pub struct WatchedFiles {
     shader_files: Vec<PathBuf>,
     meshes_dir: PathBuf,
+    effects_dir: PathBuf,
     files: Vec<PathBuf>,
 }
 
@@ -100,6 +106,7 @@ impl WatchedFiles {
                 .map(|name| assets_dir.join("shaders").join(name))
                 .collect(),
             meshes_dir: assets_dir.join("meshes"),
+            effects_dir: assets_dir.join(EFFECTS_DIR),
             files: list
                 .files
                 .iter()
@@ -124,6 +131,9 @@ impl WatchedFiles {
         };
         let mesh = in_meshes_dir && has_extension(&["gltf", "bin", "glb"]);
         let texture = in_meshes_dir && has_extension(&["png", "jpg", "jpeg"]);
+        // The folder too: it may go or come as a whole.
+        let effects = path == self.effects_dir
+            || (path.parent() == Some(self.effects_dir.as_path()) && has_extension(&["json"]));
         let mut files = FileSet::default();
         for (index, file) in self.files.iter().enumerate() {
             if path == file {
@@ -135,6 +145,7 @@ impl WatchedFiles {
             mesh,
             texture,
             files,
+            effects,
         }
     }
 
@@ -285,12 +296,14 @@ mod tests {
         mesh: false,
         texture: false,
         files: FileSet(0),
+        effects: false,
     };
     const MESH: Changes = Changes {
         shader: false,
         mesh: true,
         texture: false,
         files: FileSet(0),
+        effects: false,
     };
 
     #[test]
@@ -317,6 +330,7 @@ mod tests {
         mesh: false,
         texture: true,
         files: FileSet(0),
+        effects: false,
     };
 
     #[test]
@@ -369,7 +383,8 @@ mod tests {
                 shader: false,
                 mesh: true,
                 texture: true,
-                files: FileSet(0)
+                files: FileSet(0),
+                effects: false,
             }
         );
     }
@@ -411,7 +426,8 @@ mod tests {
                 shader: true,
                 mesh: true,
                 texture: false,
-                files: FileSet(0)
+                files: FileSet(0),
+                effects: false,
             }
         );
     }
@@ -468,7 +484,8 @@ mod tests {
                 shader: true,
                 mesh: true,
                 texture: false,
-                files: FileSet(0)
+                files: FileSet(0),
+                effects: false,
             }
         );
         // Latency is measured from the first change, not the last.
@@ -512,5 +529,22 @@ mod tests {
         let ready = d.poll(t1 + DEBOUNCE).expect("second batch");
         assert_eq!(ready.changes, MESH);
         assert_eq!(ready.first_change, t1);
+    }
+
+    #[test]
+    fn an_effect_file_and_the_folder_of_them_are_effect_changes() {
+        let assets = Path::new("assets");
+        let watched = WatchedFiles::new(assets, &WatchList::default());
+        for path in ["effects", "effects/a.json"] {
+            assert!(watched.classify_path(&assets.join(path)).effects, "{path}");
+        }
+        for path in [
+            "effects/a.json~",
+            "effects/.a.swp",
+            "a.json",
+            "effects/b/a.json",
+        ] {
+            assert!(!watched.classify_path(&assets.join(path)).any(), "{path}");
+        }
     }
 }

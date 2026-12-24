@@ -831,6 +831,10 @@ impl App for SceneApp {
         Ok(())
     }
 
+    fn effects_changed(&mut self) {
+        self.scene.reload_effects();
+    }
+
     fn files_changed(&mut self, files: FileSet, ready: ReadyChanges) {
         let Scene { modules, world, .. } = &mut self.scene;
         modules.files_changed(world, files, ready.first_change);

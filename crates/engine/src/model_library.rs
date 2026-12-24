@@ -66,6 +66,11 @@ pub(crate) struct ModelLibrary {
 }
 
 impl ModelLibrary {
+    /// The `assets` folder that the models come from.
+    pub(crate) fn assets(&self) -> Option<&std::path::Path> {
+        self.assets.as_deref()
+    }
+
     pub(crate) fn new(assets: Option<PathBuf>) -> Self {
         Self {
             assets,

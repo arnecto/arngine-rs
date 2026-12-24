@@ -153,6 +153,9 @@ pub trait App {
     /// Some of `watch_list().files` changed. Called whether or not there is a renderer.
     fn files_changed(&mut self, _files: FileSet, _ready: ReadyChanges) {}
 
+    /// An effect file changed. Called whether or not there is a renderer.
+    fn effects_changed(&mut self) {}
+
     /// Hot reload of the shader; on an error the last good one stays.
     fn reload_shader(&mut self) -> Result<(), String> {
         Ok(())

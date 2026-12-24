@@ -278,6 +278,10 @@ impl<G: Game> App for GameApp<G> {
         self.run.app.scroll(lines);
     }
 
+    fn effects_changed(&mut self) {
+        self.run.app.effects_changed();
+    }
+
     fn files_changed(&mut self, files: FileSet, ready: ReadyChanges) {
         self.run.app.files_changed(files, ready);
     }

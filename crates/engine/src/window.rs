@@ -117,6 +117,9 @@ impl Runner {
         if !ready.changes.files.is_empty() {
             self.app.files_changed(ready.changes.files, ready);
         }
+        if ready.changes.effects {
+            self.app.effects_changed();
+        }
         if self.app.gpu_mut().is_none() {
             return;
         }
