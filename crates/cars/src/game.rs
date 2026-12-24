@@ -9,10 +9,10 @@ use crate::car_objects::{self, TYPE};
 use crate::car_type::CarType;
 use crate::hooks::CarHooks;
 use engine::module::assets::Folders;
-use engine::module::game::{Context, Module, Opened, stage_mut};
+use engine::module::game::{Context, ContextMut, Module};
 use engine::module::log;
 use engine::module::object::Value;
-use engine::module::scene::{SceneApp, module, module_mut};
+use engine::module::scene::{SceneModule, module, module_mut};
 use engine::{Error, ObjectId, Pose, Setup, Tick};
 use std::path::PathBuf;
 
@@ -104,12 +104,12 @@ impl Cars {
 }
 
 impl Module for Cars {
-    fn open(self: Box<Self>, folders: &Folders) -> Result<Opened, String> {
+    fn open(self: Box<Self>, folders: &Folders) -> Result<Box<dyn SceneModule>, String> {
         if let Some(error) = car_list::install_from(folders.assets.as_deref()) {
             eprintln!("error: {error}");
         }
         let cars = self.module(folders.assets.clone());
-        Ok(Opened::Scene(Box::new(cars)))
+        Ok(Box::new(cars))
     }
 }
 
@@ -124,8 +124,7 @@ impl CarSetup for Setup<'_> {
         if !pose.position.is_finite() || !pose.rotation.is_normalized() {
             return Err(format!("car \"{name}\": this is no place: {pose:?}").into());
         }
-        let app = stage_mut::<SceneApp>(self).ok_or(NOT_CARS)?;
-        let scene = app.scene_mut();
+        let scene = self.app_mut().scene_mut();
         if scene.module::<CarModule>().is_none() {
             return Err(NOT_CARS.into());
         }

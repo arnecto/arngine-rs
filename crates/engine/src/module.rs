@@ -14,8 +14,8 @@
 //! | draws things | [`render::RenderLayer`] | [`render::SceneRenderer::render`] |
 //! | describes objects of levels | an [`object::Catalog`] | [`level::load_file`] |
 //! | lets the editor change them | [`editor::EditScene`] | [`editor::Editor`], [`editor_ui::EditorUi`] |
-//! | adds things of its own to the engine's scene | [`scene::SceneModule`] | [`game::Opened`] |
-//! | has games played on it | [`game::Module`], [`game::Stage`] | [`crate::Program::module`] |
+//! | adds things of its own to the engine's scene | [`scene::SceneModule`] | [`scene::SceneApp::open`] |
+//! | has games played on it | [`scene::SceneModule`], [`game::Module`] | [`crate::Program::module`] |
 //! | measures itself | [`profile::Phases`] | [`profile::Profile`] |
 
 // Programs: the window, its input and the files.
@@ -57,9 +57,7 @@ pub mod window {
 // Games: what a module does for them. The game API itself is at the root of the crate.
 
 pub mod game {
-    pub use crate::game::{
-        Context, ContextMut, Module, Opened, Stage, into_app, raw_ui, stage, stage_mut,
-    };
+    pub use crate::game::{Context, ContextMut, Module, into_app, raw_ui};
 }
 
 // The simulation.

@@ -13,7 +13,7 @@ use std::any::Any;
 use glam::{Quat, Vec3};
 
 use crate::base::Pose;
-use crate::game::{Context, ContextMut, ModuleEvent, stage, stage_mut};
+use crate::game::{Context, ContextMut, ModuleEvent};
 use crate::hash::Fnv1a64;
 use crate::hot_reload::FileSet;
 use crate::level::{Level, LevelObject};
@@ -638,12 +638,12 @@ fn count_of(layout: &Layout, group: usize) -> usize {
 /// The module of type `M` of the scene that the game runs on, with its world; `None` if it
 /// runs on no such module. For the queries that a module adds to the contexts of a game.
 pub fn module<M: SceneModule>(context: &impl Context) -> Option<(&M, &World)> {
-    stage::<SceneApp>(context)?.scene().module()
+    context.app().scene().module()
 }
 
 /// `module`, to change it, for a module's commands.
 pub fn module_mut<M: SceneModule>(context: &mut impl ContextMut) -> Option<(&mut M, &mut World)> {
-    stage_mut::<SceneApp>(context)?.scene_mut().module_mut()
+    context.app_mut().scene_mut().module_mut()
 }
 
 #[cfg(all(test, feature = "editor"))]

@@ -536,7 +536,7 @@ impl SceneModule for CarModule {
     }
 }
 
-/// What a launch key changes: `car_editor::launch_key`, as an action for the scene.
+/// What a launch key changes, as an action for the scene.
 #[cfg(feature = "editor")]
 fn launch_key(layout: &Layout, key: KeyCode, selected: Option<ObjectId>) -> Option<KeyAction> {
     let (property, step) = match key {

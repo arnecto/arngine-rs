@@ -151,12 +151,12 @@ fn a_restart_and_a_change_of_level_run_like_a_fresh_load() {
     assert_eq!(played(&mut game), fresh);
 
     // The other level has its own goal and no wall.
-    let wall = game.run.stage.object("wall 2");
+    let wall = game.run.app.object("wall 2");
     assert!(wall.is_some());
     press(&mut game, "next");
     assert_eq!(game.game().starts, 4);
-    assert_eq!(game.run.stage.object("wall 2"), None);
-    assert_eq!(game.run.stage.world().props().len(), 1);
+    assert_eq!(game.run.app.object("wall 2"), None);
+    assert_eq!(game.run.app.world().props().len(), 1);
     let changed = played(&mut game);
     assert_eq!(changed.0, fresh.0);
     assert_eq!(changed.1, 0);
@@ -245,7 +245,7 @@ fn frame(
     };
     let (mut clicked, mut choice) = (0, None);
     let mut output = context.run_ui(input, |root| {
-        choice = show(&run.game, &*run.stage, &run.state, root, &mut clicked);
+        choice = show(&run.game, &run.app, &run.state, root, &mut clicked);
     });
     output.textures_delta.clear();
     let mut texts = Vec::new();

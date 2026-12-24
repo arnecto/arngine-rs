@@ -5,46 +5,47 @@ use glam::Vec3;
 use super::Error;
 use super::actions::PlayerId;
 use super::event::TimerId;
+use super::module::{Context, ContextMut};
 use super::save::SaveValue;
-use super::stage::{Context, ContextMut, Stage};
 use super::state::{Request, State, level_error};
 use crate::audio::{LoopId, PlayParams, SoundId};
 use crate::base::Pose;
+use crate::scene::SceneApp;
 use crate::world::ObjectId;
 
 /// What a game can do before anything runs. A module may add to it.
 pub struct Setup<'a> {
-    pub(super) stage: &'a mut dyn Stage,
+    pub(super) app: &'a mut SceneApp,
     pub(super) state: &'a mut State,
 }
 
 /// What a game can ask and command in a step. A module may add to it.
 pub struct Tick<'a> {
-    pub(super) stage: &'a mut dyn Stage,
+    pub(super) app: &'a mut SceneApp,
     pub(super) state: &'a mut State,
 }
 
 impl Context for Setup<'_> {
-    fn stage(&self) -> &dyn Stage {
-        self.stage
+    fn app(&self) -> &SceneApp {
+        self.app
     }
 }
 
 impl ContextMut for Setup<'_> {
-    fn stage_mut(&mut self) -> &mut dyn Stage {
-        self.stage
+    fn app_mut(&mut self) -> &mut SceneApp {
+        self.app
     }
 }
 
 impl Context for Tick<'_> {
-    fn stage(&self) -> &dyn Stage {
-        self.stage
+    fn app(&self) -> &SceneApp {
+        self.app
     }
 }
 
 impl ContextMut for Tick<'_> {
-    fn stage_mut(&mut self) -> &mut dyn Stage {
-        self.stage
+    fn app_mut(&mut self) -> &mut SceneApp {
+        self.app
     }
 }
 
@@ -53,9 +54,7 @@ impl Setup<'_> {
     /// game that loads none has the scene that the module begins with.
     pub fn level(&mut self, name: &str) -> Result<(), Error> {
         let path = self.state.level_path(name)?;
-        self.stage
-            .load(&path)
-            .map_err(|why| level_error(name, &why))
+        self.app.load(&path).map_err(|why| level_error(name, &why))
     }
 
     /// Reads a sound of the folder `sounds` in the assets, for example `horn.wav`. One that
@@ -81,18 +80,18 @@ macro_rules! queries {
         impl $context<'_> {
             /// The object with this name in the editor's list, for example "wall 2".
             pub fn object(&self, name: &str) -> Option<ObjectId> {
-                self.stage.object(name)
+                self.app.object(name)
             }
 
             /// The zone with this name.
             pub fn zone(&self, name: &str) -> Option<ObjectId> {
-                self.stage.world().passive.zones.id_of(name)
+                self.app.world().passive.zones.id_of(name)
             }
 
             /// Where an object or a zone is and how it is turned.
             pub fn pose(&self, id: ObjectId) -> Option<Pose> {
-                let zones = &self.stage.world().passive.zones;
-                self.stage
+                let zones = &self.app.world().passive.zones;
+                self.app
                     .pose(id)
                     .or_else(|| zones.get(id).map(|zone| zone.pose))
             }
@@ -232,7 +231,7 @@ impl Tick<'_> {
     /// is no unit quaternion or an object that cannot be moved. On a module, objects may
     /// not be movable at all.
     pub fn place(&mut self, object: ObjectId, pose: Pose) -> bool {
-        self.stage.put(object, pose)
+        self.app.put(object, pose)
     }
 
     /// Lets the camera follow an object from behind.

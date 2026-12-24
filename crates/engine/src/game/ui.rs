@@ -9,11 +9,12 @@ use egui::{
 
 use super::context::{queries, saved_queries};
 use super::event::TimerId;
+use super::module::Context;
 use super::save::SaveValue;
-use super::stage::{Context, Stage};
 use super::state::State;
 use crate::base::Pose;
 use crate::log;
+use crate::scene::SceneApp;
 use crate::world::ObjectId;
 
 /// From the edge of the window, and between two panels of one place, in points.
@@ -67,7 +68,7 @@ impl Place {
 
 /// What a game can ask and draw in a frame. A module may add questions to it.
 pub struct Ui<'a> {
-    stage: &'a dyn Stage,
+    app: &'a SceneApp,
     state: &'a State,
     root: &'a mut egui::Ui,
     /// The actions whose buttons were clicked, as in `Held`.
@@ -80,20 +81,20 @@ queries!(Ui);
 saved_queries!(Ui);
 
 impl Context for Ui<'_> {
-    fn stage(&self) -> &dyn Stage {
-        self.stage
+    fn app(&self) -> &SceneApp {
+        self.app
     }
 }
 
 impl<'a> Ui<'a> {
     pub(super) fn new(
-        stage: &'a dyn Stage,
+        app: &'a SceneApp,
         state: &'a State,
         root: &'a mut egui::Ui,
         clicked: &'a mut u32,
     ) -> Self {
         Self {
-            stage,
+            app,
             state,
             root,
             clicked,

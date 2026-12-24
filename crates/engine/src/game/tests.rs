@@ -50,8 +50,8 @@ const RUNNER: &str = "test.runner";
 struct Track;
 
 impl Module for Track {
-    fn open(self: Box<Self>, _folders: &Folders) -> Result<Opened, String> {
-        Ok(Opened::Scene(Box::new(TrackModule::default())))
+    fn open(self: Box<Self>, _folders: &Folders) -> Result<Box<dyn SceneModule>, String> {
+        Ok(Box::new(TrackModule::default()))
     }
 }
 
@@ -350,8 +350,8 @@ impl Desk {
     }
 
     fn x(&self) -> f32 {
-        let runner = self.app.run.stage.object("runner 1").expect("it is there");
-        let pose = self.app.run.stage.pose(runner);
+        let runner = self.app.run.app.object("runner 1").expect("it is there");
+        let pose = self.app.run.app.pose(runner);
         pose.expect("it is somewhere").position.x
     }
 }
@@ -423,7 +423,7 @@ fn draw(
     let mut clicked = 0;
     let mut output = context.run_ui(input, |root| {
         run.game
-            .ui(&mut Ui::new(&*run.stage, &run.state, root, &mut clicked));
+            .ui(&mut Ui::new(&run.app, &run.state, root, &mut clicked));
     });
     output.textures_delta.clear();
     let mut texts = Vec::new();
@@ -497,7 +497,7 @@ fn a_run_of_the_window_is_that_of_the_same_input_without_one() {
     }
     game.steps(20);
     assert_eq!(desk.game().lines, game.game().lines);
-    assert_eq!(desk.app.run.stage.state_hash(), game.state_hash());
+    assert_eq!(desk.app.run.app.state_hash(), game.state_hash());
     assert_eq!(game.players, {
         let mut players = Players::default();
         players[0].down = 1;

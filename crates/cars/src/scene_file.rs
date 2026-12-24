@@ -409,13 +409,33 @@ mod tests {
 
     use super::*;
     use crate::car::launch::Direction;
-    use crate::car::{self, CAR_REST_HEIGHT, DEFAULT_CAR, MAX_CARS};
-    use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
+    use crate::car::{self, CAR_REST_HEIGHT, MAX_CARS};
+    use crate::car_editor::tests::{self as car_editor, Editor};
+    use crate::car_module::tests::{scene as scene_with, view};
     use crate::car_objects::{SPEED, SPIN};
     use crate::vehicle::CarInput;
+    use engine::module::editor;
     use engine::module::editor::Command;
+    use engine::module::input::KeyCode;
+    use engine::module::level::files::LevelFiles;
     use engine::module::level::{DIR_NAME, MAX_FILE_BYTES, list_levels};
     use engine::module::obstacle::MAX_OBSTACLES;
+    use engine::module::scene::Scene;
+
+    type Files = LevelFiles<Scene>;
+
+    fn new_scene() -> Scene {
+        scene_with(None, CarType::SEDAN)
+    }
+
+    fn car_object(scene: &Scene) -> engine::module::world::ObjectId {
+        scene.object("sedan 1").expect("the car")
+    }
+
+    /// What the editor saves of a scene, as `SceneData`.
+    fn captured(scene: &Scene, sun: Sun) -> SceneData {
+        SceneData::from(editor::capture(scene, sun))
+    }
 
     /// A fresh, empty directory for one test.
     fn temp_dir(test: &str) -> PathBuf {
@@ -426,8 +446,8 @@ mod tests {
         dir
     }
 
-    fn add(editor: &mut Editor, sim: &mut CarSim, kind: ObstacleKind, at: Vec3) {
-        car_editor::add(editor, sim, kind.addition().label, at, Vec3::X);
+    fn add(editor: &mut Editor, live: &mut Scene, kind: ObstacleKind, at: Vec3) {
+        car_editor::add(editor, live, kind.addition().label, at, Vec3::X);
     }
 
     fn default_scene() -> SceneData {
@@ -437,40 +457,40 @@ mod tests {
 
     /// A scene with values that are not round decimals.
     fn edited_scene() -> SceneData {
-        let mut sim = CarSim::new();
+        let mut live = new_scene();
         let mut editor = Editor::default();
         editor.toggle();
-        editor.select(Some(DEFAULT_CAR.object()));
-        editor.set_position(&mut sim, Vec3::new(12.345_678, 3.3, -7.1));
-        editor.set_angles(&mut sim, [33.3, -12.7, 101.1]);
+        editor.select(Some(car_object(&live)));
+        editor.set_position(&mut live, Vec3::new(12.345_678, 3.3, -7.1));
+        editor.set_angles(&mut live, [33.3, -12.7, 101.1]);
         add(
             &mut editor,
-            &mut sim,
+            &mut live,
             ObstacleKind::Pillar,
             Vec3::new(-40.123, 0.0, 17.77),
         );
-        editor.command(&mut sim, Command::YawLeft);
+        editor.command(&mut live, Command::YawLeft);
         add(
             &mut editor,
-            &mut sim,
+            &mut live,
             ObstacleKind::Wall,
             Vec3::new(60.5, 0.0, -0.1),
         );
         add(
             &mut editor,
-            &mut sim,
+            &mut live,
             ObstacleKind::Ramp,
             Vec3::new(20.0, 0.0, 5.0),
         );
-        let car = DEFAULT_CAR.object();
-        editor.set_value(&mut sim, car, SPEED, Value::Integer(77));
-        while sim.layout().cars[0].launch.direction != Direction::Left {
-            car_editor::launch_key(&mut editor, &mut sim, LaunchKey::Turn);
+        let car = car_object(&live);
+        editor.set_value(&mut live, car, SPEED, Value::Integer(77));
+        while view(&live).layout().cars[0].launch.direction != Direction::Left {
+            car_editor::launch_key(&mut editor, &mut live, KeyCode::KeyT);
         }
-        editor.set_value(&mut sim, car, SPIN, Value::Integers([-90, 45, 0]));
+        editor.set_value(&mut live, car, SPIN, Value::Integers([-90, 45, 0]));
         let mut sun = Sun::default();
         sun.set_angles(123.456, 17.3);
-        SceneData::capture(&sim, sun)
+        captured(&live, sun)
     }
 
     #[test]
@@ -904,26 +924,26 @@ mod tests {
         let dir = temp_dir("extras");
         let scene = scene_with_extras();
         save_file(&dir.join("extras.json"), &scene).expect("saves");
-        let mut sim = CarSim::new();
+        let mut live = new_scene();
         let mut editor = Editor::default();
         editor.toggle();
         let mut sun = Sun::default();
-        let mut files = SceneFiles::new(Some(dir.clone()), None, &sim, sun);
-        files.load("extras", &mut sim, &mut editor, &mut sun);
+        let mut files = Files::new(Some(dir.clone()), None, &live, sun);
+        files.load("extras", &mut live, &mut editor, &mut sun);
         let message = files.message().map(|m| m.text.clone()).unwrap_or_default();
         assert!(message.contains("traffic.cone"), "{message}");
-        assert!(!files.unsaved(&sim, sun));
-        let extras = sim.world().passive.clone();
+        assert!(!files.unsaved(&live, sun));
+        let extras = live.world().passive.clone();
         assert_eq!((extras.zones.len(), extras.unknown.len()), (1, 1));
-        editor.restore_default(&mut sim);
-        assert!(sim.world().passive.zones.is_empty() && files.unsaved(&sim, sun));
-        editor.undo(&mut sim, &mut sun);
-        assert_eq!(sim.world().passive, extras);
-        editor.undo(&mut sim, &mut sun);
-        assert!(sim.world().passive.zones.is_empty());
-        editor.redo(&mut sim, &mut sun);
-        assert_eq!(sim.world().passive, extras);
-        files.save(&sim, sun);
+        editor.restore_default(&mut live);
+        assert!(live.world().passive.zones.is_empty() && files.unsaved(&live, sun));
+        editor.undo(&mut live, &mut sun);
+        assert_eq!(live.world().passive, extras);
+        editor.undo(&mut live, &mut sun);
+        assert!(live.world().passive.zones.is_empty());
+        editor.redo(&mut live, &mut sun);
+        assert_eq!(live.world().passive, extras);
+        files.save(&live, sun);
         let saved = load_file(&dir.join("extras.json")).expect("loads");
         assert_bits_equal(&saved, &scene);
         let _ = fs::remove_dir_all(&dir);
@@ -1137,74 +1157,75 @@ mod tests {
     #[test]
     fn the_panel_saves_loads_asks_before_replacing_and_load_can_be_undone() {
         let dir = temp_dir("panel");
-        let mut sim = CarSim::new();
+        let mut live = new_scene();
         let mut editor = Editor::default();
         editor.toggle();
         let mut sun = Sun::default();
-        let mut files = SceneFiles::new(Some(dir.clone()), None, &sim, sun);
+        let mut files = Files::new(Some(dir.clone()), None, &live, sun);
         assert_eq!(files.name, "untitled");
-        assert!(!files.unsaved(&sim, sun));
+        assert!(!files.unsaved(&live, sun));
         files.name = "../evil".to_string();
-        files.save(&sim, sun);
+        files.save(&live, sun);
         assert!(files.message().is_some_and(|m| m.error));
         files.name = "first".to_string();
-        files.save(&sim, sun);
+        files.save(&live, sun);
         assert!(
             files.message().is_some_and(|m| !m.error),
             "{:?}",
             files.message()
         );
-        let saved = SceneData::capture(&sim, sun);
+        let saved = captured(&live, sun);
         // Change everything, then load: the saved scene is back, and one undo brings
         // the changes back.
         add(
             &mut editor,
-            &mut sim,
+            &mut live,
             ObstacleKind::Wall,
             Vec3::new(30.0, 0.0, 30.0),
         );
-        editor.set_value(&mut sim, DEFAULT_CAR.object(), SPEED, Value::Integer(40));
+        let car = car_object(&live);
+        editor.set_value(&mut live, car, SPEED, Value::Integer(40));
         sun.set_angles(200.0, 30.0);
-        assert!(files.unsaved(&sim, sun));
-        let changed = SceneData::capture(&sim, sun);
-        files.load("first", &mut sim, &mut editor, &mut sun);
+        assert!(files.unsaved(&live, sun));
+        let changed = captured(&live, sun);
+        files.load("first", &mut live, &mut editor, &mut sun);
         let message = files.message().map(|m| m.text.clone()).unwrap_or_default();
         assert!(message.contains("Ctrl+Z"), "{message}");
-        let now = SceneData::capture;
-        assert_eq!(now(&sim, sun), saved);
-        assert!(!files.unsaved(&sim, sun));
-        editor.undo(&mut sim, &mut sun);
-        assert_eq!(now(&sim, sun), changed);
-        assert!(files.unsaved(&sim, sun));
-        editor.redo(&mut sim, &mut sun);
-        assert_eq!(now(&sim, sun), saved);
+        let now = captured;
+        assert_eq!(now(&live, sun), saved);
+        assert!(!files.unsaved(&live, sun));
+        editor.undo(&mut live, &mut sun);
+        assert_eq!(now(&live, sun), changed);
+        assert!(files.unsaved(&live, sun));
+        editor.redo(&mut live, &mut sun);
+        assert_eq!(now(&live, sun), saved);
         // Saving under another existing name asks first; saving the current file does not.
         files.name = "second".to_string();
-        files.save(&sim, sun);
+        files.save(&live, sun);
         files.name = "first".to_string();
-        files.save(&sim, sun);
+        files.save(&live, sun);
         assert!(files.message().is_some_and(|m| m.error), "asks");
-        files.save(&sim, sun);
+        files.save(&live, sun);
         assert!(files.message().is_some_and(|m| !m.error), "replaces");
-        files.save(&sim, sun);
+        files.save(&live, sun);
         assert!(files.message().is_some_and(|m| !m.error), "own file");
         files.name = "second".to_string();
-        files.save(&sim, sun);
+        files.save(&live, sun);
         assert!(files.message().is_some_and(|m| m.error), "asks again");
         // A broken or missing file changes nothing.
         fs::write(dir.join("broken.json"), "{").expect("writes");
         add(
             &mut editor,
-            &mut sim,
+            &mut live,
             ObstacleKind::Pillar,
             Vec3::new(-30.0, 0.0, 30.0),
         );
-        let before = now(&sim, sun);
+        let before = now(&live, sun);
         for name in ["broken", "missing", "a/b"] {
-            files.load(name, &mut sim, &mut editor, &mut sun);
+            files.load(name, &mut live, &mut editor, &mut sun);
             assert!(files.message().is_some_and(|m| m.error), "{name}");
             assert_eq!(files.name, "second", "a failed load keeps the name");
-            assert_eq!(now(&sim, sun), before, "{name}");
+            assert_eq!(now(&live, sun), before, "{name}");
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1232,11 +1253,11 @@ mod tests {
         );
         // A file where the directory should be is an error, not a panic.
         assert!(list_levels(&dir.join("notes.txt")).is_err());
-        let sim = CarSim::new();
-        let mut files = SceneFiles::new(Some(dir.join("notes.txt")), None, &sim, Sun::default());
+        let live = new_scene();
+        let mut files = Files::new(Some(dir.join("notes.txt")), None, &live, Sun::default());
         files.refresh_list();
         assert!(files.listed().is_err());
-        let mut nowhere = SceneFiles::new(None, None, &sim, Sun::default());
+        let mut nowhere = Files::new(None, None, &live, Sun::default());
         nowhere.refresh_list();
         assert!(nowhere.listed().is_err());
         let _ = fs::remove_dir_all(&dir);
@@ -1247,11 +1268,11 @@ mod tests {
         let dir = temp_dir("start");
         let path = dir.join("crash.json");
         save_file(&path, &default_scene()).expect("saves");
-        let sim = CarSim::new();
-        let files = SceneFiles::new(Some(dir.clone()), Some(&path), &sim, Sun::default());
+        let live = new_scene();
+        let files = Files::new(Some(dir.clone()), Some(&path), &live, Sun::default());
         assert_eq!(files.name, "crash");
         assert_eq!(files.current(), Some("crash"));
-        let elsewhere = SceneFiles::new(Some(dir.join("other")), Some(&path), &sim, Sun::default());
+        let elsewhere = Files::new(Some(dir.join("other")), Some(&path), &live, Sun::default());
         assert_eq!(elsewhere.name, "crash");
         assert_eq!(elsewhere.current(), None);
         let _ = fs::remove_dir_all(&dir);

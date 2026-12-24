@@ -12,10 +12,10 @@ mod actions;
 mod context;
 mod event;
 mod headless;
+mod module;
 mod program;
 mod run;
 mod save;
-mod stage;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -26,10 +26,10 @@ pub use actions::PlayerId;
 pub use context::{Setup, Tick};
 pub use event::{Event, ModuleEvent, TimerId};
 pub use headless::Headless;
+pub use module::{Context, ContextMut, Module};
 pub use program::Program;
 pub use program::into_app;
 pub use save::SaveValue;
-pub use stage::{Context, ContextMut, Module, Opened, Stage, stage, stage_mut};
 pub use ui::{Panel, Place, Ui, raw_ui};
 
 /// A game: its rules, its score, what it shows. `Program` runs it, with a window or without.

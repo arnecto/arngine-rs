@@ -1,5 +1,5 @@
-//! The program of a `Scene`: it draws it, lets it be edited, saved and loaded, and is the
-//! stage that a game without a module of its own is played on (`docs/PLAN_SCENE.md`).
+//! The program of a `Scene`: it draws it, lets it be edited, saved and loaded, and is what
+//! games are played on (`docs/PLAN_SCENE.md`).
 //!
 //! The order of the frame is that of the programs on a module: the UI is built from the
 //! camera of the frame before, the scene is drawn, and then a grabbed object follows the
@@ -18,7 +18,7 @@ use crate::app::{App, KeyPress};
 use crate::assets::Folders;
 use crate::base::Pose;
 use crate::fly_camera::{self, FlyInput};
-use crate::game::{ModuleEvent, Stage};
+use crate::game::ModuleEvent;
 use crate::gpu::{Gpu, RenderOptions};
 use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
 use crate::input::{Binding, Input, KeyCode};
@@ -80,7 +80,7 @@ impl SceneApp {
     }
 
     /// The program on the scene of `modules`, beginning with the level in the file
-    /// `start`, if there is one, else with the modules' first scene. Unlike `Stage::load`
+    /// `start`, if there is one, else with the modules' first scene. Unlike `load`
     /// it says nothing of what in the file is unknown: whoever named the file has read it.
     pub fn open(
         folders: &Folders,
@@ -156,8 +156,8 @@ impl SceneApp {
         }
     }
 
-    /// Whether edit mode has paused the scene.
-    fn is_editing(&self) -> bool {
+    /// Whether edit mode has paused the scene, in which there are no steps.
+    pub(crate) fn editing(&self) -> bool {
         #[cfg(feature = "editor")]
         let editing = self.editor.active();
         #[cfg(not(feature = "editor"))]
@@ -202,7 +202,7 @@ impl SceneApp {
     /// wants; whether one did.
     fn module_key(&mut self, key: KeyCode, repeat: bool) -> bool {
         let context = KeyContext {
-            editing: self.is_editing(),
+            editing: self.editing(),
             repeat,
             selected: self.selected(),
         };
@@ -258,6 +258,89 @@ impl SceneApp {
         let first = reports.find(|report| !report.lines.is_empty());
         first.map_or("Data", |report| report.title)
     }
+
+    /// Puts the level in the file in place of what there is, as it is at its beginning. On
+    /// an error nothing has changed.
+    pub(crate) fn load(&mut self, path: &Path) -> Result<(), String> {
+        let level =
+            level::load_file(path, self.scene.catalog()).map_err(|error| error.to_string())?;
+        if let Some(warning) = level.unknown.warning() {
+            log::warning("level", format_args!("{}: {warning}", path.display()));
+        }
+        self.begin_level(path, &level);
+        Ok(())
+    }
+
+    /// Puts the level back as `load` left it, with what was added since, and drops what has
+    /// been commanded. It runs like a fresh load.
+    pub(crate) fn restart(&mut self) {
+        self.scene.reset();
+        if self.level_loaded {
+            self.scene.begin();
+        }
+    }
+
+    pub(crate) fn world(&self) -> &World {
+        self.scene.world()
+    }
+
+    /// The object that the editor lists under `name`.
+    pub(crate) fn object(&self, name: &str) -> Option<ObjectId> {
+        self.scene.object(name)
+    }
+
+    /// Where an object is now.
+    pub(crate) fn pose(&self, id: ObjectId) -> Option<Pose> {
+        self.scene.pose(id)
+    }
+
+    /// The modules' and those that the game has moved.
+    pub(crate) fn movers(&self, each: &mut dyn FnMut(ObjectId, Vec3)) {
+        self.scene.movers(each);
+    }
+
+    /// Moves an object of the level there at once, in the running scene alone: a restart
+    /// puts it back. The object becomes one of the `movers`. Returns whether it did: not
+    /// for an object that cannot be moved, nor to a place that is none.
+    pub(crate) fn put(&mut self, id: ObjectId, pose: Pose) -> bool {
+        self.scene.put(id, pose)
+    }
+
+    /// Runs one fixed step with what the game has commanded since the last one.
+    pub(crate) fn advance(&mut self) {
+        self.scene.advance();
+    }
+
+    /// Gives `each` what happened in the last step, in its order.
+    pub(crate) fn events(&self, each: &mut dyn FnMut(ModuleEvent)) {
+        self.scene.events(each);
+    }
+
+    /// Changes each time the scene is put back to the beginning of its level or gets
+    /// another one, so that the game can start anew.
+    pub(crate) fn restarts(&self) -> u64 {
+        self.scene.restarts()
+    }
+
+    /// What the camera follows from the next frame on; `None` is the modules' own choice.
+    pub(crate) fn follow(&mut self, id: Option<ObjectId>) {
+        self.camera.set_follow(id);
+    }
+
+    /// Eye and target of the last drawn frame.
+    pub(crate) fn view(&self) -> Option<(Vec3, Vec3)> {
+        self.camera.last_view()
+    }
+
+    /// `App::gpu_mut` to read only: the game's UI is built while the program is read.
+    pub(crate) fn gpu(&self) -> Option<&Gpu> {
+        self.renderer.as_ref().map(|renderer| renderer.gpu())
+    }
+
+    /// The hash of the simulation's state.
+    pub(crate) fn state_hash(&self) -> u64 {
+        self.scene.state_hash()
+    }
 }
 
 impl App for SceneApp {
@@ -308,7 +391,7 @@ impl App for SceneApp {
     }
 
     fn step(&mut self, input: &Input) {
-        if !self.is_editing() {
+        if !self.editing() {
             for module in &mut self.scene.modules.0 {
                 module.drive(input);
             }
@@ -317,7 +400,7 @@ impl App for SceneApp {
     }
 
     fn scripted_step(&mut self, tick: u64) {
-        if !self.is_editing() {
+        if !self.editing() {
             for module in &mut self.scene.modules.0 {
                 module.scripted(tick);
             }
@@ -385,7 +468,7 @@ impl App for SceneApp {
 
     /// Only in edit mode.
     fn ui_takes_keys(&self) -> bool {
-        self.is_editing()
+        self.editing()
     }
 
     #[cfg(feature = "editor")]
@@ -394,7 +477,7 @@ impl App for SceneApp {
     }
 
     fn render(&mut self, ui: Option<&mut UiLayer>) {
-        let editing = self.is_editing();
+        let editing = self.editing();
         for module in &mut self.scene.modules.0 {
             module.before_frame(&mut self.scene.world, editing);
         }
@@ -458,7 +541,7 @@ impl App for SceneApp {
     /// the camera moves.
     #[cfg_attr(not(feature = "editor"), expect(unused_variables))]
     fn after_render(&mut self, seconds: f32, cursor: Option<(f64, f64)>) {
-        let editing = self.is_editing();
+        let editing = self.editing();
         if self.renderer.is_none() {
             return;
         }
@@ -599,78 +682,6 @@ impl App for SceneApp {
     }
 }
 
-impl Stage for SceneApp {
-    fn load(&mut self, path: &Path) -> Result<(), String> {
-        let level =
-            level::load_file(path, self.scene.catalog()).map_err(|error| error.to_string())?;
-        if let Some(warning) = level.unknown.warning() {
-            log::warning("level", format_args!("{}: {warning}", path.display()));
-        }
-        self.begin_level(path, &level);
-        Ok(())
-    }
-
-    fn restart(&mut self) {
-        self.scene.reset();
-        if self.level_loaded {
-            self.scene.begin();
-        }
-    }
-
-    fn world(&self) -> &World {
-        self.scene.world()
-    }
-
-    fn object(&self, name: &str) -> Option<ObjectId> {
-        self.scene.object(name)
-    }
-
-    fn pose(&self, id: ObjectId) -> Option<Pose> {
-        self.scene.pose(id)
-    }
-
-    /// The modules' and those that the game has moved.
-    fn movers(&self, each: &mut dyn FnMut(ObjectId, Vec3)) {
-        self.scene.movers(each);
-    }
-
-    fn put(&mut self, id: ObjectId, pose: Pose) -> bool {
-        self.scene.put(id, pose)
-    }
-
-    fn advance(&mut self) {
-        self.scene.advance();
-    }
-
-    fn events(&self, each: &mut dyn FnMut(ModuleEvent)) {
-        self.scene.events(each);
-    }
-
-    fn restarts(&self) -> u64 {
-        self.scene.restarts()
-    }
-
-    fn editing(&self) -> bool {
-        self.is_editing()
-    }
-
-    fn follow(&mut self, id: Option<ObjectId>) {
-        self.camera.set_follow(id);
-    }
-
-    fn view(&self) -> Option<(Vec3, Vec3)> {
-        self.camera.last_view()
-    }
-
-    fn gpu(&self) -> Option<&Gpu> {
-        self.renderer.as_ref().map(|renderer| renderer.gpu())
-    }
-
-    fn state_hash(&self) -> u64 {
-        self.scene.state_hash()
-    }
-}
-
 #[cfg(all(test, feature = "editor"))]
 mod tests {
     use super::*;
@@ -699,7 +710,7 @@ mod tests {
         let (mut app, mut input) = (app(), Input::default());
         let status = press(&mut app, KeyCode::KeyE, &mut input).expect("a key of the editor");
         assert!(status.starts_with("EDIT"), "{status}");
-        assert!(Stage::editing(&app) && app.ui_takes_keys());
+        assert!(app.editing() && app.ui_takes_keys());
         app.step(&input);
         assert_eq!(app.scene.world().time(), 0.0);
         let status = press(&mut app, KeyCode::KeyE, &mut input).expect("a key of the editor");
@@ -711,14 +722,14 @@ mod tests {
     #[test]
     fn r_and_enter_begin_again_and_enter_leaves_edit_mode() {
         let (mut app, mut input) = (app(), Input::default());
-        let start = Stage::restarts(&app);
+        let start = app.restarts();
         app.step(&input);
         press(&mut app, KeyCode::KeyR, &mut input);
-        assert_eq!(Stage::restarts(&app), start + 1);
+        assert_eq!(app.restarts(), start + 1);
         assert_eq!(app.scene.world().time(), 0.0);
         press(&mut app, KeyCode::KeyE, &mut input);
         press(&mut app, KeyCode::Enter, &mut input);
-        assert!(!Stage::editing(&app));
+        assert!(!app.editing());
     }
 
     #[test]

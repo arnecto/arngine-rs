@@ -55,6 +55,6 @@ impl<G: Game> Headless<G> {
     /// The hash of the simulation's state, to compare two runs. What the game itself keeps
     /// is not in it.
     pub fn state_hash(&self) -> u64 {
-        self.run.stage.state_hash()
+        self.run.app.state_hash()
     }
 }

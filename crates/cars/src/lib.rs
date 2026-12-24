@@ -4,8 +4,8 @@
 pub mod breakage;
 pub mod car;
 pub mod car_body;
-#[cfg(feature = "editor")]
-pub mod car_editor;
+#[cfg(all(test, feature = "editor"))]
+mod car_editor;
 pub mod car_list;
 pub mod car_model;
 pub mod car_module;

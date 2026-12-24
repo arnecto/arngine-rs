@@ -16,13 +16,13 @@ use winit::window::Window;
 use super::Game;
 use super::actions::Players;
 use super::run::Run;
-use super::stage::Stage;
 use super::state::{Request, State};
 use super::ui::{Choice, Ui};
 use crate::app::{App, KeyPress};
 use crate::gpu::{Gpu, RenderOptions};
 use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
 use crate::input::{Binding, Input, KeyCode};
+use crate::scene::SceneApp;
 use crate::ui_layer::UiLayer;
 
 /// What opens the editor: the module knows it as E.
@@ -54,7 +54,7 @@ impl<G: Game> GameApp<G> {
     }
 
     fn editing(&self) -> bool {
-        self.run.stage.editing()
+        self.run.app.editing()
     }
 
     /// Counts `actions` as begun, for the next step.
@@ -89,12 +89,12 @@ impl<G: Game> GameApp<G> {
 /// told.
 pub(super) fn show<G: Game>(
     game: &G,
-    stage: &dyn Stage,
+    app: &SceneApp,
     state: &State,
     root: &mut egui::Ui,
     clicked: &mut u32,
 ) -> Option<Choice> {
-    let mut ui = Ui::new(stage, state, root, clicked);
+    let mut ui = Ui::new(app, state, root, clicked);
     game.ui(&mut ui);
     if state.paused && !game.pause_menu(&mut ui) {
         return ui.default_menu();
@@ -105,11 +105,11 @@ pub(super) fn show<G: Game>(
 impl<G: Game> App for GameApp<G> {
     /// Those of the module, for its editor; a game's own are not in the list.
     fn bindings(&self) -> &'static [Binding] {
-        self.run.stage.bindings()
+        self.run.app.bindings()
     }
 
     fn watch_list(&self) -> WatchList {
-        self.run.stage.watch_list()
+        self.run.app.watch_list()
     }
 
     fn create_renderer(
@@ -119,16 +119,16 @@ impl<G: Game> App for GameApp<G> {
         assets_dir: Option<PathBuf>,
         measure: bool,
     ) -> Result<(), String> {
-        let stage = &mut self.run.stage;
-        stage.create_renderer(window, options, assets_dir, measure)
+        let app = &mut self.run.app;
+        app.create_renderer(window, options, assets_dir, measure)
     }
 
     fn gpu_mut(&mut self) -> Option<&mut Gpu> {
-        self.run.stage.gpu_mut()
+        self.run.app.gpu_mut()
     }
 
     fn ready(&self) -> bool {
-        self.run.stage.ready()
+        self.run.app.ready()
     }
 
     fn step(&mut self, input: &Input) {
@@ -141,7 +141,7 @@ impl<G: Game> App for GameApp<G> {
     }
 
     fn update(&mut self, input: &Input, seconds: f32) {
-        self.run.stage.update(input, seconds);
+        self.run.app.update(input, seconds);
         let editing = self.editing();
         if editing != self.edited {
             self.edited = editing;
@@ -156,23 +156,23 @@ impl<G: Game> App for GameApp<G> {
 
     fn ui_theme(&self) -> Option<fn(&egui::Context)> {
         // The game's own widgets have their colours, whatever the theme.
-        Some(self.run.stage.ui_theme().unwrap_or(|_| {}))
+        Some(self.run.app.ui_theme().unwrap_or(|_| {}))
     }
 
     fn build_ui(&mut self, layer: &mut UiLayer, window: &Window, seconds: f32) -> bool {
         if self.editing() {
-            return self.run.stage.build_ui(layer, window, seconds);
+            return self.run.app.build_ui(layer, window, seconds);
         }
         let Run {
-            game, stage, state, ..
+            game, app, state, ..
         } = &self.run;
         let begun = &mut self.begun;
-        let Some(gpu) = stage.gpu() else {
+        let Some(gpu) = app.gpu() else {
             return false;
         };
         let mut choice = None;
         layer.run(window, gpu, |root| {
-            choice = show(game, &**stage, state, root, begun);
+            choice = show(game, app, state, root, begun);
         });
         if let Some(choice) = choice {
             self.choose(choice);
@@ -201,12 +201,12 @@ impl<G: Game> App for GameApp<G> {
     }
 
     fn ui_takes_keys(&self) -> bool {
-        self.run.stage.ui_takes_keys()
+        self.run.app.ui_takes_keys()
     }
 
     fn status(&self) -> Option<String> {
         if self.editing() {
-            self.run.stage.status()
+            self.run.app.status()
         } else {
             cfg!(feature = "editor").then(|| PLAYING.to_string())
         }
@@ -214,23 +214,23 @@ impl<G: Game> App for GameApp<G> {
 
     fn render(&mut self, ui: Option<&mut UiLayer>) {
         let followed = self.run.state.followed;
-        self.run.stage.follow(followed);
-        self.run.stage.render(ui);
+        self.run.app.follow(followed);
+        self.run.app.render(ui);
     }
 
     fn after_render(&mut self, seconds: f32, cursor: Option<(f64, f64)>) {
-        self.run.stage.after_render(seconds, cursor);
-        if let Some((eye, target)) = self.run.stage.view() {
+        self.run.app.after_render(seconds, cursor);
+        if let Some((eye, target)) = self.run.app.view() {
             self.run.state.audio.set_listener(eye, target - eye);
         }
     }
 
     fn resize(&mut self, width: u32, height: u32) {
-        self.run.stage.resize(width, height);
+        self.run.app.resize(width, height);
     }
 
     fn holds_key(&self, press: KeyPress, input: &Input) -> bool {
-        !self.editing() || self.run.stage.holds_key(press, input)
+        !self.editing() || self.run.app.holds_key(press, input)
     }
 
     fn key(&mut self, press: KeyPress, input: &mut Input) -> Option<String> {
@@ -244,11 +244,11 @@ impl<G: Game> App for GameApp<G> {
                 key: KeyCode::KeyE,
                 ..press
             };
-            self.run.stage.key(toggle, input);
+            self.run.app.key(toggle, input);
             return self.status();
         }
         if self.editing() {
-            self.run.stage.key(press, input);
+            self.run.app.key(press, input);
             return self.status();
         }
         if pressed && !repeat {
@@ -258,34 +258,34 @@ impl<G: Game> App for GameApp<G> {
     }
 
     fn left_button(&mut self, pressed: bool, cursor: Option<(f64, f64)>) -> bool {
-        self.run.stage.left_button(pressed, cursor)
+        self.run.app.left_button(pressed, cursor)
     }
 
     fn cursor_moved(&mut self, cursor: (f64, f64), turn: Option<(f32, f32)>) {
-        self.run.stage.cursor_moved(cursor, turn);
+        self.run.app.cursor_moved(cursor, turn);
     }
 
     fn scroll(&mut self, lines: f32) {
-        self.run.stage.scroll(lines);
+        self.run.app.scroll(lines);
     }
 
     fn files_changed(&mut self, files: FileSet, ready: ReadyChanges) {
-        self.run.stage.files_changed(files, ready);
+        self.run.app.files_changed(files, ready);
     }
 
     fn reload_shader(&mut self) -> Result<(), String> {
-        self.run.stage.reload_shader()
+        self.run.app.reload_shader()
     }
 
     fn reload_mesh(&mut self) -> Option<Result<Option<String>, String>> {
-        self.run.stage.reload_mesh()
+        self.run.app.reload_mesh()
     }
 
     fn reload_texture(&mut self) -> Option<Result<bool, String>> {
-        self.run.stage.reload_texture()
+        self.run.app.reload_texture()
     }
 
     fn take_measurements(&mut self) -> Option<Box<dyn Any>> {
-        self.run.stage.take_measurements()
+        self.run.app.take_measurements()
     }
 }
