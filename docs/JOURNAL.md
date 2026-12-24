@@ -1607,3 +1607,6 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Choices: one effect to a file, named after it; what a file leaves out is as in the built-in effect of its name, else of its shape; a value out of range is an error and not clamped, so that the last good file stays whole; a new effect without a trigger is loaded for step 3 and nothing emits it; the built-in effects' switches do not switch own effects, the switch of all does; particles carry a copy of their effect, so that a reload changes none that lives.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures are unchanged with the example file present. Hot reload tried in the running window by writing a broken, a good and an out-of-range file and deleting it (console lines as expected); the example seen in screenshots.
 - Not verified: by the owner's eye, a change of a living file's look seen on screen, Linux.
+
+### 2026-12-24 - example effect removed - main session
+- The owner tried step 2 and asked for the example `crate-confetti.json` to be removed before the merge: the engine ships no effect files of its own.
