@@ -20,7 +20,7 @@ const QUIET_STEPS: u64 = 10;
 const MOST: usize = 16;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Impact {
+pub(crate) struct Impact {
     pub at: Vec3,
     /// From the thing that stood firmer towards the other side, of length 1.
     pub out: Vec3,
@@ -93,9 +93,14 @@ impl Impacts {
         self.found.clear();
     }
 
+    pub(super) fn found(&self) -> &[Impact] {
+        &self.found
+    }
+
     pub(super) fn before_step(&mut self, world: &World) {
         self.ready = !(world.solids().is_empty() && world.loose().is_empty());
         if !self.ready {
+            self.found.clear();
             return;
         }
         self.motions.clear();

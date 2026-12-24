@@ -12,7 +12,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value as Json};
 
-use super::{BuiltinEffect, DUST_SPEED, Effect, SHARD_SPEED, SPARK_SPEED, Shape};
+use super::{BuiltinEffect, DUST_SPEED, Effect, ParticleShape, SHARD_SPEED, SPARK_SPEED};
 use crate::log;
 
 /// The folder of the effect files, in the assets.
@@ -72,7 +72,7 @@ impl BuiltinEffect {
         }
     }
 
-    fn named(name: &str) -> Option<Self> {
+    pub(super) fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|effect| effect.name() == name)
     }
 
@@ -176,9 +176,8 @@ fn file_names(folder: &Path) -> io::Result<Vec<String>> {
             continue;
         }
         let name = file.file_stem().and_then(|stem| stem.to_str());
-        let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c);
         match name {
-            Some(name) if name.len() <= MAX_NAME && name.chars().all(valid) => {
+            Some(name) if is_name(name) => {
                 names.push(name.to_string());
             }
             _ => log::warning(
@@ -202,6 +201,12 @@ fn file_names(folder: &Path) -> io::Result<Vec<String>> {
         names.truncate(MAX_FILES);
     }
     Ok(names)
+}
+
+/// Whether an effect can be called `name`.
+pub(super) fn is_name(name: &str) -> bool {
+    let valid = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c);
+    !name.is_empty() && name.len() <= MAX_NAME && name.chars().all(valid)
 }
 
 fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
@@ -271,18 +276,18 @@ pub(super) fn parse(name: &str, text: &[u8]) -> Result<(Definition, Vec<String>)
     let shape = match fields.get("shape") {
         None => None,
         Some(value) => Some(match value.as_str() {
-            Some("spark") => Shape::Spark,
-            Some("dust") => Shape::Dust,
-            Some("shard") => Shape::Shard,
+            Some("spark") => ParticleShape::Spark,
+            Some("dust") => ParticleShape::Dust,
+            Some("shard") => ParticleShape::Shard,
             _ => return Err("`shape` must be \"spark\", \"dust\" or \"shard\"".to_string()),
         }),
     };
     let builtin = BuiltinEffect::named(name);
     let base = match (builtin, shape) {
         (Some(builtin), _) => builtin,
-        (None, Some(Shape::Spark)) => BuiltinEffect::Sparks,
-        (None, Some(Shape::Dust)) => BuiltinEffect::Dust,
-        (None, Some(Shape::Shard)) => BuiltinEffect::Shards,
+        (None, Some(ParticleShape::Spark)) => BuiltinEffect::Sparks,
+        (None, Some(ParticleShape::Dust)) => BuiltinEffect::Dust,
+        (None, Some(ParticleShape::Shard)) => BuiltinEffect::Shards,
         (None, None) => return Err("`shape` is missing".to_string()),
     };
     let base = base.definition();

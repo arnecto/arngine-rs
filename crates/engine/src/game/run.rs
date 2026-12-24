@@ -110,6 +110,15 @@ impl<G: Game> Run<G> {
             ..
         } = self;
         app.events(&mut |event| events.push(Event::Module(event)));
+        events.extend(app.impacts().iter().filter_map(|impact| {
+            let [first, second] = impact.models;
+            Some(Event::Impact {
+                object: first.or(second)?,
+                other: first.and(second),
+                position: impact.at,
+                speed: impact.speed,
+            })
+        }));
         movers.clear();
         app.movers(&mut |id, position| movers.push((id, position)));
         let zones = &app.world().passive.zones;

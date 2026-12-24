@@ -2,7 +2,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
-use crate::effects::{DUST, SHARDS, SPARKS};
+use crate::effects::Effect;
+
+/// That two effects are the same in all they are.
+#[track_caller]
+fn same(a: Effect, b: Effect) {
+    assert_eq!(format!("{a:?}"), format!("{b:?}"));
+}
 
 /// An `assets` folder of its own, removed at the end.
 struct Assets(PathBuf);
@@ -44,11 +50,17 @@ fn read(name: &str, text: &str) -> Result<(Definition, Vec<String>), String> {
 fn what_a_file_leaves_out_is_as_in_the_built_in_effect() {
     let (sparks, unknown) = read("sparks", r#"{"count": 3}"#).expect("good");
     assert!(unknown.is_empty());
-    assert_eq!(sparks.effect, Effect { count: 3, ..SPARKS });
+    same(
+        sparks.effect,
+        Effect {
+            count: 3,
+            ..Effect::SPARKS
+        },
+    );
     assert_eq!(sparks.trigger.expect("kept").min_speed, SPARK_SPEED);
 
     let (own, _) = read("smoke", r#"{"shape": "dust"}"#).expect("good");
-    assert_eq!(own.effect, DUST);
+    same(own.effect, Effect::DUST);
     assert_eq!(own.trigger, None);
 
     let text = r#"{"shape": "shard", "count": 9, "speed": [1, 2], "spread_degrees": 90,
@@ -57,7 +69,7 @@ fn what_a_file_leaves_out_is_as_in_the_built_in_effect() {
         "trigger": {"min_speed": 6, "model": "models/a.glb", "replaces": ["dust", "sparks"]}}"#;
     let (own, unknown) = read("own", text).expect("good");
     assert!(unknown.is_empty());
-    assert_eq!(
+    same(
         own.effect,
         Effect {
             count: 9,
@@ -69,8 +81,9 @@ fn what_a_file_leaves_out_is_as_in_the_built_in_effect() {
             gravity: 0.5,
             drag: 1.0,
             bounce: 0.9,
-            shape: Shape::Shard,
-        }
+            shape: ParticleShape::Shard,
+            behaviour: None,
+        },
     );
     assert_eq!(
         own.trigger,
@@ -145,14 +158,21 @@ fn files_change_built_in_effects_add_own_ones_and_are_read_again() {
     assets.write("note.txt", "not an effect");
     assets.load(&mut library);
     let [sparks, dust, shards] = &library.builtins;
-    assert_eq!((sparks.effect, dust.effect), (SPARKS, DUST));
-    assert_eq!(shards.effect, Effect { count: 5, ..SHARDS });
+    same(sparks.effect, Effect::SPARKS);
+    same(dust.effect, Effect::DUST);
+    same(
+        shards.effect,
+        Effect {
+            count: 5,
+            ..Effect::SHARDS
+        },
+    );
     let own = |library: &Library| -> Vec<(String, u32)> {
         let own = library.own.iter();
         own.map(|(name, d)| (name.clone(), d.effect.count))
             .collect()
     };
-    assert_eq!(own(&library), [("zap".to_string(), SPARKS.count)]);
+    assert_eq!(own(&library), [("zap".to_string(), Effect::SPARKS.count)]);
 
     // A good change is taken; a broken, out-of-range or huge one is not.
     assets.write("zap.json", r#"{"shape": "spark", "count": 7}"#);
@@ -175,7 +195,7 @@ fn files_change_built_in_effects_add_own_ones_and_are_read_again() {
     assets.remove("shards.json");
     assets.remove("zap.json");
     assets.load(&mut library);
-    assert_eq!(library.builtins[2].effect, SHARDS);
+    same(library.builtins[2].effect, Effect::SHARDS);
     assert!(library.own.is_empty());
 
     // And so does a folder that is gone.
@@ -184,7 +204,7 @@ fn files_change_built_in_effects_add_own_ones_and_are_read_again() {
     assert_eq!(library.builtins[1].effect.count, 1);
     fs::remove_dir_all(assets.0.join(EFFECTS_DIR)).expect("removed");
     assets.load(&mut library);
-    assert_eq!(library.builtins[1].effect, DUST);
+    same(library.builtins[1].effect, Effect::DUST);
 }
 
 /// Neither a folder where a file should be nor many files are more than a report.

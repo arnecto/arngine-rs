@@ -16,6 +16,17 @@ pub enum Event {
     ZoneLeft { zone: ObjectId, object: ObjectId },
     /// The time of a timer is over; the timer is gone.
     TimerDone(TimerId),
+    /// A model hit something, or was hit, at a closing speed of `speed` m/s, from 2 m/s on:
+    /// a new touch, so resting and sliding make none. `other` is the second object if that
+    /// is a model too; the ground, an obstacle or a module's body are `None`. At most 16 in
+    /// a step. The engine's own burst there has then already happened: switch it off
+    /// (`set_effect`, or a file's `replaces`) to have only the game's.
+    Impact {
+        object: ObjectId,
+        other: Option<ObjectId>,
+        position: Vec3,
+        speed: f32,
+    },
     /// Something that the module reports, for example that a part came off.
     Module(ModuleEvent),
 }

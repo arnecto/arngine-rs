@@ -10,7 +10,7 @@ use super::save::SaveValue;
 use super::state::{Request, State, level_error};
 use crate::audio::{LoopId, PlayParams, SoundId};
 use crate::base::Pose;
-use crate::effects::BuiltinEffect;
+use crate::effects::{BuiltinEffect, Effect, Emission, Emitter, EmitterId};
 use crate::scene::SceneApp;
 use crate::world::ObjectId;
 
@@ -50,9 +50,9 @@ impl ContextMut for Tick<'_> {
     }
 }
 
-/// The switches of the engine's effects, which are on at first. A switch holds until it is
-/// set again, also over a restart and another level. Effects only look: they never change a
-/// run.
+/// The switches of the engine's effects, which are on at first, and the game's own effects.
+/// A switch and a name hold until they are set again, also over a restart and another level.
+/// Effects only look: they never change a run.
 macro_rules! effect_commands {
     ($context:ident) => {
         impl $context<'_> {
@@ -61,9 +61,23 @@ macro_rules! effect_commands {
                 self.app.set_effects(on);
             }
 
-            /// Switches one of the engine's effects, for example the sparks.
+            /// Switches one of the engine's effects on impacts, for example the sparks.
+            /// What the game emits itself is not touched.
             pub fn set_effect(&mut self, effect: BuiltinEffect, on: bool) {
                 self.app.set_effect(effect, on);
+            }
+
+            /// Names an effect built in code, for `emit`; up to 64 of `a-z`, `0-9`, `-`
+            /// and `_`. It replaces one of the code with that name and goes before a file's.
+            /// An error for a bad name, the name of a built-in effect or a value that is no
+            /// number.
+            pub fn add_effect(&mut self, name: &str, effect: Effect) -> Result<(), Error> {
+                Ok(self.app.effects_mut().add(name, effect)?)
+            }
+
+            /// The effect called `name`, of the code, of a file or built in.
+            pub fn find_effect(&self, name: &str) -> Option<Effect> {
+                self.app.effects().find(name)
             }
         }
     };
@@ -185,6 +199,40 @@ saved_commands!(Setup);
 saved_commands!(Tick);
 
 impl Tick<'_> {
+    /// One burst of the effect called `name`. An error if there is none of that name. While
+    /// all effects are switched off (`set_effects`) nothing is seen.
+    pub fn emit(&mut self, name: &str, emission: Emission) -> Result<(), Error> {
+        let effect = self.app.effects().named(name)?;
+        self.emit_effect(&effect, emission)
+    }
+
+    /// One burst of an effect that needs no name.
+    pub fn emit_effect(&mut self, effect: &Effect, emission: Emission) -> Result<(), Error> {
+        Ok(self.app.effects_mut().emit(*effect, &emission)?)
+    }
+
+    /// Starts an emitter of the effect called `name`, which it keeps as that is now. A
+    /// restart or another level ends all emitters, so `Game::start` is a place for those
+    /// that belong to a level. There can be 64.
+    pub fn start_emitter(&mut self, name: &str, emitter: Emitter) -> Result<EmitterId, Error> {
+        let effect = self.app.effects().named(name)?;
+        self.start_emitter_of(&effect, emitter)
+    }
+
+    /// Starts an emitter of an effect that needs no name.
+    pub fn start_emitter_of(
+        &mut self,
+        effect: &Effect,
+        emitter: Emitter,
+    ) -> Result<EmitterId, Error> {
+        Ok(self.app.effects_mut().start_emitter(*effect, emitter)?)
+    }
+
+    /// Ends an emitter; what it has emitted lives on. Nothing if it has ended.
+    pub fn stop_emitter(&mut self, emitter: EmitterId) {
+        self.app.effects_mut().stop_emitter(emitter);
+    }
+
     /// Whether a player holds an action. One that the program does not have is never held.
     pub fn down(&self, player: PlayerId, action: &str) -> bool {
         self.state.held(player).down & self.state.actions.bit(action) != 0

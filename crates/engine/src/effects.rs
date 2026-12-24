@@ -10,12 +10,17 @@ use glam::{Quat, Vec3};
 use crate::base::{GRAVITY, Pose};
 use crate::world::World;
 
+mod api;
+mod game;
 mod impact;
 mod library;
 
 use std::path::Path;
 
-use impact::{Impact, Impacts};
+pub use api::{Behaviour, Effect, Emission, Emitter, EmitterId, ParticleShape, ParticleView};
+use game::Running;
+pub(crate) use impact::Impact;
+use impact::Impacts;
 pub(crate) use library::EFFECTS_DIR;
 use library::{Definition, Library};
 
@@ -54,86 +59,12 @@ impl BuiltinEffect {
 
     fn data(self) -> Effect {
         match self {
-            Self::Sparks => SPARKS,
-            Self::Dust => DUST,
-            Self::Shards => SHARDS,
+            Self::Sparks => Effect::SPARKS,
+            Self::Dust => Effect::DUST,
+            Self::Shards => Effect::SHARDS,
         }
     }
 }
-
-/// How a particle is drawn and turned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Shape {
-    /// A glowing streak along its path.
-    Spark,
-    /// A soft round puff, blended over what is behind it.
-    Dust,
-    /// A tumbling solid piece, lit as the scene is.
-    Shard,
-}
-
-/// What an effect is: all that tells one from another.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Effect {
-    /// Particles of a burst at full strength.
-    pub count: u32,
-    /// Least and most speed (m/s).
-    pub speed: [f32; 2],
-    /// Half angle of the cone around the burst's axis (rad).
-    pub spread: f32,
-    /// Least and most life (s).
-    pub lifetime: [f32; 2],
-    /// Least and most size (m): the length of a spark, the radius of a puff, a shard's side.
-    pub size: [f32; 2],
-    /// Colour and opacity at the start and the end of the life.
-    pub colour: [[f32; 4]; 2],
-    /// Share of the gravity that pulls it.
-    pub gravity: f32,
-    /// Share of the speed that the air takes each second.
-    pub drag: f32,
-    /// Share of the speed into a surface that it keeps when it bounces off.
-    pub bounce: f32,
-    pub shape: Shape,
-}
-
-pub(crate) const SPARKS: Effect = Effect {
-    count: 28,
-    speed: [2.5, 8.0],
-    spread: 1.2,
-    lifetime: [0.2, 0.6],
-    size: [0.1, 0.24],
-    colour: [[1.0, 0.92, 0.55, 1.0], [1.0, 0.35, 0.05, 1.0]],
-    gravity: 1.0,
-    drag: 0.6,
-    bounce: 0.4,
-    shape: Shape::Spark,
-};
-
-pub(crate) const DUST: Effect = Effect {
-    count: 18,
-    speed: [0.4, 2.2],
-    spread: 1.45,
-    lifetime: [0.7, 1.6],
-    size: [0.2, 0.45],
-    colour: [[0.55, 0.50, 0.42, 0.55], [0.60, 0.57, 0.50, 0.0]],
-    gravity: 0.03,
-    drag: 2.2,
-    bounce: 0.0,
-    shape: Shape::Dust,
-};
-
-pub(crate) const SHARDS: Effect = Effect {
-    count: 22,
-    speed: [1.5, 4.5],
-    spread: 1.1,
-    lifetime: [2.5, 4.5],
-    size: [0.08, 0.2],
-    colour: [[0.45, 0.30, 0.16, 1.0], [0.42, 0.28, 0.15, 1.0]],
-    gravity: 1.0,
-    drag: 0.1,
-    bounce: 0.35,
-    shape: Shape::Shard,
-};
 
 /// Where and how a burst starts.
 #[derive(Clone, Copy, Debug)]
@@ -154,7 +85,16 @@ pub(crate) struct Particle {
     pub rotation: Quat,
     /// Angular velocity (rad/s).
     spin: Vec3,
+    /// Its size now.
     pub size: f32,
+    /// The size that it was born with.
+    born_size: f32,
+    /// Its colour and opacity now.
+    colour: [f32; 4],
+    /// Where its burst was.
+    origin: Vec3,
+    /// A number of its own in [0, 1).
+    random: f32,
     age: f32,
     life: f32,
     /// The effect it is of, as that was when it was emitted: a file read again changes no
@@ -174,6 +114,13 @@ struct Obstacle {
     centre: Vec3,
     rotation: Quat,
     half: Vec3,
+}
+
+/// The number in [0, 1) that the state `z` of the generator stands for.
+fn fraction(mut z: u64) -> f32 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((z ^ (z >> 31)) >> 40) as f32 / (1_u64 << 24) as f32
 }
 
 /// All particles of a scene, in a fixed number of places.
@@ -204,13 +151,11 @@ impl Default for Particles {
 impl Particles {
     /// Those of them that are alive, with their effects, their colour now and their age as
     /// a share of their life.
-    pub(crate) fn alive(&self) -> impl Iterator<Item = (&Particle, Shape, [f32; 4])> + Clone {
-        self.items.iter().filter(|p| p.alive()).map(|p| {
-            let [from, to] = p.effect.colour;
-            let t = p.age / p.life;
-            let colour = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t);
-            (p, p.effect.shape, colour)
-        })
+    pub(crate) fn alive(
+        &self,
+    ) -> impl Iterator<Item = (&Particle, ParticleShape, [f32; 4])> + Clone {
+        let alive = self.items.iter().filter(|p| p.alive());
+        alive.map(|p| (p, p.effect.shape, p.colour))
     }
 
     fn clear(&mut self) {
@@ -223,10 +168,7 @@ impl Particles {
     /// Uniform in [0, 1) (SplitMix64).
     fn unit(&mut self) -> f32 {
         self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.rng;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) >> 40) as f32 / (1_u64 << 24) as f32
+        fraction(self.rng)
     }
 
     fn range(&mut self, [low, high]: [f32; 2]) -> f32 {
@@ -275,6 +217,11 @@ impl Particles {
                 rotation,
                 spin,
                 size,
+                born_size: size,
+                colour: data.colour[0],
+                origin: burst.at,
+                // Takes nothing from the sequence of the others.
+                random: fraction(self.rng ^ 0x5bf0_3635),
                 age: 0.0,
                 life,
                 effect: data,
@@ -291,11 +238,55 @@ impl Particles {
         } = self;
         for particle in items.iter_mut().filter(|p| p.alive()) {
             particle.age += dt;
-            if !particle.resting {
+            animate(particle, dt);
+            if particle.alive() && !particle.resting {
                 fly(particle, dt, ground, obstacles);
             }
         }
     }
+}
+
+/// The colour and size of a particle at its age, and what its effect's behaviour does.
+fn animate(particle: &mut Particle, dt: f32) {
+    if !particle.alive() {
+        return;
+    }
+    let [from, to] = particle.effect.colour;
+    let t = particle.age / particle.life;
+    particle.colour = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t);
+    particle.size = particle.born_size;
+    let Some(behaviour) = particle.effect.behaviour else {
+        return;
+    };
+    let mut view = ParticleView {
+        position: particle.position,
+        velocity: particle.velocity,
+        size: particle.size,
+        colour: particle.colour,
+        origin: particle.origin,
+        age: particle.age,
+        lifetime: particle.life,
+        random: particle.random,
+        dt,
+    };
+    behaviour(&mut view);
+    let finite = view.position.is_finite()
+        && view.velocity.is_finite()
+        && view.size.is_finite()
+        && view.colour.iter().all(|part| part.is_finite());
+    if !finite {
+        particle.age = particle.life;
+        return;
+    }
+    // One that lies and is moved flies again.
+    if view.position != particle.position || view.velocity != particle.velocity {
+        particle.resting = false;
+    }
+    particle.age = view.age;
+    particle.position = view.position;
+    particle.velocity = view.velocity;
+    particle.size = view.size.max(0.0);
+    particle.colour = view.colour;
 }
 
 fn fly(particle: &mut Particle, dt: f32, ground: f32, obstacles: &[Obstacle]) {
@@ -304,21 +295,21 @@ fn fly(particle: &mut Particle, dt: f32, ground: f32, obstacles: &[Obstacle]) {
     particle.velocity *= (1.0 - effect.drag * dt).max(0.0);
     particle.position += particle.velocity * dt;
     let radius = match effect.shape {
-        Shape::Spark => 0.01,
-        Shape::Dust => particle.size * 0.5,
-        Shape::Shard => particle.size * 0.4,
+        ParticleShape::Spark => 0.01,
+        ParticleShape::Dust => particle.size * 0.5,
+        ParticleShape::Shard => particle.size * 0.4,
     };
     match effect.shape {
-        Shape::Spark => {
+        ParticleShape::Spark => {
             if let Some(direction) = particle.velocity.try_normalize() {
                 particle.rotation = Quat::from_rotation_arc(Vec3::X, direction);
             }
         }
-        Shape::Shard => {
+        ParticleShape::Shard => {
             particle.rotation =
                 (Quat::from_scaled_axis(particle.spin * dt) * particle.rotation).normalize();
         }
-        Shape::Dust => {}
+        ParticleShape::Dust => {}
     }
     if particle.position.y < ground + radius {
         particle.position.y = ground + radius;
@@ -354,7 +345,10 @@ fn bounce(particle: &mut Particle, effect: &Effect, normal: Vec3) {
     particle.velocity = along * SLIDE - normal * into * effect.bounce;
     particle.spin *= SLIDE;
     // Only what lies on something level stays there.
-    if effect.shape == Shape::Shard && normal.y > 0.9 && -into * effect.bounce < SETTLE_SPEED {
+    if effect.shape == ParticleShape::Shard
+        && normal.y > 0.9
+        && -into * effect.bounce < SETTLE_SPEED
+    {
         particle.velocity = Vec3::ZERO;
         particle.resting = true;
     }
@@ -365,6 +359,11 @@ pub(crate) struct Effects {
     pub(crate) particles: Particles,
     impacts: Impacts,
     library: Library,
+    /// The effects that the game has named in code.
+    code: Vec<(String, Effect)>,
+    emitters: Vec<Running>,
+    /// How many emitters have been started.
+    started: u32,
     all: bool,
     /// By the order of `BuiltinEffect::ALL`.
     on: [bool; 3],
@@ -376,6 +375,9 @@ impl Default for Effects {
             particles: Particles::default(),
             impacts: Impacts::default(),
             library: Library::default(),
+            code: Vec::new(),
+            emitters: Vec::new(),
+            started: 0,
             all: true,
             on: [true; 3],
         }
@@ -393,8 +395,10 @@ impl Effects {
         self.on[effect as usize] = on;
     }
 
-    /// Forgets all particles and what touched what: the level begins.
+    /// Forgets all particles, emitters and what touched what: the level begins. The
+    /// effects named in code stay.
     pub(crate) fn clear(&mut self) {
+        self.emitters.clear();
         self.particles.clear();
         self.impacts.clear();
     }
@@ -410,11 +414,13 @@ impl Effects {
 
     /// Before the step of `world`: takes note of how its bodies move. Reads only.
     pub(crate) fn before_step(&mut self, world: &World) {
-        if self.emitting() {
-            self.impacts.before_step(world);
-        } else {
-            self.impacts.clear();
-        }
+        // Also while all is switched off: a game hears of impacts.
+        self.impacts.before_step(world);
+    }
+
+    /// The impacts of the last step, whatever is switched on.
+    pub(crate) fn impacts(&self) -> &[Impact] {
+        self.impacts.found()
     }
 
     /// After the step: the bursts of its impacts, then the particles fly on. Reads the
@@ -425,8 +431,9 @@ impl Effects {
         dt: f32,
         model: impl Fn(ObjectId) -> Option<&'a str>,
     ) {
-        if self.emitting() {
-            for &impact in self.impacts.after_step(world) {
+        let emitting = self.emitting();
+        for &impact in self.impacts.after_step(world) {
+            if emitting {
                 let models = impact.models.map(|id| id.and_then(&model));
                 burst(&mut self.particles, &self.library, self.on, impact, models);
             }
@@ -477,7 +484,7 @@ fn burst(
             let model = trigger.model.as_deref();
             impact.speed >= trigger.min_speed
                 && model.is_none_or(|model| models.contains(&Some(model)))
-                && (definition.effect.shape != Shape::Spark || impact.sparks)
+                && (definition.effect.shape != ParticleShape::Spark || impact.sparks)
         })
     };
     let own = || library.own.iter().map(|(_, d)| d).filter(|d| fires(d));
@@ -511,16 +518,16 @@ mod tests {
     #[test]
     fn there_are_never_more_particles_than_the_limit_and_no_new_room() {
         let mut particles = Particles::default();
-        particles.emit(SPARKS, &burst_at(Vec3::Y));
+        particles.emit(Effect::SPARKS, &burst_at(Vec3::Y));
         let room = particles.items.capacity();
         // One step gives no more births than there are places.
         for _ in 0..400 {
-            particles.emit(SHARDS, &burst_at(Vec3::Y));
+            particles.emit(Effect::SHARDS, &burst_at(Vec3::Y));
         }
         assert_eq!(particles.born, MAX_PARTICLES);
         particles.born = 0;
         for _ in 0..400 {
-            particles.emit(SHARDS, &burst_at(Vec3::Y));
+            particles.emit(Effect::SHARDS, &burst_at(Vec3::Y));
         }
         assert_eq!(particles.items.len(), MAX_PARTICLES);
         assert_eq!(particles.items.capacity(), room);
@@ -537,7 +544,7 @@ mod tests {
             rotation: Quat::IDENTITY,
             half: Vec3::new(2.0, 0.5, 2.0),
         });
-        particles.emit(SHARDS, &burst_at(Vec3::Y * 2.0));
+        particles.emit(Effect::SHARDS, &burst_at(Vec3::Y * 2.0));
         for _ in 0..90 {
             particles.step(1.0 / 60.0, 0.0);
             for (p, _, _) in particles.alive() {
@@ -566,8 +573,12 @@ mod tests {
                 models: [None; 2],
             };
             burst(&mut particles, &Library::default(), on, impact, [None; 2]);
-            [Shape::Spark, Shape::Dust, Shape::Shard]
-                .map(|shape| particles.alive().any(|p| p.1 == shape))
+            [
+                ParticleShape::Spark,
+                ParticleShape::Dust,
+                ParticleShape::Shard,
+            ]
+            .map(|shape| particles.alive().any(|p| p.1 == shape))
         };
         let all = [true; 3];
         assert_eq!(kinds(1.0, true, all), [false; 3]);
@@ -606,10 +617,15 @@ mod tests {
                 models: [None; 2],
             };
             burst(&mut particles, &library, on, impact, [None, Some(model)]);
-            [Shape::Spark, Shape::Dust, Shape::Shard]
-                .map(|shape| particles.alive().filter(|p| p.1 == shape).count())
+            [
+                ParticleShape::Spark,
+                ParticleShape::Dust,
+                ParticleShape::Shard,
+            ]
+            .map(|shape| particles.alive().filter(|p| p.1 == shape).count())
         };
-        let [sparks, dust, shards] = [SPARKS, DUST, SHARDS].map(|e| e.count as usize);
+        let [sparks, dust, shards] =
+            [Effect::SPARKS, Effect::DUST, Effect::SHARDS].map(|e| e.count as usize);
         let all = [true; 3];
         // At full strength: the own puffs in place of the built-in dust.
         assert_eq!(counts(8.0, "a.glb", all), [sparks, 8, shards]);

@@ -51,7 +51,7 @@ pub trait Game: 'static {
     fn start(&mut self, _cx: &mut Tick) {}
 
     /// Something happened in the step before. One call for each event: first those of the
-    /// module in its order, then the zones in the order of the level, then the timers.
+    /// module in its order, then the impacts of models, then the zones in the order of the level, then the timers.
     fn event(&mut self, _cx: &mut Tick, _event: Event) {}
 
     /// Once in every step, after its events and before anything moves.

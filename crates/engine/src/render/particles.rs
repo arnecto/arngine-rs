@@ -6,7 +6,7 @@ use glam::{Mat4, Vec3};
 
 use super::mesh::{FLOATS_PER_INSTANCE, FLOATS_PER_VERTEX, Mesh, box_mesh, instance_buffer};
 use super::{LitPipeline, MESH_BUFFERS, RenderLayer, SceneRenderer, Stage};
-use crate::effects::{MAX_PARTICLES, Particle, Shape};
+use crate::effects::{MAX_PARTICLES, Particle, ParticleShape};
 use crate::gpu::Gpu;
 use crate::stats::DrawCount;
 
@@ -14,7 +14,11 @@ use crate::stats::DrawCount;
 pub(crate) const SHADER_FILE: &str = "particle.wgsl";
 
 /// The order of the instances: the solid shapes, then the blended one.
-const SHAPES: [Shape; 3] = [Shape::Spark, Shape::Shard, Shape::Dust];
+const SHAPES: [ParticleShape; 3] = [
+    ParticleShape::Spark,
+    ParticleShape::Shard,
+    ParticleShape::Dust,
+];
 /// The alpha that marks a glowing particle for `fs_particle`.
 const GLOW: f32 = 2.0;
 
@@ -86,7 +90,7 @@ impl ParticleLayer {
     pub(crate) fn prepare<'a>(
         &mut self,
         gpu: &Gpu,
-        particles: impl Iterator<Item = (&'a Particle, Shape, [f32; 4])> + Clone,
+        particles: impl Iterator<Item = (&'a Particle, ParticleShape, [f32; 4])> + Clone,
     ) {
         self.data.clear();
         for (shape, count) in SHAPES.into_iter().zip(&mut self.counts) {
@@ -104,17 +108,21 @@ impl ParticleLayer {
     }
 }
 
-fn instance(particle: &Particle, shape: Shape, colour: [f32; 4]) -> [f32; FLOATS_PER_INSTANCE] {
+fn instance(
+    particle: &Particle,
+    shape: ParticleShape,
+    colour: [f32; 4],
+) -> [f32; FLOATS_PER_INSTANCE] {
     let [r, g, b, a] = colour;
     let (scale, alpha) = match shape {
         // Longer the faster it flies.
-        Shape::Spark => {
+        ParticleShape::Spark => {
             let stretch = (particle.velocity.length() * 0.3).clamp(0.4, 2.0);
             let length = particle.size * stretch;
             (Vec3::new(length, particle.size, particle.size), GLOW)
         }
-        Shape::Shard => (Vec3::splat(particle.size), a),
-        Shape::Dust => (Vec3::splat(particle.size), a),
+        ParticleShape::Shard => (Vec3::splat(particle.size), a),
+        ParticleShape::Dust => (Vec3::splat(particle.size), a),
     };
     let model = Mat4::from_scale_rotation_translation(scale, particle.rotation, particle.position);
     let mut data = [0.0; FLOATS_PER_INSTANCE];

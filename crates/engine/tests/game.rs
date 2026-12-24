@@ -44,6 +44,17 @@ fn a_moved_wall_is_entered_and_left_and_the_run_is_the_same_twice() {
 }
 
 #[test]
+fn the_effects_of_the_game_change_no_run() {
+    let run = |effects| {
+        let program = gate_game::program().effects(effects);
+        let mut game = program.headless(Gate::on("gate")).expect("it loads");
+        press(&mut game, "confetti");
+        (a_try(&mut game), game.game().clone())
+    };
+    assert_eq!(run(true), run(false));
+}
+
+#[test]
 fn a_restart_runs_like_a_fresh_load() {
     let fresh = a_try(&mut game("gate"));
     let mut again = game("gate");

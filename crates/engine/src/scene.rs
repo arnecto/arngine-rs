@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use glam::{Quat, Vec3};
 
 use crate::base::Pose;
-use crate::effects::{BuiltinEffect, Effects};
+use crate::effects::{BuiltinEffect, Effects, Impact};
 use crate::game::{Context, ContextMut, ModuleEvent};
 use crate::hash::Fnv1a64;
 use crate::hierarchy::{Parents, zone_key};
@@ -745,9 +745,29 @@ impl Scene {
     pub fn advance(&mut self) {
         self.effects.before_step(&self.world);
         self.world.step(&mut self.modules);
+        let mut effects = std::mem::take(&mut self.effects);
+        effects.run_emitters(DT, |id| {
+            let zone = || self.world.passive.zones.get(id).map(|zone| zone.pose);
+            self.pose(id).or_else(zone)
+        });
+        self.effects = effects;
         let layout = &self.layout;
         let model = |id| Some(&*layout.get(id)?.object.values.model()?.path);
         self.effects.after_step(&self.world, DT, model);
+    }
+
+    pub(crate) fn effects(&self) -> &Effects {
+        &self.effects
+    }
+
+    /// For what a game asks of the effects; no part of a run.
+    pub(crate) fn effects_mut(&mut self) -> &mut Effects {
+        &mut self.effects
+    }
+
+    /// The impacts of models in the last step.
+    pub(crate) fn impacts(&self) -> &[Impact] {
+        self.effects.impacts()
     }
 
     /// Reads the effect files again (`effects`); a run is the same before and after.

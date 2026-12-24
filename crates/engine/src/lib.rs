@@ -63,9 +63,16 @@ mod window;
 mod world;
 mod zone;
 
+/// The code of `docs/EFFECTS.md` compiles.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/EFFECTS.md")]
+struct EffectsDoc;
+
 pub use audio::{LoopId, PlayParams, SoundId};
 pub use base::Pose;
-pub use effects::BuiltinEffect;
+pub use effects::{
+    Behaviour, BuiltinEffect, Effect, Emission, Emitter, EmitterId, ParticleShape, ParticleView,
+};
 pub use game::{
     Error, Event, Game, Headless, ModuleEvent, Panel, Place, PlayerId, Program, SaveValue, Setup,
     Tick, TimerId, Ui,

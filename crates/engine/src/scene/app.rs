@@ -17,7 +17,7 @@ use super::{FrameEnd, KeyAction, KeyContext, LayerFrame, MAX_MODULES, Scene, Sce
 use crate::app::{App, KeyPress};
 use crate::assets::Folders;
 use crate::base::Pose;
-use crate::effects::BuiltinEffect;
+use crate::effects::{BuiltinEffect, Effects, Impact};
 use crate::fly_camera::{self, FlyInput};
 use crate::game::ModuleEvent;
 use crate::gpu::{Gpu, RenderOptions};
@@ -391,6 +391,19 @@ impl SceneApp {
 
     pub(crate) fn set_effect(&mut self, effect: BuiltinEffect, on: bool) {
         self.scene.set_effect(effect, on);
+    }
+
+    pub(crate) fn effects(&self) -> &Effects {
+        self.scene.effects()
+    }
+
+    pub(crate) fn effects_mut(&mut self) -> &mut Effects {
+        self.scene.effects_mut()
+    }
+
+    /// The impacts of models in the last step.
+    pub(crate) fn impacts(&self) -> &[Impact] {
+        self.scene.impacts()
     }
 
     /// The hash of the simulation's state.

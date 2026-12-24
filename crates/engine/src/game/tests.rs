@@ -19,6 +19,7 @@ use crate::object::{Catalog, Group, ObjectKind, Stands, Turns, Values};
 use crate::scene::{SceneModule, SceneObject, module_mut};
 use crate::world::{ObjectId, System, World};
 
+mod effects;
 mod screens;
 
 static CATALOG: Catalog = Catalog {
@@ -190,6 +191,7 @@ impl Game for Notes {
         let runner = cx.object("runner 1").expect("it is there");
         let goal = cx.zone("goal");
         self.lines.push(match event {
+            Event::Impact { .. } => format!("{step} impact"),
             Event::ZoneEntered { zone, object } => {
                 assert_eq!((Some(zone), object), (goal, runner));
                 assert!(cx.is_inside(zone, object));
