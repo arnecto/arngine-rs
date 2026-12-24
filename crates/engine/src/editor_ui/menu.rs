@@ -1,5 +1,5 @@
-//! The menu of the selection: Duplicate, Copy, Paste and Delete, in the object list and,
-//! after a right click, in the 3D view.
+//! The menu of the selection: Duplicate, Copy, Paste, Delete and, for what has a parent,
+//! Unparent, in the object list and, after a right click, in the 3D view.
 
 use egui::{Area, Frame, Id, Order, Pos2, Ui, pos2};
 use glam::Vec3;
@@ -18,6 +18,7 @@ pub(super) enum Action {
     Copy,
     Paste,
     Delete,
+    Unparent,
 }
 
 impl Action {
@@ -28,6 +29,7 @@ impl Action {
             Self::Copy => editor.copy(scene),
             Self::Paste => editor.paste(scene, look),
             Self::Delete => editor.delete(scene),
+            Self::Unparent => editor.unparent(scene),
         }
     }
 }
@@ -62,6 +64,14 @@ pub(super) fn entries<S: EditScene>(ui: &mut Ui, editor: &Editor<S>, scene: &S) 
         };
         if button.clicked() {
             chosen = Some(action);
+        }
+    }
+    if editor.can_unparent(scene) {
+        let entry = IconButton::new(Icon::Blank, "Unparent")
+            .align_left()
+            .min_width(WIDTH);
+        if ui.add(entry).clicked() {
+            chosen = Some(Action::Unparent);
         }
     }
     chosen

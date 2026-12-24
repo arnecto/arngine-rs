@@ -561,7 +561,7 @@ mod tests {
     use crate::audio::Audio;
     use crate::base::Pose;
     use crate::editor;
-    use crate::editor::toy::{ADD_BLOCK, ADD_LARGE, BLOCK, MOST_BLOCKS, ROBOT, Toy};
+    use crate::editor::toy::{ADD_BLOCK, ADD_LARGE, BLOCK, MOST_BLOCKS, POST, ROBOT, Toy};
     use crate::object::Value;
     use crate::world::ObjectId;
     use crate::zone::{Zone, ZoneShape};
@@ -918,6 +918,129 @@ mod tests {
             self.frame(vec![key(false)]);
             self.frame(Vec::new());
         }
+    }
+
+    impl Harness {
+        /// The row of the object list called `label`: the leftmost text that says so.
+        fn row_of(&mut self, label: &str) -> egui::Pos2 {
+            let texts = self.frame(Vec::new());
+            let found = texts.iter().filter(|(text, _)| text == label);
+            let leftmost = found.min_by(|a, b| a.1.x.total_cmp(&b.1.x));
+            leftmost.unwrap_or_else(|| panic!("{label} in {texts:?}")).1
+        }
+
+        fn drag_row(&mut self, from: &str, to: egui::Pos2) {
+            let at = self.row_of(from);
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.frame(vec![button(at, true)]);
+            self.frame(vec![Event::PointerMoved(at + egui::vec2(30.0, 3.0))]);
+            self.frame(vec![Event::PointerMoved(to)]);
+            self.frame(vec![button(to, false)]);
+            self.frame(Vec::new());
+        }
+
+        fn shows(&mut self, label: &str) -> bool {
+            let texts = self.frame(Vec::new());
+            texts.iter().any(|(text, _)| text == label)
+        }
+
+        fn parent(&self, child: ObjectId) -> Option<ObjectId> {
+            self.scene.world.passive.parents.get(child)
+        }
+    }
+
+    #[test]
+    fn rows_are_dragged_under_each_other_and_out_again() {
+        let mut harness = Harness::new();
+        let layout = harness.scene.layout.clone();
+        let block = harness.row_of("block 1");
+        harness.drag_row("post 1", block);
+        assert_eq!(harness.parent(POST), Some(BLOCK));
+        assert_eq!(harness.scene.layout, layout);
+        // Under the block, and set in.
+        let (block, post) = (harness.row_of("block 1"), harness.row_of("post 1"));
+        assert!(post.y > block.y && post.x > block.x, "{block:?} {post:?}");
+        // Not under its own child.
+        harness.drag_row("block 1", post);
+        assert_eq!(harness.parent(BLOCK), None);
+
+        // Folded, then found by a search.
+        // The triangle is at the left edge of the docked list.
+        let panel_left = 0.0;
+        harness.click(egui::pos2(panel_left + 10.0, block.y));
+        assert!(!harness.shows("post 1"), "folded");
+        let search = harness.place_of("Search objects");
+        harness.click(search);
+        harness.frame(vec![Event::Text("post".to_string())]);
+        assert!(harness.shows("post 1") && harness.shows("block 1"));
+        assert!(!harness.shows("small robot 1"));
+        for _ in 0..4 {
+            harness.press(Key::Backspace);
+        }
+        assert!(!harness.shows("post 1"), "still folded");
+        harness.click(egui::pos2(panel_left + 10.0, block.y));
+
+        // A range goes over the rows as they are seen.
+        let robot = harness.row_of("small robot 1");
+        harness.click(robot);
+        harness.hold(egui::Modifiers::SHIFT);
+        let block = harness.row_of("block 1");
+        harness.click(block);
+        harness.hold(egui::Modifiers::NONE);
+        assert_eq!(harness.editor.selection(), [ROBOT, BLOCK]);
+
+        // The selection is dragged as one, one step each.
+        let post = harness.row_of("post 1");
+        harness.drag_row("small robot 1", post);
+        assert_eq!(harness.parent(ROBOT), None, "the block is above the post");
+        assert!(
+            !harness.shows("Drop here to unparent"),
+            "only while dragging"
+        );
+    }
+
+    #[test]
+    fn a_child_is_taken_out_by_a_drop_or_by_the_menu() {
+        let mut harness = Harness::new();
+        let robot = harness.row_of("small robot 1");
+        harness.editor.select(Some(BLOCK));
+        harness.editor.toggle_selected(POST);
+        harness.settle();
+        harness.drag_row("post 1", robot);
+        assert_eq!(harness.parent(BLOCK), Some(ROBOT));
+        assert_eq!(harness.parent(POST), Some(ROBOT));
+        let mut sun = Sun::default();
+        harness.editor.undo(&mut harness.scene, &mut sun);
+        assert_eq!((harness.parent(BLOCK), harness.parent(POST)), (None, None));
+        harness.editor.redo(&mut harness.scene, &mut sun);
+        harness.editor.select(None);
+        harness.settle();
+
+        let empty = harness.row_of("Sun") + egui::vec2(0.0, 200.0);
+        harness.drag_row("post 1", empty);
+        assert_eq!(harness.parent(POST), None);
+        assert_eq!(harness.parent(BLOCK), Some(ROBOT));
+
+        let block = harness.row_of("block 1");
+        let button = |pressed| Event::PointerButton {
+            pos: block,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        harness.frame(vec![Event::PointerMoved(block)]);
+        harness.frame(vec![button(true)]);
+        harness.frame(vec![button(false)]);
+        harness.settle();
+        let unparent = harness.place_of("Unparent");
+        harness.click(unparent);
+        assert_eq!(harness.parent(BLOCK), None);
     }
 
     #[test]
