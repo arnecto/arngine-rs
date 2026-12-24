@@ -258,6 +258,8 @@ Done in step 8 (the sketch in section 4 is older; this is what there is):
 
 **Order after step 9** (owner, 2026-12-23): step 10 waits for the editor, in which the example game is to be built. Step 11 does not depend on it except for the "builds the example by the page" part of its acceptance.
 
+Done early from step 10 (owner's request, 2026-12-24): `examples/wreck-minute`, a game that imports `engine` and `cars` (its `main.rs` also uses `engine::module` for `--frames` and `--shot`). It was not built in the editor; its level can be changed there. It replaces nothing in `slice`. `crates/game`, `sound_binding` and CI for the example are not done. What it found missing is listed in its `README.md`.
+
 Done in step 9:
 
 - **Pause.** `Tick::pause` and, in a window, Esc. A paused game gets `Game::paused_tick` instead of `event` and `tick`; nothing moves, time and timers stand, and buttons of the UI are actions there as usual. Events of the step before the pause arrive after it. `Game::pause_menu` draws the game's own menu; without one the engine shows Resume, Restart and Quit. Loops are silent while paused. In the editor (F1) Esc closes the window as before, and programs that are not games keep it (`App::escape`, `wants_exit`, `closing`).

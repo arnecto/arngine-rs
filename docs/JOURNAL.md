@@ -1622,3 +1622,15 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Choices: the behaviour is a plain `fn` on the effect, so it holds nothing of the game, costs no memory and is bounded by the number of particles; names are looked up in code, then built-in and files; the switches of the built-in effects are about impacts only; impacts are now read also while effects are off, so that the event does not depend on a switch; emitters end with their level, as timers do.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures are unchanged; the same hashes with and without emissions in headless tests; `gate` seen in screenshots.
 - Not verified: by the owner's eye in a window, the Space key with a real keyboard, resize with particles in view, frame time with emitters and behaviours, Linux.
+
+### 2026-12-25 - Wreck minute, a game on the public API - coder agent
+- Done: `examples/wreck-minute` (part of step 10 of `PLAN_ENGINE_SPLIT.md`, done early at the owner's request): knock down the crates of a level with the car in 30 s, with timer, count, confetti, loss, restart, headless tests and a level that the editor changes. No file of `engine`, `cars` or `slice` changed.
+- Delegated: the whole step, to one coder agent (model router, medium tier); this entry was written by that agent, not by a second one.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): the first level had a zone below the ground, which the loader refused; the first demo driver lost with 10 of 14 and was tuned by a sweep of its constants.
+- Gaps of the engine (details and possible additions in `examples/wreck-minute/README.md`): no list of a level's objects or whether one is movable; zones cannot be made or seen in the editor; no frame limit or screenshot for a game; no scripted input or UI screenshot in a window; a game does not hear of an edit; car sounds are in `slice`; no repair or damage switch; UI texts need strings; no folders beside the executable; new models are `Still`.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace clean (687 passed); `--frames 120` of `wreck-minute`, `slice`, `slice --car` and `gate` exit 0; play and win seen in pictures of the window with `--demo`, which wins in 20.9 s.
+- Not verified: driving by hand, the editor round trip by hand, a real keyboard, resize, Linux.
