@@ -166,6 +166,17 @@ impl CarModule {
         }
     }
 
+    /// Holds `input` in a car in the coming step; returns whether there is one with this
+    /// id.
+    pub(crate) fn drive_car(&mut self, id: ObjectId, input: CarInput) -> bool {
+        let index = self.set.index_of_object(id);
+        let command = index.and_then(|index| self.commands.get_mut(index));
+        command.is_some_and(|command| {
+            *command = Some(input);
+            true
+        })
+    }
+
     /// The cars of `objects`, in their order; the one that is driven has the flag, else the
     /// first.
     fn layout_of(objects: &[SceneObject]) -> Layout {

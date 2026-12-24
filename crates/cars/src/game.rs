@@ -2,11 +2,17 @@
 //! names of their events, and methods for the contexts of a game, which it imports from
 //! here. The rest of the crate is not meant for games.
 
-use crate::car_app::CarApp;
-use engine::module::game::{Context, stage, stage_mut};
+use crate::car::{MAX_CARS, TooManyCars};
+use crate::car_list;
+use crate::car_module::CarModule;
+use crate::car_objects::{self, TYPE};
+use crate::car_type::CarType;
+use engine::module::assets::Folders;
+use engine::module::game::{Context, Module, Opened, stage_mut};
+use engine::module::object::Value;
+use engine::module::scene::{SceneApp, module, module_mut};
 use engine::{Error, ObjectId, Pose, Setup, Tick};
 
-pub use crate::car_app::Cars;
 pub use crate::vehicle::CarInput;
 
 /// A car began to touch something. `ModuleEvent::other` is the other car or the ground
@@ -48,36 +54,92 @@ pub trait CarQueries {
     fn car_speed(&self, car: ObjectId) -> Option<f32>;
 }
 
+/// The cars, for `Program::module`. Without a level the scene is the default one.
+///
+/// A list of cars that cannot be read (`assets/car_list.json`) is reported, and the built-in
+/// one is used. That is for a game of one player. A run that several players share must not
+/// start then, because their cars could differ; when there are such runs, the program is to
+/// read the list with `CarList::load`, compare `CarList::fingerprint` with the others and
+/// stop on an error. One process has one list: a second game in it must have the same.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cars(());
+
+impl Cars {
+    pub fn new() -> Self {
+        Self(())
+    }
+}
+
+impl Module for Cars {
+    fn open(self: Box<Self>, folders: &Folders) -> Result<Opened, String> {
+        if let Some(error) = car_list::install_from(folders.assets.as_deref()) {
+            eprintln!("error: {error}");
+        }
+        let cars = CarModule::open(folders.assets.clone(), CarType::default());
+        for error in cars.file_errors() {
+            eprintln!("error: {error}");
+        }
+        Ok(Opened::Scene(Box::new(cars)))
+    }
+}
+
 const NOT_CARS: &str = "the game does not run on the cars";
 
 impl CarSetup for Setup<'_> {
     fn add_car(&mut self, name: &str, pose: Pose) -> Result<ObjectId, Error> {
-        let app = stage_mut::<CarApp>(self).ok_or(NOT_CARS)?;
-        Ok(app.add_named_car(name, pose)?)
+        let car_type = CarType::from_name(name).ok_or_else(|| {
+            let known = CarType::names();
+            format!("there is no car \"{name}\" (the cars are {known})")
+        })?;
+        if !pose.position.is_finite() || !pose.rotation.is_normalized() {
+            return Err(format!("car \"{name}\": this is no place: {pose:?}").into());
+        }
+        let app = stage_mut::<SceneApp>(self).ok_or(NOT_CARS)?;
+        let scene = app.scene_mut();
+        if scene.module::<CarModule>().is_none() {
+            return Err(NOT_CARS.into());
+        }
+        let values = [(TYPE, Value::Choice(car_type.index()))];
+        let kind = car_objects::car_kind().name;
+        let added = scene.add_object(kind, &values, pose);
+        // The kind is there, so only the number of cars can be in the way.
+        Ok(added.ok_or_else(|| TooManyCars.to_string())?)
     }
 }
 
 impl CarCommands for Tick<'_> {
     fn drive(&mut self, car: ObjectId, input: CarInput) -> bool {
-        stage_mut::<CarApp>(self).is_some_and(|app| app.drive(car, input))
+        module_mut::<CarModule>(self).is_some_and(|(cars, _)| cars.drive_car(car, input))
     }
 }
 
 impl<C: Context> CarQueries for C {
     fn cars(&self) -> Vec<ObjectId> {
-        let cars = stage::<CarApp>(self).map(|app| app.sim().layout().cars.iter());
-        let ids = cars.into_iter().flatten().map(|car| car.id.object());
-        ids.collect()
+        let cars = module::<CarModule>(self).map(|(cars, world)| cars.layout(world));
+        let cars = cars
+            .into_iter()
+            .flat_map(|layout| &layout.cars)
+            .take(MAX_CARS);
+        cars.map(|car| car.id.object()).collect()
     }
 
     fn driven_car(&self) -> Option<ObjectId> {
-        let layout = stage::<CarApp>(self)?.sim().layout();
-        Some(layout.driven.object())
+        let (cars, world) = module::<CarModule>(self)?;
+        Some(cars.layout(world).driven.object())
     }
 
     fn car_speed(&self, car: ObjectId) -> Option<f32> {
-        let sim = stage::<CarApp>(self)?.sim();
-        let car = sim.cars().nth(sim.index_of_object(car)?)?;
+        let (cars, world) = module::<CarModule>(self)?;
+        let view = cars.view(world);
+        let index = view
+            .layout()
+            .cars
+            .iter()
+            .position(|c| c.id.object() == car)?;
+        let car = view.cars().nth(index)?;
         Some(car.drive_status().forward_speed)
     }
 }
+
+#[cfg(test)]
+mod tests;

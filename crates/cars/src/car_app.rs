@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use winit::window::Window;
 
-use crate::car::{self, CarSim, MAX_CARS};
+use crate::car::{self, CarSim};
 #[cfg(feature = "editor")]
 use crate::car_editor::{self, Editor, LaunchKey, SceneFiles};
 use crate::car_model::CarLibrary;
@@ -38,10 +38,6 @@ use engine::module::log;
 use engine::module::render;
 use engine::module::sun::Sun;
 use engine::module::ui_layer::UiLayer;
-
-mod stage;
-
-pub use stage::Cars;
 
 const BINDINGS: &[Binding] = &{
     let [forward, back, left, right, up, fast] = fly_camera::BINDINGS;
@@ -99,13 +95,6 @@ pub struct CarApp {
     hooks: Box<dyn CarHooks>,
     #[cfg(feature = "editor")]
     panels: editor_ui::EditorUi,
-    /// The folder of the scene files.
-    #[cfg(feature = "editor")]
-    scenes: Option<PathBuf>,
-    /// What a game (`stage`) holds in each car in the coming step.
-    commands: [Option<CarInput>; MAX_CARS],
-    /// A game has loaded a level, so putting it back launches the cars.
-    level_launches: bool,
 }
 
 impl CarApp {
@@ -143,10 +132,6 @@ impl CarApp {
             hooks,
             #[cfg(feature = "editor")]
             panels: editor_ui::EditorUi::open(folders.editor_settings.clone()).browsing(folders),
-            #[cfg(feature = "editor")]
-            scenes: folders.scenes.clone(),
-            commands: [None; MAX_CARS],
-            level_launches: false,
         }
     }
 
