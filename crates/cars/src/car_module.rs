@@ -17,11 +17,10 @@ use crate::breakage::{PaneKind, PaneState};
 use crate::car::{
     self, CarEvent, CarId, CarSpawn, CarsMut, CarsView, HitReport, Layout, MAX_CARS, SimEvent,
 };
-use crate::car_app::CarMeasurements;
 use crate::car_model::CarLibrary;
 use crate::car_objects::{self, DIRECTION, DRIVEN, SPEED};
 use crate::car_params::CarFiles;
-use crate::car_profile::{Phase, Profile};
+use crate::car_profile::{Phase, Profile, RenderStats};
 use crate::car_renderer::{self, CarLayer};
 use crate::car_type::CarType;
 use crate::game;
@@ -29,6 +28,7 @@ use crate::hooks::{CarHooks, FrameInfo, NoHooks};
 use crate::parts::PartState;
 use crate::vehicle::CarInput;
 use engine::ModuleEvent;
+use engine::module::app::RunReport;
 use engine::module::base::Pose;
 use engine::module::hash::Fnv1a64;
 use engine::module::hot_reload::WatchList;
@@ -70,6 +70,25 @@ pub(crate) fn car_input(input: &Input) -> CarInput {
         left: input.down(LEFT),
         right: input.down(RIGHT),
         handbrake: input.down(HANDBRAKE),
+    }
+}
+
+/// What the car scene measured, for `--frames` and `--profile`.
+#[derive(Debug, Default)]
+pub struct CarMeasurements {
+    /// Of the car renderer, if it was asked to measure.
+    pub render: Option<Box<RenderStats>>,
+    /// Of the car simulation, if it was asked to measure.
+    pub sim: Option<Box<Profile>>,
+    /// Names of the cars at the end, by index.
+    pub car_names: Vec<String>,
+}
+
+impl CarMeasurements {
+    /// The car measurements in `report`, if the car scene made it.
+    pub fn take(report: &mut RunReport) -> Option<Self> {
+        let measured = report.measurements.take()?;
+        measured.downcast().ok().map(|boxed| *boxed)
     }
 }
 
@@ -359,6 +378,10 @@ impl SceneModule for CarModule {
             Some(layer) => layer.load_shader(renderer),
             None => Ok(()),
         }
+    }
+
+    fn ready(&self) -> bool {
+        self.layer.as_ref().is_some_and(CarLayer::ready)
     }
 
     fn use_shader(&mut self) {
@@ -666,8 +689,14 @@ pub(crate) fn module_event(layout: &Layout, event: &SimEvent) -> Option<ModuleEv
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use engine::module::scene::Scene;
+    use engine::module::app::{App, KeyPress};
+    use engine::module::assets::Folders;
+    #[cfg(feature = "editor")]
+    use engine::module::fly_camera::FlyInput;
+    use engine::module::hot_reload::{FileSet, WatchedFiles};
+    use engine::module::scene::{Scene, SceneApp};
     use glam::Quat;
+    use std::path::Path;
 
     /// The engine's scene with the cars, whose first one is of `car_type`.
     pub(crate) fn scene(assets: Option<PathBuf>, car_type: CarType) -> Scene {
@@ -730,5 +759,177 @@ pub(crate) mod tests {
         assert!(scene.remove(second));
         assert_eq!(view(&scene).layout().driven.object(), first);
         assert!(!scene.remove(first), "the last car stays");
+    }
+
+    /// The program on the scene of the cars, without a window, renderer or files.
+    fn app_with(hooks: Box<dyn CarHooks + Send>) -> SceneApp {
+        let mut cars = CarModule::open(None, CarType::SEDAN);
+        cars.set_hooks(hooks);
+        let folders = Folders::default();
+        SceneApp::open(&folders, vec![Box::new(cars)], None).expect("it opens")
+    }
+
+    fn app() -> SceneApp {
+        app_with(Box::new(NoHooks))
+    }
+
+    /// What the window does with a press or release the UI did not take.
+    fn send(app: &mut SceneApp, input: &mut Input, key: KeyCode, pressed: bool) -> Option<String> {
+        let press = KeyPress {
+            key,
+            pressed,
+            repeat: false,
+        };
+        if app.holds_key(press, input) {
+            input.set(key, pressed);
+        }
+        app.key(press, input)
+    }
+
+    fn tap(app: &mut SceneApp, input: &mut Input, key: KeyCode) -> Option<String> {
+        let status = send(app, input, key, true);
+        send(app, input, key, false);
+        status
+    }
+
+    #[test]
+    fn either_key_of_a_pair_holds_the_control() {
+        let mut input = Input::new(app().bindings());
+        input.set(KeyCode::KeyW, true);
+        input.set(KeyCode::ArrowUp, true);
+        input.set(KeyCode::KeyW, false);
+        input.set(KeyCode::KeyQ, true);
+        assert_eq!(
+            car_input(&input),
+            CarInput {
+                throttle: true,
+                ..CarInput::default()
+            }
+        );
+        input.set(KeyCode::ArrowUp, false);
+        assert_eq!(car_input(&input), CarInput::default());
+    }
+
+    #[cfg(feature = "editor")]
+    #[test]
+    fn e_toggles_edit_mode_and_r_restarts_without_a_status() {
+        let mut app = app();
+        let mut input = Input::new(app.bindings());
+        assert!(!app.ui_takes_keys());
+        let status = tap(&mut app, &mut input, KeyCode::KeyE).expect("a status");
+        assert!(status.starts_with("EDIT"), "{status}");
+        assert!(app.ui_takes_keys());
+        let restarts = app.scene().restarts();
+        assert_eq!(tap(&mut app, &mut input, KeyCode::KeyR), None);
+        assert!(app.scene().restarts() > restarts);
+        let status = tap(&mut app, &mut input, KeyCode::KeyE).expect("a status");
+        assert!(status.starts_with("RUN"), "{status}");
+    }
+
+    #[cfg(feature = "editor")]
+    #[test]
+    fn keys_without_a_meaning_and_releases_give_no_status() {
+        let mut app = app();
+        let mut input = Input::new(app.bindings());
+        assert_eq!(tap(&mut app, &mut input, KeyCode::KeyW), None);
+        // An arrow is an editor command in edit mode only.
+        assert_eq!(tap(&mut app, &mut input, KeyCode::ArrowUp), None);
+        assert_eq!(send(&mut app, &mut input, KeyCode::KeyE, false), None);
+        assert!(!app.ui_takes_keys());
+        // The launch keys work in both.
+        let status = tap(&mut app, &mut input, KeyCode::Equal).expect("a status");
+        assert!(status.contains("launch 10 km/h"), "{status}");
+    }
+
+    #[cfg(feature = "editor")]
+    #[test]
+    fn a_shortcut_marks_ctrl_and_ctrl_s_is_not_held_in_edit_mode() {
+        let mut app = app();
+        let mut input = Input::new(app.bindings());
+        tap(&mut app, &mut input, KeyCode::KeyE);
+        send(&mut app, &mut input, KeyCode::ControlLeft, true);
+        send(&mut app, &mut input, KeyCode::KeyS, true);
+        assert!(!FlyInput::held(&input).back);
+        assert_eq!(input.ctrl_alone_for(), None);
+        send(&mut app, &mut input, KeyCode::KeyS, false);
+        send(&mut app, &mut input, KeyCode::ControlLeft, false);
+        // Without Ctrl, and in run mode with it, S is held as usual.
+        send(&mut app, &mut input, KeyCode::KeyS, true);
+        assert!(FlyInput::held(&input).back);
+        send(&mut app, &mut input, KeyCode::KeyS, false);
+        tap(&mut app, &mut input, KeyCode::KeyE);
+        send(&mut app, &mut input, KeyCode::ControlLeft, true);
+        send(&mut app, &mut input, KeyCode::KeyS, true);
+        assert!(input.down(REVERSE));
+    }
+
+    #[cfg(feature = "editor")]
+    #[test]
+    fn a_step_is_paused_in_edit_mode() {
+        let mut app = app();
+        let mut input = Input::new(app.bindings());
+        let start = app.scene().state_hash();
+        app.step(&input);
+        let stepped = app.scene().state_hash();
+        assert_ne!(stepped, start);
+        tap(&mut app, &mut input, KeyCode::KeyE);
+        app.step(&input);
+        app.scripted_step(1);
+        assert_eq!(app.scene().state_hash(), stepped);
+    }
+
+    #[cfg(not(feature = "editor"))]
+    #[test]
+    fn without_the_editor_r_restarts_and_e_does_nothing() {
+        let mut app = app();
+        let mut input = Input::new(app.bindings());
+        let restarts = app.scene().restarts();
+        assert_eq!(tap(&mut app, &mut input, KeyCode::KeyE), None);
+        assert_eq!(app.scene().restarts(), restarts);
+        assert_eq!(tap(&mut app, &mut input, KeyCode::KeyR), None);
+        assert_eq!(app.scene().restarts(), restarts + 1);
+        assert_eq!(app.status(), None);
+    }
+
+    /// Keeps the keys it is told of.
+    struct Keys(std::sync::Arc<Mutex<Vec<KeyCode>>>);
+
+    impl CarHooks for Keys {
+        fn key_pressed(&mut self, key: KeyCode) {
+            self.0.lock().expect("not poisoned").push(key);
+        }
+    }
+
+    #[test]
+    fn the_hooks_hear_of_every_press_but_a_restart() {
+        let heard = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let mut app = app_with(Box::new(Keys(heard.clone())));
+        let mut input = Input::new(app.bindings());
+        for key in [KeyCode::KeyW, KeyCode::KeyR, KeyCode::Enter] {
+            tap(&mut app, &mut input, key);
+        }
+        let heard = heard.lock().expect("not poisoned");
+        assert_eq!(*heard, [KeyCode::KeyW, KeyCode::Enter]);
+    }
+
+    #[test]
+    fn the_car_data_files_are_watched_by_type() {
+        let list = app().watch_list();
+        assert_eq!(list.shaders, ["scene.wgsl", "car.wgsl"]);
+        let files = WatchedFiles::new(Path::new("assets"), &list);
+        for (index, car_type) in CarType::all().enumerate() {
+            let path = Path::new("assets").join(car_type.data_file());
+            assert_eq!(files.classify_path(&path).files, FileSet::one(index));
+        }
+    }
+
+    #[test]
+    fn measurements_name_the_cars() {
+        let mut report = RunReport {
+            measurements: app().take_measurements(),
+            ..RunReport::default()
+        };
+        let measured = CarMeasurements::take(&mut report).expect("of the cars");
+        assert_eq!(measured.car_names.len(), 1);
     }
 }

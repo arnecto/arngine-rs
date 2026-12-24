@@ -144,6 +144,11 @@ pub trait SceneModule: System + Any + Sync {
 
     /// Builds its pipelines from the shader files as they are now, and keeps them aside;
     /// those in use stay.
+    /// Whether there is what it takes to draw its part.
+    fn ready(&self) -> bool {
+        true
+    }
+
     fn load_shader(&mut self, _renderer: &SceneRenderer) -> Result<(), String> {
         Ok(())
     }

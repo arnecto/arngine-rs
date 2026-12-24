@@ -21,7 +21,7 @@ pub struct FrameInfo {
     pub target: Vec3,
 }
 
-/// Called by the car scene (`car_app`). Every method has an empty default.
+/// Called by the car module (`car_module`). Every method has an empty default.
 pub trait CarHooks {
     /// After each simulation step (there are none in edit mode). `sim.step_events()` holds
     /// what happened to every car in it and `sim.drive_status()` the driven car's state

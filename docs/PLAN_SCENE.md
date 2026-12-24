@@ -1,6 +1,6 @@
 # Plan: the engine's own scene (G1) and modules that add to it (G2)
 
-Status: **G1 is done** (2026-12-23, the seven commits of section 3; what is left to check by hand is in the journal); of G2, rows 1 to 6 are done (2026-12-24). The design below was written 2026-12-23 from `8f1ca13`, before any code. G1 and G2 are the steps of `PLAN_ENGINE_GAPS.md` section 4; both are approved, the choices marked **owner** in section 5 are not. One commit below is one brief for a Sonnet coder agent.
+Status: **G1 is done** (2026-12-23, the seven commits of section 3; what is left to check by hand is in the journal); of G2, rows 1 to 9 are done (2026-12-24). The design below was written 2026-12-23 from `8f1ca13`, before any code. G1 and G2 are the steps of `PLAN_ENGINE_GAPS.md` section 4; both are approved, the choices marked **owner** in section 5 are not. One commit below is one brief for a Sonnet coder agent.
 
 ## 1. Target shape
 

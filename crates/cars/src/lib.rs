@@ -3,7 +3,6 @@
 //! `game` only.
 pub mod breakage;
 pub mod car;
-pub mod car_app;
 pub mod car_body;
 #[cfg(feature = "editor")]
 pub mod car_editor;

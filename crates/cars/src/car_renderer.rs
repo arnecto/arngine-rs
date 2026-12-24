@@ -1,9 +1,6 @@
-//! Renderer of the car scene (spec section 3.12). `CarRenderer` is its front: the engine's
-//! scene renderer (`render`), the layer that draws the cars, the camera (the engine's
-//! `ViewCamera`) and the highlight.
-//!
-//! `CarLayer` draws the cars and their debris in the scene and measures the frames: the body and wheels (from the
-//! loaded model, or generated in code), each mesh with its own vertex buffer, transform,
+//! What draws the cars (spec section 3.12). The engine's scene renderer draws the scene;
+//! `CarLayer` draws the cars and their debris in it and measures the frames: the body and
+//! wheels (from the loaded model, or generated in code), each mesh with its own vertex buffer, transform,
 //! colour and material (`car.wgsl`). Each car of `CarsView::cars` has a `CarGpu` with its own
 //! meshes and buffers, built from its model and updated from its `CarView`. The body's
 //! buffers are rewritten only when its shape has changed; when several bodies have, one is
@@ -11,12 +8,9 @@
 
 use std::cmp::Reverse;
 use std::f32::consts::TAU;
-use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::{Mat3A, Mat4, Vec2, Vec3};
-use winit::window::Window;
 
 use crate::breakage::{Breakage, PaneKind, PaneState};
 use crate::car::{CAR_REST_HEIGHT, CarView, CarsView, MAX_CARS};
@@ -34,26 +28,17 @@ use crate::shading::{self, FaceStarts, Shading};
 use crate::side_crease::MAX_RIDGES;
 use crate::vehicle::{WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 use engine::module::base::Pose;
-#[cfg(feature = "editor")]
-use engine::module::editor::Ray;
-#[cfg(feature = "editor")]
-use engine::module::editor::gizmo::Camera;
-use engine::module::fly_camera::FlyInput;
-use engine::module::gpu::{Gpu, RenderOptions};
+use engine::module::gpu::Gpu;
 use engine::module::log;
-use engine::module::obstacle::ObstacleKind;
 use engine::module::render::mesh::{
     FLOATS_PER_INSTANCE, FLOATS_PER_VERTEX, INSTANCE_LAYOUT, Mesh, VERTEX_LAYOUT, box_mesh,
     highlighted, instance, instance_buffer,
 };
 use engine::module::render::{
     FrameCost, GroundShade, GroundShades, LitPipeline, MESH_BUFFERS, RenderLayer, SceneRenderer,
-    SceneShader, SceneView, ShadowMap, Stage, in_far_shadow_map, in_near_shadow_map,
+    SceneShader, ShadowMap, Stage, in_far_shadow_map, in_near_shadow_map,
 };
 use engine::module::stats::DrawCount;
-use engine::module::sun::Sun;
-use engine::module::ui_layer::UiLayer;
-use engine::module::view_camera::ViewCamera;
 use engine::module::world::ObjectId;
 
 /// File name of the cars' shader in `assets/shaders/`, joined after the engine's.
@@ -741,15 +726,6 @@ pub(crate) struct CarLayer {
     stats: Option<Box<RenderStats>>,
 }
 
-pub struct CarRenderer {
-    scene: SceneRenderer,
-    layer: CarLayer,
-    /// The chase camera, the free one of edit mode, and what they follow (which the near
-    /// shadows follow too).
-    camera: ViewCamera,
-    highlight: Option<ObjectId>,
-}
-
 impl CarGpu {
     /// The GPU data for `car`: its body, wheels, interior and underside from its model.
     /// The body is filled by the first `update_body`; `scratch` gets room for it. The
@@ -1418,182 +1394,6 @@ fn write_instances(data: &mut [f32], instances: impl Iterator<Item = (Pose, [f32
     }
 }
 
-impl CarRenderer {
-    /// Creates the scene renderer and the cars' meshes and loads the shaders. A missing or
-    /// broken shader is logged and never fails construction.
-    pub fn new(
-        window: Arc<Window>,
-        options: RenderOptions,
-        assets_dir: Option<PathBuf>,
-        sim: CarsView,
-    ) -> Result<Self, String> {
-        let has_assets = assets_dir.is_some();
-        let mut scene = SceneRenderer::new(window, options, assets_dir)?;
-        scene.prepare_props(ObstacleKind::ALL.map(ObstacleKind::half_extents));
-        let layer = CarLayer::new(scene.gpu(), sim)?;
-        let mut renderer = Self {
-            scene,
-            layer,
-            camera: ViewCamera::new(),
-            highlight: None,
-        };
-        // Without the folder the window has reported it.
-        if has_assets && let Err(err) = renderer.reload_shader() {
-            log::error("renderer", format_args!("{err}"));
-        }
-        Ok(renderer)
-    }
-
-    /// Starts measuring frames (`--frames`, `--profile`); `created` is the time `new`
-    /// took.
-    pub fn enable_stats(&mut self, created: Duration) {
-        self.layer.enable_stats(created);
-    }
-
-    /// What was measured since `enable_stats`; measuring stops.
-    pub fn take_stats(&mut self) -> Option<Box<RenderStats>> {
-        self.layer.take_stats()
-    }
-
-    pub fn gpu(&self) -> &Gpu {
-        self.scene.gpu()
-    }
-
-    /// The sun that lights and shadows the scene.
-    pub fn sun_mut(&mut self) -> &mut Sun {
-        &mut self.scene.sun
-    }
-
-    /// A mouse drag in pixels: looks around with the free camera, else orbits the car.
-    pub fn look(&mut self, dx: f32, dy: f32) {
-        self.camera.look(dx, dy);
-    }
-
-    /// Wheel notches: moves the free camera, else zooms the orbit.
-    pub fn scroll(&mut self, lines: f32) {
-        self.camera.scroll(lines);
-    }
-
-    /// Flies the free camera for a frame of `seconds`; does nothing outside edit mode.
-    pub fn fly(&mut self, input: FlyInput, seconds: f32) {
-        self.camera.fly(input, seconds);
-    }
-
-    /// C: the free camera centres on `point`; outside edit mode, back to the chase view.
-    pub fn centre_view(&mut self, point: Vec3) {
-        self.camera.centre_view(point);
-    }
-
-    /// What the editor wants to see: the free camera (`editing`) instead of the chase
-    /// camera, and the object to highlight.
-    pub fn set_edit_view(&mut self, editing: bool, highlight: Option<ObjectId>) {
-        self.camera.set_editing(editing);
-        self.highlight = highlight;
-    }
-
-    /// What the camera follows from the next frame on: a car or an obstacle, or with `None`
-    /// (or something that is not there) the driven car.
-    pub fn set_follow(&mut self, id: Option<ObjectId>) {
-        self.camera.set_follow(id);
-    }
-
-    /// The followed thing: its id, the index of the car if it is one, and where it is.
-    fn subject(&self, sim: CarsView) -> (Option<ObjectId>, Pose) {
-        let followed = self.camera.follow().and_then(|id| {
-            let pose = sim.pose_of_object(id)?;
-            Some((Some(id), pose))
-        });
-        followed.unwrap_or_else(|| {
-            let driven = sim.driven_index();
-            let id = sim.layout().cars.get(driven).map(|car| car.id.object());
-            (id, sim.car_pose())
-        })
-    }
-
-    /// The eye and the look-at point of the last drawn frame; `None` before the first.
-    pub fn last_view(&self) -> Option<(Vec3, Vec3)> {
-        self.camera.last_view()
-    }
-
-    /// The camera of the picture being drawn: in edit mode the free camera as it is now,
-    /// which this frame shows, else that of the last frame.
-    #[cfg(feature = "editor")]
-    pub fn camera(&self) -> Camera {
-        self.camera.camera(self.size())
-    }
-
-    /// The ray from that camera through the window pixel `cursor`.
-    #[cfg(feature = "editor")]
-    pub fn cursor_ray(&self, cursor: (f64, f64)) -> Ray {
-        self.camera.cursor_ray(cursor, self.size())
-    }
-
-    /// The point on the ground the camera of the last frame looks at.
-    #[cfg(feature = "editor")]
-    pub fn look_point(&self) -> Vec3 {
-        self.camera.look_point()
-    }
-
-    /// The size of the window surface in pixels.
-    #[cfg(feature = "editor")]
-    fn size(&self) -> (f32, f32) {
-        let config = &self.scene.gpu().config;
-        (config.width as f32, config.height as f32)
-    }
-
-    pub fn gpu_mut(&mut self) -> &mut Gpu {
-        self.scene.gpu_mut()
-    }
-
-    /// Whether there is what it takes to draw the scene.
-    pub fn ready(&self) -> bool {
-        self.scene.ready() && self.layer.ready()
-    }
-
-    pub fn resize(&mut self, width: u32, height: u32) {
-        self.scene.gpu_mut().resize(width, height);
-    }
-
-    /// Rebuilds all pipelines from the scene's and the cars' shader files (hot reload). On
-    /// any error all previous pipelines stay in use, so that those of the engine and of the
-    /// cars always fit together, and the error is returned.
-    pub fn reload_shader(&mut self) -> Result<(), String> {
-        let scene = self.scene.build_pipelines()?;
-        self.layer.load_shader(&self.scene)?;
-        self.scene.use_pipelines(scene);
-        self.layer.use_shader();
-        Ok(())
-    }
-
-    /// Renders one frame. Skips it when the surface is temporarily unavailable.
-    /// The UI, if any, is drawn on top.
-    pub fn render(&mut self, sim: CarsView, ui: Option<&mut UiLayer>) {
-        let Some(frame) = self.scene.gpu_mut().acquire() else {
-            return;
-        };
-        let (subject, pose) = self.subject(sim);
-        let (eye, target) = self.camera.update(subject, pose, sim.time());
-        let gpu = self.scene.gpu();
-        if !self
-            .layer
-            .prepare(gpu, sim, subject, pose.position, self.highlight)
-        {
-            return;
-        }
-        let view = SceneView {
-            eye,
-            target,
-            // The shadow maps follow the same car as the camera.
-            focus: pose.position,
-            props: sim.world().props(),
-            // A car is no prop; its own instances show it.
-            highlight: self.highlight,
-        };
-        let cost = self.scene.render(frame, &view, &[&self.layer], ui);
-        self.layer.drawn(&cost);
-    }
-}
-
 impl CarLayer {
     /// The meshes of the cars of `sim`; no pipelines yet (`load_shader`, `use_shader`).
     pub(crate) fn new(gpu: &Gpu, sim: CarsView) -> Result<Self, String> {
@@ -1620,7 +1420,7 @@ impl CarLayer {
             pipelines: None,
             loaded: None,
             cars,
-            roster: 0,
+            roster: sim.roster(),
             scratch,
             shard_buffer,
             debris_buffer: instance_buffer(gpu, "car debris instances", most_debris),

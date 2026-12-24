@@ -7,11 +7,14 @@ use crate::car_list;
 use crate::car_module::CarModule;
 use crate::car_objects::{self, TYPE};
 use crate::car_type::CarType;
+use crate::hooks::CarHooks;
 use engine::module::assets::Folders;
 use engine::module::game::{Context, Module, Opened, stage_mut};
+use engine::module::log;
 use engine::module::object::Value;
 use engine::module::scene::{SceneApp, module, module_mut};
 use engine::{Error, ObjectId, Pose, Setup, Tick};
+use std::path::PathBuf;
 
 pub use crate::vehicle::CarInput;
 
@@ -54,19 +57,49 @@ pub trait CarQueries {
     fn car_speed(&self, car: ObjectId) -> Option<f32>;
 }
 
-/// The cars, for `Program::module`. Without a level the scene is the default one.
+/// The cars, for `Program::module` or, as `module`, for a program on the engine's scene.
+/// Without a level the scene is the default one.
 ///
 /// A list of cars that cannot be read (`assets/car_list.json`) is reported, and the built-in
 /// one is used. That is for a game of one player. A run that several players share must not
 /// start then, because their cars could differ; when there are such runs, the program is to
 /// read the list with `CarList::load`, compare `CarList::fingerprint` with the others and
 /// stop on an error. One process has one list: a second game in it must have the same.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Cars(());
+#[derive(Default)]
+pub struct Cars {
+    car_type: CarType,
+    hooks: Option<Box<dyn CarHooks + Send>>,
+}
 
 impl Cars {
     pub fn new() -> Self {
-        Self(())
+        Self::default()
+    }
+
+    /// The default scene begins with a car of this type; the one it can be put back to is
+    /// still that of the default type.
+    pub fn with_type(mut self, car_type: CarType) -> Self {
+        self.car_type = car_type;
+        self
+    }
+
+    /// Lets `hooks` follow the cars.
+    pub fn with_hooks(mut self, hooks: Box<dyn CarHooks + Send>) -> Self {
+        self.hooks = Some(hooks);
+        self
+    }
+
+    /// The module of the engine's scene with the data from `assets`. Data that cannot be
+    /// used is logged. The car list is to be installed already (`car_list`).
+    pub fn module(self, assets: Option<PathBuf>) -> CarModule {
+        let mut cars = CarModule::open(assets, self.car_type);
+        for error in cars.file_errors() {
+            log::error("car", format_args!("{error}"));
+        }
+        if let Some(hooks) = self.hooks {
+            cars.set_hooks(hooks);
+        }
+        cars
     }
 }
 
@@ -75,10 +108,7 @@ impl Module for Cars {
         if let Some(error) = car_list::install_from(folders.assets.as_deref()) {
             eprintln!("error: {error}");
         }
-        let cars = CarModule::open(folders.assets.clone(), CarType::default());
-        for error in cars.file_errors() {
-            eprintln!("error: {error}");
-        }
+        let cars = self.module(folders.assets.clone());
         Ok(Opened::Scene(Box::new(cars)))
     }
 }

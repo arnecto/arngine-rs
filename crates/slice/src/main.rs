@@ -1,7 +1,7 @@
 //! Vertical-slice binary: parses the command line and runs either the windowed
 //! slice or the headless determinism check (spec sections 3.5 and 3.7). The sphere demo
 //! lives here (`sim`, `physics`, `renderer`, `sphere`); the car scene is in the engine
-//! (`car_app`).
+//! (`cars::car_module`).
 
 mod physics;
 mod renderer;
@@ -14,18 +14,19 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use cars::car::{self, CarSim};
-use cars::car_app::{CarApp, CarMeasurements};
 use cars::car_list;
 use cars::car_model::{self, CarLibrary};
+use cars::car_module::{CarMeasurements, CarModule};
 use cars::car_params::CarFiles;
 use cars::car_profile::{Phase, Profile};
 use cars::car_type::CarType;
-use cars::hooks::{CarHooks, NoHooks};
+use cars::game::Cars;
 use cars::scene_file::{self, SceneData};
 use engine::module::app::RunReport;
 use engine::module::assets::Folders;
 use engine::module::gpu::RenderOptions;
 use engine::module::log;
+use engine::module::scene::SceneApp;
 use engine::module::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::module::stats::{WARM_UP_FRAMES, after_warm_up, frame_stats};
 use engine::module::window::{self, Screenshot, WindowConfig};
@@ -347,19 +348,7 @@ fn main() -> ExitCode {
     };
     let mut load = Profile::default();
     let result = if args.car {
-        let dir = folders.assets.clone();
-        let (mut sim, car_files) = car_scene(car_type, scene.as_ref(), dir, &mut load);
-        if args.profile {
-            sim.enable_profile();
-        }
-        let started = args.scene.as_deref().zip(scene.as_ref());
-        // Temporary: the game layer will decide which sounds play.
-        let sounds: Box<dyn CarHooks> = match args.screenshot {
-            Some(_) => Box::new(NoHooks),
-            None => Box::new(sound_binding::SoundBinding::new(folders.assets.as_deref())),
-        };
-        let app = CarApp::new(sim, started, car_files, sounds, &folders);
-        window::run(config, Box::new(app))
+        car_app(&args, car_type, &folders).and_then(|app| window::run(config, Box::new(app)))
     } else {
         window::run(config, Box::new(SphereDemo::new(simulation(&args))))
     };
@@ -388,6 +377,26 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The program on the car scene: the engine's scene with the cars, with the scene file of
+/// `--scene`, which `main` has read once already.
+fn car_app(args: &Args, car_type: CarType, folders: &Folders) -> Result<SceneApp, String> {
+    let mut cars = Cars::new().with_type(car_type);
+    // Temporary: the game layer will decide which sounds play.
+    if args.screenshot.is_none() {
+        let sounds = sound_binding::SoundBinding::new(folders.assets.as_deref());
+        cars = cars.with_hooks(Box::new(sounds));
+    }
+    let cars = cars.module(folders.assets.clone());
+    let mut app = SceneApp::open(folders, vec![Box::new(cars)], args.scene.as_deref())?;
+    // Only now, so that loading is not counted as steps and rebuilds.
+    if args.profile
+        && let Some((cars, _)) = app.scene_mut().module_mut::<CarModule>()
+    {
+        cars.enable_profile();
+    }
+    Ok(app)
 }
 
 /// The lines of `--frames`: all frame times, then those after the warm-up, then what the

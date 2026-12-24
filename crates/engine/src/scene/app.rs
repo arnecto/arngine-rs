@@ -79,6 +79,38 @@ impl SceneApp {
         Self::of(Scene::new(), folders)
     }
 
+    /// The program on the scene of `modules`, beginning with the level in the file
+    /// `start`, if there is one, else with the modules' first scene. Unlike `Stage::load`
+    /// it says nothing of what in the file is unknown: whoever named the file has read it.
+    pub fn open(
+        folders: &Folders,
+        modules: Vec<Box<dyn SceneModule>>,
+        start: Option<&Path>,
+    ) -> Result<Self, String> {
+        let mut app = Self::with_modules(folders, modules)?;
+        if let Some(path) = start {
+            let level =
+                level::load_file(path, app.scene.catalog()).map_err(|error| error.to_string())?;
+            app.begin_level(path, &level);
+        }
+        Ok(app)
+    }
+
+    /// Puts `level`, read from `path`, in place of what there is, at its beginning.
+    fn begin_level(&mut self, path: &Path, level: &level::Level) {
+        self.scene.load(level);
+        self.scene.begin();
+        self.level_loaded = true;
+        self.sun = level.sun;
+        #[cfg(feature = "editor")]
+        {
+            self.editor = Editor::default();
+            self.files = LevelFiles::new(self.levels.clone(), Some(path), &self.scene, level.sun);
+        }
+        #[cfg(not(feature = "editor"))]
+        let _ = path;
+    }
+
     /// `new` with modules in the scene, in this order; an error if their catalogs cannot
     /// be joined.
     pub(crate) fn with_modules(
@@ -272,6 +304,7 @@ impl App for SceneApp {
         self.renderer
             .as_ref()
             .is_some_and(|renderer| renderer.ready())
+            && self.scene.modules.0.iter().all(|module| module.ready())
     }
 
     fn step(&mut self, input: &Input) {
@@ -573,15 +606,7 @@ impl Stage for SceneApp {
         if let Some(warning) = level.unknown.warning() {
             log::warning("level", format_args!("{}: {warning}", path.display()));
         }
-        self.scene.load(&level);
-        self.scene.begin();
-        self.level_loaded = true;
-        self.sun = level.sun;
-        #[cfg(feature = "editor")]
-        {
-            self.editor = Editor::default();
-            self.files = LevelFiles::new(self.levels.clone(), Some(path), &self.scene, level.sun);
-        }
+        self.begin_level(path, &level);
         Ok(())
     }
 
