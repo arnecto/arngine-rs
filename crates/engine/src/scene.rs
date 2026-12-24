@@ -16,6 +16,7 @@ use glam::{Quat, Vec3};
 use crate::base::Pose;
 use crate::game::{Context, ContextMut, ModuleEvent};
 use crate::hash::Fnv1a64;
+use crate::hierarchy::{Parents, zone_key};
 use crate::hot_reload::FileSet;
 use crate::level::{Level, LevelObject};
 use crate::model_library::ModelLibrary;
@@ -180,6 +181,13 @@ impl Scene {
     pub fn load(&mut self, level: &Level) {
         self.load_objects(&level.objects);
         self.world.load_passive(&level.zones, level.unknown.clone());
+        if !level.parents.is_empty() {
+            let objects = self.layout.all().map(|o| (o.id, o.object.name()));
+            let zones = self.world.passive.zones.iter();
+            let zones = zones.map(|(id, zone)| (id, zone_key(&zone.name)));
+            let named: Vec<(ObjectId, String)> = objects.chain(zones).collect();
+            self.world.passive.parents = Parents::resolve(&level.parents, &named);
+        }
     }
 
     /// `load` for the objects alone; the zones stay. What is too many of a group, or of a

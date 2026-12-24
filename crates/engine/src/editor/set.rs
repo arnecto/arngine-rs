@@ -145,10 +145,14 @@ impl<S: EditScene> Editor<S> {
         centre_of(selected.filter_map(|&id| view(scene, id).map(|object| object.pose.position)))
     }
 
-    /// Whether every selected object turns about all axes.
+    /// Whether every selected object, and all under them, turns about all axes.
     pub(super) fn all_free(&self, scene: &S) -> bool {
-        let mut selected = self.selection().iter();
-        selected.all(|&id| view(scene, id).is_some_and(|object| object.turns == Turns::Free))
+        let free = |id| view(scene, id).is_none_or(|object| object.turns == Turns::Free);
+        let parents = &scene.world().passive.parents;
+        let mut under = parents.iter().map(|(child, _)| child);
+        let selected = self.selection();
+        selected.iter().all(|&id| free(id))
+            && under.all(|id| !parents.is_under(id, selected) || free(id))
     }
 
     /// Turns `members` by `turn` about `centre` and moves them by `by`, as far as the set

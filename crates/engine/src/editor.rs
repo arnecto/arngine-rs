@@ -13,6 +13,7 @@ use std::fmt;
 use glam::{Quat, Vec3};
 
 use crate::base::Pose;
+use crate::hierarchy::{Parents, zone_key};
 use crate::level::{Level, LevelObject, Passive};
 use crate::log;
 use crate::object::{Catalog, Group, ModelRef, Property, Section, Turns, Value};
@@ -24,11 +25,12 @@ use crate::zone;
 mod clipboard;
 pub(crate) mod gizmo;
 pub(crate) mod keys;
+mod parents;
 mod set;
 #[cfg(test)]
 pub(crate) mod toy;
 
-use clipboard::Clip;
+use clipboard::Copied;
 use gizmo::{Drag, GizmoView, Tool};
 use set::{Marquee, Member};
 
@@ -217,8 +219,23 @@ pub fn capture<S: EditScene>(scene: &S, sun: Sun) -> Level {
         objects: scene.capture(),
         unknown: passive.unknown.clone(),
         zones: passive.zones.iter().map(|(_, zone)| zone.clone()).collect(),
+        parents: if passive.parents.is_empty() {
+            Vec::new()
+        } else {
+            passive.parents.links(&names(scene))
+        },
         sun,
     }
+}
+
+/// Every object and zone with the name a level file has for it.
+fn names<S: EditScene>(scene: &S) -> Vec<(ObjectId, String)> {
+    let objects = scene.objects();
+    let objects = objects.map(|object| (object.id, object.name.to_string()));
+    let zones = scene.world().passive.zones.iter();
+    objects
+        .chain(zones.map(|(id, zone)| (id, zone_key(&zone.name))))
+        .collect()
 }
 
 fn place<S: EditScene>(scene: &mut S, id: ObjectId, pose: Pose) {
@@ -408,7 +425,7 @@ pub struct Editor<S: EditScene> {
     anchor: Option<ObjectId>,
     marquee: Option<Marquee>,
     /// What Ctrl+C kept, for Ctrl+V.
-    clipboard: Vec<Clip>,
+    clipboard: Vec<Copied>,
     grab: Option<Grab>,
     /// Where a left press on empty space happened.
     empty_press: Option<(f64, f64)>,
@@ -580,6 +597,10 @@ impl<S: EditScene> Editor<S> {
         scene.load(&level.objects);
         let world = scene.world_mut();
         world.load_passive(&level.zones, level.unknown.clone());
+        if !level.parents.is_empty() {
+            let parents = Parents::resolve(&level.parents, &names(scene));
+            scene.world_mut().passive.parents = parents;
+        }
         *sun = level.sun;
         self.choose_only(None);
         self.history.push(before);
@@ -652,9 +673,16 @@ impl<S: EditScene> Editor<S> {
         }
         self.end_step();
         self.edit(scene, |editor, scene| {
-            editor
-                .selected
-                .retain(|&id| !(scene.world_mut().passive.zones.remove(id) || scene.remove(id)));
+            let mut removed = Vec::new();
+            editor.selected.retain(|&id| {
+                let gone = scene.world_mut().passive.zones.remove(id) || scene.remove(id);
+                if gone {
+                    removed.push(id);
+                }
+                !gone
+            });
+            // What was under them goes to what they were under.
+            scene.world_mut().passive.parents.forget(&removed);
         });
         self.commit();
     }
@@ -663,8 +691,8 @@ impl<S: EditScene> Editor<S> {
     /// several, their common centre. Does nothing outside edit mode. Part of the current
     /// undo step (see `commit`).
     pub fn set_position(&mut self, scene: &mut S, position: Vec3) {
-        if self.selection().len() > 1 {
-            let members = set::members(scene, &self.selected);
+        if self.selection().len() > 1 || self.leads(scene) {
+            let members = set::members(scene, &self.moving(scene));
             if let Some(centre) = self.selection_centre(scene) {
                 self.transform_set(scene, &members, centre, Quat::IDENTITY, position - centre);
             }
@@ -689,15 +717,26 @@ impl<S: EditScene> Editor<S> {
         if self.selection().len() > 1 {
             return;
         }
+        let leads = self.leads(scene);
+        // What moves with it may only turn about the vertical.
+        let free = !leads || self.all_free(scene);
         if let Some(object) = self.selected().and_then(|id| view(scene, id)) {
             let old = object.pose.rotation;
-            let rotation = match object.turns {
+            let turns = if free { object.turns } else { Turns::Yaw };
+            let rotation = match turns {
                 Turns::Free => rotation_from_degrees(angles),
                 Turns::Yaw => {
                     let [yaw, ..] = euler_degrees(old);
                     (Quat::from_rotation_y((angles[0] - yaw).to_radians()) * old).normalize()
                 }
             };
+            if leads {
+                let turn = (rotation * old.inverse()).normalize();
+                let centre = object.pose.position;
+                let members = set::members(scene, &self.moving(scene));
+                self.transform_set(scene, &members, centre, turn, Vec3::ZERO);
+                return;
+            }
             let pose = Pose {
                 rotation,
                 ..object.pose
@@ -755,13 +794,17 @@ impl<S: EditScene> Editor<S> {
         };
         let offset = (pose.position - point) * Vec3::new(1.0, 0.0, 1.0);
         // A press on one of several keeps them, to drag them all.
-        let members = if self.selected.len() > 1 && self.selected.contains(&object) {
+        if self.selected.len() > 1 && self.selected.contains(&object) {
             self.selected.retain(|&other| other != object);
             self.selected.push(object);
             self.anchor = Some(object);
-            set::members(scene, &self.selected)
         } else {
             self.choose_only(Some(object));
+        }
+        let moving = self.moving(scene);
+        let members = if moving.len() > 1 {
+            set::members(scene, &moving)
+        } else {
             Vec::new()
         };
         self.grab = Some(Grab {
@@ -842,7 +885,7 @@ impl<S: EditScene> Editor<S> {
     /// about the axes of the last chosen. Only in edit mode.
     pub fn command(&mut self, scene: &mut S, command: Command) {
         self.commit();
-        if self.selection().len() > 1 {
+        if self.selection().len() > 1 || self.leads(scene) {
             self.command_set(scene, command);
         } else if let Some(object) = self.selected().and_then(|id| view(scene, id))
             && let Some(pose) = transformed(&object, command)
@@ -872,7 +915,7 @@ impl<S: EditScene> Editor<S> {
             Command::PitchDown if free => turn = about(Vec3::Z, -ANGLE_STEP),
             _ => return,
         }
-        let members = set::members(scene, &self.selected);
+        let members = set::members(scene, &self.moving(scene));
         if let Some(centre) = self.selection_centre(scene) {
             self.transform_set(scene, &members, centre, turn, by);
         }

@@ -23,6 +23,11 @@
 //! }
 //! ```
 //!
+//! An object or zone that the editor lists under another one has that one's name in
+//! `"parent"` (`hierarchy`). It is left out where there is none, so a level without parents
+//! is written as before. A parent that is not there, is the object itself or closes a circle
+//! is dropped with a warning. Builds older than the field reject a file that has it.
+//!
 //! An object whose kind has properties has them in `"properties"`, by name; one that is left
 //! out has the default of the kind. New optional fields of an object (its colour, say) need
 //! no new version: a file without them reads as before, and a build that does not know them
@@ -54,6 +59,8 @@ use serde_json::Value as Json;
 
 use crate::assets;
 use crate::base::Pose;
+use crate::hierarchy::{Link, Parents, zone_key};
+use crate::log;
 use crate::model_object;
 use crate::object::{
     Catalog, Group, MAX_NUMBER, ModelRef, ObjectKind, Property, PropertyKind, Value, Values,
@@ -169,6 +176,7 @@ impl UnknownObjects {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Passive {
     pub zones: Zones,
+    pub parents: Parents,
     pub unknown: UnknownObjects,
 }
 
@@ -176,6 +184,7 @@ impl Passive {
     pub fn new(zones: &[Zone], unknown: UnknownObjects, ids: &mut ObjectIds) -> Self {
         Self {
             zones: Zones::with_ids(zones, ids),
+            parents: Parents::default(),
             unknown,
         }
     }
@@ -187,7 +196,16 @@ pub struct Level {
     pub objects: Vec<LevelObject>,
     pub unknown: UnknownObjects,
     pub zones: Vec<Zone>,
+    /// Which of them belong under which; never in a circle.
+    pub parents: Vec<Link>,
     pub sun: Sun,
+}
+
+impl Level {
+    fn parent_of(&self, child: &str) -> Option<&str> {
+        let link = self.parents.iter().find(|link| link.child == child);
+        link.map(|link| link.parent.as_str())
+    }
 }
 
 /// A level as read, before the checks. For the readers of older versions.
@@ -198,6 +216,15 @@ pub struct Draft {
     pub zones: Vec<Zone>,
     /// Azimuth and elevation in degrees; `None` for the default light.
     pub sun: Option<[f32; 2]>,
+    /// The parents as named, not yet checked.
+    pub parents: Vec<(Child, String)>,
+}
+
+/// What has a parent in a `Draft`: an index into its objects or its zones.
+#[derive(Clone, Copy, Debug)]
+pub enum Child {
+    Object(usize),
+    Zone(usize),
 }
 
 /// See `Draft`.
@@ -255,6 +282,8 @@ struct ObjectV3 {
     properties: serde_json::Map<String, Json>,
     #[serde(default)]
     model: Option<ModelV3>,
+    #[serde(default)]
+    parent: Option<String>,
 }
 
 /// The model of an object of the kind `model`.
@@ -285,6 +314,8 @@ struct ZoneV3 {
     half_extents: [f32; 3],
     position: [f32; 3],
     rotation: [f32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -340,6 +371,8 @@ struct ObjectOut<'a> {
     model: Option<ModelOut<'a>>,
     #[serde(skip_serializing_if = "PropertiesOut::is_empty")]
     properties: PropertiesOut<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<&'a str>,
 }
 
 /// The properties of an object in the order of its kind. All are written, whatever their
@@ -506,6 +539,9 @@ impl Level {
                     kind: object.kind,
                     values: &object.values,
                 },
+                parent: (!self.parents.is_empty())
+                    .then(|| self.parent_of(&object.name()))
+                    .flatten(),
             })
         });
         let unknown = self.unknown.0.iter().map(AnyObjectOut::Unknown);
@@ -530,6 +566,10 @@ impl Level {
                         half_extents: half_extents.to_array(),
                         position: zone.pose.position.to_array(),
                         rotation: zone.pose.rotation.to_array(),
+                        parent: (!self.parents.is_empty())
+                            .then(|| self.parent_of(&zone_key(&zone.name)))
+                            .flatten()
+                            .map(str::to_string),
                     }
                 })
                 .collect(),
@@ -569,9 +609,14 @@ fn read_v3(text: &str, catalog: &Catalog) -> Result<Draft, LevelError> {
     let file: FileV3 = serde_json::from_str(text).map_err(LevelError::Json)?;
     let mut draft = Draft {
         sun: file.sun.map(|sun| [sun.azimuth_deg, sun.elevation_deg]),
-        zones: file.zones.into_iter().map(read_zone).collect(),
         ..Draft::default()
     };
+    for (index, mut zone) in file.zones.into_iter().enumerate() {
+        if let Some(parent) = zone.parent.take() {
+            draft.parents.push((Child::Zone(index), parent));
+        }
+        draft.zones.push(read_zone(zone));
+    }
     for (index, object) in file.objects.into_iter().enumerate() {
         let place = index + 1;
         let Some(kind) = object.get("kind").and_then(Json::as_str) else {
@@ -582,10 +627,15 @@ fn read_v3(text: &str, catalog: &Catalog) -> Result<Draft, LevelError> {
         };
         match catalog.kind(kind) {
             Some(kind) => {
-                let object = ObjectV3::deserialize(object).map_err(|error| LevelError::Object {
-                    place,
-                    detail: format!("{} {error}", kind.name),
-                })?;
+                let mut object =
+                    ObjectV3::deserialize(object).map_err(|error| LevelError::Object {
+                        place,
+                        detail: format!("{} {error}", kind.name),
+                    })?;
+                if let Some(parent) = object.parent.take() {
+                    let child = Child::Object(draft.objects.len());
+                    draft.parents.push((child, parent));
+                }
                 draft.objects.push(read_object(kind, object)?);
             }
             None => draft.unknown.push(object),
@@ -793,12 +843,67 @@ fn checked(draft: Draft, catalog: &Catalog) -> Result<Level, LevelError> {
     for kind in catalog.kinds {
         check_only_one(kind, &objects)?;
     }
+    let zones = checked_zones(draft.zones)?;
+    let parents = checked_parents(draft.parents, &objects, &zones);
     Ok(Level {
         objects,
         unknown: UnknownObjects(draft.unknown.into()),
-        zones: checked_zones(draft.zones)?,
+        zones,
+        parents,
         sun: checked_sun(draft.sun)?,
     })
+}
+
+/// The links whose parent is there and closes no circle, objects first; the rest are
+/// dropped with a warning.
+fn checked_parents(
+    mut named: Vec<(Child, String)>,
+    objects: &[LevelObject],
+    zones: &[Zone],
+) -> Vec<Link> {
+    if named.is_empty() {
+        return Vec::new();
+    }
+    named.sort_by_key(|&(child, _)| match child {
+        Child::Object(index) => (0, index),
+        Child::Zone(index) => (1, index),
+    });
+    let names: Vec<String> = objects
+        .iter()
+        .map(LevelObject::name)
+        .chain(zones.iter().map(|zone| zone_key(&zone.name)))
+        .collect();
+    let mut links: Vec<Link> = Vec::with_capacity(named.len());
+    for (child, parent) in named {
+        let child = match child {
+            Child::Object(index) => objects.get(index).map(LevelObject::name),
+            Child::Zone(index) => zones.get(index).map(|zone| zone_key(&zone.name)),
+        };
+        let Some(child) = child else {
+            continue;
+        };
+        // Whether the chain above the parent comes back to the child.
+        let mut above = Some(parent.as_str());
+        while let Some(at) = above.filter(|&at| at != child) {
+            let link = links.iter().find(|link| link.child == at);
+            above = link.map(|link| link.parent.as_str());
+        }
+        let wrong = if !names.contains(&parent) {
+            Some("there is no such thing")
+        } else if above.is_some() {
+            Some("it closes a circle")
+        } else {
+            None
+        };
+        match wrong {
+            Some(why) => log::warning(
+                "level",
+                format_args!("{child}: parent \"{}\" dropped: {why}", quoted(&parent)),
+            ),
+            None => links.push(Link { child, parent }),
+        }
+    }
+    links
 }
 
 fn check_range(what: &str, property: &Property, values: &Values) -> Result<(), LevelError> {

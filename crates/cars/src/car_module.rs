@@ -767,6 +767,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_car_under_a_wall_drives_as_one_on_its_own() {
+        const WALL: &str = r#"{"kind": "wall", "number": 1, "position": [8, 1.5, 0],
+            "rotation": [0, 0, 0, 1]}"#;
+        let (flat, depth) = crash(&mut towards(WALL));
+        let text = format!(
+            r#"{{"version": 3, "objects": [{{"kind": "cars.car", "number": 1,
+            "position": [0, 0.845, 0], "rotation": [0, 0, 0, 1], "parent": "wall 1",
+            "properties": {{"type": "sedan", "driven": true, "speed_kmh": 60,
+            "direction": "forward", "spin_dps": [0, 0, 0]}}}}, {WALL}]}}"#
+        );
+        let mut scene = towards(WALL);
+        let level = Level::from_json(&text, scene.catalog()).expect("a level");
+        assert_eq!(level.parents.len(), 1);
+        scene.load(&level);
+        scene.begin();
+        let (under, under_depth) = crash(&mut scene);
+        assert!(depth > 0.0);
+        assert_eq!((under, under_depth), (flat, depth));
+    }
+
+    #[test]
     fn a_still_model_with_the_box_of_a_wall_is_hit_as_the_wall() {
         let half = ObstacleKind::Wall.prop().half_extents;
         let wall = format!(

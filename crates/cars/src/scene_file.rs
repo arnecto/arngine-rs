@@ -346,6 +346,8 @@ impl SceneData {
             objects: cars.chain(obstacles).collect(),
             unknown: self.unknown.clone(),
             zones: self.zones.clone(),
+            // The car scene's types have no hierarchy; only the editor uses one.
+            parents: Vec::new(),
             sun: self.sun,
         }
     }

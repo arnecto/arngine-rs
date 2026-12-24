@@ -31,6 +31,7 @@ mod follow_camera;
 mod game;
 mod gpu;
 mod hash;
+mod hierarchy;
 mod hot_reload;
 mod input;
 mod level;

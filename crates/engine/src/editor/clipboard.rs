@@ -2,6 +2,10 @@
 //! holds are objects as a level file has them, and zones. Copies get new ids and numbers and
 //! every property of the original, but not what only one object can have. They are put where
 //! they overlap nothing of their sort, keeping their places relative to each other.
+//!
+//! What is under a copied object is copied with it, and the copies are under each other as
+//! the originals are. A copy of something under an object that is not copied is under that
+//! object too, as long as it is there.
 
 use std::f32::consts::TAU;
 
@@ -14,6 +18,7 @@ use crate::level::LevelObject;
 use crate::log;
 use crate::object::Group;
 use crate::placement::footprints_overlap;
+use crate::world::ObjectId;
 use crate::zone::{self, Zone};
 
 /// How far from where they are wanted copies are looked for a free place, in metres, and in
@@ -26,6 +31,16 @@ const DIRECTIONS: u16 = 16;
 pub(super) enum Clip {
     Object(LevelObject),
     Zone(Zone),
+}
+
+/// A `Clip` with its place in the hierarchy it was taken from.
+#[derive(Clone, Debug)]
+pub(super) struct Copied {
+    clip: Clip,
+    id: ObjectId,
+    parent: Option<ObjectId>,
+    /// It was selected, not only under what was: its copy is selected.
+    chosen: bool,
 }
 
 impl Clip {
@@ -45,15 +60,25 @@ impl Clip {
 }
 
 impl<S: EditScene> Editor<S> {
-    /// The selected objects and zones, in the order of the object list.
-    fn copied(&self, scene: &S) -> Vec<Clip> {
-        let objects = scene.objects().filter(|object| self.is_selected(object.id));
-        let objects = objects.filter_map(|object| scene.object_copy(object.id));
-        let zones = scene.world().passive.zones.iter();
-        let zones = zones.filter(|&(id, _)| self.is_selected(id));
+    /// The selected objects and zones and all under them, in the order of the object list.
+    fn copied(&self, scene: &S) -> Vec<Copied> {
+        let moving = self.moving(scene);
+        let passive = &scene.world().passive;
+        let copied = |id, clip| Copied {
+            clip,
+            id,
+            parent: passive.parents.get(id),
+            chosen: self.is_selected(id),
+        };
+        let objects = scene.objects().filter(|object| moving.contains(&object.id));
+        let objects = objects.filter_map(|object| {
+            let copy = scene.object_copy(object.id)?;
+            Some(copied(object.id, Clip::Object(copy)))
+        });
+        let zones = passive.zones.iter();
+        let zones = zones.filter(|(id, _)| moving.contains(id));
         objects
-            .map(Clip::Object)
-            .chain(zones.map(|(_, zone)| Clip::Zone(zone.clone())))
+            .chain(zones.map(|(id, zone)| copied(id, Clip::Zone(zone.clone()))))
             .collect()
     }
 
@@ -77,7 +102,7 @@ impl<S: EditScene> Editor<S> {
             return;
         }
         let clipboard = std::mem::take(&mut self.clipboard);
-        let positions = clipboard.iter().map(|clip| clip.pose().position);
+        let positions = clipboard.iter().map(|copied| copied.clip.pose().position);
         if let Some(centre) = set::centre_of(positions) {
             let by = Vec3::new(at.x - centre.x, 0.0, at.z - centre.z);
             self.insert_copies(scene, &clipboard, by);
@@ -93,7 +118,9 @@ impl<S: EditScene> Editor<S> {
         }
     }
 
-    fn insert_copies(&mut self, scene: &mut S, clips: &[Clip], by: Vec3) {
+    fn insert_copies(&mut self, scene: &mut S, copied: &[Copied], by: Vec3) {
+        let clips: Vec<Clip> = copied.iter().map(|copied| copied.clip.clone()).collect();
+        let clips = clips.as_slice();
         if let Some(group) = full_group(scene, clips) {
             log::warning(
                 "editor",
@@ -109,6 +136,7 @@ impl<S: EditScene> Editor<S> {
         self.end_step();
         self.edit(scene, |editor, scene| {
             editor.choose_only(None);
+            let mut added = Vec::with_capacity(clips.len());
             for (clip, &pose) in clips.iter().zip(&poses) {
                 let id = match clip {
                     Clip::Object(object) => scene.insert_copy(&LevelObject {
@@ -124,7 +152,25 @@ impl<S: EditScene> Editor<S> {
                         world.passive.zones.add(zone, &mut world.ids)
                     }
                 };
-                editor.selected.extend(id);
+                added.push(id);
+            }
+            for (original, &id) in copied.iter().zip(&added) {
+                let Some(id) = id else {
+                    continue;
+                };
+                if original.chosen {
+                    editor.selected.push(id);
+                }
+                let Some(parent) = original.parent else {
+                    continue;
+                };
+                // The copy of the parent, else the parent itself if it is still there.
+                let at = copied.iter().position(|other| other.id == parent);
+                let parent = match at {
+                    Some(at) => added[at],
+                    None => super::view(scene, parent).map(|object| object.id),
+                };
+                scene.world_mut().passive.parents.set(id, parent);
             }
             editor.anchor = editor.selected.last().copied();
         });
@@ -152,7 +198,7 @@ fn free_poses<S: EditScene>(scene: &S, clips: &[Clip], by: Vec3) -> Vec<Pose> {
     let members: Vec<Member> = clips
         .iter()
         .map(|clip| Member {
-            id: crate::world::ObjectId::GROUND,
+            id: ObjectId::GROUND,
             start: clip.pose(),
             bounds: clip.bounds(),
         })
@@ -192,7 +238,6 @@ mod tests {
     use super::*;
     use crate::object::Value;
     use crate::sun::Sun;
-    use crate::world::ObjectId;
 
     fn editing() -> Editor<Toy> {
         let mut editor = Editor::default();

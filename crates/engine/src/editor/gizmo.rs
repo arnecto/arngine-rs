@@ -437,7 +437,7 @@ impl<S: EditScene> Editor<S> {
     ) -> Option<Drag> {
         let handle = self.handle_at(scene, camera, cursor)?;
         let (start, _) = self.pivot(scene)?;
-        let members = set::members(scene, &self.selected);
+        let members = set::members(scene, &self.moving(scene));
         let hold = match handle {
             Handle::Move(axis) => {
                 Hold::Along(axis_parameter(ray, start.position, axis.direction())?)
