@@ -1547,3 +1547,15 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures of the car scene are unchanged. In `slice --car` with the cursor over the window and posted buttons: a crate dragged into the view and placed, a drag cancelled with Esc.
 - Not verified: a real mouse by hand, the docked layout by eye, a release over a panel in the window (tested headless), Linux.
 
+### 2026-12-24 - scene hierarchy, simple variant (E2) - coder agent
+- Done: an object or zone remembers a parent (`"parent"` in level files). The object list is a tree (fold, drag to re-parent, drop on a heading or empty space or "Unparent" to take out); moving and turning a parent in the editor takes its children; delete hands them to the grandparent; duplicate, copy and paste take the subtree.
+- Owner's decision: positions stay in world space, attaching in play is not approved. Parents are not read by any step or hash.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): a method used only with the editor was dead code in the build without it (found by clippy); a test module missed an import.
+- Choices: the links are beside the zones in the world (`hierarchy.rs`), so undo and "unsaved" cover them and modules need no change; a file names a parent as the list does ("wall 2", "zone:finish"); a turn that something under the object cannot make (pitch with a car or a box below) is refused; a build older than the field rejects a file that has parents.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures are unchanged. The tree was tried with pointer events in the headless egui tests.
+- Not verified: the tree in a real window with a real mouse and by eye (both layouts), a gizmo drag of a parent by hand, Linux.
