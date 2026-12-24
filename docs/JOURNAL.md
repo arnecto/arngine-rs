@@ -1496,3 +1496,17 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 ### 2026-12-24 - editor additions and particles in the plans - side session
 - Done: `PLAN_EDITOR_FULL.md` section 6E (E1 to E11: menus and project settings, hierarchy, file tree, add component, camera view, orthographic views and grid, materials, profiler, physics of objects and levels); `PLAN_ENGINE_GAPS.md` G12 split into G12a and G12b and proposed next. Documents only.
 - Delegated: reading of Godot and Fyrox documentation pages (web-fetch agent). Thumbnails, a material editor and a profiler panel were not described on the pages read.
+
+### 2026-12-24 - own models in a level, M1 and half of M2 - coder agent
+- Done: `docs/PLAN_EDITOR_FULL.md` M1, and of M2 the placing and saving. A model is a level object without a body (optional field `model`, format version unchanged); it is drawn instanced with its base colour texture, lit and shadowed as the rest; it is placed from the asset browser (icon or double click, then a click on the ground). `assets/models/crate.glb` is made by `make_crate.py`. The owner put this ahead of S1, S2 and G12a.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): two tests of the engine and one of the cars expected the old catalog groups, group address or shader list (found by the tests); `slice --car` warned that a model in a scene file was of an unknown kind, because its first read uses the cars' catalog alone (found with a test scene, the warning moved to the headless run); lint errors of one round for editor-only methods in a build without the editor.
+- Choices: an object keeps the box of its file, so that a level is checked and picked without the file; models are in a list of the layout of their own, so the places of the props, on which cars rely, do not change; the size is a property in percent.
+- Metrics recorded: `slice --car --frames 600 --no-vsync` at 1280 x 720, a car and 200 crates (227,275 triangles and 101 draw calls a frame, all passes) against the same car alone (220,075 and 98), three runs each, average without the first 30 frames 6.10 to 6.17 ms against 5.17 to 5.47 ms, median 5.92 to 5.96 against 5.06 to 5.21.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; no recorded hash edited; the 45 reference pictures of the car scene are unchanged. In `slice --car` with posted keys and clicks: a crate placed from the browser, undone, redone, a placing cancelled with Esc, the scene saved and opened again with `--scene`; a crate in `gate` (no cars) drawn with its shadow.
+- Not verified: a real mouse and keys, gizmo drags and the inspector's fields on a model, reload of a changed model file or shader by hand, a `.gltf` or a model with several materials by eye, Linux.
+

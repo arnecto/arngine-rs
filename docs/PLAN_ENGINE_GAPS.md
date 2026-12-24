@@ -223,7 +223,7 @@ Independent of each other; any can be taken as a break between large steps.
 
 About G12 (owner, 2026-12-24): heavy things stay bodies of Rapier (M2); particles are for the many small ones. No PhysX and no new crate. They are computed on the CPU first; a compute shader is possible later, since results need not agree between machines. The car's own debris and sparks (`crates/cars/src/debris.rs`) stay as they are while car work is paused.
 
-**Proposed: take G12a next**, before M1: it needs no model loading, it shows at once and it serves the destruction side. The owner confirms the order.
+The owner started own models (M1 to M3 of `PLAN_EDITOR_FULL.md`, where their state is) on 2026-12-24, ahead of G12a. G12a stays proposed, not approved.
 
 ### Stage 4: how it looks
 
@@ -277,7 +277,7 @@ Suggested earlier: objects and components; own models with materials and physics
 
 The editor additions E1 to E11 are in `PLAN_EDITOR_FULL.md` section 6E.
 
-**Proposed path to the first game made in the editor:** G1, G2, G12a, S1, S2, M1, M2, M3, G4, G3, C1, C4, C3, then split 10 (the example game, built in the editor), then split 11 and D1. G5, G10, G9, G11 and C5 are fitted in between. That is about 15 steps, several of them L.
+**Path to the first game made in the editor:** G1, G2 (done), M1, M2, M3 (started, owner, 2026-12-24); then, proposed, G12a, S1, S2, G4, G3, C1, C4, C3, then split 10 (the example game, built in the editor), then split 11 and D1. G5, G10, G9, G11 and C5 are fitted in between. That is about 15 steps, several of them L.
 
 After that step 10 follows the editor being ready, as the owner asked.
 

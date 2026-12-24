@@ -1,6 +1,6 @@
 # Plan: from scene editor to an editor a game is built with
 
-Status: written 2026-12-23 from `main` at `b98c642`, with `docs/PLAN_ENGINE_SPLIT.md` read on branch `claude/mystifying-cerf-75f279` at `08c70c3` (split steps 1 to 3 done, step 4 in progress). No code was changed or built. The owner accepted decisions 1, 3, 4 and 7 of section 8 on 2026-12-23; the others are open. The engine split up to step 7 is in `main` (`714b048`) and part A has started; section 2 and the file names in it describe the code before the split, section 4.1 says what changed.
+Status: written 2026-12-23 from `main` at `b98c642`, with `docs/PLAN_ENGINE_SPLIT.md` read on branch `claude/mystifying-cerf-75f279` at `08c70c3` (split steps 1 to 3 done, step 4 in progress). No code was changed or built. The owner accepted decisions 1, 3, 4 and 7 of section 8 on 2026-12-23; the others are open. The engine split up to step 7 is in `main` (`714b048`) and part A has started; section 2 and the file names in it describe the code before the split, section 4.1 says what changed. On 2026-12-24 the owner started own models (M1 to M3) ahead of S1, S2 and particles; section 6B says what of them is done.
 
 Goal (owner): "also upgrade the editor itself, for now there are a few tabs, and I want a full engine one could work with". Read as: a person can import their own content, build a level, set up its rules' inputs (zones, properties), play it and hand the game to someone else, without touching engine code.
 
@@ -119,6 +119,13 @@ All of part A starts after split step 7 is merged into `main` (owner, 2026-12-23
 | M2 | **Place and collide**: drag from the browser into the view; collider per asset (box by default, convex hull, or triangle mesh for still objects); still or movable | L | **high** | M1, A3 | Save, load and replay give the same hash on both systems; a car hitting a still model crumples as on a wall (checked by eye and hash); movable props are a separate commit |
 | M3 | **Import without code**: drop files on the window (winit reports them) or give a path; they are copied into the game's folder; a sidecar file keeps scale, up axis and collider; a changed source file reloads | M | low | A3, M2 | A model exported from Blender appears, is placed and survives restart with no code change; a name clash asks; nothing is written outside the game's folder |
 
+**Started by the owner on 2026-12-24**, ahead of S1 and S2 (overrides decision 3 of section 8) and ahead of G12a of `PLAN_ENGINE_GAPS.md`. State:
+
+- **M1 done** (2026-12-24). An object of the kind `model` (`model_object.rs`) has a file path relative to `assets`, the box of the file, a pose and a size from 10 to 1000 percent, up to 500 in a level. It is drawn by `render/models.rs` (`assets/shaders/model.wgsl`): each file read and uploaded once, instanced, base colour and its texture, the scene's sun. Shadows are the scene's two maps: sharp within about 4.5 m of the point the scene is about (the followed car, else the middle of the ground), the wide one within 40 m of it; farther away a model casts none. A missing or broken file is a magenta striped box with one console error. Frame time with 200 crates is in the journal. Not read: alpha (all is opaque), texture wrap and filter settings, normal, metal and emissive maps (G13).
+- **M2, the placing and saving half done** (2026-12-24). In the asset browser the icon of a model, or a double click on it, then a click on the ground places it on the bottom of its box, selected, as one undo step; Esc cancels. Picking, gizmo, delete, undo, object list and inspector work as for other objects; the level file keeps it (version 3, a new optional field `model`). Drag from the browser was not made.
+- **Left of M2:** colliders, still or movable, the hash. A model has no body: cars drive through it, and a game cannot move it (`Tick::place` refuses).
+- **M3 not started:** drop or import from outside the game's folder, sidecar file. A file put into `assets` by hand is listed and can be placed. A changed file is read again in the editor once the asset browser has been opened; an object keeps the box it was placed with, so after a change of size, picking and the clamp use the old box.
+
 Importing **cars** without code is not in M3: a car needs the fixed nodes, materials, hulls, fold lines and a data file, and the fold lines and panels are code (`car_type.rs`). Own cars are a separate plan after split step 7.
 
 ### C. Level building
@@ -168,8 +175,8 @@ Suggested place: E6, E9 and E1 depend on nothing and can be taken between large 
 ### Suggested order
 
 1. A1 (visible first), then A2, A3.
-2. S1, S2.
-3. M1, M2, M3, then S3.
+2. M1, the rest of M2, M3 (owner, 2026-12-24; started).
+3. S1, S2, then S3.
 4. C1, C5, C2, C3, C4.
 5. D1.
 6. C7, C8, then C9 if the trial holds; C6 and D2 when wanted.
@@ -193,7 +200,7 @@ None is required. `gltf`, `egui`, `rapier3d` (colliders, height fields), `notify
 |---|---|---|
 | 1 | Editor inside the game's program, or a separate program? | **Decided:** inside the game's program (owner, 2026-12-23). A stock editor program for Lua games stays a later proposal |
 | 2 | When does part A start? | **Decided:** after split step 7 is merged into `main` (owner, 2026-12-23); not beside the split, as first proposed |
-| 3 | After A: copy and multi-select first, or own models first? | **Decided:** multi-select and copy (S1, S2) first (owner, 2026-12-23) |
+| 3 | After A: copy and multi-select first, or own models first? | **Decided:** multi-select and copy (S1, S2) first (owner, 2026-12-23). **Changed:** own models first (owner, 2026-12-24) |
 | 4 | Model formats | **Decided:** glTF and GLB only (owner, 2026-12-23) |
 | 5 | How files are brought in | Drop on the window; add `rfd` only if that proves awkward |
 | 6 | Capture library messages with `log`? | **Decided:** yes, warnings and errors (owner, 2026-12-23) |
