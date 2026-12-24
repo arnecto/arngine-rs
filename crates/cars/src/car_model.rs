@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Mat4, Vec3};
 
-use crate::car::CarSim;
+use crate::car::{CarSet, CarSim, CarsMut, CarsView};
 use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Follower, LOOK_COUNT, PAINT, PART_COUNT, PartKind, Surface,
 };
@@ -257,9 +257,9 @@ pub struct CarLibrary {
 impl CarLibrary {
     /// The library of a scene that began with `sim`, whose own models count as read.
     /// `assets` is the assets directory.
-    pub fn new(assets: Option<PathBuf>, sim: &CarSim) -> Self {
+    pub fn new<'a>(assets: Option<PathBuf>, sim: impl Into<CarsView<'a>>) -> Self {
         let mut models = vec![None; CarType::count()];
-        for (car_type, model) in sim.models() {
+        for (car_type, model) in sim.into().models() {
             models[car_type.index()] = Some(model);
         }
         Self { assets, models }
@@ -289,10 +289,11 @@ impl CarLibrary {
     /// error line logged, where the model cannot be read).
     pub fn provide(
         &mut self,
-        sim: &mut CarSim,
+        sim: &mut impl AsMut<CarSet>,
         types: impl IntoIterator<Item = CarType>,
         files: &CarFiles,
     ) {
+        let sim = sim.as_mut();
         for car_type in types {
             if sim.has_kit(car_type) {
                 continue;
@@ -304,10 +305,12 @@ impl CarLibrary {
 
     /// Follows `sim`: builds it anew if a car's layout asks for another type than the car
     /// is built for, with that type's model and car data. Returns that type if so.
-    pub fn sync(&mut self, sim: &mut CarSim, files: &CarFiles) -> Option<CarType> {
-        let car_type = sim.wanted_type()?;
+    pub fn sync<'a>(&mut self, sim: impl Into<CarsMut<'a>>, files: &CarFiles) -> Option<CarType> {
+        let sim = sim.into();
+        let car_type = sim.set.wanted_type()?;
         let model = self.model(car_type);
-        sim.switch_type(model, files.params(car_type));
+        sim.set
+            .switch_type(sim.world, model, files.params(car_type));
         Some(car_type)
     }
 }

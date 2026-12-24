@@ -13,6 +13,7 @@
 //! size and positions, the rigid core box, hinge axes), solver settings and the scene.
 //! No window, GPU or wall-clock dependency.
 
+use engine::module::world::World;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::car::CarSim;
+use crate::car::{CarSet, CarSim, CarsMut, CarsView};
 use crate::car_type::CarType;
 use crate::debris::MAX_PIECES;
 use crate::vehicle::WHEEL_COUNT;
@@ -822,6 +823,18 @@ impl CarFiles {
     /// used). `assets` is the assets directory. A type without a good file has the
     /// built-in defaults, and its status says why.
     pub fn start(assets: Option<PathBuf>, sim: &mut CarSim) -> Self {
+        let cars: CarsMut = sim.into();
+        let (files, rebuild) = Self::open(assets, cars.set, cars.world);
+        if rebuild {
+            sim.reset();
+        }
+        files
+    }
+
+    /// The part of `start` for the cars alone: the files of all types are read and their
+    /// values given to `set`, the cars of `world`. The flag is whether the driven car's type
+    /// has a file, so that the owner of the world has to build the scene anew.
+    pub fn open(assets: Option<PathBuf>, set: &mut CarSet, world: &mut World) -> (Self, bool) {
         let mut files = Self {
             assets,
             params: vec![CarParams::default(); CarType::count()],
@@ -832,8 +845,8 @@ impl CarFiles {
             files.statuses[car_type.index()] = match files.read(car_type) {
                 Ok(params) => {
                     files.params[car_type.index()] = params;
-                    sim.set_type_params(car_type, params);
-                    rebuild |= car_type == sim.car_type();
+                    set.set_type_params(world, car_type, params);
+                    rebuild |= car_type == CarsView::new(set, world).car_type();
                     Self::loaded_status(car_type)
                 }
                 Err(error) => Message {
@@ -842,10 +855,7 @@ impl CarFiles {
                 },
             };
         }
-        if rebuild {
-            sim.reset();
-        }
-        files
+        (files, rebuild)
     }
 
     /// The values that cars of `car_type` are built from.
@@ -888,16 +898,17 @@ impl CarFiles {
     }
 
     /// Reads the file of `car_type` again and applies it to every car of that type in
-    /// `sim`, whichever is driven, and to those built later. A file that cannot be used
+    /// `cars`, whichever is driven, and to those built later. A file that cannot be used
     /// changes nothing: the last good values stay. The status tells which it was.
-    pub fn reload(&mut self, car_type: CarType, sim: &mut CarSim) {
+    pub fn reload<'a>(&mut self, car_type: CarType, cars: impl Into<CarsMut<'a>>) {
+        let cars = cars.into();
         let Some(path) = self.path(car_type) else {
             return;
         };
         self.statuses[car_type.index()] = match CarParams::load(&path) {
             Ok(params) => {
                 self.params[car_type.index()] = params;
-                sim.set_type_params(car_type, params);
+                cars.set.set_type_params(cars.world, car_type, params);
                 Self::loaded_status(car_type)
             }
             Err(error) => Message {

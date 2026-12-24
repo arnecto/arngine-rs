@@ -187,7 +187,7 @@ impl CarApp {
 
     /// Tells the hooks and the user what a step did.
     fn after_step(&mut self) {
-        self.hooks.after_step(&self.sim);
+        self.hooks.after_step(self.sim.view());
         while let Some(hit) = self.sim.take_hit_report() {
             let who = match hit.other_car {
                 Some(other) => {
@@ -293,7 +293,7 @@ impl App for CarApp {
         measure: bool,
     ) -> Result<(), String> {
         let start = Instant::now();
-        let mut new = CarRenderer::new(window, options, assets_dir, &self.sim)?;
+        let mut new = CarRenderer::new(window, options, assets_dir, self.sim.view())?;
         if measure {
             new.enable_stats(start.elapsed());
         }
@@ -396,7 +396,7 @@ impl App for CarApp {
         if let Some(renderer) = &mut self.renderer {
             #[cfg(feature = "editor")]
             renderer.set_edit_view(self.editor.active(), self.editor.selected());
-            renderer.render(&self.sim, ui);
+            renderer.render(self.sim.view(), ui);
         }
     }
 
@@ -412,7 +412,7 @@ impl App for CarApp {
                 eye,
                 target,
             };
-            self.hooks.frame(&self.sim, &frame);
+            self.hooks.frame(self.sim.view(), &frame);
         }
         // A grabbed object stays under a still cursor while the camera moves.
         #[cfg(feature = "editor")]

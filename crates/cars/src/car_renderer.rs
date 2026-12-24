@@ -4,7 +4,7 @@
 //!
 //! `CarLayer` draws the cars and their debris in the scene: the body and wheels (from the
 //! loaded model, or generated in code), each mesh with its own vertex buffer, transform,
-//! colour and material (`car.wgsl`). Each car of `CarSim::cars` has a `CarGpu` with its own
+//! colour and material (`car.wgsl`). Each car of `CarsView::cars` has a `CarGpu` with its own
 //! meshes and buffers, built from its model and updated from its `CarView`. The body's
 //! buffers are rewritten only when its shape has changed; when several bodies have, one is
 //! rebuilt a frame (`next_rebuild`).
@@ -19,7 +19,7 @@ use glam::{Mat3A, Mat4, Vec2, Vec3};
 use winit::window::Window;
 
 use crate::breakage::{Breakage, PaneKind, PaneState};
-use crate::car::{CAR_REST_HEIGHT, CarSim, CarView, MAX_CARS};
+use crate::car::{CAR_REST_HEIGHT, CarView, CarsView, MAX_CARS};
 use crate::car_body::{
     CABIN_COLOUR_COUNT, DARK, Faces, GLASS, HEADLIGHT, LOOK_COUNT, PAINT, PART_COUNT, PartKind,
     Surface, TAILLIGHT, TRIM,
@@ -668,14 +668,14 @@ struct CarGpu {
     /// The crease and paint damage buffers and the shared colours of the lamps.
     bind_group: wgpu::BindGroup,
     /// The paint damage of every body point (`PaintDamage::pack`), the words last packed,
-    /// and `CarSim::restarts` and `PaintDamage::version` of the uploaded damage.
+    /// and `CarsView::restarts` and `PaintDamage::version` of the uploaded damage.
     paint_buffer: wgpu::Buffer,
     paint_words: Vec<u32>,
     paint_version: Option<(u64, u64)>,
     /// `CarView::damage_version`, `Breakage::version` and `CarView::parts_version` of the
     /// uploaded body; `None` before the first upload.
     body_version: Option<(u64, u64, u64)>,
-    /// `CarSim::restarts` when the body was last brought up to date or found so.
+    /// `CarsView::restarts` when the body was last brought up to date or found so.
     body_restarts: u64,
     /// Frames the body's rebuild has been put off (`next_rebuild`).
     body_waited: u32,
@@ -711,9 +711,9 @@ struct CarLayer {
     shared: SharedGpu,
     /// `None` when a shader is missing or invalid; no car is drawn then.
     pipelines: Option<CarPipelines>,
-    /// One per car of the scene, in the order of `CarSim::cars`.
+    /// One per car of the scene, in the order of `CarsView::cars`.
     cars: Vec<CarGpu>,
-    /// `CarSim::roster` of the last frame: the cars are built anew when it changes.
+    /// `CarsView::roster` of the last frame: the cars are built anew when it changes.
     roster: u64,
     /// Scratch space for rebuilding a car's vertices, shared by the cars.
     scratch: Vec<f32>,
@@ -1280,7 +1280,7 @@ impl CarGpu {
     }
 
     /// Uploads the paint damage if it differs from the uploaded one.
-    /// `restarts` is `CarSim::restarts`, which tells a rebuilt scene.
+    /// `restarts` is `CarsView::restarts`, which tells a rebuilt scene.
     fn update_paint(&mut self, gpu: &Gpu, car: CarView, restarts: u64) {
         let paint = car.paint();
         let version = (restarts, paint.version());
@@ -1411,7 +1411,7 @@ impl CarRenderer {
         window: Arc<Window>,
         options: RenderOptions,
         assets_dir: Option<PathBuf>,
-        sim: &CarSim,
+        sim: CarsView,
     ) -> Result<Self, String> {
         let has_assets = assets_dir.is_some();
         let mut scene = SceneRenderer::new(window, options, assets_dir)?;
@@ -1486,7 +1486,7 @@ impl CarRenderer {
     }
 
     /// The followed thing: its id, the index of the car if it is one, and where it is.
-    fn subject(&self, sim: &CarSim) -> (Option<ObjectId>, Option<usize>, Pose) {
+    fn subject(&self, sim: CarsView) -> (Option<ObjectId>, Option<usize>, Pose) {
         let followed = self.camera.follow().and_then(|id| {
             let pose = sim.pose_of_object(id)?;
             Some((Some(id), sim.index_of_object(id), pose))
@@ -1558,7 +1558,7 @@ impl CarRenderer {
 
     /// Renders one frame. Skips it when the surface is temporarily unavailable.
     /// The UI, if any, is drawn on top.
-    pub fn render(&mut self, sim: &CarSim, ui: Option<&mut UiLayer>) {
+    pub fn render(&mut self, sim: CarsView, ui: Option<&mut UiLayer>) {
         if !self.layer.sync_cars(self.scene.gpu(), sim) {
             return;
         }
@@ -1655,7 +1655,7 @@ impl CarRenderer {
 }
 
 impl CarLayer {
-    fn new(gpu: &Gpu, sim: &CarSim) -> Result<Self, String> {
+    fn new(gpu: &Gpu, sim: CarsView) -> Result<Self, String> {
         let shared = SharedGpu::new(gpu);
         let mut scratch = Vec::new();
         let mut cars: Vec<CarGpu> = Vec::with_capacity(MAX_CARS);
@@ -1701,7 +1701,7 @@ impl CarLayer {
 
     /// Fills and uploads the instances of the debris; returns how many there are.
     /// `colours`: by look, of the driven car, whose colours all pieces take for now.
-    fn update_debris(&mut self, gpu: &Gpu, sim: &CarSim, colours: &[[f32; 3]; LOOK_COUNT]) -> u32 {
+    fn update_debris(&mut self, gpu: &Gpu, sim: CarsView, colours: &[[f32; 3]; LOOK_COUNT]) -> u32 {
         let out = &mut self.debris_instances;
         out.clear();
         let mut push = |piece: &Particle| {
@@ -1736,7 +1736,7 @@ impl CarLayer {
     /// Builds the GPU data of each car again if that car was rebuilt for another type (the
     /// editor changed it), and keeps one per car of the scene. Returns whether the cars
     /// can be drawn.
-    fn sync_cars(&mut self, gpu: &Gpu, sim: &CarSim) -> bool {
+    fn sync_cars(&mut self, gpu: &Gpu, sim: CarsView) -> bool {
         // Cars were added or taken out: what is kept per index may belong to another car.
         // The old ones still lend their shared meshes to the new.
         let mut old = Vec::new();
@@ -1774,7 +1774,7 @@ impl CarLayer {
 /// The cars of one frame, brought up to date, as the engine draws them.
 struct InFrame<'a> {
     layer: &'a CarLayer,
-    sim: &'a CarSim,
+    sim: CarsView<'a>,
     /// The car that the camera and the near shadow map follow, and the middle of that map.
     near: Option<usize>,
     focus: Vec3,
@@ -1950,6 +1950,7 @@ fn write_creases(gpu: &Gpu, buffer: &wgpu::Buffer, car: CarView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::car::CarSim;
     use std::path::Path;
 
     use engine::module::render::{MAX_GROUND_SHADES, shader_files};

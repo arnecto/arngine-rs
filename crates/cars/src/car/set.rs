@@ -9,16 +9,22 @@ use glam::Vec3;
 
 use super::system::CarSystem;
 use super::{
-    Car, CarBuild, CarEvent, CarId, CarSpawn, CarTimes, HitReport, Layout, MAX_CARS, TooManyCars,
+    Car, CarBuild, CarEvent, CarId, CarSpawn, CarTimes, CarView, DriveStatus, HitReport, Layout,
+    MAX_CARS, SimEvent, TooManyCars,
     launch::{Launch, launch_velocity, spin_rad},
     mass_properties,
 };
+use crate::breakage::Breakage;
+use crate::car_body::{PART_COUNT, Surface};
 use crate::car_model::CarModel;
 use crate::car_params::CarParams;
 use crate::car_profile::{Phase, Profile};
 use crate::car_type::CarType;
 use crate::debris::Debris;
+use crate::paint_damage::PaintDamage;
+use crate::parts::Part;
 use crate::vehicle::CarInput;
+use crate::vehicle::WHEEL_COUNT;
 use engine::module::base::Pose;
 use engine::module::world::{ObjectId, World};
 
@@ -61,6 +67,246 @@ impl std::ops::Deref for CarSet {
 impl std::ops::DerefMut for CarSet {
     fn deref_mut(&mut self) -> &mut CarSystem {
         &mut self.moving
+    }
+}
+
+impl AsMut<CarSet> for CarSet {
+    fn as_mut(&mut self) -> &mut CarSet {
+        self
+    }
+}
+
+/// The cars and the world they live in, to change both.
+pub struct CarsMut<'a> {
+    pub set: &'a mut CarSet,
+    pub world: &'a mut World,
+}
+
+/// The cars and the world they live in, to read: what draws them and what listens to them
+/// get.
+#[derive(Clone, Copy)]
+pub struct CarsView<'a> {
+    set: &'a CarSet,
+    world: &'a World,
+}
+
+impl<'a> CarsView<'a> {
+    /// `set` must be the cars of `world`.
+    pub fn new(set: &'a CarSet, world: &'a World) -> Self {
+        Self { set, world }
+    }
+
+    /// What can be read of each car (for drawing), in the order of the cars; never empty.
+    pub fn cars(self) -> impl ExactSizeIterator<Item = CarView<'a>> + 'a {
+        self.set.moving.cars.iter().map(move |car| CarView {
+            car,
+            world: &self.world.physics,
+        })
+    }
+
+    /// How many cars the scene has: one to `MAX_CARS`.
+    pub fn car_count(self) -> usize {
+        self.set.moving.cars.len()
+    }
+
+    /// The index in `cars` of the car the driver controls.
+    pub fn driven_index(self) -> usize {
+        self.set.driven_index()
+    }
+
+    /// What can be read of the car the driver controls.
+    pub fn driven_car(self) -> CarView<'a> {
+        CarView {
+            car: self.set.driven(),
+            world: &self.world.physics,
+        }
+    }
+
+    /// The name of car `index` for the user: its type and its number among the cars of
+    /// that type (`sedan 1`, `crossover 1`, `sedan 2`).
+    pub fn car_name(self, index: usize) -> String {
+        self.set.car_name(index)
+    }
+
+    /// Counts the cars added, removed and reordered (not resets), for whoever keeps data
+    /// per car.
+    pub fn roster(self) -> u64 {
+        self.set.roster()
+    }
+
+    /// The type of the driven car as built: that of the model, the car data, the hulls and
+    /// the folds in use.
+    pub fn car_type(self) -> CarType {
+        self.driven_car().car_type()
+    }
+
+    /// A type that the layout asks of a car that is not built for it yet (the editor
+    /// changed it, or an undo step did). The owner of the car's assets then calls
+    /// `switch_type` with those of that type.
+    pub fn wanted_type(self) -> Option<CarType> {
+        self.set.wanted_type()
+    }
+
+    /// The loaded model in use by the driven car; `None` for the generated body.
+    pub fn model_handle(self) -> Option<Arc<CarModel>> {
+        self.set.driven().model.clone()
+    }
+
+    /// The loaded model of each car that has one, with its type.
+    pub(crate) fn models(self) -> impl Iterator<Item = (CarType, Arc<CarModel>)> + 'a {
+        self.set
+            .moving
+            .cars
+            .iter()
+            .filter_map(|car| Some((car.model_type, car.model.clone()?)))
+    }
+
+    /// How often the scene has been rebuilt by `reset` (also through R, Enter, loading a
+    /// scene or the default scene), so that a listener can tell a restart.
+    pub fn restarts(self) -> u64 {
+        self.set.restarts()
+    }
+
+    /// The car data in use by the driven car.
+    pub fn params(self) -> &'a CarParams {
+        &self.set.driven().params
+    }
+
+    /// The world: physics, props and time.
+    pub fn world(self) -> &'a World {
+        self.world
+    }
+
+    /// Where `reset` puts everything; the obstacles always stand there.
+    pub fn layout(self) -> &'a Layout {
+        &self.set.layout
+    }
+
+    /// World pose of car `id`, if there is one.
+    pub fn pose_of_car(self, id: CarId) -> Option<Pose> {
+        self.set.pose_of_car(self.world, id)
+    }
+
+    /// The index of the car that is the object `id`.
+    pub fn index_of_object(self, id: ObjectId) -> Option<usize> {
+        self.set.index_of_object(id)
+    }
+
+    /// Where the car or obstacle `id` is now.
+    pub fn pose_of_object(self, id: ObjectId) -> Option<Pose> {
+        self.pose_of_car(CarId(id))
+            .or_else(|| self.set.layout.obstacles.pose(id))
+    }
+
+    /// The paint damage (looks only).
+    pub fn paint(self) -> &'a PaintDamage {
+        self.driven_car().paint()
+    }
+
+    /// The windows and lamps.
+    pub fn breakage(self) -> &'a Breakage {
+        self.driven_car().breakage()
+    }
+
+    /// The loose shards, chips and sparks.
+    pub fn debris(self) -> &'a Debris {
+        &self.set.moving.debris
+    }
+
+    /// Undamaged positions of the points of `body`.
+    pub fn body_rest(self) -> &'a [Vec3] {
+        self.driven_car().body_rest()
+    }
+
+    /// What happened to all cars in the last step (nothing before the first one), car by
+    /// car; each event names its car.
+    pub fn step_events(self) -> &'a [SimEvent] {
+        self.set.moving.events.all()
+    }
+
+    /// The driving state after the last step.
+    pub fn drive_status(self) -> DriveStatus {
+        self.set.driven().drive_status(&self.world.physics)
+    }
+
+    /// The detachable parts, in `PartKind::ALL` order.
+    pub fn detachable_parts(self) -> &'a [Part; PART_COUNT] {
+        self.driven_car().detachable_parts()
+    }
+
+    /// World pose of a part that is loose or off.
+    pub fn part_pose(self, part: &Part) -> Option<Pose> {
+        self.driven_car().part_pose(part)
+    }
+
+    /// Share of the engine force that is left after crash damage.
+    pub fn engine_power(self) -> f32 {
+        self.set.driven().drive.power
+    }
+
+    /// Bent toe of each wheel as it steers, in radians, positive to the left.
+    pub fn wheel_toe(self) -> [f32; WHEEL_COUNT] {
+        self.set.driven().wheel_toe()
+    }
+
+    /// The loaded model, if the car uses one.
+    pub fn model(self) -> Option<&'a CarModel> {
+        self.driven_car().model()
+    }
+
+    /// The body surface in the car frame, as currently dented.
+    pub fn body(self) -> &'a Surface {
+        self.driven_car().body()
+    }
+
+    /// The points of `body` as they are drawn: with the whole-body bending.
+    pub fn body_shown(self) -> &'a [Vec3] {
+        self.driven_car().body_shown()
+    }
+
+    /// The body as dented, without the buckling of the hood (see `body`).
+    pub fn body_dented(self) -> &'a [Vec3] {
+        self.driven_car().body_dented()
+    }
+
+    /// Height of the crease of the buckled hood (m); 0 while it is flat.
+    pub fn hood_height(self) -> f32 {
+        self.driven_car().hood_height()
+    }
+
+    /// Counts the changes of the body shape; 0 means undamaged.
+    pub fn damage_version(self) -> u64 {
+        self.driven_car().damage_version()
+    }
+
+    /// Simulation time in seconds since the start or the last reset.
+    pub fn time(self) -> f32 {
+        self.world.time()
+    }
+
+    pub fn car_pose(self) -> Pose {
+        self.driven_car().pose()
+    }
+
+    /// Linear and angular velocity of the car.
+    pub fn car_velocity(self) -> (Vec3, Vec3) {
+        self.set.driven().velocity(&self.world.physics)
+    }
+
+    /// World poses of the four wheels (local z is the axle).
+    pub fn wheel_poses(self) -> [Pose; WHEEL_COUNT] {
+        self.driven_car().wheel_poses()
+    }
+
+    /// World poses of what stands still on each wheel: `wheel_poses` without the rolling.
+    pub fn hub_poses(self) -> [Pose; WHEEL_COUNT] {
+        self.driven_car().hub_poses()
+    }
+
+    /// FNV-1a 64-bit hash of the state of the cars, one after the other in their order
+    /// (see `Car::hash_state`).
+    pub fn state_hash(self) -> u64 {
+        self.world.state_hash(&self.set.moving)
     }
 }
 

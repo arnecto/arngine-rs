@@ -1440,3 +1440,17 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Choices beyond the plan's text: the move of `Tick::place` goes through a new `Stage::put`, which does nothing unless a stage says otherwise, so the car module cannot move objects yet; a rotation that is not of length 1 is refused, not normalised (as `add_car` does).
 - Verification (Windows): fmt and clippy `-D warnings` with and without default features clean, 578 release tests pass (1 ignored), `--frames 120` with and without `--car` exit 0; no recorded hash edited; the 45 reference pictures of the car scene are unchanged. `gate --shot` twice at tick 120 gives the same bytes, also the same as a build without the editor; `gate --frames 120` exits 0; `empty` and `gate` were resized, minimized, restored and closed by script, with and without default features.
 - Not verified, needs a person: F1, adding and dragging objects, saving and loading in the panels, undo by keys in the window, the Esc menu and R and N in `gate`, sound; Linux.
+
+### 2026-12-24 - engine scene G2, commits 1 to 3 - coder agent
+- Done: `docs/PLAN_SCENE.md` G2 rows 1 to 3. `world::System` has no event type, a system holds its events, `World::step(&mut dyn System)`; `scene/modules.rs` joins several systems and their hooks, and `Scene` steps an empty `Modules`. The cars of a scene are `car::CarSet`, whose methods take the world; `CarSim` owns the world and alone puts the obstacles in. `car::CarsView` reads them (renderer, `CarHooks`, sound); `CarsMut` and `AsMut<CarSet>` let `CarLibrary` and `CarFiles` work on a `CarSet`.
+- Delegated: the whole step, to a Sonnet coder agent; its first session ended during commit 1 and a second one went on from the uncommitted tree.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none forced by a compile error. `CarsMut { set, world }` was designed in so that callers holding a `CarSim` lend both at once.
+- `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): the new tests of `Modules` took three rounds: a `Vec3` left without its import by a text edit; a hook changed restitution and showed no effect; "without hooks" was made by switching off the body's hooks, but the ground's keep the pair hooked; then a threshold guessed too high.
+- Choices beyond the plan's text: `CarSet` dereferences to its `CarSystem` in test builds only, so that no test of row 2 was edited; `CarFiles::start` stays on `CarSim` and `CarFiles::open` does the work on a `CarSet`.
+- Verification (Windows): fmt and clippy `-D warnings` with and without default features clean and 581 release tests pass at each of the three commits; `--car --frames 120` exit 0; no recorded hash and no test edited outside the new and the engine's `System` tests (one added import in `car_renderer.rs`); after commit 3 the 45 reference pictures are byte for byte the same, and both programs were resized, minimized, restored and closed by script.
+- Not verified: sounds by ear (row 3 asks for it once), a real mouse and keys, Linux.
+

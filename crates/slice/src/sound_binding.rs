@@ -7,14 +7,14 @@
 //! and tyre and scrape loops follow how fast a tyre or the body slides. Edit mode pauses
 //! the loops, a restart (R, Enter, loading a scene) cuts the one-shots, M mutes.
 //!
-//! With several cars the three loops follow the driven car (`CarSim::drive_status`, which
+//! With several cars the three loops follow the driven car (`CarsView::drive_status`, which
 //! changes with Tab), while the one-shots play for every car, where it is. A hit between two
 //! cars gives one impact event for each of them at about the same place; it plays once.
 
 use std::path::Path;
 
 use cars::breakage::{PaneKind, PaneState};
-use cars::car::{CarSim, SimEvent};
+use cars::car::{CarsView, SimEvent};
 use cars::hooks::{CarHooks, FrameInfo, KeyCode};
 use cars::parts::PartState;
 use engine::module::audio::{self, Audio, LoopId, PlayParams, SoundId};
@@ -51,7 +51,7 @@ pub struct SoundBinding {
     engine: LoopId,
     tyre: LoopId,
     scrape: LoopId,
-    /// `CarSim::restarts` as last seen.
+    /// `CarsView::restarts` as last seen.
     restarts: u64,
     editing: bool,
     /// Smoothed revs (0 to 1) and pedal (0 to 1).
@@ -100,7 +100,7 @@ impl SoundBinding {
     }
 
     /// After a restart of the scene the one-shots of the old one stop.
-    fn follow_restart(&mut self, sim: &CarSim) {
+    fn follow_restart(&mut self, sim: CarsView) {
         if sim.restarts() != self.restarts {
             self.restarts = sim.restarts();
             self.audio.stop_one_shots();
@@ -156,7 +156,7 @@ impl SoundBinding {
 }
 
 impl CarHooks for SoundBinding {
-    fn after_step(&mut self, sim: &CarSim) {
+    fn after_step(&mut self, sim: CarsView) {
         self.follow_restart(sim);
         let events = sim.step_events();
         for (index, event) in events.iter().enumerate() {
@@ -166,7 +166,7 @@ impl CarHooks for SoundBinding {
         }
     }
 
-    fn frame(&mut self, sim: &CarSim, frame: &FrameInfo) {
+    fn frame(&mut self, sim: CarsView, frame: &FrameInfo) {
         self.follow_restart(sim);
         self.audio.set_listener(frame.eye, frame.target - frame.eye);
         if frame.editing != self.editing {

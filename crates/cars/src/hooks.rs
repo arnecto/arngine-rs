@@ -5,7 +5,7 @@
 
 use glam::Vec3;
 
-use crate::car::CarSim;
+use crate::car::CarsView;
 
 pub use winit::keyboard::KeyCode;
 
@@ -26,10 +26,10 @@ pub trait CarHooks {
     /// After each simulation step (there are none in edit mode). `sim.step_events()` holds
     /// what happened to every car in it and `sim.drive_status()` the driven car's state
     /// after it.
-    fn after_step(&mut self, _sim: &CarSim) {}
+    fn after_step(&mut self, _sim: CarsView) {}
 
     /// Once per drawn frame, after drawing.
-    fn frame(&mut self, _sim: &CarSim, _frame: &FrameInfo) {}
+    fn frame(&mut self, _sim: CarsView, _frame: &FrameInfo) {}
 
     /// A key that was pressed (not a repeat) and that the editor's panels did not take. The
     /// engine may have used it too.
