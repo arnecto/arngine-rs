@@ -1595,3 +1595,15 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Metrics recorded: frame time with about 3,900 live particles (all 4,096 places used), 1280x720, `--no-vsync`, car scene with 6 crates: median 5.95-6.22 ms against 5.59-5.63 ms without them; the particle step took 0.11-0.14 ms, with only 2 boxes to bounce off. Each particle is tested against each still box, so levels with hundreds of boxes cost more; not measured.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures of the car scene are unchanged; effects on and off give the same hash and poses in a test. Seen in screenshots of a level with crates.
 - Not verified: by the owner's eye in a window while driving, resize with particles in view, Linux.
+
+### 2026-12-24 - effect files, step 2 of G12a - coder agent
+- Done: own and changed particle effects in `assets/effects/*.json` with hot reload, one example file and `docs/EFFECTS.md`.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): a shell command with a bare `cat` waited for input and held up a build until that process was stopped; a variable was expected to live on between two shell calls.
+- Choices: one effect to a file, named after it; what a file leaves out is as in the built-in effect of its name, else of its shape; a value out of range is an error and not clamped, so that the last good file stays whole; a new effect without a trigger is loaded for step 3 and nothing emits it; the built-in effects' switches do not switch own effects, the switch of all does; particles carry a copy of their effect, so that a reload changes none that lives.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures are unchanged with the example file present. Hot reload tried in the running window by writing a broken, a good and an out-of-range file and deleting it (console lines as expected); the example seen in screenshots.
+- Not verified: by the owner's eye, a change of a living file's look seen on screen, Linux.
