@@ -185,7 +185,7 @@ pub(super) fn insert_prop(world: &mut World, index: usize, object: &SceneObject)
     }
 }
 
-/// Puts the body of the model `object` into the world at `index` of its solids.
+/// Puts the body of the model `object` into the world at `index` of its list of solids.
 pub(super) fn insert_model(
     world: &mut World,
     library: &mut ModelLibrary,
@@ -195,6 +195,16 @@ pub(super) fn insert_model(
     if let Some(spec) = model_collider::solid(library, &object.object.values) {
         world.insert_solid(index, object.id, spec, object.object.pose);
     }
+}
+
+/// The place of the model at `at` of `models` in its list of solids of the world: how many
+/// before it move as it does.
+pub(super) fn rank(models: &[SceneObject], at: usize) -> usize {
+    let moves = model_collider::moves(&models[at].object.values);
+    let before = models[..at].iter();
+    before
+        .filter(|o| model_collider::moves(&o.object.values) == moves)
+        .count()
 }
 
 /// Makes `current` and the solids of the world those of `target`, as `change_to` does for
@@ -218,16 +228,17 @@ pub(super) fn change_models(
             .position(|o| o.id == wanted.id)
             .map(|found| current.remove(found));
         current.insert(index, wanted.clone());
+        let place = rank(current, index);
         match before {
             Some(before) if before.object.values == wanted.object.values => {
-                world.reorder_solid(wanted.id, index);
+                world.reorder_solid(wanted.id, place);
                 if before.object.pose != wanted.object.pose {
                     world.place_solid(wanted.id, wanted.object.pose);
                 }
             }
             _ => {
                 world.remove_solid(wanted.id);
-                insert_model(world, library, index, wanted);
+                insert_model(world, library, place, wanted);
             }
         }
     }

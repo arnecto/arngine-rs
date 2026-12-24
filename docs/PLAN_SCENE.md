@@ -138,7 +138,7 @@ Rules a coder agent will need in 7:
 
 ## 4. Risks
 
-- **Prop places.** Cars know a box by its index in `World::props` and have room for `1 + MAX_OBSTACLES`. That holds while engine objects are at most 32 still boxes. M2 and S3 must change it to ids first, and cars ignore contacts with any other body (`collect_contacts`): a movable box would stop a car without denting it.
+- **Prop places.** Cars know a box by its index in `World::props` and have room for `1 + MAX_OBSTACLES`. That holds while engine objects are at most 32 still boxes. M2 and S3 must change it to ids first, and cars ignore contacts with any other body (`collect_contacts`): a movable box would stop a car without denting it. (M2, 2026-12-24: the still bodies of models are numbered after the props, `world::Still`, without ids; movable models dent no car.)
 - **Two copies of the scene logic** (`CarSim`, `Scene`) can drift. The shared table of hashes is the guard; new features go into `Scene` only.
 - **Commits G2.2, G2.7 and G2.9** are the ones to review line by line. If a hash changes, stop and find the first differing tick; do not record a new value.
 - **Pictures are compared by hand on one GPU.** The order of draw calls and uploads must not change, not even to a tidier one.

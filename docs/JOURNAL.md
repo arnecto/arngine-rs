@@ -1510,3 +1510,14 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; no recorded hash edited; the 45 reference pictures of the car scene are unchanged. In `slice --car` with posted keys and clicks: a crate placed from the browser, undone, redone, a placing cancelled with Esc, the scene saved and opened again with `--scene`; a crate in `gate` (no cars) drawn with its shadow.
 - Not verified: a real mouse and keys, gizmo drags and the inspector's fields on a model, reload of a changed model file or shader by hand, a `.gltf` or a model with several materials by eye, Linux.
 
+### 2026-12-24 - colliders and movable models, the rest of M2 - coder agent
+- Done: `docs/PLAN_EDITOR_FULL.md` M2. Models have bodies: a box, hull or mesh, still or movable, chosen per object. Cars crumple on still ones; movable ones are pushed, fall, are hashed and go back on a restart. Two commits, still first.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new (`rapier3d` hull and trimesh shapes).
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): `chunks_exact` with a constant size failed clippy in one round; a test drove a car at 200 km/h although a level takes 150 at most; the engine's boundary test found the word "cars" in a hint of the engine; two scripted edits stopped half way on text that `cargo fmt` had laid out differently.
+- Choices: the collider is per object, not per asset (no asset settings before M3); solids are a list beside the props, so that props keep their places and old hashes; a hull or mesh shapes a dent by its box only where the contacts are on the sides of the box.
+- Verification (Windows): see the commit; fmt, clippy `-D warnings` with and without default features, release tests, `--frames 120` of `slice`, `slice --car` and `gate`, and the 45 reference pictures unchanged.
+- Not verified: a real mouse and keys, the two new buttons of the inspector by hand, a concave mesh under a car, many movable models at once, how driving over a low movable model looks (the wheels stand on still things only), Linux.

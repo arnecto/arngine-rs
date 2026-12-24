@@ -18,6 +18,8 @@ pub(crate) const KIND_NAME: &str = "model";
 pub(crate) const SCALE: &str = "scale";
 /// What an object collides as (`model_collider::ColliderKind`).
 pub(crate) const COLLIDER: &str = "collider";
+/// Whether an object stands still or is moved by forces.
+pub(crate) const MOTION: &str = "motion";
 /// The most model objects a level can hold.
 pub(crate) const MAX_MODELS: usize = 500;
 const MAX_PATH_CHARS: usize = 200;
@@ -51,6 +53,19 @@ const COLLIDERS: &[Choice] = &[
     },
 ];
 
+const MOTIONS: &[Choice] = &[
+    Choice {
+        name: "still",
+        label: "Still",
+        hint: "Nothing moves it",
+    },
+    Choice {
+        name: "movable",
+        label: "Movable",
+        hint: "It can be pushed; a mesh collider acts as a hull",
+    },
+];
+
 const SECTIONS: &[Section] = &[Section {
     title: "Model",
     properties: &[
@@ -70,6 +85,13 @@ const SECTIONS: &[Section] = &[Section {
             label: "Collider",
             hint: "What other things collide with",
             kind: PropertyKind::Choice(COLLIDERS),
+            default: Value::Choice(0),
+        },
+        Property {
+            name: MOTION,
+            label: "Motion",
+            hint: "Whether forces move it; weighed by its size",
+            kind: PropertyKind::Choice(MOTIONS),
             default: Value::Choice(0),
         },
     ],

@@ -160,7 +160,7 @@ impl ModelLayer {
         for slot in &mut self.slots {
             slot.data.clear();
         }
-        for (at, object) in objects.iter().enumerate() {
+        for object in objects {
             let values = &object.object.values;
             let Some(model) = values.model() else {
                 continue;
@@ -197,9 +197,8 @@ impl ModelLayer {
                 }
             };
             let slot = &mut self.slots[index];
-            // Where its body is; the solids are in the order of the models.
-            let body = world.solids().get(at).filter(|s| s.id() == object.id);
-            let pose = body.map_or(object.object.pose, |body| body.pose());
+            // Where its body is.
+            let pose = world.solid_pose(object.id).unwrap_or(object.object.pose);
             let transform = transform(pose, values, slot.broken.then_some(model));
             let code =
                 f32::from(u8::from(highlight == Some(object.id)) + 2 * u8::from(slot.broken));

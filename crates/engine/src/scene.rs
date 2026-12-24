@@ -36,7 +36,7 @@ pub use modules::{FrameEnd, KeyAction, KeyContext, LayerFrame, MAX_MODULES, Scen
 pub use objects::{Layout, SceneObject};
 use objects::{
     change_models, change_to, insert_model, insert_prop, is_called, is_model, keep_only_ones,
-    next_number, prop_spec,
+    next_number, prop_spec, rank,
 };
 
 /// The ground of every scene, a slab whose top face is the plane y = 0.
@@ -273,7 +273,8 @@ impl Scene {
             insert_prop(&mut world, index + 1, object);
         }
         for (index, object) in self.layout.models.iter().enumerate() {
-            insert_model(&mut world, &mut self.library, index, object);
+            let place = rank(&self.layout.models, index);
+            insert_model(&mut world, &mut self.library, place, object);
         }
         for (module, objects) in self.modules.0.iter_mut().zip(&self.layout.modules) {
             module.build(&mut world, objects);
@@ -398,8 +399,8 @@ impl Scene {
             insert_prop(&mut self.world, place, &object);
         }
         if is_model(kind) {
-            let place = self.layout.models.len();
-            insert_model(&mut self.world, &mut self.library, place, &object);
+            // After all others.
+            insert_model(&mut self.world, &mut self.library, usize::MAX, &object);
         }
         let list = self.layout.list_of(kind, owner);
         list.push(object);
@@ -571,8 +572,9 @@ impl Scene {
             return;
         };
         let object = &self.layout.models[index];
+        let place = rank(&self.layout.models, index);
         self.world.remove_solid(id);
-        insert_model(&mut self.world, &mut self.library, index, object);
+        insert_model(&mut self.world, &mut self.library, place, object);
         self.moved.retain(|&other| other != id);
         self.props_changed();
     }
@@ -600,25 +602,35 @@ impl Scene {
     /// Where the engine's object `id` is: a prop or a solid.
     fn still_pose(&self, id: ObjectId) -> Option<Pose> {
         let prop = self.world.prop(id).map(|prop| prop.pose());
-        prop.or_else(|| self.world.solid(id).map(|solid| solid.pose()))
+        prop.or_else(|| self.world.solid_pose(id))
     }
 
     /// The engine's objects that were `put` since the level began, with where they are now,
     /// in the order of the layout.
     fn moved(&self) -> impl Iterator<Item = (ObjectId, Pose)> + '_ {
         let all = self.layout.own.iter().chain(&self.layout.models);
-        let moved = all.filter(|o| self.moved.contains(&o.id));
+        // The loose ones are apart: they move by themselves.
+        let moved = all.filter(|o| self.moved.contains(&o.id) && !self.is_loose(o.id));
         moved.filter_map(|o| Some((o.id, self.still_pose(o.id)?)))
     }
 
+    fn is_loose(&self, id: ObjectId) -> bool {
+        self.world.loose().iter().any(|solid| solid.id() == id)
+    }
+
     /// Gives `each` the objects that move, with the middle of each: those of the modules,
-    /// then those that were `put`.
+    /// then those that were `put`, then the loose models.
     pub(crate) fn movers(&self, each: &mut dyn FnMut(ObjectId, Vec3)) {
         for module in &self.modules.0 {
             module.movers(&self.world, each);
         }
         for (id, pose) in self.moved() {
             each(id, pose.position);
+        }
+        for solid in self.world.loose() {
+            if let Some(pose) = self.world.solid_pose(solid.id()) {
+                each(solid.id(), pose.position);
+            }
         }
     }
 
@@ -689,32 +701,50 @@ impl Scene {
     }
 
     /// The hash of the state: that of the modules, then of the engine's objects that were
-    /// `put`, their place in the layout and their pose, in the order of the layout. Ids are
-    /// not in it: a reload gives new ones.
+    /// `put`, their place in the layout and their pose, in the order of the layout, then of
+    /// the loose models, with their velocities. Ids are not in it: a reload gives new ones.
     pub fn state_hash(&self) -> u64 {
         let mut hasher = Fnv1a64::new();
         self.modules.hash(&self.world, &mut hasher);
         let engine = self.layout.own.iter().chain(&self.layout.models);
-        for (index, object) in engine.enumerate() {
-            if !self.moved.contains(&object.id) {
+        // At most as many objects as their groups hold.
+        for (index, object) in (0_u32..).zip(engine) {
+            if !self.moved.contains(&object.id) || self.is_loose(object.id) {
                 continue;
             }
-            let Some(pose) = self.still_pose(object.id) else {
+            if let Some(pose) = self.still_pose(object.id) {
+                hash_pose(&mut hasher, index, pose);
+            }
+        }
+        let first = self.layout.own.len() as u32;
+        for (index, object) in (first..).zip(&self.layout.models) {
+            let loose = self.world.loose().iter().find(|s| s.id() == object.id);
+            let (Some(solid), Some(pose)) = (loose, self.world.solid_pose(object.id)) else {
                 continue;
             };
-            // At most as many objects as their groups hold.
-            hasher.write(&(index as u32).to_le_bytes());
-            let rotation: Quat = pose.rotation;
-            for value in pose
-                .position
-                .to_array()
-                .into_iter()
-                .chain(rotation.to_array())
-            {
-                hasher.write(&value.to_bits().to_le_bytes());
+            hash_pose(&mut hasher, index, pose);
+            let body = &self.world.physics.bodies[solid.body()];
+            for velocity in [body.linvel(), body.angvel()] {
+                for value in velocity.to_array() {
+                    hasher.write(&value.to_bits().to_le_bytes());
+                }
             }
         }
         hasher.finish()
+    }
+}
+
+/// Writes an object of the engine's to a hash: its place in the layout and its pose.
+fn hash_pose(hasher: &mut Fnv1a64, index: u32, pose: Pose) {
+    hasher.write(&index.to_le_bytes());
+    let rotation: Quat = pose.rotation;
+    for value in pose
+        .position
+        .to_array()
+        .into_iter()
+        .chain(rotation.to_array())
+    {
+        hasher.write(&value.to_bits().to_le_bytes());
     }
 }
 

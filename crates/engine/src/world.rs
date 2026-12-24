@@ -18,7 +18,9 @@ use rapier3d::prelude::{
     RigidBodyBuilder, RigidBodyHandle, SharedShape, SolverFlags, Vector as RapierVec3,
 };
 
-use crate::base::{GRAVITY, Pose, integration_parameters, to_rapier, to_rapier_rotation};
+use crate::base::{
+    GRAVITY, Pose, from_rapier, integration_parameters, to_rapier, to_rapier_rotation,
+};
 use crate::hash::Fnv1a64;
 use crate::level::{Passive, UnknownObjects};
 use crate::time::DT;
@@ -154,10 +156,13 @@ pub struct SolidSpec {
     pub is_box: bool,
     pub friction: f32,
     pub restitution: f32,
+    /// The mass (kg) of one that forces move; `None` for one that stands still.
+    pub mass: Option<f32>,
 }
 
-/// A body of any shape that nothing moves but `World::place_solid`: the collider of a model.
-/// Unlike a prop it is drawn by whoever owns the object.
+/// A body of any shape, the collider of a model. Unlike a prop it is drawn by whoever owns
+/// the object. A still one is moved by `World::place_solid` alone; a loose one, which has a
+/// mass, by the physics too.
 #[derive(Clone, Copy, Debug)]
 pub struct Solid {
     id: ObjectId,
@@ -174,7 +179,7 @@ impl Solid {
         self.id
     }
 
-    /// Where the object stands.
+    /// Where the object was last put; `World::solid_pose` says where a loose one is now.
     pub fn pose(&self) -> Pose {
         self.pose
     }
@@ -336,6 +341,8 @@ pub struct World {
     /// The ground, then the other props.
     props: Vec<Prop>,
     solids: Vec<Solid>,
+    /// The solids that have a mass, apart, as they are no still things.
+    loose: Vec<Solid>,
     ticks: u64,
     physics_time: Duration,
 }
@@ -358,6 +365,7 @@ impl World {
             passive: Passive::default(),
             props: Vec::new(),
             solids: Vec::new(),
+            loose: Vec::new(),
             ticks: 0,
             physics_time: Duration::ZERO,
         };
@@ -418,27 +426,52 @@ impl World {
         (&mut self.physics, still)
     }
 
-    /// The solids, in the order given to them.
+    /// The still solids, in the order given to them.
     pub fn solids(&self) -> &[Solid] {
         &self.solids
     }
 
-    pub fn solid(&self, id: ObjectId) -> Option<&Solid> {
-        self.solids.iter().find(|solid| solid.id == id)
+    /// The loose solids, in the order given to them.
+    pub fn loose(&self) -> &[Solid] {
+        &self.loose
     }
 
-    /// Adds a solid named `id` at `index` of `solids`.
+    /// The solid with this id, still or loose.
+    pub fn solid(&self, id: ObjectId) -> Option<&Solid> {
+        let mut all = self.solids.iter().chain(&self.loose);
+        all.find(|solid| solid.id == id)
+    }
+
+    /// Where the solid with this id is now.
+    pub fn solid_pose(&self, id: ObjectId) -> Option<Pose> {
+        if let Some(solid) = self.loose.iter().find(|solid| solid.id == id) {
+            let body = &self.physics.bodies[solid.body];
+            return Some(Pose {
+                position: from_rapier(body.translation()),
+                rotation: Quat::from_array(body.rotation().to_array()),
+            });
+        }
+        self.solid(id).map(Solid::pose)
+    }
+
+    /// Adds a solid named `id` at `index` of `solids`, or of `loose` if it has a mass.
     pub fn insert_solid(&mut self, index: usize, id: ObjectId, spec: SolidSpec, pose: Pose) {
         self.ids.use_up(id);
-        let mut body = RigidBodyBuilder::fixed()
-            .translation(to_rapier(pose.position))
-            .build();
+        let builder = match spec.mass {
+            // A fast car must not push it into the ground.
+            Some(_) => RigidBodyBuilder::dynamic().ccd_enabled(true),
+            None => RigidBodyBuilder::fixed(),
+        };
+        let mut body = builder.translation(to_rapier(pose.position)).build();
         body.set_rotation(to_rapier_rotation(pose.rotation), false);
-        let collider = ColliderBuilder::new(spec.shape)
+        let mut collider = ColliderBuilder::new(spec.shape)
             .translation(to_rapier(spec.offset))
             .friction(spec.friction)
             .restitution(spec.restitution)
             .collision_groups(scene_groups());
+        if let Some(mass) = spec.mass {
+            collider = collider.mass(mass);
+        }
         let (body, collider) = self.physics.insert(body, collider);
         let solid = Solid {
             id,
@@ -449,38 +482,57 @@ impl World {
             body,
             collider,
         };
-        self.solids.insert(index.min(self.solids.len()), solid);
+        let list = match spec.mass {
+            Some(_) => &mut self.loose,
+            None => &mut self.solids,
+        };
+        list.insert(index.min(list.len()), solid);
     }
 
-    /// Moves a solid of the list to `index` of `solids`, which leaves it where it stands.
-    /// Returns whether there is such a solid.
+    /// The list that has the solid `id`, and its place in it.
+    fn find_solid(&mut self, id: ObjectId) -> Option<(&mut Vec<Solid>, usize)> {
+        for list in [&mut self.solids, &mut self.loose] {
+            if let Some(found) = list.iter().position(|solid| solid.id == id) {
+                return Some((list, found));
+            }
+        }
+        None
+    }
+
+    /// Moves a solid to `index` of its list, which leaves it where it stands. Returns
+    /// whether there is such a solid.
     pub fn reorder_solid(&mut self, id: ObjectId, index: usize) -> bool {
-        let Some(found) = self.solids.iter().position(|solid| solid.id == id) else {
+        let Some((list, found)) = self.find_solid(id) else {
             return false;
         };
-        let solid = self.solids.remove(found);
-        self.solids.insert(index.min(self.solids.len()), solid);
+        let solid = list.remove(found);
+        list.insert(index.min(list.len()), solid);
         true
     }
 
-    /// Puts a solid somewhere else. Returns whether there is such a solid.
+    /// Puts a solid somewhere else, at rest. Returns whether there is such a solid.
     pub fn place_solid(&mut self, id: ObjectId, pose: Pose) -> bool {
-        let Some(solid) = self.solids.iter_mut().find(|solid| solid.id == id) else {
+        let Some((list, found)) = self.find_solid(id) else {
             return false;
         };
-        solid.pose = pose;
-        let body = &mut self.physics.bodies[solid.body];
+        list[found].pose = pose;
+        let handle = list[found].body;
+        let body = &mut self.physics.bodies[handle];
         body.set_translation(to_rapier(pose.position), true);
         body.set_rotation(to_rapier_rotation(pose.rotation), true);
+        if body.is_dynamic() {
+            body.set_linvel(RapierVec3::ZERO, true);
+            body.set_angvel(RapierVec3::ZERO, true);
+        }
         true
     }
 
     /// Takes a solid out of the world. Returns whether there was one.
     pub fn remove_solid(&mut self, id: ObjectId) -> bool {
-        let Some(found) = self.solids.iter().position(|solid| solid.id == id) else {
+        let Some((list, found)) = self.find_solid(id) else {
             return false;
         };
-        let solid = self.solids.remove(found);
+        let solid = list.remove(found);
         self.physics.remove_body(solid.body);
         true
     }
@@ -610,7 +662,6 @@ mod tests {
     use rapier3d::prelude::{ActiveHooks, SharedShape};
 
     use super::*;
-    use crate::base::from_rapier;
 
     const GROUND: PropSpec = PropSpec {
         half_extents: Vec3::new(100.0, 0.5, 100.0),

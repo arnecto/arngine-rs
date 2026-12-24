@@ -22,6 +22,10 @@ const MAX_MESH_TRIANGLES: usize = 50_000;
 const MAX_HULL_VERTICES: usize = 100_000;
 /// The thinnest a box collider is, as half a side (m).
 const MIN_HALF: f32 = 0.01;
+/// The mass of a movable model for each cubic metre of its box (kg): that of a light crate.
+const DENSITY: f32 = 100.0;
+/// The least and the most that a movable model weighs (kg).
+const MASS: (f32, f32) = (5.0, 2000.0);
 
 /// What a model object collides as: the choices of its property, in their order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,12 +46,23 @@ impl ColliderKind {
     }
 }
 
+/// Whether an object with these values is moved by forces.
+pub(crate) fn moves(values: &Values) -> bool {
+    values.choice(model_object::MOTION) == 1
+}
+
 /// The body of an object with these values; `None` for an object that is no model.
 pub(crate) fn solid(library: &mut ModelLibrary, values: &Values) -> Option<SolidSpec> {
     let model = values.model()?;
     let scale = model_object::scale(values);
     let bounds = model.bounds.map(|corner| corner * scale);
-    let shaped = match ColliderKind::of(values) {
+    let moves = moves(values);
+    // A mesh is hollow, which nothing that moves can be: it gets the hull.
+    let kind = match ColliderKind::of(values) {
+        ColliderKind::Mesh if moves => ColliderKind::Hull,
+        kind => kind,
+    };
+    let shaped = match kind {
         ColliderKind::Box => None,
         kind => shaped(library, model, kind, scale),
     };
@@ -60,6 +75,8 @@ pub(crate) fn solid(library: &mut ModelLibrary, values: &Values) -> Option<Solid
             (shape, (min + max) * 0.5, true)
         }
     };
+    let size = max - min;
+    let mass = moves.then(|| (size.x * size.y * size.z * DENSITY).clamp(MASS.0, MASS.1));
     // The surface of a wall.
     let surface = ObstacleKind::Wall.prop();
     Some(SolidSpec {
@@ -69,6 +86,7 @@ pub(crate) fn solid(library: &mut ModelLibrary, values: &Values) -> Option<Solid
         is_box,
         friction: surface.friction,
         restitution: surface.restitution,
+        mass,
     })
 }
 
@@ -154,6 +172,7 @@ mod tests {
         Values::new(vec![
             (model_object::SCALE, Value::Integer(scale)),
             (model_object::COLLIDER, Value::Choice(collider)),
+            (model_object::MOTION, Value::Choice(0)),
         ])
         .with_model(Some(model))
     }
@@ -172,6 +191,24 @@ mod tests {
             assert_eq!(spec.is_box, is_box);
             let aabb = spec.shape.compute_local_aabb();
             assert_eq!(aabb.maxs.x, 1.0);
+        }
+    }
+
+    #[test]
+    fn a_movable_model_has_a_mass_from_its_size_and_is_never_hollow() {
+        let mut library = assets();
+        for (scale, mass) in [(100, 100.0), (200, 800.0), (10, 5.0), (1000, 2000.0)] {
+            let mut values = values("models/crate.glb", 2, scale);
+            assert!(
+                solid(&mut library, &values)
+                    .expect("a model")
+                    .mass
+                    .is_none()
+            );
+            values.set(model_object::MOTION, Value::Choice(1));
+            let spec = solid(&mut library, &values).expect("a model");
+            assert_eq!(spec.mass, Some(mass));
+            assert!(spec.shape.as_convex_polyhedron().is_some());
         }
     }
 

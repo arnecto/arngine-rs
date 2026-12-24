@@ -732,13 +732,17 @@ pub(crate) mod tests {
 
     /// A sedan at 60 km/h towards `obstacle`, an object of a level file.
     fn towards(obstacle: &str) -> Scene {
+        towards_at(60, obstacle)
+    }
+
+    fn towards_at(kmh: u16, obstacle: &str) -> Scene {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
         let mut scene = scene(None, CarType::SEDAN);
         scene.set_assets(Some(assets));
         let text = format!(
             r#"{{"version": 3, "objects": [{{"kind": "cars.car", "number": 1,
             "position": [0, 0.845, 0], "rotation": [0, 0, 0, 1],
-            "properties": {{"type": "sedan", "driven": true, "speed_kmh": 60,
+            "properties": {{"type": "sedan", "driven": true, "speed_kmh": {kmh},
             "direction": "forward", "spin_dps": [0, 0, 0]}}}}, {obstacle}]}}"#
         );
         let level = Level::from_json(&text, scene.catalog()).expect("a level");
@@ -808,6 +812,47 @@ pub(crate) mod tests {
             scene.reset();
             scene.begin();
             assert_eq!(crash(&mut scene).0, hashes, "{collider} after a restart");
+        }
+    }
+
+    /// A car pushes a movable crate out of its way; neither is thrown about, at any speed,
+    /// and the same happens twice and after a restart.
+    #[test]
+    fn a_car_pushes_a_movable_crate_the_same_twice() {
+        let crate_at = r#"{"kind": "model", "number": 1, "position": [9, 0.5, 0],
+            "rotation": [0, 0, 0, 1], "properties": {"motion": "movable"},
+            "model": {"path": "models/crate.glb",
+            "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5]}}"#;
+        for kmh in [60_u16, 150] {
+            let mut scene = towards_at(kmh, crate_at);
+            let id = scene.object("model 1").expect("there");
+            assert!(scene.world().solids().is_empty());
+            let mut fastest = 0.0_f32;
+            let hashes: Vec<u64> = (0..90)
+                .map(|_| {
+                    scene.advance();
+                    let body = scene.world().loose()[0].body();
+                    let speed = scene.world().physics.bodies[body].linvel().length();
+                    fastest = fastest.max(speed);
+                    scene.state_hash()
+                })
+                .collect();
+            let limit = f32::from(kmh) / 3.6;
+            assert!(
+                fastest > 0.5 * limit && fastest < 2.0 * limit,
+                "{kmh}: {fastest}"
+            );
+            let pushed = scene.pose(id).expect("there").position;
+            assert!(pushed.is_finite() && pushed.x > 12.0, "{kmh}: {pushed}");
+            assert!((0.0..20.0).contains(&pushed.y), "{kmh}: {pushed}");
+            let car = view(&scene).cars().next().expect("there").pose().position;
+            assert!(car.is_finite() && car.x > 9.0, "{kmh}: the car is at {car}");
+            assert_eq!(crash(&mut towards_at(kmh, crate_at)).0, hashes, "{kmh}");
+            scene.reset();
+            let back = scene.pose(id).expect("there").position;
+            assert_eq!(back, Vec3::new(9.0, 0.5, 0.0));
+            scene.begin();
+            assert_eq!(crash(&mut scene).0, hashes, "{kmh} after a restart");
         }
     }
 

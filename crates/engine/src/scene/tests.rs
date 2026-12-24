@@ -351,6 +351,40 @@ fn a_model_rests_on_its_bottom_with_a_solid() {
     assert!(scene.world().solids().is_empty());
 }
 
+#[test]
+fn a_movable_model_falls_rests_and_goes_back() {
+    let mut scene = Scene::new();
+    let id = scene
+        .add_model(crate_model(), Vec3::new(3.0, 0.0, 0.0))
+        .expect("there is room");
+    let still = scene.state_hash();
+    scene.set_value(id, "motion", Value::Choice(1));
+    assert!(scene.world().solids().is_empty());
+    assert_eq!(scene.world().loose().len(), 1);
+    let start = scene.state_hash();
+    assert_ne!(start, still);
+    // Lifted, it falls back to where it stood.
+    let rest = scene.pose(id).expect("there");
+    let high = Pose {
+        position: rest.position + Vec3::Y * 2.0,
+        ..rest
+    };
+    assert!(scene.put(id, high));
+    for _ in 0..180 {
+        scene.advance();
+    }
+    let at = scene.pose(id).expect("there").position;
+    assert!(at.distance(rest.position) < 0.05, "{at}");
+    scene.reset();
+    assert_eq!(scene.state_hash(), start);
+    scene.set_value(id, "motion", Value::Choice(0));
+    assert!(scene.world().loose().is_empty());
+    assert_eq!(scene.state_hash(), still);
+    scene.set_value(id, "motion", Value::Choice(1));
+    assert!(scene.remove(id));
+    assert!(scene.world().loose().is_empty());
+}
+
 /// The bodies of the models follow them through a change of a property and undo.
 #[test]
 fn the_solids_follow_the_layout() {
