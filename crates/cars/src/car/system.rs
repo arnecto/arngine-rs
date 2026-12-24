@@ -11,16 +11,16 @@
 
 use std::time::{Duration, Instant};
 
-use glam::{Quat, Vec3};
+use glam::Vec3;
 use rapier3d::prelude::{ColliderHandle, PhysicsHooks};
 
-use super::{Car, MAX_CARS, MAX_OBSTACLES, Other, SimEvent, jam, pair};
+use super::{Car, MAX_CARS, Other, SimEvent, jam, pair};
 use crate::debris::Debris;
 use crate::vehicle::CarInput;
 use engine::module::base::Pose;
 use engine::module::hash::Fnv1a64;
 use engine::module::time::DT;
-use engine::module::world::{Events, Prop, System, World};
+use engine::module::world::{Events, Still, System, World};
 
 /// The cars of a scene and what they share.
 pub struct CarSystem {
@@ -34,6 +34,8 @@ pub struct CarSystem {
     /// The cars that are jammed on an obstacle, found anew in every step; kept to reuse
     /// the allocation.
     pub(super) jams: Vec<jam::Jam>,
+    /// What the debris bounces off, filled in every step; kept to reuse the allocation.
+    boxes: Vec<(Pose, Vec3)>,
     /// For the coming step: what the driver of each car holds, by index into `cars`. A car
     /// that nobody drives has none.
     pub(super) inputs: [Option<CarInput>; MAX_CARS],
@@ -50,6 +52,7 @@ impl CarSystem {
             debris,
             hulls: Vec::new(),
             jams: Vec::new(),
+            boxes: Vec::new(),
             inputs: [None; MAX_CARS],
             crush_time: Duration::ZERO,
             events: Events::with_capacity(32),
@@ -82,23 +85,16 @@ impl CarSystem {
     /// Every car counts every static box as untouched for long (their order changed).
     pub(super) fn forget_box_contacts(&mut self) {
         for car in &mut self.cars {
-            car.quiet = [u8::MAX; 1 + MAX_OBSTACLES];
+            car.quiet.fill(u8::MAX);
         }
     }
 
-    fn move_debris(&mut self, props: &[Prop]) {
-        let nowhere = Pose {
-            position: Vec3::ZERO,
-            rotation: Quat::IDENTITY,
-        };
-        let mut boxes = [(nowhere, Vec3::ZERO); MAX_OBSTACLES];
+    fn move_debris(&mut self, still: Still<'_>) {
         // The ground is not among them: the debris has its own.
-        let obstacles = &props[1..];
-        let count = obstacles.len().min(MAX_OBSTACLES);
-        for (slot, prop) in boxes.iter_mut().zip(obstacles) {
-            *slot = (prop.pose(), prop.half_extents());
-        }
-        self.debris.step(DT, &boxes[..count]);
+        self.boxes.clear();
+        self.boxes
+            .extend((1..still.len()).map(|at| still.block(at)));
+        self.debris.step(DT, &self.boxes);
     }
 }
 
@@ -123,9 +119,9 @@ impl System for CarSystem {
     /// Phases B, C and D and the debris.
     fn after_step(&mut self, world: &mut World) {
         let crush_start = Instant::now();
-        let (physics, props) = world.lend();
+        let (physics, still) = world.lend();
         for car in &mut self.cars {
-            car.crush_on_boxes(physics, props, &self.hulls, &mut self.debris);
+            car.crush_on_boxes(physics, still, &self.hulls, &mut self.debris);
         }
         for second in 1..self.cars.len() {
             let (before, rest) = self.cars.split_at_mut(second);
@@ -135,7 +131,7 @@ impl System for CarSystem {
         }
         self.crush_time = crush_start.elapsed();
         for car in &mut self.cars {
-            car.finish_step(physics, props, &mut self.debris);
+            car.finish_step(physics, still, &mut self.debris);
         }
         for car in &self.cars {
             self.events.extend(&car.step_events);
@@ -144,7 +140,7 @@ impl System for CarSystem {
             let pose = car.pose(physics);
             car.vehicle.measure_shown(pose, physics);
         }
-        self.move_debris(props);
+        self.move_debris(still);
     }
 
     /// Car by car (`Car::hash_state`).

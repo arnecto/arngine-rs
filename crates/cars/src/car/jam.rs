@@ -32,13 +32,13 @@ pub(super) struct Jam {
     obstacle: ColliderHandle,
 }
 
-/// Finds the cars that the obstacles (the props without the ground) jammed in the last
+/// Finds the cars that the obstacles (the still things but the ground) jammed in the last
 /// step, and makes the next one ask the hook about the contacts of just those obstacles.
 pub(super) fn find(jams: &mut Vec<Jam>, world: &mut World, cars: &[Car]) {
     jams.clear();
-    let (physics, props) = world.lend();
-    for (at, prop) in props.iter().enumerate().skip(1) {
-        let obstacle = prop.collider();
+    let (physics, still) = world.lend();
+    for at in 1..still.len() {
+        let obstacle = still.collider(at);
         let before = jams.len();
         for (car, body) in cars.iter().enumerate() {
             if is_jammed(body, at) {

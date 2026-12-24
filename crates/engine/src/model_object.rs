@@ -1,13 +1,14 @@
 //! A model file as an object of a level: its kind, group and the engine's catalog of the
 //! scene (the obstacles and the models). The object names its file relative to `assets` and
 //! keeps the box of the model at the size of the file (`object::ModelRef`), so that a level
-//! loads, is checked and is picked without the file. Models have no body in the world.
+//! loads, is checked and is picked without the file. Its body is made by
+//! `model_collider`.
 
 use glam::Vec3;
 
 use crate::object::{
-    CUBE_ICON, Catalog, Group, ModelRef, ObjectKind, Property, PropertyKind, Section, Stands,
-    Turns, Value, Values,
+    CUBE_ICON, Catalog, Choice, Group, ModelRef, ObjectKind, Property, PropertyKind, Section,
+    Stands, Turns, Value, Values,
 };
 use crate::obstacle::{self, ObstacleKind};
 
@@ -15,6 +16,8 @@ use crate::obstacle::{self, ObstacleKind};
 pub(crate) const KIND_NAME: &str = "model";
 /// The size of an object in percent of the size of its file.
 pub(crate) const SCALE: &str = "scale";
+/// What an object collides as (`model_collider::ColliderKind`).
+pub(crate) const COLLIDER: &str = "collider";
 /// The most model objects a level can hold.
 pub(crate) const MAX_MODELS: usize = 500;
 const MAX_PATH_CHARS: usize = 200;
@@ -30,19 +33,46 @@ pub(crate) const GROUP: Group = Group {
     needed: "",
 };
 
+const COLLIDERS: &[Choice] = &[
+    Choice {
+        name: "box",
+        label: "Box",
+        hint: "The box around the model",
+    },
+    Choice {
+        name: "hull",
+        label: "Hull",
+        hint: "The model wrapped tight, without hollows",
+    },
+    Choice {
+        name: "mesh",
+        label: "Mesh",
+        hint: "Every triangle of the model",
+    },
+];
+
 const SECTIONS: &[Section] = &[Section {
     title: "Model",
-    properties: &[Property {
-        name: SCALE,
-        label: "Scale %",
-        hint: "Size in percent of the size in the file",
-        kind: PropertyKind::Integer {
-            least: 10,
-            most: 1000,
-            drag: 1.0,
+    properties: &[
+        Property {
+            name: SCALE,
+            label: "Scale %",
+            hint: "Size in percent of the size in the file",
+            kind: PropertyKind::Integer {
+                least: 10,
+                most: 1000,
+                drag: 1.0,
+            },
+            default: Value::Integer(100),
         },
-        default: Value::Integer(100),
-    }],
+        Property {
+            name: COLLIDER,
+            label: "Collider",
+            hint: "What other things collide with",
+            kind: PropertyKind::Choice(COLLIDERS),
+            default: Value::Choice(0),
+        },
+    ],
 }];
 
 /// The kind of a model object; `group` is the place of `GROUP` in `Catalog::groups`.

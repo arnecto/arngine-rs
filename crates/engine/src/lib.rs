@@ -36,6 +36,7 @@ mod input;
 mod level;
 mod log;
 mod model;
+mod model_collider;
 mod model_library;
 mod model_object;
 pub mod module;

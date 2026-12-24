@@ -53,7 +53,7 @@ use engine::module::level::Passive;
 use engine::module::obstacle::{MAX_OBSTACLES, Obstacle, ObstacleId, ObstacleKind, Obstacles};
 use engine::module::scene;
 use engine::module::time::DT;
-use engine::module::world::{ObjectId, Prop, World, solved_on_ground};
+use engine::module::world::{ObjectId, Still, World, solved_on_ground};
 
 mod friction;
 #[cfg(test)]
@@ -86,6 +86,8 @@ const FRICTION: f32 = 0.6;
 
 /// Shallower crushing than this (m) in one step is ignored.
 const MIN_DENT: f32 = 0.002;
+/// How far inside the box of a hull or a mesh a contact counts as on its side (m).
+const ON_THE_BOX: f32 = 0.1;
 /// Steps without crushing after which a hit counts as over.
 const HIT_END_STEPS: u32 = 10;
 
@@ -325,7 +327,7 @@ const HULL_BEND_STEP_M: f32 = 0.001;
 /// What a car part touches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Other {
-    /// The static box with this index in `World::props`.
+    /// The still thing with this number in `Still`.
     Box(usize),
     /// A collision part of another car of the scene.
     Car { car: usize, part: usize },
@@ -334,7 +336,7 @@ enum Other {
 /// One whole thing a car is pressed against: what the impulses of a step are summed over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Against {
-    /// The static box with this index in `World::props`.
+    /// The still thing with this number in `Still`.
     Box(usize),
     /// The car with this index in `CarSim::cars`.
     Car(usize),
@@ -512,8 +514,8 @@ struct Car {
     events: VecDeque<CarEvent>,
     /// What happened in the last step; cleared at the start of each step.
     step_events: Vec<SimEvent>,
-    /// Per static box (as `World::props`), steps since the body last pushed against it.
-    quiet: [u8; 1 + MAX_OBSTACLES],
+    /// Per still thing (as `Still`), steps since the body last pushed against it.
+    quiet: Vec<u8>,
     /// The same per car (as `CarSim::cars`).
     quiet_cars: [u8; MAX_CARS],
     /// What the driver held in the last step.
@@ -1349,7 +1351,7 @@ impl Car {
             reported: ([0.0; WHEEL_COUNT], 1.0),
             events: VecDeque::new(),
             step_events: Vec::with_capacity(16),
-            quiet: [u8::MAX; 1 + MAX_OBSTACLES],
+            quiet: vec![u8::MAX; 1 + MAX_OBSTACLES],
             quiet_cars: [u8::MAX; MAX_CARS],
             input: CarInput::default(),
             start_velocity,
@@ -1444,7 +1446,7 @@ impl Car {
     fn crush_on_boxes(
         &mut self,
         world: &mut PhysicsWorld,
-        props: &[Prop],
+        still: Still<'_>,
         hulls: &[(ColliderHandle, usize, usize)],
         debris: &mut Debris,
     ) {
@@ -1464,13 +1466,13 @@ impl Car {
                 });
             });
         let velocity_before = self.carry.linear;
-        self.carry.crushed = self.crush(world, props, hulls, debris, velocity_before);
+        self.carry.crushed = self.crush(world, still, hulls, debris, velocity_before);
     }
 
     /// Phase D of the step, after the contacts between cars: ends a hit, reshapes the
     /// collision parts, passes new damage on, and updates the paint, the impact events and
     /// the sparks.
-    fn finish_step(&mut self, world: &mut PhysicsWorld, props: &[Prop], debris: &mut Debris) {
+    fn finish_step(&mut self, world: &mut PhysicsWorld, still: Still<'_>, debris: &mut Debris) {
         let StepCarry {
             linear: velocity_before,
             angular: spin_before,
@@ -1487,8 +1489,8 @@ impl Car {
         }
         self.detachable.bend(world, &self.lattice, &self.rest);
         self.paint.parts_changed(self.detachable.all());
-        self.wear_paint(world, props, velocity_before, spin_before);
-        self.detect_impacts(props.len(), velocity_before, spin_before, centre_before);
+        self.wear_paint(world, still, velocity_before, spin_before);
+        self.detect_impacts(still.len(), velocity_before, spin_before, centre_before);
         self.scrape_sparks(world, debris);
     }
 
@@ -1605,8 +1607,9 @@ impl Car {
     /// pushes against again after `IMPACT_GAP_STEPS` steps without; `linear`, `angular` and
     /// `centre` are the car's velocities and centre of mass before the step.
     fn detect_impacts(&mut self, box_count: usize, linear: Vec3, angular: Vec3, centre: Vec3) {
-        let count = box_count.min(self.quiet.len());
-        for (index, quiet) in self.quiet.iter_mut().enumerate().take(count) {
+        // Only when the level has changed.
+        self.quiet.resize(box_count, u8::MAX);
+        for (index, quiet) in self.quiet.iter_mut().enumerate() {
             let (mut total, mut point, mut normal, mut speed) = (0.0, Vec3::ZERO, Vec3::ZERO, 0.0);
             for c in contacts_of(&self.contacts, index).filter(|c| c.impulse > 0.0) {
                 total += c.impulse;
@@ -1664,14 +1667,14 @@ impl Car {
     /// Wears the paint where the body, or a part that came off, presses or slides against
     /// the ground or an obstacle (`PaintDamage`). `linear` and `angular` are the car's
     /// velocities before the step. Looks only: nothing here changes the physics.
-    fn wear_paint(&mut self, world: &PhysicsWorld, props: &[Prop], linear: Vec3, angular: Vec3) {
+    fn wear_paint(&mut self, world: &PhysicsWorld, still: Still<'_>, linear: Vec3, angular: Vec3) {
         let pose = self.pose(world);
         let into_car = pose.rotation.inverse();
         let body = &world.bodies[self.car];
         let centre = into_car * (from_rapier(body.center_of_mass()) - pose.position);
         let (linear, angular) = (into_car * linear, into_car * angular);
         let detached = PaintDamage::detached(self.detachable.all());
-        for (obstacle, prop) in props.iter().enumerate() {
+        for obstacle in 0..still.len() {
             let (mut normal, mut carried, mut count) = (Vec3::ZERO, Vec3::ZERO, 0_u32);
             for c in contacts_of(&self.contacts, obstacle).filter(|c| c.impulse > 0.0) {
                 normal += c.normal * c.impulse;
@@ -1684,12 +1687,12 @@ impl Car {
                 continue;
             }
             let carried = carried / count as f32;
-            let block = prop.pose();
+            let (block, half) = still.block(obstacle);
             let rub = Rub {
                 shape: ObstacleShape::new(
                     into_car * (block.position - pose.position) - carried,
                     into_car * block.rotation,
-                    prop.half_extents(),
+                    half,
                 ),
                 normal,
                 linear,
@@ -1723,7 +1726,7 @@ impl Car {
                 } else {
                     pair.collider1
                 };
-                let Some(prop) = props.iter().find(|prop| prop.collider() == other) else {
+                let Some(at) = still.find(other) else {
                     continue;
                 };
                 let mut normal = Vec3::ZERO;
@@ -1740,12 +1743,12 @@ impl Car {
                 if normal == Vec3::ZERO {
                     continue;
                 }
-                let block = prop.pose();
+                let (block, half) = still.block(at);
                 let rub = Rub {
                     shape: ObstacleShape::new(
                         into_part * (block.position - position),
                         into_part * block.rotation,
-                        prop.half_extents(),
+                        half,
                     ),
                     normal,
                     linear,
@@ -1821,7 +1824,7 @@ impl Car {
     fn collect_contacts(
         &mut self,
         world: &PhysicsWorld,
-        props: &[Prop],
+        still: Still<'_>,
         hulls: &[(ColliderHandle, usize, usize)],
     ) {
         self.contacts.clear();
@@ -1835,9 +1838,9 @@ impl Car {
                 } else {
                     pair.collider1
                 };
-                let found = props.iter().position(|prop| prop.collider() == other);
+                let found = still.find(other);
                 let (target, box_pose) = match found {
-                    Some(at) => (Other::Box(at), Some(props[at].pose())),
+                    Some(at) => (Other::Box(at), Some(still.frame(at))),
                     // Another car's collision part; anything else is not recorded.
                     None => match hulls
                         .iter()
@@ -1870,7 +1873,7 @@ impl Car {
                         if let (Other::Box(0), Some(c)) = (target, solved) {
                             // The ground's contacts are put right before they are solved.
                             let (on_car, on_ground) = solved_on_ground(c, car_first, centre);
-                            (mine, theirs) = (on_car, on_ground - props[0].pose().position);
+                            (mine, theirs) = (on_car, on_ground - still.props[0].pose().position);
                         }
                         let world_point = match box_pose {
                             Some(at) => at.position + at.rotation * theirs,
@@ -1904,15 +1907,15 @@ impl Car {
     fn crush(
         &mut self,
         world: &mut PhysicsWorld,
-        props: &[Prop],
+        still: Still<'_>,
         hulls: &[(ColliderHandle, usize, usize)],
         debris: &mut Debris,
         velocity_before: Vec3,
     ) -> bool {
-        self.collect_contacts(world, props, hulls);
+        self.collect_contacts(world, still, hulls);
         let mut crushed = false;
-        for obstacle in 0..props.len() {
-            crushed |= self.crush_against(world, props, debris, obstacle, velocity_before);
+        for obstacle in 0..still.len() {
+            crushed |= self.crush_against(world, still, debris, obstacle, velocity_before);
         }
         crushed
     }
@@ -1934,7 +1937,7 @@ impl Car {
     fn crush_against(
         &mut self,
         world: &mut PhysicsWorld,
-        props: &[Prop],
+        still: Still<'_>,
         debris: &mut Debris,
         obstacle: usize,
         velocity_before: Vec3,
@@ -1992,14 +1995,21 @@ impl Car {
         if depth < MIN_DENT {
             return false;
         }
-        // The first box is the ground, which leaves no imprint of its own.
-        let block = (obstacle > 0).then(|| {
-            let prop = &props[obstacle];
+        // The first box is the ground, which leaves no imprint of its own. A shape that
+        // does not fill its box leaves one only where the box stands for it.
+        let stands = still.is_box(obstacle)
+            || on_the_box(
+                still.block(obstacle),
+                contacts_of(&self.contacts, obstacle),
+                normal,
+            );
+        let block = (obstacle > 0 && stands).then(|| {
+            let (middle, half_extents) = still.block(obstacle);
             let into_car = rotation.inverse();
             Block {
-                centre: into_car * (prop.pose().position - position),
-                rotation: into_car * prop.pose().rotation,
-                half_extents: prop.half_extents(),
+                centre: into_car * (middle.position - position),
+                rotation: into_car * middle.rotation,
+                half_extents,
             }
         });
         let closing = velocity_before.dot(normal);
@@ -2427,6 +2437,29 @@ fn mass_properties(mass: &MassParams) -> MassProperties {
         mass.inertia_pitch_kgm2,
     );
     MassProperties::new(centre_of_mass, mass.mass_kg, to_rapier(inertia))
+}
+
+/// Whether every contact that pushed, with the push along `normal`, is on the side of the
+/// box that faces it: there the box describes the shape inside it.
+fn on_the_box<'a>(
+    (middle, half): (Pose, Vec3),
+    contacts: impl Iterator<Item = &'a Contact>,
+    normal: Vec3,
+) -> bool {
+    let into_box = middle.rotation.inverse();
+    let along = (into_box * normal).to_array();
+    let axis = (0..3).fold(0, |a, b| {
+        if along[b].abs() > along[a].abs() {
+            b
+        } else {
+            a
+        }
+    });
+    let side = -along[axis].signum();
+    contacts.filter(|c| c.impulse > 0.0).all(|c| {
+        let point = into_box * (c.world_point - middle.position);
+        point[axis] * side >= half[axis] - ON_THE_BOX
+    })
 }
 
 fn contacts_of(contacts: &[Contact], obstacle: usize) -> impl Iterator<Item = &Contact> {

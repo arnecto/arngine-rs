@@ -9,9 +9,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use glam::{Mat3, Mat4, Vec3};
+use rapier3d::prelude::SharedShape;
 
 use crate::log;
 use crate::model::{self, Model};
+use crate::model_collider::ColliderKind;
 use crate::model_object;
 use crate::object::ModelRef;
 use crate::texture::ImageRgba8;
@@ -50,6 +52,8 @@ pub(crate) struct Loaded {
     pub(crate) serial: u64,
     /// Why it cannot be drawn, else what is drawn.
     pub(crate) geometry: Result<Geometry, String>,
+    /// The colliders made of it, by kind and scale; `None` where it gives none.
+    shapes: Vec<(ColliderKind, u32, Option<SharedShape>)>,
 }
 
 /// See the module's description.
@@ -84,10 +88,37 @@ impl ModelLibrary {
                 stamp: file.as_deref().and_then(stamp),
                 serial: self.reads,
                 geometry,
+                shapes: Vec::new(),
             });
             self.loaded.len() - 1
         });
         &self.loaded[index]
+    }
+
+    /// The collider kept with the file at `path`, if one of this kind and scale was made.
+    pub(crate) fn shape(
+        &self,
+        path: &str,
+        kind: ColliderKind,
+        scale: f32,
+    ) -> Option<&Option<SharedShape>> {
+        let loaded = self.loaded.iter().find(|loaded| *loaded.path == *path)?;
+        let wanted = (kind, scale.to_bits());
+        let found = loaded.shapes.iter().find(|s| (s.0, s.1) == wanted)?;
+        Some(&found.2)
+    }
+
+    /// Keeps a collider with the file at `path`, which has been read.
+    pub(crate) fn keep_shape(
+        &mut self,
+        path: &str,
+        kind: ColliderKind,
+        scale: f32,
+        shape: Option<SharedShape>,
+    ) {
+        if let Some(loaded) = self.loaded.iter_mut().find(|loaded| *loaded.path == *path) {
+            loaded.shapes.push((kind, scale.to_bits(), shape));
+        }
     }
 
     /// The model of the file at `path`, to make an object of; an error if it cannot be drawn

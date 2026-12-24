@@ -1,5 +1,5 @@
-//! The engine's world: the physics world, the things in it that never move (the ground and
-//! the props), the ids of its objects, and its fixed step.
+//! The engine's world: the physics world, the things in it that never move (the ground, the
+//! props and the solids), the ids of its objects, and its fixed step.
 //!
 //! The world knows nothing of what lives in it: a module brings that along as a `System`,
 //! which the world calls before and after the physics step. World and system are held side by
@@ -15,7 +15,7 @@ use glam::{Quat, Vec3};
 use rapier3d::prelude::{
     ColliderBuilder, ColliderHandle, ContactModificationContext, Group, IntegrationParameters,
     InteractionGroups, InteractionTestMode, PairFilterContext, PhysicsHooks, PhysicsWorld,
-    RigidBodyBuilder, RigidBodyHandle, SolverFlags, Vector as RapierVec3,
+    RigidBodyBuilder, RigidBodyHandle, SharedShape, SolverFlags, Vector as RapierVec3,
 };
 
 use crate::base::{GRAVITY, Pose, integration_parameters, to_rapier, to_rapier_rotation};
@@ -142,6 +142,126 @@ impl Prop {
     }
 }
 
+/// What a solid is made of.
+#[derive(Clone)]
+pub struct SolidSpec {
+    pub shape: SharedShape,
+    /// Where the collider stands in the frame of the object.
+    pub offset: Vec3,
+    /// The box around it in that frame, as minimum and maximum corner.
+    pub bounds: [Vec3; 2],
+    /// Whether the shape fills that box.
+    pub is_box: bool,
+    pub friction: f32,
+    pub restitution: f32,
+}
+
+/// A body of any shape that nothing moves but `World::place_solid`: the collider of a model.
+/// Unlike a prop it is drawn by whoever owns the object.
+#[derive(Clone, Copy, Debug)]
+pub struct Solid {
+    id: ObjectId,
+    pose: Pose,
+    offset: Vec3,
+    bounds: [Vec3; 2],
+    is_box: bool,
+    body: RigidBodyHandle,
+    collider: ColliderHandle,
+}
+
+impl Solid {
+    pub fn id(&self) -> ObjectId {
+        self.id
+    }
+
+    /// Where the object stands.
+    pub fn pose(&self) -> Pose {
+        self.pose
+    }
+
+    pub fn body(&self) -> RigidBodyHandle {
+        self.body
+    }
+
+    pub fn collider(&self) -> ColliderHandle {
+        self.collider
+    }
+
+    /// `point` of the object's frame, turned as the object is, in the world.
+    fn placed(&self, point: Vec3) -> Pose {
+        Pose {
+            position: self.pose.position + self.pose.rotation * point,
+            rotation: self.pose.rotation,
+        }
+    }
+}
+
+/// The still things of a world, each with a number: the props (the ground is 0), then the
+/// solids. A number holds until one of them is added, taken out or reordered.
+#[derive(Clone, Copy)]
+pub struct Still<'a> {
+    pub props: &'a [Prop],
+    pub solids: &'a [Solid],
+}
+
+impl Still<'_> {
+    pub fn len(&self) -> usize {
+        self.props.len() + self.solids.len()
+    }
+
+    /// Never: there is always the ground.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn solid(&self, at: usize) -> Option<&Solid> {
+        at.checked_sub(self.props.len()).map(|at| &self.solids[at])
+    }
+
+    /// The number of the thing whose collider this is.
+    pub fn find(&self, collider: ColliderHandle) -> Option<usize> {
+        let props = self.props.iter().map(Prop::collider);
+        let solids = self.solids.iter().map(Solid::collider);
+        props.chain(solids).position(|other| other == collider)
+    }
+
+    pub fn collider(&self, at: usize) -> ColliderHandle {
+        self.solid(at)
+            .map_or_else(|| self.props[at].collider(), Solid::collider)
+    }
+
+    /// Where the collider stands, in whose frame its contacts are.
+    pub fn frame(&self, at: usize) -> Pose {
+        self.solid(at)
+            .map_or_else(|| self.props[at].pose(), |s| s.placed(s.offset))
+    }
+
+    /// The box around it: where its middle is, and its half extents.
+    pub fn block(&self, at: usize) -> (Pose, Vec3) {
+        match self.solid(at) {
+            Some(solid) => {
+                let [min, max] = solid.bounds;
+                (solid.placed((min + max) * 0.5), (max - min) * 0.5)
+            }
+            None => (self.props[at].pose(), self.props[at].half_extents()),
+        }
+    }
+
+    /// Whether it fills its box.
+    pub fn is_box(&self, at: usize) -> bool {
+        self.solid(at).is_none_or(|solid| solid.is_box)
+    }
+}
+
+/// The collision groups of everything that stands in the scene.
+fn scene_groups() -> InteractionGroups {
+    InteractionGroups::new(
+        Group::GROUP_1 | SCENE_GROUP,
+        Group::ALL,
+        InteractionTestMode::And,
+    )
+}
+
 /// What happened in the last step, as plain data of a system's own type, in the order in
 /// which the system reported it, which is the same in every run. The system holds its events,
 /// clears them in `System::before_step` and whoever listens reads them after the step.
@@ -215,6 +335,7 @@ pub struct World {
     pub passive: Passive,
     /// The ground, then the other props.
     props: Vec<Prop>,
+    solids: Vec<Solid>,
     ticks: u64,
     physics_time: Duration,
 }
@@ -236,6 +357,7 @@ impl World {
             ids: ObjectIds::default(),
             passive: Passive::default(),
             props: Vec::new(),
+            solids: Vec::new(),
             ticks: 0,
             physics_time: Duration::ZERO,
         };
@@ -259,11 +381,7 @@ impl World {
         let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
             .friction(spec.friction)
             .restitution(spec.restitution)
-            .collision_groups(InteractionGroups::new(
-                Group::GROUP_1 | SCENE_GROUP,
-                Group::ALL,
-                InteractionTestMode::And,
-            ));
+            .collision_groups(scene_groups());
         let (body, collider) = self.physics.insert(body, collider);
         Prop {
             id,
@@ -291,9 +409,80 @@ impl World {
         self.place_of(id).map(|place| &self.props[place])
     }
 
-    /// The physics world to change and the props to read, at the same time.
-    pub fn lend(&mut self) -> (&mut PhysicsWorld, &[Prop]) {
-        (&mut self.physics, &self.props)
+    /// The physics world to change and the still things to read, at the same time.
+    pub fn lend(&mut self) -> (&mut PhysicsWorld, Still<'_>) {
+        let still = Still {
+            props: &self.props,
+            solids: &self.solids,
+        };
+        (&mut self.physics, still)
+    }
+
+    /// The solids, in the order given to them.
+    pub fn solids(&self) -> &[Solid] {
+        &self.solids
+    }
+
+    pub fn solid(&self, id: ObjectId) -> Option<&Solid> {
+        self.solids.iter().find(|solid| solid.id == id)
+    }
+
+    /// Adds a solid named `id` at `index` of `solids`.
+    pub fn insert_solid(&mut self, index: usize, id: ObjectId, spec: SolidSpec, pose: Pose) {
+        self.ids.use_up(id);
+        let mut body = RigidBodyBuilder::fixed()
+            .translation(to_rapier(pose.position))
+            .build();
+        body.set_rotation(to_rapier_rotation(pose.rotation), false);
+        let collider = ColliderBuilder::new(spec.shape)
+            .translation(to_rapier(spec.offset))
+            .friction(spec.friction)
+            .restitution(spec.restitution)
+            .collision_groups(scene_groups());
+        let (body, collider) = self.physics.insert(body, collider);
+        let solid = Solid {
+            id,
+            pose,
+            offset: spec.offset,
+            bounds: spec.bounds,
+            is_box: spec.is_box,
+            body,
+            collider,
+        };
+        self.solids.insert(index.min(self.solids.len()), solid);
+    }
+
+    /// Moves a solid of the list to `index` of `solids`, which leaves it where it stands.
+    /// Returns whether there is such a solid.
+    pub fn reorder_solid(&mut self, id: ObjectId, index: usize) -> bool {
+        let Some(found) = self.solids.iter().position(|solid| solid.id == id) else {
+            return false;
+        };
+        let solid = self.solids.remove(found);
+        self.solids.insert(index.min(self.solids.len()), solid);
+        true
+    }
+
+    /// Puts a solid somewhere else. Returns whether there is such a solid.
+    pub fn place_solid(&mut self, id: ObjectId, pose: Pose) -> bool {
+        let Some(solid) = self.solids.iter_mut().find(|solid| solid.id == id) else {
+            return false;
+        };
+        solid.pose = pose;
+        let body = &mut self.physics.bodies[solid.body];
+        body.set_translation(to_rapier(pose.position), true);
+        body.set_rotation(to_rapier_rotation(pose.rotation), true);
+        true
+    }
+
+    /// Takes a solid out of the world. Returns whether there was one.
+    pub fn remove_solid(&mut self, id: ObjectId) -> bool {
+        let Some(found) = self.solids.iter().position(|solid| solid.id == id) else {
+            return false;
+        };
+        let solid = self.solids.remove(found);
+        self.physics.remove_body(solid.body);
+        true
     }
 
     fn place_of(&self, id: ObjectId) -> Option<usize> {

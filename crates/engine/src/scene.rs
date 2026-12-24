@@ -6,9 +6,10 @@
 //! is not told, so `reset` puts it back.
 //!
 //! The order of the bodies, which is part of every hash: the ground, the engine's objects
-//! in the order of the layout, then each module's, in the order of the modules.
+//! in the order of the layout, its models, then each module's, in the order of the modules.
 
 use std::any::Any;
+use std::path::PathBuf;
 
 use glam::{Quat, Vec3};
 
@@ -17,6 +18,7 @@ use crate::game::{Context, ContextMut, ModuleEvent};
 use crate::hash::Fnv1a64;
 use crate::hot_reload::FileSet;
 use crate::level::{Level, LevelObject};
+use crate::model_library::ModelLibrary;
 use crate::model_object;
 use crate::object::{self, Catalog, ModelRef, ObjectKind, PropertyKind, Stands, Value, Values};
 use crate::placement::{clamped, floor_height, free_spot, heading};
@@ -33,7 +35,8 @@ use modules::Modules;
 pub use modules::{FrameEnd, KeyAction, KeyContext, LayerFrame, MAX_MODULES, SceneModule};
 pub use objects::{Layout, SceneObject};
 use objects::{
-    change_to, insert_prop, is_called, is_model, keep_only_ones, next_number, prop_spec,
+    change_models, change_to, insert_model, insert_prop, is_called, is_model, keep_only_ones,
+    next_number, prop_spec,
 };
 
 /// The ground of every scene, a slab whose top face is the plane y = 0.
@@ -60,6 +63,8 @@ pub struct Scene {
     moved: Vec<ObjectId>,
     /// What moves in the scene.
     modules: Modules,
+    /// The model files, for the colliders and the pictures of the models.
+    library: ModelLibrary,
     restarts: u64,
     edits: u64,
 }
@@ -86,6 +91,7 @@ impl Scene {
             catalog,
             moved: Vec::new(),
             modules: Modules::default(),
+            library: ModelLibrary::default(),
             restarts: 0,
             edits: 0,
         }
@@ -133,6 +139,15 @@ impl Scene {
         };
         scene.build();
         Ok(scene)
+    }
+
+    /// Says where the `assets` folder is, from which the colliders of models come. Without
+    /// it they are boxes.
+    pub fn set_assets(&mut self, assets: Option<PathBuf>) {
+        self.library = ModelLibrary::new(assets);
+        if !self.layout.models.is_empty() {
+            self.build();
+        }
     }
 
     /// What the scene can hold.
@@ -257,6 +272,9 @@ impl Scene {
         for (index, object) in self.layout.own.iter().enumerate() {
             insert_prop(&mut world, index + 1, object);
         }
+        for (index, object) in self.layout.models.iter().enumerate() {
+            insert_model(&mut world, &mut self.library, index, object);
+        }
         for (module, objects) in self.modules.0.iter_mut().zip(&self.layout.modules) {
             module.build(&mut world, objects);
         }
@@ -379,13 +397,21 @@ impl Scene {
             let place = self.layout.own.len() + 1;
             insert_prop(&mut self.world, place, &object);
         }
+        if is_model(kind) {
+            let place = self.layout.models.len();
+            insert_model(&mut self.world, &mut self.library, place, &object);
+        }
         let list = self.layout.list_of(kind, owner);
         list.push(object);
         keep_only_ones(list, kind);
         match owner {
             Some(index) => self.change_module(index),
-            // Boxes of a module that stood there have moved up.
-            None if self.world.props().len() > self.layout.own.len() + 1 => self.props_changed(),
+            // Boxes of a module that stood there, or solids, have moved up.
+            None if self.world.props().len() > self.layout.own.len() + 1
+                || !self.world.solids().is_empty() =>
+            {
+                self.props_changed();
+            }
             None => {}
         }
         self.edits += 1;
@@ -413,9 +439,12 @@ impl Scene {
         objects::hand_on_only_ones(list, kind, place.unwrap_or(0));
         match owner {
             Some(index) => self.change_module(index),
-            None if is_model(kind) => {}
             None => {
-                self.world.remove_prop(id);
+                if is_model(kind) {
+                    self.world.remove_solid(id);
+                } else {
+                    self.world.remove_prop(id);
+                }
                 self.moved.retain(|&other| other != id);
                 self.props_changed();
             }
@@ -438,7 +467,10 @@ impl Scene {
             Some(index) if changed => self.change_module(index),
             Some(index) => self.modules.0[index].put(&mut self.world, id, pose),
             None => {
-                self.world.place_prop(id, pose);
+                // The one or the other has it.
+                if !self.world.place_prop(id, pose) {
+                    self.world.place_solid(id, pose);
+                }
                 self.moved.retain(|&other| other != id);
             }
         }
@@ -458,16 +490,12 @@ impl Scene {
         }
         let object = &object.object;
         let pose = clamped(pose, (object.kind.bounds)(&object.values));
-        // Models do not move in a running level.
-        if is_model(object.kind) {
-            return false;
-        }
         if let Some(index) = self.layout.module_of(id) {
             let module = &mut self.modules.0[index];
             module.put(&mut self.world, id, pose);
             return module.pose(&self.world, id).is_some();
         }
-        if !self.world.place_prop(id, pose) {
+        if !self.world.place_prop(id, pose) && !self.world.place_solid(id, pose) {
             return false;
         }
         if !self.moved.contains(&id) {
@@ -521,6 +549,11 @@ impl Scene {
         }
         let lifted = clamped(pose, bounds);
         self.edits += 1;
+        if is_model(kind) {
+            object.object.pose = lifted;
+            self.remake_model(id);
+            return;
+        }
         match owner {
             // One change for both.
             Some(index) => {
@@ -530,6 +563,18 @@ impl Scene {
             None if lifted != object.object.pose => self.place(id, lifted),
             None => {}
         }
+    }
+
+    /// Gives the model `id` the body that its values now ask for, where it stands.
+    fn remake_model(&mut self, id: ObjectId) {
+        let Some(index) = self.layout.models.iter().position(|o| o.id == id) else {
+            return;
+        };
+        let object = &self.layout.models[index];
+        self.world.remove_solid(id);
+        insert_model(&mut self.world, &mut self.library, index, object);
+        self.moved.retain(|&other| other != id);
+        self.props_changed();
     }
 
     /// The value of a property of an object; `None` if it has no such property.
@@ -545,23 +590,25 @@ impl Scene {
 
     /// Where the object `id` is now.
     pub fn pose(&self, id: ObjectId) -> Option<Pose> {
-        let object = self.layout.get(id)?;
+        self.layout.get(id)?;
         match self.layout.module_of(id) {
             Some(index) => self.modules.0[index].pose(&self.world, id),
-            None if is_model(object.object.kind) => Some(object.object.pose),
-            None => self.world.prop(id).map(|prop| prop.pose()),
+            None => self.still_pose(id),
         }
+    }
+
+    /// Where the engine's object `id` is: a prop or a solid.
+    fn still_pose(&self, id: ObjectId) -> Option<Pose> {
+        let prop = self.world.prop(id).map(|prop| prop.pose());
+        prop.or_else(|| self.world.solid(id).map(|solid| solid.pose()))
     }
 
     /// The engine's objects that were `put` since the level began, with where they are now,
     /// in the order of the layout.
     fn moved(&self) -> impl Iterator<Item = (ObjectId, Pose)> + '_ {
-        let moved = self
-            .layout
-            .own
-            .iter()
-            .filter(|o| self.moved.contains(&o.id));
-        moved.filter_map(|o| Some((o.id, self.world.prop(o.id)?.pose())))
+        let all = self.layout.own.iter().chain(&self.layout.models);
+        let moved = all.filter(|o| self.moved.contains(&o.id));
+        moved.filter_map(|o| Some((o.id, self.still_pose(o.id)?)))
     }
 
     /// Gives `each` the objects that move, with the middle of each: those of the modules,
@@ -624,9 +671,14 @@ impl Scene {
             module.change(&mut self.world, objects);
         }
         self.layout.modules.clone_from(&layout.modules);
-        self.layout.models.clone_from(&layout.models);
-        self.props_changed();
+        change_models(
+            &mut self.world,
+            &mut self.library,
+            &mut self.layout.models,
+            &layout.models,
+        );
         change_to(&mut self.world, &mut self.layout, layout);
+        self.props_changed();
         self.moved.retain(|&id| layout.get(id).is_some());
         self.edits += 1;
     }
@@ -642,14 +694,14 @@ impl Scene {
     pub fn state_hash(&self) -> u64 {
         let mut hasher = Fnv1a64::new();
         self.modules.hash(&self.world, &mut hasher);
-        for (index, object) in self.layout.own.iter().enumerate() {
+        let engine = self.layout.own.iter().chain(&self.layout.models);
+        for (index, object) in engine.enumerate() {
             if !self.moved.contains(&object.id) {
                 continue;
             }
-            let Some(prop) = self.world.prop(object.id) else {
+            let Some(pose) = self.still_pose(object.id) else {
                 continue;
             };
-            let pose = prop.pose();
             // At most as many objects as their groups hold.
             hasher.write(&(index as u32).to_le_bytes());
             let rotation: Quat = pose.rotation;

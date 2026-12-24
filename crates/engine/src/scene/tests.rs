@@ -320,27 +320,63 @@ fn crate_model() -> ModelRef {
 }
 
 #[test]
-fn a_model_rests_on_its_bottom_and_has_no_body() {
+fn a_model_rests_on_its_bottom_with_a_solid() {
     let mut scene = Scene::new();
     let props = scene.world().props().len();
     let id = scene
         .add_model(crate_model(), Vec3::new(3.0, 7.0, -2.0))
         .expect("there is room");
     assert_eq!(scene.world().props().len(), props);
+    assert_eq!(scene.world().solids().len(), 1);
     assert_eq!(scene.object("model 1"), Some(id));
     let pose = scene.pose(id).expect("it is there");
     assert_eq!(pose.position, Vec3::new(3.0, 0.5, -2.0));
     // Twice the size, on the same bottom.
     scene.set_value(id, "scale", Value::Integer(200));
     assert_eq!(scene.pose(id).map(|pose| pose.position.y), Some(1.0));
-    // A game cannot move it, and it is no part of the hash.
+    // A game can move it, which is part of the hash until the level begins again.
     let hash = scene.state_hash();
-    assert!(!scene.put(id, pose));
-    assert_eq!(scene.state_hash(), hash);
+    let elsewhere = Pose {
+        position: Vec3::new(8.0, 1.0, 0.0),
+        ..pose
+    };
+    assert!(scene.put(id, elsewhere));
+    assert_eq!(scene.pose(id), Some(elsewhere));
+    assert_ne!(scene.state_hash(), hash);
     scene.reset();
     assert_eq!(scene.pose(id).map(|pose| pose.position.x), Some(3.0));
+    assert_eq!(scene.state_hash(), hash);
     assert!(scene.remove(id));
     assert!(scene.layout().models().is_empty());
+    assert!(scene.world().solids().is_empty());
+}
+
+/// The bodies of the models follow them through a change of a property and undo.
+#[test]
+fn the_solids_follow_the_layout() {
+    let mut scene = Scene::new();
+    let ids = [3.0, 6.0].map(|x| {
+        scene
+            .add_model(crate_model(), Vec3::new(x, 0.0, 0.0))
+            .expect("there is room")
+    });
+    let start = scene.layout().clone();
+    let half = |scene: &Scene, at: usize| {
+        let world = scene.world();
+        let shape = world.physics.colliders[world.solids()[at].collider()].shape();
+        shape.compute_local_aabb().half_extents().x
+    };
+    scene.set_value(ids[0], "scale", Value::Integer(200));
+    assert_eq!([half(&scene, 0), half(&scene, 1)], [1.0, 0.5]);
+    assert!(scene.remove(ids[0]));
+    let edited = scene.layout().clone();
+    scene.set_layout(&start);
+    assert_eq!([half(&scene, 0), half(&scene, 1)], [0.5, 0.5]);
+    let solids = scene.world().solids().iter().map(|s| s.id());
+    assert_eq!(solids.collect::<Vec<_>>(), ids);
+    scene.set_layout(&edited);
+    assert_eq!(scene.world().solids().len(), 1);
+    assert_eq!(scene.world().solids()[0].id(), ids[1]);
 }
 
 #[test]

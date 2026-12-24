@@ -3,6 +3,8 @@
 //! and how the props of the world follow the list.
 
 use crate::level::LevelObject;
+use crate::model_collider;
+use crate::model_library::ModelLibrary;
 use crate::model_object;
 use crate::object::{MAX_NUMBER, ObjectKind, PropertyKind, Value, Values};
 use crate::obstacle::ObstacleKind;
@@ -20,7 +22,7 @@ pub struct SceneObject {
 pub struct Layout {
     /// The engine's own objects, in the order in which their bodies are added.
     pub(super) own: Vec<SceneObject>,
-    /// The engine's models, which have no body in the world.
+    /// The engine's models, whose bodies are the solids of the world, in the same order.
     pub(super) models: Vec<SceneObject>,
     /// Those of each module, in the order of the modules.
     pub(super) modules: Vec<Vec<SceneObject>>,
@@ -180,6 +182,54 @@ pub(super) fn give_only_one(objects: &mut [SceneObject], id: ObjectId, name: &st
 pub(super) fn insert_prop(world: &mut World, index: usize, object: &SceneObject) {
     if let Some(spec) = prop_spec(object.object.kind) {
         world.insert_prop(index, object.id, spec, object.object.pose);
+    }
+}
+
+/// Puts the body of the model `object` into the world at `index` of its solids.
+pub(super) fn insert_model(
+    world: &mut World,
+    library: &mut ModelLibrary,
+    index: usize,
+    object: &SceneObject,
+) {
+    if let Some(spec) = model_collider::solid(library, &object.object.values) {
+        world.insert_solid(index, object.id, spec, object.object.pose);
+    }
+}
+
+/// Makes `current` and the solids of the world those of `target`, as `change_to` does for
+/// the props. A model whose values changed gets a new body.
+pub(super) fn change_models(
+    world: &mut World,
+    library: &mut ModelLibrary,
+    current: &mut Vec<SceneObject>,
+    target: &[SceneObject],
+) {
+    current.retain(|object| {
+        let stays = target.iter().any(|wanted| wanted.id == object.id);
+        if !stays {
+            world.remove_solid(object.id);
+        }
+        stays
+    });
+    for (index, wanted) in target.iter().enumerate() {
+        let before = current
+            .iter()
+            .position(|o| o.id == wanted.id)
+            .map(|found| current.remove(found));
+        current.insert(index, wanted.clone());
+        match before {
+            Some(before) if before.object.values == wanted.object.values => {
+                world.reorder_solid(wanted.id, index);
+                if before.object.pose != wanted.object.pose {
+                    world.place_solid(wanted.id, wanted.object.pose);
+                }
+            }
+            _ => {
+                world.remove_solid(wanted.id);
+                insert_model(world, library, index, wanted);
+            }
+        }
     }
 }
 

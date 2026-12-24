@@ -694,6 +694,8 @@ pub(crate) mod tests {
     #[cfg(feature = "editor")]
     use engine::module::fly_camera::FlyInput;
     use engine::module::hot_reload::{FileSet, WatchedFiles};
+    use engine::module::level::Level;
+    use engine::module::obstacle::ObstacleKind;
     use engine::module::scene::{Scene, SceneApp};
     use glam::Quat;
     use std::path::Path;
@@ -726,6 +728,87 @@ pub(crate) mod tests {
         };
         let (cars, _) = scene.module_mut::<CarModule>().expect("there");
         cars.key(key, &context)
+    }
+
+    /// A sedan at 60 km/h towards `obstacle`, an object of a level file.
+    fn towards(obstacle: &str) -> Scene {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut scene = scene(None, CarType::SEDAN);
+        scene.set_assets(Some(assets));
+        let text = format!(
+            r#"{{"version": 3, "objects": [{{"kind": "cars.car", "number": 1,
+            "position": [0, 0.845, 0], "rotation": [0, 0, 0, 1],
+            "properties": {{"type": "sedan", "driven": true, "speed_kmh": 60,
+            "direction": "forward", "spin_dps": [0, 0, 0]}}}}, {obstacle}]}}"#
+        );
+        let level = Level::from_json(&text, scene.catalog()).expect("a level");
+        scene.load(&level);
+        scene.begin();
+        scene
+    }
+
+    /// The hash of each step, and how far the body was pushed in at most.
+    fn crash(scene: &mut Scene) -> (Vec<u64>, f32) {
+        let hashes = (0..90)
+            .map(|_| {
+                scene.advance();
+                scene.state_hash()
+            })
+            .collect();
+        let view = view(scene);
+        let car = view.cars().next().expect("there is one");
+        let dented = car.body_dented().iter().zip(car.body_rest());
+        let depth = dented.map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
+        (hashes, depth)
+    }
+
+    #[test]
+    fn a_still_model_with_the_box_of_a_wall_is_hit_as_the_wall() {
+        let half = ObstacleKind::Wall.prop().half_extents;
+        let wall = format!(
+            r#"{{"kind": "wall", "number": 1, "position": [9, {}, 0],
+            "rotation": [0, 0, 0, 1]}}"#,
+            half.y
+        );
+        let model = format!(
+            r#"{{"kind": "model", "number": 1, "position": [9, {y}, 0],
+            "rotation": [0, 0, 0, 1], "model": {{"path": "models/crate.glb",
+            "min": [{}, {}, {}], "max": [{x}, {y}, {z}]}}}}"#,
+            -half.x,
+            -half.y,
+            -half.z,
+            x = half.x,
+            y = half.y,
+            z = half.z,
+        );
+        let (on_the_wall, depth) = crash(&mut towards(&wall));
+        assert!(depth > 0.05, "{depth}");
+        assert_eq!(crash(&mut towards(&model)).0, on_the_wall);
+    }
+
+    #[test]
+    fn a_car_crumples_on_a_still_crate_of_any_collider_and_the_same_twice() {
+        for collider in ["box", "hull", "mesh"] {
+            let crate_at = format!(
+                r#"{{"kind": "model", "number": 1, "position": [9, 1, 0],
+                "rotation": [0, 0, 0, 1],
+                "properties": {{"scale": 200, "collider": "{collider}"}},
+                "model": {{"path": "models/crate.glb",
+                "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5]}}}}"#
+            );
+            let mut scene = towards(&crate_at);
+            let solid = scene.world().solids()[0].collider();
+            let shape = scene.world().physics.colliders[solid].shape();
+            assert_eq!(shape.as_cuboid().is_some(), collider == "box", "{collider}");
+            let (hashes, depth) = crash(&mut scene);
+            assert!(depth > 0.05, "{collider}: {depth}");
+            let x = view(&scene).cars().next().expect("there").pose().position.x;
+            assert!(x < 8.0, "{collider}: the car is at {x}");
+            assert_eq!(crash(&mut towards(&crate_at)).0, hashes, "{collider}");
+            scene.reset();
+            scene.begin();
+            assert_eq!(crash(&mut scene).0, hashes, "{collider} after a restart");
+        }
     }
 
     #[test]

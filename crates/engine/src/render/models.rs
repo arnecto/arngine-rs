@@ -18,7 +18,7 @@ use crate::object::{ModelRef, Values};
 use crate::scene::SceneObject;
 use crate::stats::DrawCount;
 use crate::texture::{self, ImageRgba8};
-use crate::world::ObjectId;
+use crate::world::{ObjectId, World};
 
 /// The file of the models' shader in `assets/shaders/`, joined after the scene's.
 pub(crate) const SHADER_FILE: &str = "model.wgsl";
@@ -154,12 +154,13 @@ impl ModelLayer {
         gpu: &Gpu,
         library: &mut ModelLibrary,
         objects: &[SceneObject],
+        world: &World,
         highlight: Option<ObjectId>,
     ) {
         for slot in &mut self.slots {
             slot.data.clear();
         }
-        for object in objects {
+        for (at, object) in objects.iter().enumerate() {
             let values = &object.object.values;
             let Some(model) = values.model() else {
                 continue;
@@ -196,7 +197,9 @@ impl ModelLayer {
                 }
             };
             let slot = &mut self.slots[index];
-            let pose = object.object.pose;
+            // Where its body is; the solids are in the order of the models.
+            let body = world.solids().get(at).filter(|s| s.id() == object.id);
+            let pose = body.map_or(object.object.pose, |body| body.pose());
             let transform = transform(pose, values, slot.broken.then_some(model));
             let code =
                 f32::from(u8::from(highlight == Some(object.id)) + 2 * u8::from(slot.broken));

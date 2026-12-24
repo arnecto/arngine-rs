@@ -82,8 +82,8 @@ pub mod time {
 
 pub mod world {
     pub use crate::world::{
-        Events, ObjectId, ObjectIds, Prop, PropLook, PropSpec, SCENE_GROUP, System, World,
-        solved_on_ground,
+        Events, ObjectId, ObjectIds, Prop, PropLook, PropSpec, SCENE_GROUP, Solid, SolidSpec,
+        Still, System, World, solved_on_ground,
     };
 }
 

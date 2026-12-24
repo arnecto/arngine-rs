@@ -24,7 +24,6 @@ use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
 use crate::input::{Binding, Input, KeyCode};
 use crate::level;
 use crate::log;
-use crate::model_library::ModelLibrary;
 use crate::obstacle::ObstacleKind;
 use crate::render::models::{self, ModelLayer};
 use crate::render::{self, RenderLayer, SceneRenderer, SceneView, Stage as DrawStage};
@@ -62,8 +61,6 @@ pub struct SceneApp {
     #[cfg(feature = "editor")]
     report: Vec<Message>,
     renderer: Option<Box<SceneRenderer>>,
-    /// The model files of the level's objects.
-    library: ModelLibrary,
     /// Draws the models; there with a renderer.
     models: Option<Box<ModelLayer>>,
     /// The light of the level. The renderer is given it for each frame.
@@ -136,7 +133,8 @@ impl SceneApp {
         &mut self.scene
     }
 
-    fn of(scene: Scene, folders: &Folders) -> Self {
+    fn of(mut scene: Scene, folders: &Folders) -> Self {
+        scene.set_assets(folders.assets.clone());
         let sun = Sun::default();
         #[cfg(feature = "editor")]
         let files = LevelFiles::new(folders.scenes.clone(), None, &scene, sun);
@@ -149,7 +147,6 @@ impl SceneApp {
             level_loaded: false,
             camera: ViewCamera::new(),
             renderer: None,
-            library: ModelLibrary::new(folders.assets.clone()),
             models: None,
             sun,
             #[cfg(feature = "editor")]
@@ -184,7 +181,7 @@ impl SceneApp {
         let Some(path) = self.panels.placing() else {
             return;
         };
-        match self.library.model_ref(path) {
+        match self.scene.library.model_ref(path) {
             Ok(model) => {
                 if !self.editor.add_model(&mut self.scene, model, at) {
                     log::error("editor", format_args!("no room for one more model"));
@@ -462,7 +459,6 @@ impl App for SceneApp {
             files,
             panels,
             report,
-            library,
             asset_revision,
             ..
         } = self
@@ -501,7 +497,7 @@ impl App for SceneApp {
         // A model file that changed is read again when it is next drawn.
         let revision = panels.asset_revision();
         if std::mem::replace(asset_revision, revision) != revision {
-            library.forget_changed();
+            scene.library.forget_changed();
         }
         (editor.active(), editor.selected(), scene.edits()) != before
     }
@@ -571,8 +567,9 @@ impl App for SceneApp {
         if let Some(models) = &mut self.models {
             models.prepare(
                 renderer.gpu(),
-                &mut self.library,
+                &mut self.scene.library,
                 self.scene.layout.models(),
+                &self.scene.world,
                 highlight,
             );
             layers[count] = &**models;
