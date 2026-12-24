@@ -1582,3 +1582,16 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
 - AI-agent mistakes (metric 9): the first shader mixed fog by 0 into the light before the highlights are rounded off, which changed one pixel by one level in 8 of the 45 reference pictures; `chunks_exact_mut` with a constant size and items unused in the build without the editor failed clippy.
 - Choices: the light and sky are a field of `Sun`, so that undo, "unsaved", loading and saving cover them without new plumbing; a colour that is not set follows the height of the sun as before; ambient colour is a tint (white changes nothing); a wrong value in the section is a warning, unlike a wrong sun angle, which still rejects the file; an Esc with a popup open closes the popup, not the program.
+
+### 2026-12-24 - particles, step 1 of G12a - coder agent
+- Done: the engine's particles (sparks, dust, shards), emitted on impacts of placed models, with switches in the game API; the three steps of G12a are in `PLAN_ENGINE_GAPS.md`.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): a method of rapier's manifolds used from memory (`total_impulse`, not there) and a shader constant imported from the wrong module, both caught by the compiler; the first sizes of the shards and dust were too small to see in pictures; the first frame time run filled 3000 of the 4096 places and was repeated.
+- Choices: impacts are read from the narrow phase after the step (a new touch of a model, by the closing speed before the step), not from contact events, which would have to be switched on for colliders; a car against a still model gets the model's dust and shards but no sparks, as the cars make their own there; switching off stops new bursts, what lives goes on; shards and sparks cast no shadows; dust is not sorted by depth.
+- Metrics recorded: frame time with about 3,900 live particles (all 4,096 places used), 1280x720, `--no-vsync`, car scene with 6 crates: median 5.95-6.22 ms against 5.59-5.63 ms without them; the particle step took 0.11-0.14 ms, with only 2 boxes to bounce off. Each particle is tested against each still box, so levels with hundreds of boxes cost more; not measured.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests clean; `--frames 120` of `slice`, `slice --car` and `gate` exit 0; the 45 reference pictures of the car scene are unchanged; effects on and off give the same hash and poses in a test. Seen in screenshots of a level with crates.
+- Not verified: by the owner's eye in a window while driving, resize with particles in view, Linux.
