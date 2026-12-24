@@ -257,6 +257,10 @@ impl<G: Game> App for GameApp<G> {
         None
     }
 
+    fn right_click(&mut self, cursor: (f64, f64)) {
+        self.run.app.right_click(cursor);
+    }
+
     fn left_button(
         &mut self,
         pressed: bool,

@@ -76,7 +76,7 @@ pub(super) fn show<S: EditScene>(
     card(context, OUTLINER, pos2(left, below), LEFT_WIDTH, |ui| {
         ui.set_max_height(bottom - below - 2.0);
         titled(ui, OUTLINER, "Outliner", |ui| {
-            outliner::show(ui, editor, scene, false);
+            outliner::show(ui, editor, scene, false, spawn.at);
         });
     });
     card(

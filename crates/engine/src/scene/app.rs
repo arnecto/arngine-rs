@@ -35,7 +35,7 @@ use crate::world::{ObjectId, World};
 
 #[cfg(feature = "editor")]
 use crate::{
-    editor::{Editor, Spawn, gizmo::Camera, keys},
+    editor::{self, Editor, Spawn, gizmo::Camera, keys},
     editor_ui,
     level::files::LevelFiles,
     level::message::Message,
@@ -442,9 +442,7 @@ impl App for SceneApp {
         #[cfg_attr(not(feature = "editor"), expect(unused_mut))]
         let mut fly = FlyInput::held(input);
         #[cfg(feature = "editor")]
-        if !self.editor.selection().is_empty() {
-            fly.leave_ctrl_to_the_selection(input.looking());
-        }
+        fly.leave_ctrl_to_the_editor(input.looking());
         self.camera.fly(fly, seconds);
     }
 
@@ -521,7 +519,7 @@ impl App for SceneApp {
     /// Esc ends the wait for a click that places a model.
     #[cfg(feature = "editor")]
     fn escape(&mut self, _repeat: bool) -> bool {
-        self.panels.stop_placing()
+        self.panels.close_view_menu() || self.panels.stop_placing()
     }
 
     /// Only in edit mode.
@@ -658,6 +656,7 @@ impl App for SceneApp {
             scene: &mut self.scene,
             files: &mut self.files,
             sun: Some(&mut self.sun),
+            look: self.camera.look_point(),
         };
         let pressed = keys::press(target, press, input);
         let restarted = matches!(pressed, keys::Pressed::Restarted);
@@ -707,6 +706,10 @@ impl App for SceneApp {
         match cursor {
             Some(cursor) if pressed => {
                 let camera = Self::picture_camera(&self.camera, renderer);
+                // A click beside the menu only closes it.
+                if self.panels.close_view_menu() {
+                    return true;
+                }
                 if self.editor.active() && self.panels.placing().is_some() {
                     self.place_model(&camera, cursor);
                     return true;
@@ -724,6 +727,24 @@ impl App for SceneApp {
                 false
             }
         }
+    }
+
+    /// A menu for the selection, after choosing the object clicked if it is not of it.
+    #[cfg(feature = "editor")]
+    fn right_click(&mut self, cursor: (f64, f64)) {
+        let Some(renderer) = &self.renderer else {
+            return;
+        };
+        if !self.editor.active() || self.panels.stop_placing() {
+            return;
+        }
+        let camera = Self::picture_camera(&self.camera, renderer);
+        if let Some((object, _)) = editor::pick(&self.scene, &camera.ray(cursor))
+            && !self.editor.is_selected(object)
+        {
+            self.editor.select(Some(object));
+        }
+        self.panels.open_view_menu(cursor);
     }
 
     /// Moves a grabbed object with the cursor, and turns the camera.

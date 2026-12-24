@@ -128,6 +128,10 @@ pub trait App {
         None
     }
 
+    /// The right button was clicked at `cursor`: pressed and released in one place (a
+    /// drag turns the camera).
+    fn right_click(&mut self, _cursor: (f64, f64)) {}
+
     /// The left mouse button; a press the UI took does not arrive, and focus loss is a
     /// release without a cursor. Returns whether the program grabbed something, so that the
     /// drag must not turn a camera.

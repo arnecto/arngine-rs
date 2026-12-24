@@ -357,6 +357,28 @@ impl EditScene for Toy {
         Some(id)
     }
 
+    fn object_copy(&self, id: ObjectId) -> Option<LevelObject> {
+        let item = self.layout.iter().find(|item| item.id == id)?;
+        Some(item.object.clone())
+    }
+
+    fn insert_copy(&mut self, object: &LevelObject) -> Option<ObjectId> {
+        let mut object = object.clone();
+        if object.kind.property("leads").is_some() {
+            object.values.set("leads", Value::Flag(false));
+        }
+        let same = self.layout.iter().filter(|i| i.object.kind == object.kind);
+        object.number = same.map(|item| item.object.number).max().unwrap_or(0) + 1;
+        let id = self.world.ids.issue();
+        let robots = self.layout.iter().filter(|i| i.object.kind.group == 0);
+        let index = match object.kind.group {
+            0 => robots.count(),
+            _ => self.layout.len(),
+        };
+        self.layout.insert(index, Item { id, object });
+        Some(id)
+    }
+
     fn remove(&mut self, id: ObjectId) -> bool {
         let before = self.layout.len();
         self.layout.retain(|item| item.id != id);

@@ -81,6 +81,14 @@ impl EditScene for Scene {
         Some(&model.path)
     }
 
+    fn object_copy(&self, id: ObjectId) -> Option<LevelObject> {
+        self.object_copy(id)
+    }
+
+    fn insert_copy(&mut self, object: &LevelObject) -> Option<ObjectId> {
+        self.insert_copy(object)
+    }
+
     fn remove(&mut self, id: ObjectId) -> bool {
         self.remove(id)
     }
@@ -125,6 +133,7 @@ mod tests {
     use super::*;
     use crate::editor::{self, Editor, can_add, count};
     use crate::level::{self, Level};
+    use crate::model_object;
     use crate::obstacle::{self, MAX_OBSTACLES};
     use crate::placement::AREA;
     use crate::sun::Sun;
@@ -230,6 +239,50 @@ mod tests {
         editor.undo(&mut other, &mut sun);
         assert!(names(&other).is_empty());
         assert!(other.world().passive.zones.is_empty());
+    }
+
+    #[test]
+    fn walls_models_and_zones_are_copied_with_what_they_have() {
+        let (mut editor, mut scene, mut sun) = editing();
+        editor.add(&mut scene, WALL, at(0.0));
+        let model = ModelRef {
+            path: "models/crate.glb".into(),
+            bounds: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+        };
+        assert!(editor.add_model(&mut scene, model, Vec3::new(8.0, 0.0, 0.0)));
+        let id = editor.selected().expect("the model");
+        for (name, value) in [
+            (model_object::SCALE, Value::Integer(300)),
+            (model_object::COLLIDER, Value::Choice(1)),
+            (model_object::MOTION, Value::Choice(1)),
+        ] {
+            editor.choose(&mut scene, id, name, value);
+        }
+        scene.load(&Level {
+            zones: vec![zone()],
+            ..editor::capture(&scene, sun)
+        });
+        let before = editor::capture(&scene, sun);
+        let all: Vec<ObjectId> = EditScene::objects(&scene)
+            .chain(editor::zones(&scene))
+            .map(|object| object.id)
+            .collect();
+        for &id in &all {
+            editor.toggle_selected(id);
+        }
+        editor.duplicate(&mut scene);
+        assert_eq!(editor.selection().len(), 3);
+        assert!(editor.selection().iter().all(|id| !all.contains(id)));
+        let after = editor::capture(&scene, sun);
+        assert_eq!(names(&scene), ["wall 1", "wall 2", "model 1", "model 2"]);
+        assert_eq!(after.objects[3].values, before.objects[1].values);
+        let zones: Vec<&str> = after.zones.iter().map(|z| z.name.as_str()).collect();
+        assert_eq!(zones, ["finish", "finish 2"]);
+        assert_ne!(after.zones[1].pose.position, after.zones[0].pose.position);
+        // The copies have bodies of their own.
+        assert_eq!(scene.world().props().len(), 3);
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(editor::capture(&scene, sun), before);
     }
 
     #[test]

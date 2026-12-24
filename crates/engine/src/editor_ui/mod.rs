@@ -9,6 +9,7 @@ mod floating;
 mod gizmo;
 mod icons;
 mod inspector;
+mod menu;
 mod outliner;
 mod play;
 mod preview;
@@ -113,6 +114,8 @@ pub struct EditorUi {
     edited_at: Option<u64>,
     /// The model that the next click on the ground places, by its path below `assets`.
     placing: Option<String>,
+    /// The menu of a right click in the 3D view, while it is open.
+    view_menu: Option<menu::ViewMenu>,
 }
 
 impl EditorUi {
@@ -142,6 +145,7 @@ impl EditorUi {
             log: &log::LOG,
             edited_at: None,
             placing: None,
+            view_menu: None,
         }
     }
 
@@ -160,6 +164,16 @@ impl EditorUi {
     /// Ends the wait for a click; whether there was one.
     pub(crate) fn stop_placing(&mut self) -> bool {
         self.placing.take().is_some()
+    }
+
+    /// Opens the menu of the selection at a pixel of the window.
+    pub(crate) fn open_view_menu(&mut self, pixel: (f64, f64)) {
+        self.view_menu = Some(menu::ViewMenu::at(pixel));
+    }
+
+    /// Closes that menu; whether it was open.
+    pub(crate) fn close_view_menu(&mut self) -> bool {
+        self.view_menu.take().is_some()
     }
 
     /// Changes when the files that the asset browser lists do, once it has been opened.
@@ -191,6 +205,7 @@ impl EditorUi {
         }
         if !model.editor.active() {
             self.placing = None;
+            self.view_menu = None;
             self.browser.preview.stop();
             // H hides this too: E still goes back.
             if !self.hidden {
@@ -256,6 +271,11 @@ impl EditorUi {
         if let Some(path) = &self.placing {
             placing_hint(root, path);
         }
+        if let Some(menu) = &mut self.view_menu
+            && !menu.show(root, editor, scene, frame.spawn.at)
+        {
+            self.view_menu = None;
+        }
         // A field being dragged is one undo step; a new press starts the next one.
         if root.input(|i| !i.pointer.any_down() || i.pointer.any_pressed()) {
             editor.commit();
@@ -314,7 +334,7 @@ impl EditorUi {
             .frame(side)
             .show(root, |ui| {
                 panel_title(ui, "Outliner");
-                outliner::show(ui, editor, scene, true);
+                outliner::show(ui, editor, scene, true, frame.spawn.at);
             });
         Panel::right("editor inspector")
             .resizable(true)
@@ -950,6 +970,52 @@ mod tests {
         assert_eq!(harness.scene.value(second, "size"), Some(large));
         harness.editor.undo(&mut harness.scene, &mut harness.sun);
         assert_eq!(harness.scene.layout, layout);
+    }
+
+    #[test]
+    fn the_menus_of_a_right_click_duplicate_copy_paste_and_delete() {
+        let mut harness = Harness::new();
+        let count = harness.scene.layout.len();
+        harness.editor.select(Some(BLOCK));
+        harness.panels.open_view_menu((500.0, 300.0));
+        harness.settle();
+        assert_eq!(harness.scene.layout.len(), count);
+        let paste = harness.place_of("Paste (Ctrl+V)");
+        harness.click(paste);
+        assert_eq!(harness.scene.layout.len(), count, "nothing to paste yet");
+        let copy = harness.place_of("Copy (Ctrl+C)");
+        harness.click(copy);
+        assert!(!harness.panels.close_view_menu(), "a choice closes it");
+        harness.panels.open_view_menu((500.0, 300.0));
+        harness.settle();
+        let paste = harness.place_of("Paste (Ctrl+V)");
+        harness.click(paste);
+        assert_eq!(harness.scene.layout.len(), count + 1);
+        harness.panels.open_view_menu((500.0, 300.0));
+        harness.settle();
+        harness.click(egui::pos2(900.0, 500.0));
+        assert!(
+            !harness.panels.close_view_menu(),
+            "a press beside closes it"
+        );
+        assert_eq!(harness.scene.layout.len(), count + 1);
+        // The row's menu, for the row clicked.
+        let post = harness.place_of("post 1");
+        for pressed in [true, false] {
+            harness.frame(vec![
+                Event::PointerMoved(post),
+                Event::PointerButton {
+                    pos: post,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+        harness.settle();
+        let duplicate = harness.place_of("Duplicate (Ctrl+D)");
+        harness.click(duplicate);
+        assert_eq!(harness.scene.layout.len(), count + 2);
     }
 
     #[test]

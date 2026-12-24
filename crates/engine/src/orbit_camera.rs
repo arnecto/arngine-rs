@@ -70,6 +70,9 @@ impl OrbitCamera {
     }
 }
 
+/// A press that moves less than this (pixels) is a click.
+const CLICK_SLOP: f64 = 4.0;
+
 /// Turns cursor positions and button states into drag movements. Either of two buttons
 /// keeps a drag going.
 #[derive(Clone, Copy, Debug, Default)]
@@ -77,6 +80,8 @@ pub(crate) struct MouseDrag {
     left: bool,
     right: bool,
     cursor: Option<(f64, f64)>,
+    /// Where the right button went down, while the cursor has stayed there.
+    click: Option<(f64, f64)>,
 }
 
 impl MouseDrag {
@@ -84,8 +89,14 @@ impl MouseDrag {
         self.left = pressed;
     }
 
-    pub(crate) fn set_right(&mut self, pressed: bool) {
+    /// Returns where the button was clicked: released without the cursor having moved.
+    pub(crate) fn set_right(&mut self, pressed: bool) -> Option<(f64, f64)> {
         self.right = pressed;
+        if pressed {
+            self.click = self.cursor;
+            return None;
+        }
+        self.click.take()
     }
 
     /// The last known cursor position, in window pixels.
@@ -97,6 +108,11 @@ impl MouseDrag {
     /// is held.
     pub(crate) fn cursor_moved(&mut self, x: f64, y: f64) -> Option<(f32, f32)> {
         let last = self.cursor.replace((x, y));
+        if let Some((from_x, from_y)) = self.click
+            && (x - from_x).hypot(y - from_y) >= CLICK_SLOP
+        {
+            self.click = None;
+        }
         let (last_x, last_y) = last.filter(|_| self.left || self.right)?;
         Some(((x - last_x) as f32, (y - last_y) as f32))
     }
@@ -162,5 +178,19 @@ mod tests {
         mouse.set_left(true);
         mouse = MouseDrag::default();
         assert_eq!(mouse.cursor_moved(60.0, 60.0), None);
+    }
+
+    #[test]
+    fn a_right_click_is_a_press_that_stays_put() {
+        let mut mouse = MouseDrag::default();
+        mouse.cursor_moved(10.0, 10.0);
+        assert_eq!(mouse.set_right(true), None);
+        mouse.cursor_moved(11.0, 10.0);
+        assert_eq!(mouse.set_right(false), Some((10.0, 10.0)));
+        mouse.set_right(true);
+        mouse.cursor_moved(60.0, 10.0);
+        mouse.cursor_moved(11.0, 10.0);
+        assert_eq!(mouse.set_right(false), None);
+        assert_eq!(mouse.set_right(false), None);
     }
 }

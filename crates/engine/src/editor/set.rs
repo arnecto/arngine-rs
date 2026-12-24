@@ -99,6 +99,14 @@ fn shift(members: &[Member], centre: Vec3, turn: Quat, by: Vec3) -> Option<Vec3>
         .then(|| Vec3::ZERO.max(low).min(high))
 }
 
+/// The poses of the members moved by `by` as one set, as far as it may go; `None` if it
+/// cannot be within the limits.
+pub(super) fn fitted(members: &[Member], by: Vec3) -> Option<Vec<Pose>> {
+    let shift = shift(members, Vec3::ZERO, Quat::IDENTITY, by)?;
+    let moved = |member| moved_pose(member, Vec3::ZERO, Quat::IDENTITY, by + shift);
+    Some(members.iter().map(moved).collect())
+}
+
 impl<S: EditScene> Editor<S> {
     /// Adds `id` to the selection or takes it out (Ctrl+click); a drag in progress ends.
     pub fn toggle_selected(&mut self, id: ObjectId) {

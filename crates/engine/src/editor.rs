@@ -21,12 +21,14 @@ use crate::sun::Sun;
 use crate::world::{ObjectId, World};
 use crate::zone;
 
+mod clipboard;
 pub(crate) mod gizmo;
 pub(crate) mod keys;
 mod set;
 #[cfg(test)]
 pub(crate) mod toy;
 
+use clipboard::Clip;
 use gizmo::{Drag, GizmoView, Tool};
 use set::{Marquee, Member};
 
@@ -146,6 +148,13 @@ pub trait EditScene {
     fn model_path(&self, _id: ObjectId) -> Option<&str> {
         None
     }
+
+    /// The object as a level file has it, posed where it is now.
+    fn object_copy(&self, id: ObjectId) -> Option<LevelObject>;
+
+    /// Adds an object with the kind, values and pose of `object` and a number of its own.
+    /// What only one object can have stays where it is. `None` if there is no room.
+    fn insert_copy(&mut self, object: &LevelObject) -> Option<ObjectId>;
 
     /// Takes an object out. Returns whether there was one.
     fn remove(&mut self, id: ObjectId) -> bool;
@@ -398,6 +407,8 @@ pub struct Editor<S: EditScene> {
     /// Where a Shift range starts.
     anchor: Option<ObjectId>,
     marquee: Option<Marquee>,
+    /// What Ctrl+C kept, for Ctrl+V.
+    clipboard: Vec<Clip>,
     grab: Option<Grab>,
     /// Where a left press on empty space happened.
     empty_press: Option<(f64, f64)>,
@@ -417,6 +428,7 @@ impl<S: EditScene> Default for Editor<S> {
             selected: Vec::new(),
             anchor: None,
             marquee: None,
+            clipboard: Vec::new(),
             grab: None,
             empty_press: None,
             history: History {

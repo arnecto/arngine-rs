@@ -375,6 +375,37 @@ impl Scene {
         Some(self.insert(None, kind, values, pose))
     }
 
+    /// Adds an object like `object`, at its pose, with a number of its own. What only one
+    /// object of a kind can have stays where it is. `None` for a kind that nothing here has
+    /// or without room in its group.
+    #[cfg(feature = "editor")]
+    pub(crate) fn insert_copy(&mut self, object: &LevelObject) -> Option<ObjectId> {
+        let kind = self.catalog.kind(object.kind.name)?;
+        let owner = self.owner(kind)?;
+        let most = self.catalog.groups.get(kind.group)?.most;
+        if count_of(&self.layout, kind.group) >= most {
+            return None;
+        }
+        let mut values = object.values.clone();
+        for property in kind.properties() {
+            if matches!(property.kind, PropertyKind::OnlyOne { .. }) {
+                values.set(property.name, Value::Flag(false));
+            }
+        }
+        Some(self.insert(owner, kind, values, object.pose))
+    }
+
+    /// The object as a level file has it, posed where it is now.
+    #[cfg(feature = "editor")]
+    pub(crate) fn object_copy(&self, id: ObjectId) -> Option<LevelObject> {
+        let pose = self.pose(id)?;
+        let object = &self.layout.get(id)?.object;
+        Some(LevelObject {
+            pose,
+            ..object.clone()
+        })
+    }
+
     /// Puts a new object, for which there is room, into the layout and the world.
     fn insert(
         &mut self,

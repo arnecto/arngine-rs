@@ -4,17 +4,25 @@ use egui::{
     Align2, CornerRadius, Margin, Response, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
     TextStyle, Ui, WidgetInfo, pos2, vec2,
 };
+use glam::Vec3;
 
 use super::icons::{self, Icon};
+use super::menu;
 use super::theme::{self, ROW_HEIGHT};
-use super::widgets::IconButton;
 use crate::editor::{self, EditScene, Editor, ObjectView};
 use crate::object::{Group, PropertyKind, Value};
 use crate::world::ObjectId;
 use crate::zone;
 
 /// `fill`: the list takes all the room there is, as in a docked panel.
-pub(super) fn show<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mut S, fill: bool) {
+/// `look`: where Paste of the row menu puts what was copied.
+pub(super) fn show<S: EditScene>(
+    ui: &mut Ui,
+    editor: &mut Editor<S>,
+    scene: &mut S,
+    fill: bool,
+    look: Vec3,
+) {
     let search_id = egui::Id::unique("outliner search");
     // Taken out of the memory while it is edited, and put back, to copy nothing.
     let mut search =
@@ -29,7 +37,7 @@ pub(super) fn show<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mu
         });
     ScrollArea::vertical()
         .auto_shrink([false, !fill])
-        .show(ui, |ui| list(ui, editor, scene, search.trim()));
+        .show(ui, |ui| list(ui, editor, scene, search.trim(), look));
     ui.data_mut(|data| data.insert_temp(search_id, search));
 }
 
@@ -37,7 +45,7 @@ pub(super) fn show<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mu
 #[derive(Default)]
 struct Asked {
     select: Option<(ObjectId, Pick)>,
-    delete: bool,
+    action: Option<menu::Action>,
 }
 
 /// How a row was clicked.
@@ -50,7 +58,7 @@ enum Pick {
     Range,
 }
 
-fn list<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mut S, query: &str) {
+fn list<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mut S, query: &str, look: Vec3) {
     ui.spacing_mut().item_spacing.y = 1.0;
     let mut asked = Asked::default();
     for group in scene.catalog().groups {
@@ -68,8 +76,8 @@ fn list<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mut S, query:
         Some((id, Pick::Range)) => editor.select_range(&listed(scene, query), id),
         None => {}
     }
-    if asked.delete {
-        editor.delete(scene);
+    if let Some(action) = asked.action {
+        action.run(editor, scene, look);
     }
     heading(ui, "ENVIRONMENT");
     sun_row(ui, editor, query);
@@ -136,14 +144,8 @@ fn list_group<'a, S: EditScene>(
             asked.select = Some((object.id, Pick::Only));
         }
         response.context_menu(|ui| {
-            let entry = IconButton::new(Icon::Trash, "Delete (Del)")
-                .align_left()
-                .min_width(150.0);
-            let button = ui.add_enabled(editor.can_delete(scene), entry);
-            let why = editor.delete_refusal(scene).unwrap_or(group.needed);
-            let button = button.on_disabled_hover_text(why);
-            if button.clicked() {
-                asked.delete = true;
+            if let Some(action) = menu::entries(ui, editor, scene) {
+                asked.action = Some(action);
             }
         });
     }

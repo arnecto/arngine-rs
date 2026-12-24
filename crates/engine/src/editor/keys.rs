@@ -19,9 +19,13 @@ enum Shortcut {
     Undo,
     Redo,
     Save,
+    Duplicate,
+    Copy,
+    Paste,
 }
 
-/// Ctrl+Z is undo, Ctrl+Y and Ctrl+Shift+Z are redo, Ctrl+S saves the scene file.
+/// Ctrl+Z is undo, Ctrl+Y and Ctrl+Shift+Z are redo, Ctrl+S saves the scene file, Ctrl+D
+/// duplicates the selection, Ctrl+C copies it and Ctrl+V pastes.
 fn shortcut(key: KeyCode, ctrl: bool, shift: bool) -> Option<Shortcut> {
     if !ctrl {
         return None;
@@ -31,6 +35,9 @@ fn shortcut(key: KeyCode, ctrl: bool, shift: bool) -> Option<Shortcut> {
         KeyCode::KeyZ => Some(Shortcut::Undo),
         KeyCode::KeyY => Some(Shortcut::Redo),
         KeyCode::KeyS => Some(Shortcut::Save),
+        KeyCode::KeyD => Some(Shortcut::Duplicate),
+        KeyCode::KeyC => Some(Shortcut::Copy),
+        KeyCode::KeyV => Some(Shortcut::Paste),
         _ => None,
     }
 }
@@ -58,6 +65,8 @@ pub struct Target<'a, S: EditScene> {
     /// `None` while there is no renderer: the shortcuts, which may change or save the sun, do
     /// nothing then.
     pub sun: Option<&'a mut Sun>,
+    /// The point on the ground that the camera looks at, where Ctrl+V pastes.
+    pub look: Vec3,
 }
 
 /// What `press` did.
@@ -80,6 +89,7 @@ pub fn press<S: EditScene>(target: Target<'_, S>, press: KeyPress, input: &mut I
         scene,
         files,
         sun,
+        look,
     } = target;
     let KeyPress { key, repeat, .. } = press;
     if !press.pressed {
@@ -90,8 +100,28 @@ pub fn press<S: EditScene>(target: Target<'_, S>, press: KeyPress, input: &mut I
         editor.reset(scene);
         return Pressed::Restarted;
     }
-    if let Some(shortcut) = shortcut(key, input.ctrl(), input.shift()) {
+    // Outside edit mode C and V keep their own meaning with Ctrl, too.
+    let taken = shortcut(key, input.ctrl(), input.shift()).filter(|shortcut| {
+        !matches!(shortcut, Shortcut::Copy | Shortcut::Paste) || editor.active()
+    });
+    if let Some(shortcut) = taken {
         input.use_ctrl();
+        // These leave the sun alone.
+        match shortcut {
+            Shortcut::Duplicate | Shortcut::Copy | Shortcut::Paste => {
+                if !editor.active() {
+                    return Pressed::Unused;
+                }
+                match shortcut {
+                    _ if repeat => {}
+                    Shortcut::Duplicate => editor.duplicate(scene),
+                    Shortcut::Copy => editor.copy(scene),
+                    _ => editor.paste(scene, look),
+                }
+                return Pressed::Used;
+            }
+            Shortcut::Undo | Shortcut::Redo | Shortcut::Save => {}
+        }
         let Some(sun) = sun else {
             return Pressed::Unused;
         };
@@ -101,6 +131,8 @@ pub fn press<S: EditScene>(target: Target<'_, S>, press: KeyPress, input: &mut I
             // Like the panel's Save button, which only edit mode shows.
             Shortcut::Save if editor.active() && !repeat => files.save(scene, *sun),
             Shortcut::Save => return Pressed::Unused,
+            // Done above.
+            Shortcut::Duplicate | Shortcut::Copy | Shortcut::Paste => {}
         }
         return Pressed::Used;
     }
@@ -130,12 +162,15 @@ pub fn press<S: EditScene>(target: Target<'_, S>, press: KeyPress, input: &mut I
     Pressed::Used
 }
 
-/// For `App::holds_key`: the S of Ctrl+S in edit mode must not fly the camera back; all other
-/// presses and every release are held, in every mode.
+/// For `App::holds_key`: the S of Ctrl+S and the D of Ctrl+D in edit mode must not fly the
+/// camera; all other presses and every release are held, in every mode.
 pub fn holds<S: EditScene>(editor: &Editor<S>, press: KeyPress, input: &Input) -> bool {
-    let save =
-        press.pressed && shortcut(press.key, input.ctrl(), input.shift()) == Some(Shortcut::Save);
-    !(save && editor.active())
+    let taken = press.pressed
+        && matches!(
+            shortcut(press.key, input.ctrl(), input.shift()),
+            Some(Shortcut::Save | Shortcut::Duplicate)
+        );
+    !(taken && editor.active())
 }
 
 /// All keys of the editor in one line, with those the program adds, for the log.
@@ -147,9 +182,11 @@ pub fn help(catalog: &Catalog) -> String {
          space select by a box (Ctrl or Shift adds), H hide or show the \
          editor panels, 1/2/3 select, move and rotate tool (the gizmo drags along or round one \
          axis), Delete removes the selected {}, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo, \
-         Ctrl+S save the scene file; camera: W/A/S/D fly, Space up, Ctrl down, Shift faster, \
-         right drag look, wheel forward/back, C centre on selection (with something selected, \
-         Ctrl flies down only with another flying key or the right button held); Up/Down height, \
+         Ctrl+S save the scene file, \
+         Ctrl+D duplicate, Ctrl+C copy, Ctrl+V paste where the camera looks, right click \
+         for a menu of these; camera: W/A/S/D fly, Space up, Ctrl down, Shift faster, \
+         right drag look, wheel forward/back, C centre on selection (Ctrl flies down only \
+         with another flying key or the right button held); Up/Down height, \
          Left/Right yaw, Z/X roll, F/V pitch",
         catalog.keys, catalog.objects
     )
@@ -187,6 +224,7 @@ mod tests {
                 scene: &mut self.scene,
                 files: &mut self.files,
                 sun: Some(&mut self.sun),
+                look: Vec3::new(20.0, 0.0, 20.0),
             };
             let key = KeyPress {
                 key,
@@ -248,6 +286,39 @@ mod tests {
         );
         assert_eq!(desk.send(KeyCode::KeyR, false), Pressed::Restarted);
         assert_eq!(desk.send(KeyCode::KeyR, true), Pressed::Unused);
+    }
+
+    #[test]
+    fn ctrl_d_c_and_v_work_in_edit_mode_and_move_no_camera() {
+        let mut desk = Desk::new();
+        desk.input.set(KeyCode::ControlLeft, true);
+        assert_eq!(desk.send(KeyCode::KeyV, false), Pressed::Unused);
+        assert!(matches!(
+            desk.send(KeyCode::KeyC, false),
+            Pressed::Centre(_)
+        ));
+        desk.input.set(KeyCode::ControlLeft, false);
+        desk.send(KeyCode::KeyE, false);
+        desk.editor.select(Some(ROBOT));
+        desk.input.set(KeyCode::ControlLeft, true);
+        let held = |desk: &Desk, key| {
+            let press = KeyPress {
+                key,
+                pressed: true,
+                repeat: false,
+            };
+            holds(&desk.editor, press, &desk.input)
+        };
+        assert!(!held(&desk, KeyCode::KeyD) && !held(&desk, KeyCode::KeyS));
+        assert!(held(&desk, KeyCode::KeyW));
+        let count = desk.scene.layout.len();
+        assert_eq!(desk.send(KeyCode::KeyD, false), Pressed::Used);
+        assert_eq!(desk.send(KeyCode::KeyD, true), Pressed::Used);
+        assert_eq!(desk.scene.layout.len(), count + 1);
+        assert_eq!(desk.send(KeyCode::KeyC, false), Pressed::Used);
+        assert_eq!(desk.send(KeyCode::KeyV, false), Pressed::Used);
+        assert_eq!(desk.scene.layout.len(), count + 2);
+        assert_eq!(desk.input.ctrl_alone_for(), None);
     }
 
     #[test]

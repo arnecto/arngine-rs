@@ -436,6 +436,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_car_is_copied_with_its_settings_but_not_the_wheel_and_up_to_the_limit() {
+        let mut scene = new_scene();
+        let mut editor = editing();
+        let mut sun = Sun::default();
+        let first = car_object(&scene);
+        editor.choose(
+            &mut scene,
+            first,
+            TYPE,
+            Value::Choice(CarType::CROSSOVER.index()),
+        );
+        editor.choose(&mut scene, first, SPEED, Value::Integer(60));
+        editor.choose(&mut scene, first, SPIN, Value::Integers([1, 2, 3]));
+        let start = state(&scene);
+        editor.select(Some(first));
+        editor.duplicate(&mut scene);
+        let copy = editor.selected().expect("the copy");
+        assert_eq!(name_of(&scene, copy), "crossover 2");
+        for name in [TYPE, SPEED, DIRECTION, SPIN] {
+            assert_eq!(scene.value(copy, name), scene.value(first, name), "{name}");
+        }
+        assert_eq!(scene.value(copy, DRIVEN), Some(Value::Flag(false)));
+        assert_eq!(view(&scene).layout().driven.object(), first);
+        let of = |id| {
+            let object = object_of(&scene, id);
+            (object.pose, object.bounds)
+        };
+        assert!(!footprints_overlap(of(first), of(copy)));
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(state(&scene), start);
+        editor.select(Some(first));
+        editor.copy(&scene);
+        for n in 1..MAX_CARS + 2 {
+            editor.paste(&mut scene, Vec3::new(20.0, 0.0, 20.0));
+            assert_eq!(view(&scene).layout().cars.len(), (n + 1).min(MAX_CARS));
+        }
+    }
+
+    #[test]
     fn undo_and_redo_cover_every_kind_of_edit() {
         let mut scene = new_scene();
         let mut editor = editing();

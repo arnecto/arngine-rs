@@ -98,6 +98,37 @@ impl Zones {
         found.map(|(id, _)| id)
     }
 
+    /// Adds a zone, under another name if its own is taken: "start" becomes "start 2".
+    /// `None` if there is no room for one more.
+    #[cfg(feature = "editor")]
+    pub(crate) fn add(&mut self, mut zone: Zone, ids: &mut ObjectIds) -> Option<ObjectId> {
+        if self.0.len() >= MAX_ZONES {
+            return None;
+        }
+        if self.named(&zone.name).is_some() {
+            zone.name = self.free_name(&zone.name)?;
+        }
+        let id = ids.issue();
+        self.0.push((id, zone));
+        Some(id)
+    }
+
+    /// `name` with the lowest number that no zone has; a number it has is replaced.
+    #[cfg(feature = "editor")]
+    fn free_name(&self, name: &str) -> Option<String> {
+        let base = name
+            .rsplit_once(' ')
+            .filter(|(_, end)| end.parse::<u32>().is_ok());
+        let base = base.map_or(name, |(base, _)| base);
+        // One more number than there are zones: at least one is free.
+        let names = (2..=MAX_ZONES + 2).map(|number| {
+            let number = format!(" {number}");
+            let kept = base.chars().take(MAX_NAME_CHARS - number.len());
+            kept.chain(number.chars()).collect::<String>()
+        });
+        names.into_iter().find(|name| self.named(name).is_none())
+    }
+
     /// Puts a zone somewhere else. Returns whether there is one with this id.
     pub fn place(&mut self, id: ObjectId, pose: Pose) -> bool {
         let found = self.0.iter_mut().find(|(of, _)| *of == id);

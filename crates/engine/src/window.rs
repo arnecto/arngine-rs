@@ -406,8 +406,13 @@ impl ApplicationHandler for Runner {
                         }
                     }
                     MouseButton::Right => {
-                        self.mouse.set_right(pressed);
                         self.input.set_looking(pressed);
+                        if let Some(cursor) = self.mouse.set_right(pressed) {
+                            self.app.right_click(cursor);
+                            if let Some(status) = self.app.status() {
+                                self.show_status(&status);
+                            }
+                        }
                     }
                     _ => {}
                 }
