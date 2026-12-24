@@ -74,6 +74,15 @@ impl FlyInput {
             fast: input.down(FAST),
         }
     }
+
+    /// With something selected in the editor, Ctrl belongs to it (Ctrl+click, Ctrl+D):
+    /// it then flies down only along with another flying key or while `looking` (the right
+    /// button), so that holding it over a click moves nothing.
+    #[cfg(any(test, feature = "editor"))]
+    pub(crate) fn leave_ctrl_to_the_selection(&mut self, looking: bool) {
+        let flying = self.forward || self.back || self.left || self.right || self.up;
+        self.down &= flying || looking;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -298,5 +307,25 @@ mod tests {
             assert!(eye.y > point.y);
             assert_eq!(camera.yaw, yaw);
         }
+    }
+
+    #[test]
+    fn with_a_selection_ctrl_flies_down_only_while_flying_or_looking() {
+        let down = FlyInput {
+            down: true,
+            ..FlyInput::default()
+        };
+        let after = |mut input: FlyInput, looking| {
+            input.leave_ctrl_to_the_selection(looking);
+            input.down
+        };
+        assert!(!after(down, false));
+        assert!(after(down, true));
+        let forward = FlyInput {
+            forward: true,
+            ..down
+        };
+        assert!(after(forward, false));
+        assert!(!after(FlyInput::default(), true));
     }
 }

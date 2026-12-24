@@ -29,6 +29,8 @@ pub struct Input {
     ctrl_time: f32,
     /// Ctrl was used for a shortcut; it does not count as held alone until it is released.
     ctrl_chord: bool,
+    /// The mouse button that turns the camera is held.
+    looking: bool,
 }
 
 impl Input {
@@ -64,6 +66,17 @@ impl Input {
         self.held.clear();
         self.ctrl_time = 0.0;
         self.ctrl_chord = false;
+        self.looking = false;
+    }
+
+    /// Records a press or release of the right mouse button.
+    pub(crate) fn set_looking(&mut self, looking: bool) {
+        self.looking = looking;
+    }
+
+    /// Whether the mouse button that turns the camera (the right one) is held.
+    pub fn looking(&self) -> bool {
+        self.looking
     }
 
     /// Counts the time of a frame towards the time Ctrl has been down.

@@ -1470,7 +1470,7 @@ impl CarLayer {
     }
 
     /// Brings everything up to date with the cars before a frame: `followed` is what the
-    /// camera follows, `focus` the middle of the near shadow map and `highlight` the object
+    /// camera follows, `focus` the middle of the near shadow map and `highlight` the objects
     /// to show as selected. Returns whether the cars can be drawn.
     pub(crate) fn prepare(
         &mut self,
@@ -1478,7 +1478,7 @@ impl CarLayer {
         sim: CarsView,
         followed: Option<ObjectId>,
         focus: Vec3,
-        highlight: Option<ObjectId>,
+        highlight: &[ObjectId],
     ) -> bool {
         if !self.sync_cars(gpu, sim) {
             return false;
@@ -1505,7 +1505,7 @@ impl CarLayer {
         let mut rebuild_time = Duration::ZERO;
         let mut rebuild_parts = RebuildTimes::default();
         for (index, ((built, car), spawn)) in cars.zip(&sim.layout().cars).enumerate() {
-            let selected = highlight == Some(spawn.id.object());
+            let selected = highlight.contains(&spawn.id.object());
             timed(&mut upload_time, || {
                 built.update_instances(gpu, car, selected)
             });

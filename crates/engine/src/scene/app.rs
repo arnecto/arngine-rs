@@ -439,7 +439,13 @@ impl App for SceneApp {
     }
 
     fn update(&mut self, input: &Input, seconds: f32) {
-        self.camera.fly(FlyInput::held(input), seconds);
+        #[cfg_attr(not(feature = "editor"), expect(unused_mut))]
+        let mut fly = FlyInput::held(input);
+        #[cfg(feature = "editor")]
+        if !self.editor.selection().is_empty() {
+            fly.leave_ctrl_to_the_selection(input.looking());
+        }
+        self.camera.fly(fly, seconds);
     }
 
     #[cfg(feature = "editor")]
@@ -465,7 +471,12 @@ impl App for SceneApp {
         else {
             return false;
         };
-        let before = (editor.active(), editor.selected(), scene.edits());
+        let before = (
+            editor.active(),
+            editor.selected(),
+            editor.selection().len(),
+            scene.edits(),
+        );
         let spawn = Spawn {
             at: camera.look_point(),
             facing: camera
@@ -499,7 +510,12 @@ impl App for SceneApp {
         if std::mem::replace(asset_revision, revision) != revision {
             scene.library.forget_changed();
         }
-        (editor.active(), editor.selected(), scene.edits()) != before
+        (
+            editor.active(),
+            editor.selected(),
+            editor.selection().len(),
+            scene.edits(),
+        ) != before
     }
 
     /// Esc ends the wait for a click that places a model.
@@ -523,9 +539,12 @@ impl App for SceneApp {
         for module in &mut self.scene.modules.0 {
             module.before_frame(&mut self.scene.world, editing);
         }
-        let highlight = self.selected();
         self.camera.set_editing(editing);
         let subject = self.followed();
+        #[cfg(feature = "editor")]
+        let highlight = self.editor.selection();
+        #[cfg(not(feature = "editor"))]
+        let highlight: &[ObjectId] = &[];
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -676,7 +695,12 @@ impl App for SceneApp {
     }
 
     #[cfg(feature = "editor")]
-    fn left_button(&mut self, pressed: bool, cursor: Option<(f64, f64)>) -> bool {
+    fn left_button(
+        &mut self,
+        pressed: bool,
+        cursor: Option<(f64, f64)>,
+        input: &mut Input,
+    ) -> bool {
         let Some(renderer) = &self.renderer else {
             return false;
         };
@@ -687,7 +711,13 @@ impl App for SceneApp {
                     self.place_model(&camera, cursor);
                     return true;
                 }
-                self.editor.press_view(&self.scene, &camera, cursor)
+                // Ctrl with a click is a shortcut: it does not fly the camera down.
+                let add = input.ctrl() || input.shift();
+                if input.ctrl() && self.editor.active() {
+                    input.use_ctrl();
+                }
+                self.editor
+                    .press_view_adding(&self.scene, &camera, cursor, add)
             }
             _ => {
                 self.editor.release(cursor);

@@ -2,7 +2,7 @@
 //! the editor through the window (`Editor::press_view`, `drag_view`), which gets no press
 //! that a panel, card or menu takes.
 
-use egui::{Color32, Pos2, Shape, Stroke, Ui, pos2};
+use egui::{Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2};
 
 use super::theme::{self, Theme};
 use crate::editor::gizmo::{Axis, Camera, Handle, Ring};
@@ -24,13 +24,22 @@ fn color(theme: &Theme, axis: Axis) -> Color32 {
 /// Call after the docked panels, so that `root` holds what is left for the 3D view; cards
 /// and menus lie above.
 pub(super) fn draw<S: EditScene>(root: &Ui, editor: &Editor<S>, scene: &S, camera: &Camera) {
+    let context = root.ctx();
+    let theme = theme::of(context);
+    let scale = context.pixels_per_point();
+    let painter = root.painter_at(root.available_rect_before_wrap());
+    let point = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
+    if let Some([from, to]) = editor.marquee() {
+        let corner = |(x, y): (f64, f64)| point([x as f32, y as f32]);
+        let rect = Rect::from_two_pos(corner(from), corner(to));
+        painter.rect_filled(rect, 0.0, theme.accent.gamma_multiply(0.2));
+        let stroke = Stroke::new(1.0, theme.accent);
+        painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
+    }
     let shapes = editor.handles(scene, camera);
     if shapes.is_empty() {
         return;
     }
-    let context = root.ctx();
-    let theme = theme::of(context);
-    let scale = context.pixels_per_point();
     // The handle under the pointer, unless the UI has the pointer there.
     let pointer = context
         .pointer_latest_pos()
@@ -40,8 +49,6 @@ pub(super) fn draw<S: EditScene>(root: &Ui, editor: &Editor<S>, scene: &S, camer
         editor.handle_at(scene, camera, pixel)
     });
     let active = editor.grabbed_handle().or(hovered);
-    let painter = root.painter_at(root.available_rect_before_wrap());
-    let point = |[x, y]: [f32; 2]| pos2(x / scale, y / scale);
     for shape in &shapes {
         let held = active == Some(shape.handle);
         let width = if held { WIDTH_ACTIVE } else { WIDTH };

@@ -397,13 +397,18 @@ impl ApplicationHandler for Runner {
                 }
                 match button {
                     MouseButton::Left => {
-                        let grabbed = self.app.left_button(pressed, self.mouse.cursor());
+                        let grabbed =
+                            self.app
+                                .left_button(pressed, self.mouse.cursor(), &mut self.input);
                         self.mouse.set_left(pressed && !grabbed);
                         if let Some(status) = self.app.status() {
                             self.show_status(&status);
                         }
                     }
-                    MouseButton::Right => self.mouse.set_right(pressed),
+                    MouseButton::Right => {
+                        self.mouse.set_right(pressed);
+                        self.input.set_looking(pressed);
+                    }
                     _ => {}
                 }
             }
@@ -428,7 +433,7 @@ impl ApplicationHandler for Runner {
             WindowEvent::Focused(false) => {
                 self.input.clear();
                 self.mouse = MouseDrag::default();
-                self.app.left_button(false, None);
+                self.app.left_button(false, None, &mut self.input);
             }
             WindowEvent::Resized(size) => self.app.resize(size.width, size.height),
             WindowEvent::RedrawRequested => self.frame(event_loop),

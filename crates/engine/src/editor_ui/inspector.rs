@@ -36,6 +36,13 @@ pub(super) fn show<S: EditScene>(
         }
         return;
     };
+    let several = editor.selection().len();
+    if several > 1 {
+        ui.push_id(("set", id, several), |ui| {
+            selection(ui, editor, scene, actions);
+        });
+        return;
+    }
     // Widget identities depend on the object, so that text typed for one object is never
     // applied to another.
     ui.push_id(id, |ui| {
@@ -66,6 +73,164 @@ pub(super) fn show<S: EditScene>(
             });
         }
     });
+}
+
+/// What several selected objects share: their common centre, and the properties that all
+/// of them have, shown as "mixed" where they differ. Editing one changes all.
+fn selection<S: EditScene>(
+    ui: &mut Ui,
+    editor: &mut Editor<S>,
+    scene: &mut S,
+    actions: &mut Actions,
+) {
+    let Some(last) = editor.selected().and_then(|id| editor::view(scene, id)) else {
+        return;
+    };
+    let (sections, icon) = (last.sections, last.group.icon);
+    let name = format!("{} objects", editor.selection().len());
+    let deletable = editor.can_delete(scene);
+    let why = editor.delete_refusal(scene).unwrap_or_default();
+    let mut delete = false;
+    title(ui, Icon::Marks(icon), &name, |ui| {
+        let button = ui.add_enabled(deletable, IconButton::new(Icon::Trash, ""));
+        delete = button
+            .on_hover_text("Delete (Del)")
+            .on_disabled_hover_text(why)
+            .clicked();
+        let button = ui.add(IconButton::new(Icon::Focus, ""));
+        actions.focus |= button.on_hover_text("Focus (C)").clicked();
+    });
+    if delete {
+        editor.delete(scene);
+        return;
+    }
+    let Some(centre) = editor.selection_centre(scene) else {
+        return;
+    };
+    spaced(ui, "Transform", |ui| {
+        position(ui, editor, scene, centre, "Centre");
+        ui.label("Turn them with the rotate tool (3) or the arrow keys.");
+    });
+    for section in sections {
+        let mut properties = section.properties.iter();
+        if !properties.any(|property| is_shared(editor, scene, property)) {
+            continue;
+        }
+        spaced(ui, section.title, |ui| {
+            for property in section.properties {
+                if is_shared(editor, scene, property) {
+                    shared_field(ui, editor, scene, property);
+                }
+            }
+        });
+    }
+}
+
+/// Whether every selected object has a property like this one. What only one object can
+/// have is not shared.
+fn is_shared<S: EditScene>(editor: &Editor<S>, scene: &S, property: &Property) -> bool {
+    if matches!(property.kind, PropertyKind::OnlyOne { .. }) {
+        return false;
+    }
+    let mut selected = editor.selection().iter();
+    selected.all(|&id| {
+        let sections = editor::view(scene, id).map_or(&[][..], |object| object.sections);
+        let mut all = sections.iter().flat_map(|section| section.properties);
+        all.any(|other| {
+            other.name == property.name
+                && std::mem::discriminant(&other.kind) == std::mem::discriminant(&property.kind)
+        })
+    })
+}
+
+/// The control of one property of several objects.
+fn shared_field<S: EditScene>(
+    ui: &mut Ui,
+    editor: &mut Editor<S>,
+    scene: &mut S,
+    property: &'static Property,
+) {
+    let Property {
+        name, label, hint, ..
+    } = *property;
+    let Some(value) = editor.selected().and_then(|id| scene.value(id, name)) else {
+        return;
+    };
+    let same = |part: &dyn Fn(Value) -> bool| {
+        let mut selected = editor.selection().iter();
+        selected.all(|&id| scene.value(id, name).is_some_and(part))
+    };
+    match (&property.kind, value) {
+        (PropertyKind::Choice(options), Value::Choice(chosen)) => {
+            // No option is marked where they differ.
+            let chosen = if same(&|other| other == value) {
+                chosen
+            } else {
+                usize::MAX
+            };
+            let mut new = chosen;
+            field(ui, label, hint, |ui| segmented(ui, &mut new, options));
+            if new != chosen {
+                editor.choose_selected(scene, name, Value::Choice(new));
+            }
+        }
+        (PropertyKind::Integer { least, most, drag }, Value::Integer(mut number)) => {
+            let mixed = !same(&|other| other == value);
+            field(ui, label, hint, |ui| {
+                number_style(ui);
+                let size = vec2(ui.available_width(), ROW_HEIGHT);
+                let widget = DragValue::new(&mut number)
+                    .range(*least..=*most)
+                    .speed(*drag);
+                if ui.add_sized(size, shown_as_mixed(widget, mixed)).changed() {
+                    editor.set_value_selected(scene, name, Value::Integer(number));
+                }
+            });
+        }
+        (
+            PropertyKind::Integers {
+                least,
+                most,
+                drag,
+                parts,
+            },
+            Value::Integers(mut numbers),
+        ) => {
+            let mixed: [bool; 3] = std::array::from_fn(|i| {
+                !same(&|other| matches!(other, Value::Integers(n) if n[i] == numbers[i]))
+            });
+            let color = theme::of(ui.ctx()).dim;
+            field(ui, label, hint, |ui| {
+                let tags = parts.each_ref().map(|part| Tag {
+                    letter: part.letter,
+                    color,
+                    hint: part.hint,
+                });
+                let mut changed = None;
+                triple(ui, tags, |ui, i, size| {
+                    let widget = DragValue::new(&mut numbers[i])
+                        .range(*least..=*most)
+                        .speed(*drag);
+                    let response = ui.add_sized(size, shown_as_mixed(widget, mixed[i]));
+                    if response.on_hover_text(parts[i].hint).changed() {
+                        changed = Some(i);
+                    }
+                });
+                if let Some(i) = changed {
+                    editor.set_part_selected(scene, name, i, numbers[i]);
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+fn shown_as_mixed(widget: DragValue<'_>, mixed: bool) -> DragValue<'_> {
+    if mixed {
+        widget.custom_formatter(|_, _| "mixed".to_owned())
+    } else {
+        widget
+    }
 }
 
 /// A section whose rows keep the usual spacing.
@@ -150,9 +315,25 @@ fn transform<S: EditScene>(
     pose: Pose,
     turns: Turns,
 ) {
+    position(ui, editor, scene, pose.position, "Position");
+    // As it is now: a new position does not turn it.
+    let angles = placement::euler_degrees(pose.rotation);
+    match turns {
+        Turns::Free => rotation(ui, editor, scene, angles),
+        Turns::Yaw => yaw(ui, editor, scene, angles),
+    }
+}
+
+/// The three fields of a position: of an object, or the centre of several.
+fn position<S: EditScene>(
+    ui: &mut Ui,
+    editor: &mut Editor<S>,
+    scene: &mut S,
+    position: Vec3,
+    label: &'static str,
+) {
     let theme = theme::of(ui.ctx());
-    let position = pose.position;
-    field(ui, "Position", "Position, m", |ui| {
+    field(ui, label, "Position, m", |ui| {
         let area = f64::from(placement::AREA);
         let height = 0.0..=f64::from(placement::MAX_HEIGHT);
         let ranges = [(-area..=area, 0.05), (height, 0.02), (-area..=area, 0.05)];
@@ -183,12 +364,6 @@ fn transform<S: EditScene>(
             editor.set_position(scene, edited);
         }
     });
-    // As it is now: a new position does not turn it.
-    let angles = placement::euler_degrees(pose.rotation);
-    match turns {
-        Turns::Free => rotation(ui, editor, scene, angles),
-        Turns::Yaw => yaw(ui, editor, scene, angles),
-    }
 }
 
 /// The field of an object that turns about the vertical only.

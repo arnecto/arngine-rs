@@ -257,8 +257,13 @@ impl<G: Game> App for GameApp<G> {
         None
     }
 
-    fn left_button(&mut self, pressed: bool, cursor: Option<(f64, f64)>) -> bool {
-        self.run.app.left_button(pressed, cursor)
+    fn left_button(
+        &mut self,
+        pressed: bool,
+        cursor: Option<(f64, f64)>,
+        input: &mut Input,
+    ) -> bool {
+        self.run.app.left_button(pressed, cursor, input)
     }
 
     fn cursor_moved(&mut self, cursor: (f64, f64), turn: Option<(f32, f32)>) {

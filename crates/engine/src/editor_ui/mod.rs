@@ -661,6 +661,8 @@ mod tests {
         sun: Sun,
         files: LevelFiles<Toy>,
         size: egui::Vec2,
+        /// Held during the following frames.
+        modifiers: egui::Modifiers,
     }
 
     impl Harness {
@@ -680,6 +682,7 @@ mod tests {
                 sun,
                 files,
                 size: egui::vec2(1280.0, 720.0),
+                modifiers: egui::Modifiers::NONE,
             };
             // A log of its own: tests run side by side.
             harness.panels.log = own_log();
@@ -764,12 +767,18 @@ mod tests {
             found.unwrap_or_else(|| panic!("{label} in {texts:?}")).1
         }
 
+        fn hold(&mut self, modifiers: egui::Modifiers) {
+            self.modifiers = modifiers;
+            self.frame(vec![Event::ModifiersChanged(modifiers)]);
+        }
+
         fn click(&mut self, at: egui::Pos2) {
+            let modifiers = self.modifiers;
             let button = |pressed| Event::PointerButton {
                 pos: at,
                 button: egui::PointerButton::Primary,
                 pressed,
-                modifiers: egui::Modifiers::NONE,
+                modifiers,
             };
             self.frame(vec![Event::PointerMoved(at)]);
             self.frame(vec![button(true)]);
@@ -889,6 +898,58 @@ mod tests {
             let left = log::lock(harness.panels.log).entries().len();
             assert_eq!(left, if clear { 1 } else { 2 });
         }
+    }
+
+    #[test]
+    fn ctrl_and_shift_clicks_in_the_list_select_several_and_the_inspector_shares() {
+        let mut harness = Harness::new();
+        harness.scene.add(ADD_LARGE, SPAWN).expect("room for one");
+        harness.settle();
+        let robot = harness.place_of("small robot 1");
+        harness.click(robot);
+        harness.hold(egui::Modifiers::COMMAND);
+        let post = harness.place_of("post 1");
+        harness.click(post);
+        assert_eq!(
+            harness.editor.selection(),
+            [ROBOT, crate::editor::toy::POST]
+        );
+        harness.click(post);
+        assert_eq!(harness.editor.selection(), [ROBOT]);
+        harness.hold(egui::Modifiers::SHIFT);
+        let block = harness.place_of("block 1");
+        harness.click(block);
+        // The range starts at the post, which was clicked last.
+        harness.hold(egui::Modifiers::NONE);
+        harness.click(robot);
+        harness.hold(egui::Modifiers::SHIFT);
+        harness.click(post);
+        assert_eq!(harness.editor.selection().len(), 4);
+        // Two robots share what robots have, shown as one value or as "mixed".
+        harness.hold(egui::Modifiers::NONE);
+        harness.click(robot);
+        harness.hold(egui::Modifiers::COMMAND);
+        let large = harness.place_of("large robot 2");
+        harness.click(large);
+        harness.hold(egui::Modifiers::NONE);
+        let second = harness.editor.selected().expect("the large one");
+        harness.scene.set_value(second, "speed", Value::Integer(7));
+        harness.settle();
+        let layout = harness.scene.layout.clone();
+        harness.place_of("2 objects");
+        harness.place_of("Centre");
+        let texts = harness.frame(Vec::new());
+        assert!(texts.iter().any(|(text, _)| text == "mixed"), "{texts:?}");
+        assert!(!texts.iter().any(|(text, _)| text == "Let it lead"));
+        assert_eq!(harness.scene.layout, layout, "showing changes nothing");
+        // Both sizes are offered; choosing one gives it to both, as one step.
+        let size = harness.place_of("L");
+        harness.click(size);
+        let large = Value::Choice(1);
+        assert_eq!(harness.scene.value(ROBOT, "size"), Some(large));
+        assert_eq!(harness.scene.value(second, "size"), Some(large));
+        harness.editor.undo(&mut harness.scene, &mut harness.sun);
+        assert_eq!(harness.scene.layout, layout);
     }
 
     #[test]

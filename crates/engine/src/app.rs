@@ -131,7 +131,12 @@ pub trait App {
     /// The left mouse button; a press the UI took does not arrive, and focus loss is a
     /// release without a cursor. Returns whether the program grabbed something, so that the
     /// drag must not turn a camera.
-    fn left_button(&mut self, _pressed: bool, _cursor: Option<(f64, f64)>) -> bool {
+    fn left_button(
+        &mut self,
+        _pressed: bool,
+        _cursor: Option<(f64, f64)>,
+        _input: &mut Input,
+    ) -> bool {
         false
     }
 

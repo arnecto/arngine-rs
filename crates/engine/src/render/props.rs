@@ -58,8 +58,8 @@ impl PropMeshes {
         }
     }
 
-    /// Uploads the instances of `props`; `highlight` is shown as selected.
-    pub(super) fn update(&mut self, gpu: &Gpu, props: &[Prop], highlight: Option<ObjectId>) {
+    /// Uploads the instances of `props`; those of `highlight` are shown as selected.
+    pub(super) fn update(&mut self, gpu: &Gpu, props: &[Prop], highlight: &[ObjectId]) {
         let (ground, others) = split_ground(props);
         for prop in others {
             self.prepare(gpu, prop.half_extents());
@@ -67,7 +67,7 @@ impl PropMeshes {
         self.data.clear();
         let mut push = |prop: &Prop| {
             let look = prop.look();
-            let colour = match highlight == Some(prop.id()) {
+            let colour = match highlight.contains(&prop.id()) {
                 true => highlighted(look.colour),
                 false => look.colour,
             };

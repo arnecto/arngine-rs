@@ -147,7 +147,7 @@ impl ModelLayer {
     }
 
     /// Brings the instances up to date with `objects`, reading and uploading the files that
-    /// are new. `highlight` is shown as selected. Allocates nothing once the files
+    /// are new. Those of `highlight` are shown as selected. Allocates nothing once the files
     /// are there and the buffers are large enough.
     pub(crate) fn prepare(
         &mut self,
@@ -155,7 +155,7 @@ impl ModelLayer {
         library: &mut ModelLibrary,
         objects: &[SceneObject],
         world: &World,
-        highlight: Option<ObjectId>,
+        highlight: &[ObjectId],
     ) {
         for slot in &mut self.slots {
             slot.data.clear();
@@ -201,7 +201,7 @@ impl ModelLayer {
             let pose = world.solid_pose(object.id).unwrap_or(object.object.pose);
             let transform = transform(pose, values, slot.broken.then_some(model));
             let code =
-                f32::from(u8::from(highlight == Some(object.id)) + 2 * u8::from(slot.broken));
+                f32::from(u8::from(highlight.contains(&object.id)) + 2 * u8::from(slot.broken));
             slot.data.extend_from_slice(&transform.to_cols_array());
             slot.data.extend_from_slice(&[1.0, 1.0, 1.0, code]);
         }

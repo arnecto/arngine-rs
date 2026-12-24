@@ -6,11 +6,11 @@ use std::f32::consts::{PI, TAU};
 
 use glam::{Quat, Vec3};
 
-use super::{ANGLE_STEP, EditScene, Editor, HEIGHT_STEP, Ray, place, view};
+use super::set::{self, Marquee, Member};
+use super::{ANGLE_STEP, EditScene, Editor, HEIGHT_STEP, Ray, pick, place, view};
 use crate::base::Pose;
 use crate::object::Turns;
 use crate::placement::clamped;
-use crate::world::ObjectId;
 
 /// Length of an axis on screen, in points.
 const AXIS_LENGTH: f32 = 90.0;
@@ -164,9 +164,10 @@ pub(crate) struct GizmoView {
 }
 
 /// A handle being dragged.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(super) struct Drag {
-    object: ObjectId,
+    /// The selected objects as they were.
+    members: Vec<Member>,
     handle: Handle,
     /// The pose when the drag began.
     start: Pose,
@@ -290,10 +291,9 @@ impl<S: EditScene> Editor<S> {
         if !self.gizmo.shown || self.tool == Tool::Select {
             return Vec::new();
         }
-        let Some(object) = self.selected().and_then(|id| view(scene, id)) else {
+        let Some((pose, turns)) = self.pivot(scene) else {
             return Vec::new();
         };
-        let pose = object.pose;
         let origin = pose.position;
         let Some(centre) = camera.project(origin) else {
             return Vec::new();
@@ -301,7 +301,7 @@ impl<S: EditScene> Editor<S> {
         let scale = self.gizmo.scale;
         if self.tool == Tool::Rotate {
             let radius = camera.length_at(origin, RING_RADIUS * scale);
-            let rings: &[Ring] = match object.turns {
+            let rings: &[Ring] = match turns {
                 Turns::Free => &[Ring::Yaw, Ring::Pitch, Ring::Roll],
                 Turns::Yaw => &[Ring::Yaw],
             };
@@ -339,6 +339,24 @@ impl<S: EditScene> Editor<S> {
             .collect()
     }
 
+    /// Where the handles are and how they turn: the selected object, or the common centre
+    /// of several with the axes of the last chosen.
+    fn pivot(&self, scene: &S) -> Option<(Pose, Turns)> {
+        let last = view(scene, self.selected()?)?;
+        if self.selection().len() == 1 {
+            return Some((last.pose, last.turns));
+        }
+        let pose = Pose {
+            position: self.selection_centre(scene)?,
+            ..last.pose
+        };
+        let turns = match self.all_free(scene) {
+            true => Turns::Free,
+            false => Turns::Yaw,
+        };
+        Some((pose, turns))
+    }
+
     /// The handle under pixel `cursor`, the nearest if there are several.
     pub(crate) fn handle_at(
         &self,
@@ -365,16 +383,49 @@ impl<S: EditScene> Editor<S> {
     /// The left button went down at `cursor`: a handle there is grabbed before any object,
     /// else as `press`. Returns whether something was grabbed.
     pub fn press_view(&mut self, scene: &S, camera: &Camera, cursor: (f64, f64)) -> bool {
+        self.press_view_adding(scene, camera, cursor, false)
+    }
+
+    /// `press_view`, where `add` says that Ctrl or Shift is held: a press on an object adds
+    /// it to the selection or takes it out, and a box adds to it. A press on empty space
+    /// begins a box.
+    pub fn press_view_adding(
+        &mut self,
+        scene: &S,
+        camera: &Camera,
+        cursor: (f64, f64),
+        add: bool,
+    ) -> bool {
         if !self.active {
             return false;
         }
         self.commit();
         let ray = camera.ray(cursor);
-        if let Some(drag) = self.grab_handle(scene, camera, &ray, cursor) {
+        if add {
+            if let Some((object, _)) = pick(scene, &ray) {
+                self.toggle_selected(object);
+                return true;
+            }
+        } else if let Some(drag) = self.grab_handle(scene, camera, &ray, cursor) {
             self.handle = Some(Box::new(drag));
             return true;
         }
-        self.press(scene, &ray, cursor)
+        if !self.press(scene, &ray, cursor) {
+            // With Ctrl or Shift a click on nothing keeps the selection.
+            if add {
+                self.empty_press = None;
+            }
+            self.marquee = Some(Marquee {
+                from: cursor,
+                to: cursor,
+                base: if add {
+                    self.selected.clone()
+                } else {
+                    Vec::new()
+                },
+            });
+        }
+        true
     }
 
     fn grab_handle(
@@ -385,8 +436,8 @@ impl<S: EditScene> Editor<S> {
         cursor: (f64, f64),
     ) -> Option<Drag> {
         let handle = self.handle_at(scene, camera, cursor)?;
-        let object = view(scene, self.selected()?)?;
-        let start = object.pose;
+        let (start, _) = self.pivot(scene)?;
+        let members = set::members(scene, &self.selected);
         let hold = match handle {
             Handle::Move(axis) => {
                 Hold::Along(axis_parameter(ray, start.position, axis.direction())?)
@@ -402,7 +453,7 @@ impl<S: EditScene> Editor<S> {
             }
         };
         Some(Drag {
-            object: object.id,
+            members,
             handle,
             start,
             hold,
@@ -444,15 +495,44 @@ impl<S: EditScene> Editor<S> {
     pub fn drag_view(&mut self, scene: &mut S, camera: &Camera, cursor: (f64, f64)) {
         let ray = camera.ray(cursor);
         let snap = self.gizmo.snap;
-        let Some(drag) = self.handle.as_mut() else {
+        let Some(mut drag) = self.handle.take() else {
+            self.drag_marquee(scene, camera, cursor);
             self.drag(scene, &ray);
             return;
         };
-        let id = drag.object;
+        self.drag_handle(scene, &mut drag, &ray, cursor, snap);
+        self.handle = Some(drag);
+    }
+
+    fn drag_handle(
+        &mut self,
+        scene: &mut S,
+        drag: &mut Drag,
+        ray: &Ray,
+        cursor: (f64, f64),
+        snap: bool,
+    ) {
+        let [only] = drag.members[..] else {
+            let Some(pose) = drag.pose(None, ray, cursor, snap) else {
+                return;
+            };
+            drag.moved = true;
+            let turn = match drag.handle {
+                Handle::Move(_) => Quat::IDENTITY,
+                Handle::Turn(_) => (pose.rotation * drag.start.rotation.inverse()).normalize(),
+            };
+            let by = match drag.handle {
+                Handle::Move(_) => pose.position - drag.start.position,
+                Handle::Turn(_) => Vec3::ZERO,
+            };
+            self.transform_set(scene, &drag.members, drag.start.position, turn, by);
+            return;
+        };
+        let id = only.id;
         let Some(object) = view(scene, id) else {
             return;
         };
-        let Some(pose) = drag.pose(object.bounds, &ray, cursor, snap) else {
+        let Some(pose) = drag.pose(Some(object.bounds), ray, cursor, snap) else {
             return;
         };
         drag.moved = true;
@@ -467,11 +547,11 @@ impl<S: EditScene> Editor<S> {
 }
 
 impl Drag {
-    /// Where the drag puts its object, of these bounds, for the cursor; `None` while nothing
-    /// is to be placed.
+    /// Where the drag puts what it holds for the cursor, kept within the limits for an
+    /// object of these bounds (a set has its own); `None` while nothing is to be placed.
     fn pose(
         &mut self,
-        bounds: [Vec3; 2],
+        bounds: Option<[Vec3; 2]>,
         ray: &Ray,
         cursor: (f64, f64),
         snap: bool,
@@ -514,7 +594,10 @@ impl Drag {
             return None;
         }
         // Turned, it is lifted out of the ground as `set_angles` does.
-        Some(clamped(pose, bounds))
+        Some(match bounds {
+            Some(bounds) => clamped(pose, bounds),
+            None => pose,
+        })
     }
 }
 
@@ -527,6 +610,7 @@ mod tests {
     use crate::editor::toy::{BLOCK, ROBOT, Toy};
     use crate::placement::{AREA, MAX_HEIGHT, euler_degrees, floor_height};
     use crate::sun::Sun;
+    use crate::world::ObjectId;
 
     const SIZE: (f32, f32) = (1280.0, 720.0);
 

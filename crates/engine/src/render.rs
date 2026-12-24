@@ -146,8 +146,8 @@ pub struct SceneView<'a> {
     pub focus: Vec3,
     /// The ground and the props (`World::props`).
     pub props: &'a [Prop],
-    /// The prop to show as selected.
-    pub highlight: Option<ObjectId>,
+    /// The props to show as selected.
+    pub highlight: &'a [ObjectId],
 }
 
 /// What a frame took, in CPU time, and drew (in all passes, without the UI).

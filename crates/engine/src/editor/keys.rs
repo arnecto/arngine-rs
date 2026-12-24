@@ -143,11 +143,13 @@ pub fn help(catalog: &Catalog) -> String {
     let added = if catalog.keys.is_empty() { "" } else { ", " };
     format!(
         "E edit/resume, Enter start with launch, R restore edited layout, Backspace default \
-         scene{added}{}; in edit mode: left click/drag select and move, H hide or show the \
+         scene{added}{}; in edit mode: left click/drag select and move, Ctrl+click add or take out, drag from empty \
+         space select by a box (Ctrl or Shift adds), H hide or show the \
          editor panels, 1/2/3 select, move and rotate tool (the gizmo drags along or round one \
          axis), Delete removes the selected {}, Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo, \
          Ctrl+S save the scene file; camera: W/A/S/D fly, Space up, Ctrl down, Shift faster, \
-         right drag look, wheel forward/back, C centre on selection; Up/Down height, \
+         right drag look, wheel forward/back, C centre on selection (with something selected, \
+         Ctrl flies down only with another flying key or the right button held); Up/Down height, \
          Left/Right yaw, Z/X roll, F/V pitch",
         catalog.keys, catalog.objects
     )

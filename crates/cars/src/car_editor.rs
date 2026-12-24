@@ -386,6 +386,56 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn several_cars_move_turn_and_go_as_one_step_and_one_car_stays() {
+        let mut scene = new_scene();
+        let mut editor = editing();
+        let mut sun = Sun::default();
+        add(
+            &mut editor,
+            &mut scene,
+            "Sedan",
+            Vec3::new(30.0, 0.0, 9.0),
+            Vec3::X,
+        );
+        let second = editor.selected().expect("selected");
+        let first = car_object(&scene);
+        let start = state(&scene);
+        let apart = pose_of(&scene, second).position - pose_of(&scene, first).position;
+        editor.toggle_selected(first);
+        assert_eq!(editor.selection(), [second, first]);
+        // Both cars: the set may not go.
+        assert!(!editor.can_delete(&scene));
+        editor.delete(&mut scene);
+        assert_eq!(state(&scene), start);
+        press(&mut editor, &mut scene, Command::Raise, 4);
+        let now = pose_of(&scene, second).position - pose_of(&scene, first).position;
+        assert!(now.distance(apart) < 1e-3, "{now} {apart}");
+        for _ in 0..4 {
+            editor.undo(&mut scene, &mut sun);
+        }
+        assert_eq!(state(&scene), start);
+        press(&mut editor, &mut scene, Command::YawLeft, 12);
+        let now = pose_of(&scene, second).position - pose_of(&scene, first).position;
+        assert!(now.distance(-apart) < 1e-2, "{now} {apart}");
+        // The launch of both, as one step.
+        let before = state(&scene);
+        editor.choose_selected(&mut scene, SPEED, Value::Integer(40));
+        for id in [first, second] {
+            assert_eq!(scene.value(id, SPEED), Some(Value::Integer(40)));
+        }
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(state(&scene), before);
+        // With a wall instead of a car, the driven car goes and the other takes the wheel.
+        editor.select(Some(first));
+        editor.toggle_selected(wall_object(&scene));
+        editor.delete(&mut scene);
+        assert_eq!(names(&scene), ["sedan 2", "pillar 1"]);
+        assert_eq!(view(&scene).layout().driven.object(), second);
+        editor.undo(&mut scene, &mut sun);
+        assert_eq!(state(&scene), before);
+    }
+
+    #[test]
     fn undo_and_redo_cover_every_kind_of_edit() {
         let mut scene = new_scene();
         let mut editor = editing();

@@ -29,8 +29,8 @@ pub struct LayerFrame<'a> {
     pub gpu: &'a Gpu,
     /// The object that the camera follows.
     pub followed: Option<ObjectId>,
-    /// The object to show as selected.
-    pub highlight: Option<ObjectId>,
+    /// The objects to show as selected.
+    pub highlight: &'a [ObjectId],
     /// The point the scene is about, on which the shadow maps are centred.
     pub focus: Vec3,
 }

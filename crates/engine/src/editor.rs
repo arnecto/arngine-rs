@@ -14,6 +14,7 @@ use glam::{Quat, Vec3};
 
 use crate::base::Pose;
 use crate::level::{Level, LevelObject, Passive};
+use crate::log;
 use crate::object::{Catalog, Group, ModelRef, Property, Section, Turns, Value};
 use crate::placement::{clamped, euler_degrees, rotation_from_degrees};
 use crate::sun::Sun;
@@ -22,10 +23,12 @@ use crate::zone;
 
 pub(crate) mod gizmo;
 pub(crate) mod keys;
+mod set;
 #[cfg(test)]
 pub(crate) mod toy;
 
 use gizmo::{Drag, GizmoView, Tool};
+use set::{Marquee, Member};
 
 /// Height step of one key press, in metres.
 const HEIGHT_STEP: f32 = 0.25;
@@ -373,21 +376,28 @@ fn transformed(object: &ObjectView, command: Command) -> Option<Pose> {
     Some(clamped(new, object.bounds))
 }
 
-/// An object being dragged.
-#[derive(Clone, Copy, Debug)]
+/// An object being dragged, with the rest of the selection if it is part of one.
+#[derive(Debug)]
 struct Grab {
     object: ObjectId,
     /// Height of the grabbed point, so that it stays under the cursor.
     height: f32,
     /// From the grabbed point to the object's origin, horizontal.
     offset: Vec3,
+    /// The whole selection as it was, if more than this object is dragged; else empty.
+    members: Vec<Member>,
+    /// Where the press was: without a movement it selects this object alone.
+    press: (f64, f64),
 }
 
 /// The editor's state. It is inactive while the simulation runs.
 pub struct Editor<S: EditScene> {
     active: bool,
-    /// What is selected; at most one object for now.
+    /// What is selected, in the order of choosing; the fields and the gizmo show the last.
     selected: Vec<ObjectId>,
+    /// Where a Shift range starts.
+    anchor: Option<ObjectId>,
+    marquee: Option<Marquee>,
     grab: Option<Grab>,
     /// Where a left press on empty space happened.
     empty_press: Option<(f64, f64)>,
@@ -405,6 +415,8 @@ impl<S: EditScene> Default for Editor<S> {
         Self {
             active: false,
             selected: Vec::new(),
+            anchor: None,
+            marquee: None,
             grab: None,
             empty_press: None,
             history: History {
@@ -425,12 +437,13 @@ impl<S: EditScene> Editor<S> {
         self.active
     }
 
-    /// The selected objects, to highlight; none outside edit mode. At most one for now.
+    /// The selected objects, to highlight; none outside edit mode.
     pub fn selection(&self) -> &[ObjectId] {
         if self.active { &self.selected } else { &[] }
     }
 
-    /// The selected object that the fields and keys change; `None` outside edit mode.
+    /// The last chosen of the selected objects, which the fields show; `None` outside edit
+    /// mode.
     pub fn selected(&self) -> Option<ObjectId> {
         self.selection().last().copied()
     }
@@ -455,6 +468,7 @@ impl<S: EditScene> Editor<S> {
     fn choose_only(&mut self, object: Option<ObjectId>) {
         self.selected.clear();
         self.selected.extend(object);
+        self.anchor = object;
     }
 
     fn snapshot(&self, scene: &S) -> Snapshot<S::Layout> {
@@ -555,7 +569,7 @@ impl<S: EditScene> Editor<S> {
         let world = scene.world_mut();
         world.load_passive(&level.zones, level.unknown.clone());
         *sun = level.sun;
-        self.selected.clear();
+        self.choose_only(None);
         self.history.push(before);
         self.history.redo.clear();
     }
@@ -593,32 +607,57 @@ impl<S: EditScene> Editor<S> {
         added
     }
 
-    /// Whether `delete` would remove the selection: not if its group would have too few.
-    pub fn can_delete(&self, scene: &S) -> bool {
-        let selected = self.selected().and_then(|id| view(scene, id));
-        selected.is_some_and(|object| count(scene, object.group) > object.group.least)
+    /// The group that would have fewer than it needs without the selection.
+    fn short_after_delete(&self, scene: &S) -> Option<&'static Group> {
+        let selected = self.selection();
+        let groups = selected.iter().filter_map(|&id| view(scene, id));
+        groups.map(|object| object.group).find(|group| {
+            let same = selected.iter().filter(|&&id| {
+                view(scene, id).is_some_and(|other| std::ptr::eq(other.group, *group))
+            });
+            count(scene, group) < group.least + same.count()
+        })
     }
 
-    /// Deletes the selected object, if `can_delete`. Only in edit mode.
+    /// Why `delete` would not remove the selection, if a group would have too few.
+    pub(crate) fn delete_refusal(&self, scene: &S) -> Option<&'static str> {
+        self.short_after_delete(scene).map(|group| group.needed)
+    }
+
+    /// Whether `delete` would remove the selection: not if a group would have too few.
+    pub fn can_delete(&self, scene: &S) -> bool {
+        !self.selection().is_empty() && self.short_after_delete(scene).is_none()
+    }
+
+    /// Deletes the selected objects, all or, if `can_delete` says no, none. Only in edit
+    /// mode. One undo step.
     pub fn delete(&mut self, scene: &mut S) {
         if !self.can_delete(scene) {
+            if let Some(why) = self.delete_refusal(scene) {
+                log::warning("editor", format_args!("nothing deleted: {why}"));
+            }
             return;
         }
-        let Some(id) = self.selected() else {
-            return;
-        };
         self.end_step();
         self.edit(scene, |editor, scene| {
-            if scene.world_mut().passive.zones.remove(id) || scene.remove(id) {
-                editor.selected.retain(|&other| other != id);
-            }
+            editor
+                .selected
+                .retain(|&id| !(scene.world_mut().passive.zones.remove(id) || scene.remove(id)));
         });
         self.commit();
     }
 
-    /// Moves the selected object to `position`, within the limits of the other edits. Does
-    /// nothing outside edit mode. Part of the current undo step (see `commit`).
+    /// Moves the selected object to `position`, within the limits of the other edits; of
+    /// several, their common centre. Does nothing outside edit mode. Part of the current
+    /// undo step (see `commit`).
     pub fn set_position(&mut self, scene: &mut S, position: Vec3) {
+        if self.selection().len() > 1 {
+            let members = set::members(scene, &self.selected);
+            if let Some(centre) = self.selection_centre(scene) {
+                self.transform_set(scene, &members, centre, Quat::IDENTITY, position - centre);
+            }
+            return;
+        }
         if let Some(object) = self.selected().and_then(|id| view(scene, id)) {
             let pose = Pose {
                 position,
@@ -632,8 +671,12 @@ impl<S: EditScene> Editor<S> {
     /// Turns the selected object to yaw, pitch and roll in degrees (see
     /// `placement::euler_degrees`), lifting it if it would reach into the ground. One that
     /// only turns about the vertical gets the yaw, and keeps a tilt that it has from a level
-    /// file. Does nothing outside edit mode. Part of the current undo step.
+    /// file. Does nothing outside edit mode or with several objects, which are turned about
+    /// their centre by the keys and the gizmo. Part of the current undo step.
     pub fn set_angles(&mut self, scene: &mut S, angles: [f32; 3]) {
+        if self.selection().len() > 1 {
+            return;
+        }
         if let Some(object) = self.selected().and_then(|id| view(scene, id)) {
             let old = object.pose.rotation;
             let rotation = match object.turns {
@@ -676,10 +719,11 @@ impl<S: EditScene> Editor<S> {
         self.commit();
     }
 
-    /// What C centres the camera on: the selected object, or else what the scene says.
+    /// What C centres the camera on: the selected objects, or else what the scene says.
     pub fn centre(&self, scene: &S) -> Vec3 {
-        let selected = self.selected.last().and_then(|&id| view(scene, id));
-        selected.map_or_else(|| scene.centre(), |object| object.pose.position)
+        let selected = self.selected.iter().filter_map(|&id| view(scene, id));
+        let centre = set::centre_of(selected.map(|object| object.pose.position));
+        centre.unwrap_or_else(|| scene.centre())
     }
 
     /// The left button went down at `cursor`. Returns whether an object was grabbed;
@@ -698,20 +742,36 @@ impl<S: EditScene> Editor<S> {
             return false;
         };
         let offset = (pose.position - point) * Vec3::new(1.0, 0.0, 1.0);
-        self.choose_only(Some(object));
+        // A press on one of several keeps them, to drag them all.
+        let members = if self.selected.len() > 1 && self.selected.contains(&object) {
+            self.selected.retain(|&other| other != object);
+            self.selected.push(object);
+            self.anchor = Some(object);
+            set::members(scene, &self.selected)
+        } else {
+            self.choose_only(Some(object));
+            Vec::new()
+        };
         self.grab = Some(Grab {
             object,
             height: point.y,
             offset,
+            members,
+            press: cursor,
         });
         true
     }
 
     /// Moves the grabbed object with the cursor.
     pub fn drag(&mut self, scene: &mut S, ray: &Ray) {
-        let Some(grab) = self.grab else {
+        let Some(grab) = self.grab.take() else {
             return;
         };
+        self.drag_grabbed(scene, &grab, ray);
+        self.grab = Some(grab);
+    }
+
+    fn drag_grabbed(&mut self, scene: &mut S, grab: &Grab, ray: &Ray) {
         let Some(point) = ray.on_plane(grab.height) else {
             return;
         };
@@ -719,6 +779,13 @@ impl<S: EditScene> Editor<S> {
             return;
         };
         let (pose, target) = (object.pose, point + grab.offset);
+        if let Some(start) = grab.members.iter().find(|m| m.id == grab.object) {
+            let start = start.start.position;
+            let by = Vec3::new(target.x - start.x, 0.0, target.z - start.z);
+            let turn = Quat::IDENTITY;
+            self.transform_set(scene, &grab.members, Vec3::ZERO, turn, by);
+            return;
+        }
         let moved = clamped(
             Pose {
                 position: Vec3::new(target.x, pose.position.y, target.z),
@@ -735,9 +802,16 @@ impl<S: EditScene> Editor<S> {
     /// The left button went up (at `cursor`), or the drag has to end without one.
     pub fn release(&mut self, cursor: Option<(f64, f64)>) {
         // A drag is one undo step; a field being edited ends its own (see `editor_ui`).
-        let dragged = self.grab.take().is_some();
-        if self.handle.take().is_some() || dragged {
+        let grab = self.grab.take();
+        if self.handle.take().is_some() || grab.is_some() {
             self.history.merging = false;
+        }
+        self.marquee = None;
+        if let (Some(grab), Some((x, y))) = (&grab, cursor)
+            && !grab.members.is_empty()
+            && (grab.press.0 - x).hypot(grab.press.1 - y) < CLICK_SLOP
+        {
+            self.choose_only(Some(grab.object));
         }
         if let (Some((x, y)), Some((now_x, now_y))) = (self.empty_press.take(), cursor)
             && (now_x - x).hypot(now_y - y) < CLICK_SLOP
@@ -752,16 +826,44 @@ impl<S: EditScene> Editor<S> {
         scene.reset();
     }
 
-    /// Carries out a key command on the selected object. Only in edit mode.
+    /// Carries out a key command on the selection; several turn about their common centre,
+    /// about the axes of the last chosen. Only in edit mode.
     pub fn command(&mut self, scene: &mut S, command: Command) {
         self.commit();
-        if let Some(object) = self.selected().and_then(|id| view(scene, id))
+        if self.selection().len() > 1 {
+            self.command_set(scene, command);
+        } else if let Some(object) = self.selected().and_then(|id| view(scene, id))
             && let Some(pose) = transformed(&object, command)
         {
             let id = object.id;
             self.edit(scene, |_, scene| place(scene, id, pose));
         }
         self.commit();
+    }
+
+    fn command_set(&mut self, scene: &mut S, command: Command) {
+        let Some(last) = self.selected().and_then(|id| view(scene, id)) else {
+            return;
+        };
+        let free = self.all_free(scene);
+        let own = last.pose.rotation;
+        let about = |axis: Vec3, angle| Quat::from_axis_angle((own * axis).normalize(), angle);
+        let (mut turn, mut by) = (Quat::IDENTITY, Vec3::ZERO);
+        match command {
+            Command::Raise => by.y = HEIGHT_STEP,
+            Command::Lower => by.y = -HEIGHT_STEP,
+            Command::YawLeft => turn = Quat::from_rotation_y(ANGLE_STEP),
+            Command::YawRight => turn = Quat::from_rotation_y(-ANGLE_STEP),
+            Command::RollLeft if free => turn = about(Vec3::X, -ANGLE_STEP),
+            Command::RollRight if free => turn = about(Vec3::X, ANGLE_STEP),
+            Command::PitchUp if free => turn = about(Vec3::Z, ANGLE_STEP),
+            Command::PitchDown if free => turn = about(Vec3::Z, -ANGLE_STEP),
+            _ => return,
+        }
+        let members = set::members(scene, &self.selected);
+        if let Some(centre) = self.selection_centre(scene) {
+            self.transform_set(scene, &members, centre, turn, by);
+        }
     }
 
     /// Enter: from edit mode, runs what is on screen; while running, goes back to the
@@ -794,6 +896,10 @@ impl<S: EditScene> Editor<S> {
         }
         let selected = self.selected().and_then(|id| view(scene, id));
         let name = selected.map_or(Name::Own("nothing"), |object| object.name);
+        let several = self.selection().len();
+        if several > 1 {
+            return format!("EDIT (E resume, Enter start) | selected: {several} objects{more}");
+        }
         format!("EDIT (E resume, Enter start) | selected: {name}{more}")
     }
 }
