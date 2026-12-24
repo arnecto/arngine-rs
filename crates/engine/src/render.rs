@@ -152,6 +152,8 @@ pub struct SceneView<'a> {
 /// What a frame took, in CPU time, and drew (in all passes, without the UI).
 #[derive(Clone, Copy, Debug)]
 pub struct FrameCost {
+    /// Waiting for the surface (`Gpu::acquire`).
+    pub acquire: Duration,
     /// The engine's own uploads.
     pub uploads: Duration,
     pub encode: Duration,
@@ -425,6 +427,7 @@ impl SceneRenderer {
         ui: Option<&mut UiLayer>,
     ) -> FrameCost {
         let start = Instant::now();
+        let acquire = frame.waited;
         let texture = &frame.texture.texture;
         let size = (texture.width(), texture.height());
         let mut shades = GroundShades::default();
@@ -526,6 +529,7 @@ impl SceneRenderer {
         let start = Instant::now();
         self.gpu.present(frame);
         FrameCost {
+            acquire,
             uploads,
             encode,
             submit,

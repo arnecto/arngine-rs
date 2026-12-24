@@ -29,6 +29,7 @@ use crate::editor::gizmo::{Camera, GizmoView, Tool};
 use crate::editor::{EditScene, Editor, Spawn};
 use crate::editor_settings::{self, PanelLayout, Settings, ThemeName};
 use crate::level::files::LevelFiles;
+#[cfg(test)]
 use crate::level::message::Message;
 use crate::log::{self, Log};
 use crate::sun::Sun;
@@ -59,13 +60,7 @@ impl Tab {
     }
 }
 
-/// What became of the data files of the scene's module, for the inspector and the status bar.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DataReport<'a> {
-    pub title: &'static str,
-    /// One of each file; without any, nothing is shown.
-    pub lines: &'a [Message],
-}
+pub use crate::level::message::DataReport;
 
 /// What the panels need to know about the frame they are drawn in.
 #[derive(Clone, Copy, Debug)]

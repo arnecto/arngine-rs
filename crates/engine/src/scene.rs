@@ -15,6 +15,7 @@ use glam::{Quat, Vec3};
 use crate::base::Pose;
 use crate::game::{Context, ContextMut, ModuleEvent, stage, stage_mut};
 use crate::hash::Fnv1a64;
+use crate::hot_reload::FileSet;
 use crate::level::{Level, LevelObject};
 use crate::object::{self, Catalog, ObjectKind, PropertyKind, Stands, Value};
 use crate::obstacle;
@@ -29,7 +30,7 @@ mod objects;
 
 pub use app::SceneApp;
 use modules::Modules;
-pub use modules::SceneModule;
+pub use modules::{KeyAction, KeyContext, LayerFrame, MAX_MODULES, SceneModule};
 pub use objects::{Layout, SceneObject};
 use objects::{change_to, insert_prop, is_called, keep_only_ones, next_number, prop_spec};
 
@@ -90,9 +91,20 @@ impl Scene {
     }
 
     /// A scene with these modules, in this order, which is part of a run. Its catalog is
-    /// theirs joined with the engine's; an error if they cannot be joined. It begins with
-    /// the objects of the modules' `start`.
+    /// theirs joined with the engine's; an error if they cannot be joined, or if there are
+    /// more modules than `MAX_MODULES` or more files to watch than `FileSet::MAX`. It
+    /// begins with the objects of the modules' `start`.
     pub(crate) fn with_modules(modules: Vec<Box<dyn SceneModule>>) -> Result<Self, String> {
+        if modules.len() > MAX_MODULES {
+            return Err(format!("there can be {MAX_MODULES} modules at most"));
+        }
+        let files: usize = modules.iter().map(|m| m.watch_list().files.len()).sum();
+        if files > FileSet::MAX {
+            let most = FileSet::MAX;
+            return Err(format!(
+                "the modules watch {files} files; {most} can be watched"
+            ));
+        }
         let mut parts: Vec<&'static Catalog> = modules.iter().map(|m| m.catalog()).collect();
         parts.push(&obstacle::CATALOG);
         let mut scene = Self::with_catalog(object::join(&parts)?);

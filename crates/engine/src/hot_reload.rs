@@ -26,7 +26,7 @@ pub(crate) const DEBOUNCE: Duration = Duration::from_millis(120);
 pub struct WatchList {
     /// Names of its shader files in `shaders/`. A change of one reloads the shaders as a
     /// whole.
-    pub shaders: &'static [&'static str],
+    pub shaders: Vec<&'static str>,
     /// Data files of its own, relative to the assets directory; at most `FileSet::MAX`.
     pub files: Vec<PathBuf>,
 }
@@ -264,7 +264,7 @@ mod tests {
 
     fn files() -> WatchedFiles {
         let list = WatchList {
-            shaders: &["mesh.wgsl", "more.wgsl"],
+            shaders: vec!["mesh.wgsl", "more.wgsl"],
             files: ["one.json", "two.json"]
                 .map(|name| Path::new("data").join(name))
                 .to_vec(),

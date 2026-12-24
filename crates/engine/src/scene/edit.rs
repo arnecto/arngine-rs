@@ -102,8 +102,8 @@ impl EditScene for Scene {
         subject.map_or(Vec3::ZERO, |pose| pose.position)
     }
 
-    fn status(&self, _editing: bool, _selected: Option<ObjectId>) -> String {
-        String::new()
+    fn status(&self, editing: bool, selected: Option<ObjectId>) -> String {
+        self.modules.status(editing, selected)
     }
 }
 

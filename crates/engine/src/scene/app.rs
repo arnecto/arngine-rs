@@ -5,27 +5,27 @@
 //! camera of the frame before, the scene is drawn, and then a grabbed object follows the
 //! cursor.
 
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 use winit::window::Window;
 
-use super::{Scene, SceneModule};
+use super::{KeyAction, KeyContext, LayerFrame, MAX_MODULES, Scene, SceneModule};
 use crate::app::{App, KeyPress};
 use crate::assets::Folders;
 use crate::base::Pose;
 use crate::fly_camera::{self, FlyInput};
 use crate::game::{ModuleEvent, Stage};
 use crate::gpu::{Gpu, RenderOptions};
-use crate::hot_reload::WatchList;
-#[cfg(not(feature = "editor"))]
-use crate::input::KeyCode;
-use crate::input::{Binding, Input};
+use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
+use crate::input::{Binding, Input, KeyCode};
 use crate::level;
 use crate::log;
 use crate::obstacle::ObstacleKind;
-use crate::render::{self, SceneRenderer, SceneView};
+use crate::render::{self, RenderLayer, SceneRenderer, SceneView, Stage as DrawStage};
+use crate::stats::DrawCount;
 use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
 use crate::view_camera::ViewCamera;
@@ -36,7 +36,15 @@ use crate::{
     editor::{Editor, Spawn, gizmo::Camera, keys},
     editor_ui,
     level::files::LevelFiles,
+    level::message::Message,
 };
+
+/// Fills the unused places of the array of layers.
+struct NoLayer;
+
+impl RenderLayer for NoLayer {
+    fn draw(&self, _stage: DrawStage, _pass: &mut wgpu::RenderPass<'_>, _counted: &mut DrawCount) {}
+}
 
 /// A `Scene` with what shows and edits it. Without a window only the scene, the editor and
 /// the keys work.
@@ -45,6 +53,11 @@ pub struct SceneApp {
     /// A level was loaded, so putting it back sets the modules' things in motion.
     level_loaded: bool,
     camera: ViewCamera,
+    /// Those of the free camera and of the modules.
+    bindings: &'static [Binding],
+    /// The modules' lines for the panels, copied when they change.
+    #[cfg(feature = "editor")]
+    report: Vec<Message>,
     renderer: Option<Box<SceneRenderer>>,
     /// The light of the level. The renderer is given it for each frame.
     sun: Sun,
@@ -89,7 +102,11 @@ impl SceneApp {
         let sun = Sun::default();
         #[cfg(feature = "editor")]
         let files = LevelFiles::new(folders.scenes.clone(), None, &scene, sun);
+        let bindings = scene.modules.bindings(&fly_camera::BINDINGS);
         Self {
+            bindings,
+            #[cfg(feature = "editor")]
+            report: Vec::new(),
             scene,
             level_loaded: false,
             camera: ViewCamera::new(),
@@ -131,27 +148,86 @@ impl SceneApp {
         camera.camera((config.width as f32, config.height as f32))
     }
 
-    /// Without the editor: R and Enter begin again, C looks at the middle.
+    /// Without the editor: R begins again, Enter sets things in motion, too, and C looks at
+    /// the middle; the other keys are the modules'.
     #[cfg(not(feature = "editor"))]
-    fn scene_key(&mut self, key: KeyCode) {
+    fn scene_key(&mut self, key: KeyCode, repeat: bool) {
         match key {
-            KeyCode::KeyR | KeyCode::Enter | KeyCode::NumpadEnter => self.scene.reset(),
-            KeyCode::KeyC => self.camera.centre_view(Vec3::ZERO),
-            _ => {}
+            KeyCode::KeyR if !repeat => self.scene.reset(),
+            KeyCode::Enter | KeyCode::NumpadEnter if !repeat => {
+                self.scene.reset();
+                self.scene.begin();
+            }
+            KeyCode::KeyC if !repeat => self.camera.centre_view(Vec3::ZERO),
+            _ => {
+                self.module_key(key, repeat);
+            }
         }
+    }
+
+    /// Offers a key to the modules, in their order, and does what the first that uses it
+    /// wants; whether one did.
+    fn module_key(&mut self, key: KeyCode, repeat: bool) -> bool {
+        let context = KeyContext {
+            editing: self.is_editing(),
+            repeat,
+            selected: self.selected(),
+        };
+        let mut modules = self.scene.modules.0.iter_mut();
+        let Some(action) = modules.find_map(|module| module.key(key, &context)) else {
+            return false;
+        };
+        if let KeyAction::Set {
+            id,
+            property,
+            value,
+            undo_step,
+        } = action
+        {
+            #[cfg(feature = "editor")]
+            if undo_step {
+                self.editor.commit();
+                self.editor.set_value(&mut self.scene, id, property, value);
+                self.editor.commit();
+                return true;
+            }
+            #[cfg(not(feature = "editor"))]
+            let _ = undo_step;
+            self.scene.set_value(id, property, value);
+        }
+        true
+    }
+
+    /// The object the camera follows and where it is: the one it was told, else the
+    /// modules' own choice.
+    fn followed(&self) -> Option<(ObjectId, Pose)> {
+        let at = |id| Some((id, self.scene.pose(id)?));
+        let told = self.camera.follow().and_then(at);
+        told.or_else(|| self.scene.subject().and_then(at))
+    }
+
+    /// Copies the modules' lines for the panels if they have changed; their title.
+    #[cfg(feature = "editor")]
+    fn refresh_report(&mut self) -> &'static str {
+        let modules = &self.scene.modules.0;
+        let lines = modules.iter().flat_map(|module| module.report().lines);
+        if !lines.clone().eq(self.report.iter()) {
+            self.report.clear();
+            self.report.extend(lines.cloned());
+        }
+        let mut reports = modules.iter().map(|module| module.report());
+        let first = reports.find(|report| !report.lines.is_empty());
+        first.map_or("Data", |report| report.title)
     }
 }
 
 impl App for SceneApp {
     fn bindings(&self) -> &'static [Binding] {
-        &fly_camera::BINDINGS
+        self.bindings
     }
 
     fn watch_list(&self) -> WatchList {
-        WatchList {
-            shaders: &[render::SHADER_FILE],
-            files: Vec::new(),
-        }
+        self.scene.modules.watch_list(render::SHADER_FILE)
     }
 
     fn create_renderer(
@@ -159,11 +235,14 @@ impl App for SceneApp {
         window: Arc<Window>,
         options: RenderOptions,
         assets_dir: Option<PathBuf>,
-        _measure: bool,
+        measure: bool,
     ) -> Result<(), String> {
         let has_assets = assets_dir.is_some();
         let mut renderer = SceneRenderer::new(window, options, assets_dir)?;
         renderer.prepare_props(ObstacleKind::ALL.map(ObstacleKind::half_extents));
+        for module in &mut self.scene.modules.0 {
+            module.create_layer(&self.scene.world, &renderer, measure)?;
+        }
         self.renderer = Some(Box::new(renderer));
         // Without the folder the window has reported it.
         if has_assets && let Err(error) = self.reload_shader() {
@@ -182,8 +261,20 @@ impl App for SceneApp {
             .is_some_and(|renderer| renderer.ready())
     }
 
-    fn step(&mut self, _input: &Input) {
+    fn step(&mut self, input: &Input) {
         if !self.is_editing() {
+            for module in &mut self.scene.modules.0 {
+                module.drive(input);
+            }
+            self.scene.advance();
+        }
+    }
+
+    fn scripted_step(&mut self, tick: u64) {
+        if !self.is_editing() {
+            for module in &mut self.scene.modules.0 {
+                module.scripted(tick);
+            }
             self.scene.advance();
         }
     }
@@ -199,6 +290,7 @@ impl App for SceneApp {
 
     #[cfg(feature = "editor")]
     fn build_ui(&mut self, layer: &mut UiLayer, window: &Window, seconds: f32) -> bool {
+        let title = self.refresh_report();
         let Self {
             scene,
             camera,
@@ -207,6 +299,7 @@ impl App for SceneApp {
             editor,
             files,
             panels,
+            report,
             ..
         } = self
         else {
@@ -232,8 +325,8 @@ impl App for SceneApp {
                 sun,
                 files,
                 data: editor_ui::DataReport {
-                    title: "Data",
-                    lines: &[],
+                    title,
+                    lines: report,
                 },
             };
             focus |= panels.show(ui, model, frame).focus;
@@ -256,19 +349,18 @@ impl App for SceneApp {
 
     fn render(&mut self, ui: Option<&mut UiLayer>) {
         let editing = self.is_editing();
+        for module in &mut self.scene.modules.0 {
+            module.before_frame(&mut self.scene.world, editing);
+        }
         let highlight = self.selected();
+        self.camera.set_editing(editing);
+        let subject = self.followed();
         let Some(renderer) = &mut self.renderer else {
             return;
         };
         let Some(frame) = renderer.gpu_mut().acquire() else {
             return;
         };
-        self.camera.set_editing(editing);
-        let subject = self
-            .camera
-            .follow()
-            .or_else(|| self.scene.subject())
-            .and_then(|id| Some((id, self.scene.pose(id)?)));
         // With nothing to follow it looks at the middle of the ground.
         let pose = subject.map_or(
             Pose {
@@ -280,14 +372,40 @@ impl App for SceneApp {
         let time = self.scene.world().time();
         let (eye, target) = self.camera.update(subject.map(|(id, _)| id), pose, time);
         renderer.sun = self.sun;
+        let info = LayerFrame {
+            gpu: renderer.gpu(),
+            followed: subject.map(|(id, _)| id),
+            highlight,
+            focus: pose.position,
+        };
+        for module in &mut self.scene.modules.0 {
+            if !module.prepare(&self.scene.world, &info) {
+                return;
+            }
+        }
         let view = SceneView {
             eye,
             target,
             focus: pose.position,
-            props: self.scene.world().props(),
+            props: self.scene.world.props(),
             highlight,
         };
-        renderer.render(frame, &view, &[], ui);
+        let mut layers: [&dyn RenderLayer; MAX_MODULES] = [&NoLayer; MAX_MODULES];
+        let mut count = 0;
+        for layer in self
+            .scene
+            .modules
+            .0
+            .iter()
+            .filter_map(|module| module.layer())
+        {
+            layers[count] = layer;
+            count += 1;
+        }
+        let cost = renderer.render(frame, &view, &layers[..count], ui);
+        for module in &mut self.scene.modules.0 {
+            module.drawn(&cost);
+        }
     }
 
     /// A grabbed object stays under a still cursor while the camera moves.
@@ -310,7 +428,7 @@ impl App for SceneApp {
         keys::holds(&self.editor, press, input)
     }
 
-    /// The editor's keys (`editor::keys`); the scene adds none.
+    /// The editor's keys (`editor::keys`), then the modules'.
     #[cfg(feature = "editor")]
     fn key(&mut self, press: KeyPress, input: &mut Input) -> Option<String> {
         if !press.pressed {
@@ -323,7 +441,14 @@ impl App for SceneApp {
             sun: Some(&mut self.sun),
         };
         match keys::press(target, press, input) {
-            keys::Pressed::Restarted | keys::Pressed::Unused => None,
+            keys::Pressed::Restarted => None,
+            keys::Pressed::Unused => {
+                if self.module_key(press.key, press.repeat) {
+                    self.status()
+                } else {
+                    None
+                }
+            }
             keys::Pressed::Used => self.status(),
             keys::Pressed::Centre(point) => {
                 self.camera.centre_view(point);
@@ -334,8 +459,8 @@ impl App for SceneApp {
 
     #[cfg(not(feature = "editor"))]
     fn key(&mut self, press: KeyPress, _input: &mut Input) -> Option<String> {
-        if press.pressed && !press.repeat {
-            self.scene_key(press.key);
+        if press.pressed {
+            self.scene_key(press.key, press.repeat);
         }
         None
     }
@@ -378,9 +503,26 @@ impl App for SceneApp {
         let Some(renderer) = &mut self.renderer else {
             return Ok(());
         };
+        // All or nothing: the engine's pipelines and those of the modules fit together.
         let pipelines = renderer.build_pipelines()?;
+        for module in &mut self.scene.modules.0 {
+            module.load_shader(renderer)?;
+        }
         renderer.use_pipelines(pipelines);
+        for module in &mut self.scene.modules.0 {
+            module.use_shader();
+        }
         Ok(())
+    }
+
+    fn files_changed(&mut self, files: FileSet, ready: ReadyChanges) {
+        let Scene { modules, world, .. } = &mut self.scene;
+        modules.files_changed(world, files, ready.first_change);
+    }
+
+    fn take_measurements(&mut self) -> Option<Box<dyn Any>> {
+        let mut modules = self.scene.modules.0.iter_mut();
+        modules.find_map(|module| module.take_measurements())
     }
 }
 
@@ -468,7 +610,6 @@ impl Stage for SceneApp {
 mod tests {
     use super::*;
     use crate::editor::EditScene;
-    use crate::input::KeyCode;
 
     fn app() -> SceneApp {
         SceneApp::new(&Folders::default())

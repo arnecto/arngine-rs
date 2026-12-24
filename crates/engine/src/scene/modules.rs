@@ -2,6 +2,7 @@
 //! system that its world is stepped with.
 
 use std::any::Any;
+use std::time::Instant;
 
 use glam::Vec3;
 use rapier3d::prelude::{ContactModificationContext, PairFilterContext, PhysicsHooks, SolverFlags};
@@ -9,10 +10,54 @@ use rapier3d::prelude::{ContactModificationContext, PairFilterContext, PhysicsHo
 use super::SceneObject;
 use crate::base::Pose;
 use crate::game::ModuleEvent;
+use crate::gpu::Gpu;
 use crate::hash::Fnv1a64;
+use crate::hot_reload::{FileSet, WatchList};
+use crate::input::{Binding, Input, KeyCode};
 use crate::level::Level;
-use crate::object::Catalog;
+use crate::level::message::DataReport;
+use crate::object::{Catalog, Value};
+use crate::render::{FrameCost, RenderLayer, SceneRenderer};
 use crate::world::{ObjectId, System, World};
+
+/// The most modules a scene can have.
+pub const MAX_MODULES: usize = 8;
+
+/// What a module is told before a frame is drawn.
+#[derive(Clone, Copy)]
+pub struct LayerFrame<'a> {
+    pub gpu: &'a Gpu,
+    /// The object that the camera follows.
+    pub followed: Option<ObjectId>,
+    /// The object to show as selected.
+    pub highlight: Option<ObjectId>,
+    /// The point the scene is about, on which the shadow maps are centred.
+    pub focus: Vec3,
+}
+
+/// Where a key was pressed.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyContext {
+    /// Whether the editor is open.
+    pub editing: bool,
+    pub repeat: bool,
+    pub selected: Option<ObjectId>,
+}
+
+/// What a module wants done for a key that it has used; the layout is the scene's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    /// Changes a property of an object. With `undo_step` the editor can take it back, as a
+    /// step of its own.
+    Set {
+        id: ObjectId,
+        property: &'static str,
+        value: Value,
+        undo_step: bool,
+    },
+    /// The module has done all there is to do.
+    Done,
+}
 
 /// Things of its own kinds in a `Scene`, which move them. The scene owns the layout, the
 /// plain data that says which there are and where; the module makes the bodies of the
@@ -63,6 +108,86 @@ pub trait SceneModule: System + Any + Sync {
     fn subject(&self) -> Option<ObjectId> {
         None
     }
+
+    // The window. None of this is called without one, except `before_frame`, `watch_list`,
+    // `file_changed`, `report`, `bindings`, `drive`, `scripted`, `key`, `status` and
+    // `take_measurements`.
+
+    /// Makes what the module draws with, once the renderer exists. `measure` asks for the
+    /// renderer's part of `take_measurements`. `load_shader` and `use_shader` follow.
+    fn create_layer(
+        &mut self,
+        _world: &World,
+        _renderer: &SceneRenderer,
+        _measure: bool,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Builds its pipelines from the shader files as they are now, and keeps them aside;
+    /// those in use stay.
+    fn load_shader(&mut self, _renderer: &SceneRenderer) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Puts the pipelines of the last `load_shader` to use. Called only if the engine's and
+    /// every module's could be built.
+    fn use_shader(&mut self) {}
+
+    /// Once per frame, before it is drawn, with or without a window.
+    fn before_frame(&mut self, _world: &mut World, _editing: bool) {}
+
+    /// Brings what is drawn up to date; `false` skips the frame.
+    fn prepare(&mut self, _world: &World, _frame: &LayerFrame) -> bool {
+        true
+    }
+
+    /// What it draws.
+    fn layer(&self) -> Option<&dyn RenderLayer> {
+        None
+    }
+
+    /// What the frame that was just drawn took.
+    fn drawn(&mut self, _cost: &FrameCost) {}
+
+    /// Its shader files and data files, which must not change while the program runs.
+    fn watch_list(&self) -> WatchList {
+        WatchList::default()
+    }
+
+    /// The file at `index` of its `watch_list().files` changed, first at `first_change`.
+    fn file_changed(&mut self, _world: &mut World, _index: usize, _first_change: Instant) {}
+
+    /// What became of its data files.
+    fn report(&self) -> DataReport<'_> {
+        DataReport::default()
+    }
+
+    /// The held actions it adds to those of the free camera.
+    fn bindings(&self) -> &'static [Binding] {
+        &[]
+    }
+
+    /// The input of the next step, in a program without a game.
+    fn drive(&mut self, _input: &Input) {}
+
+    /// The input of the step `tick` of a scripted run.
+    fn scripted(&mut self, _tick: u64) {}
+
+    /// A key that the editor does not use; `None` if the module does not use it either.
+    fn key(&mut self, _key: KeyCode, _context: &KeyContext) -> Option<KeyAction> {
+        None
+    }
+
+    /// What it adds to the status line, starting with a separator.
+    fn status(&self, _editing: bool, _selected: Option<ObjectId>) -> String {
+        String::new()
+    }
+
+    /// What it has measured, once the window has closed; its own type.
+    fn take_measurements(&mut self) -> Option<Box<dyn Any>> {
+        None
+    }
 }
 
 /// The systems of a scene's modules, in the order of the modules. The step and the hash go
@@ -70,6 +195,63 @@ pub trait SceneModule: System + Any + Sync {
 /// bits it gives without this. The order is part of a run.
 #[derive(Default)]
 pub(super) struct Modules(pub(super) Vec<Box<dyn SceneModule>>);
+
+impl Modules {
+    /// The shader files of the engine and of the modules, each once, and the data files of
+    /// the modules, in their order.
+    pub(super) fn watch_list(&self, engine_shader: &'static str) -> WatchList {
+        let mut joined = WatchList {
+            shaders: vec![engine_shader],
+            files: Vec::new(),
+        };
+        for module in &self.0 {
+            let list = module.watch_list();
+            for shader in list.shaders {
+                if !joined.shaders.contains(&shader) {
+                    joined.shaders.push(shader);
+                }
+            }
+            joined.files.extend(list.files);
+        }
+        joined
+    }
+
+    /// Tells each module which of its files are in `files`, a set of the joined list.
+    pub(super) fn files_changed(
+        &mut self,
+        world: &mut World,
+        files: FileSet,
+        first_change: Instant,
+    ) {
+        let mut first = 0;
+        for module in &mut self.0 {
+            let count = module.watch_list().files.len();
+            for index in 0..count {
+                if files.contains(first + index) {
+                    module.file_changed(world, index, first_change);
+                }
+            }
+            first += count;
+        }
+    }
+
+    /// `base` and then the actions of the modules. Leaked if a module has any.
+    pub(super) fn bindings(&self, base: &'static [Binding]) -> &'static [Binding] {
+        if self.0.iter().all(|module| module.bindings().is_empty()) {
+            return base;
+        }
+        let added = self.0.iter().flat_map(|module| module.bindings());
+        base.iter().chain(added).copied().collect::<Vec<_>>().leak()
+    }
+
+    #[cfg(any(test, feature = "editor"))]
+    pub(super) fn status(&self, editing: bool, selected: Option<ObjectId>) -> String {
+        let parts = self.0.iter();
+        parts
+            .map(|module| module.status(editing, selected))
+            .collect()
+    }
+}
 
 impl System for Modules {
     fn before_step(&mut self, world: &mut World) {
@@ -235,6 +417,86 @@ mod tests {
             Box::new(Ball::new(&mut world, 5.0, false)),
         ];
         run(world, &mut Modules(modules)).0
+    }
+
+    /// A module with files and keys of its own, which notes what it is told.
+    struct Listener {
+        shader: &'static str,
+        files: usize,
+        told: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+    }
+
+    impl System for Listener {
+        fn before_step(&mut self, _world: &mut World) {}
+
+        fn after_step(&mut self, _world: &mut World) {}
+
+        fn hash(&self, _world: &World, _hasher: &mut Fnv1a64) {}
+    }
+
+    impl SceneModule for Listener {
+        fn catalog(&self) -> &'static Catalog {
+            &crate::obstacle::CATALOG
+        }
+
+        fn build(&mut self, _world: &mut World, _objects: &[SceneObject]) {}
+
+        fn change(&mut self, _world: &mut World, _objects: &[SceneObject]) {}
+
+        fn put(&mut self, _world: &mut World, _id: ObjectId, _pose: Pose) {}
+
+        fn pose(&self, _world: &World, _id: ObjectId) -> Option<Pose> {
+            None
+        }
+
+        fn movers(&self, _world: &World, _each: &mut dyn FnMut(ObjectId, Vec3)) {}
+
+        fn watch_list(&self) -> WatchList {
+            WatchList {
+                shaders: vec!["scene.wgsl", self.shader],
+                files: vec![self.shader.into(); self.files],
+            }
+        }
+
+        fn file_changed(&mut self, _world: &mut World, index: usize, _first_change: Instant) {
+            self.told.lock().expect("no panic").push(index);
+        }
+
+        fn bindings(&self) -> &'static [Binding] {
+            const HONK: &[Binding] = &[Binding::new("honk", &[KeyCode::KeyH])];
+            HONK
+        }
+
+        fn status(&self, _editing: bool, _selected: Option<ObjectId>) -> String {
+            format!(" | {}", self.shader)
+        }
+    }
+
+    #[test]
+    fn the_lists_are_joined_and_a_file_goes_to_its_module() {
+        let told = [(); 2].map(|()| std::sync::Arc::<std::sync::Mutex<Vec<usize>>>::default());
+        let listener = |shader, files, at: usize| -> Box<dyn SceneModule> {
+            Box::new(Listener {
+                shader,
+                files,
+                told: told[at].clone(),
+            })
+        };
+        let mut modules = Modules(vec![listener("a.wgsl", 2, 0), listener("b.wgsl", 3, 1)]);
+        let list = modules.watch_list("scene.wgsl");
+        assert_eq!(list.shaders, ["scene.wgsl", "a.wgsl", "b.wgsl"]);
+        assert_eq!(list.files.len(), 5);
+        assert_eq!(list.files[2], std::path::PathBuf::from("b.wgsl"));
+        for index in [1, 2, 4] {
+            modules.files_changed(&mut world(), FileSet::one(index), Instant::now());
+        }
+        assert_eq!(*told[0].lock().expect("no panic"), [1]);
+        assert_eq!(*told[1].lock().expect("no panic"), [0, 2]);
+        const BASE: &[Binding] = &[Binding::new("up", &[KeyCode::Space])];
+        let joined = modules.bindings(BASE);
+        let names: Vec<_> = joined.iter().map(|binding| binding.action).collect();
+        assert_eq!(names, ["up", "honk", "honk"]);
+        assert_eq!(modules.status(false, None), " | a.wgsl | b.wgsl");
     }
 
     #[test]

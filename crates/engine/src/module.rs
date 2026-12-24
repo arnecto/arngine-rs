@@ -113,8 +113,8 @@ pub mod editor_ui {
 
 pub mod scene {
     pub use crate::scene::{
-        GROUND, GROUND_CENTRE, Layout, Scene, SceneApp, SceneModule, SceneObject, module,
-        module_mut,
+        GROUND, GROUND_CENTRE, KeyAction, KeyContext, LayerFrame, Layout, MAX_MODULES, Scene,
+        SceneApp, SceneModule, SceneObject, module, module_mut,
     };
 }
 
@@ -127,7 +127,7 @@ pub mod level {
     pub mod files {
         #[cfg(feature = "editor")]
         pub use crate::level::files::LevelFiles;
-        pub use crate::level::message::Message;
+        pub use crate::level::message::{DataReport, Message};
     }
 }
 

@@ -278,7 +278,7 @@ impl App for CarApp {
     /// order of the car list.
     fn watch_list(&self) -> WatchList {
         WatchList {
-            shaders: &[render::SHADER_FILE, car_renderer::SHADER_FILE],
+            shaders: vec![render::SHADER_FILE, car_renderer::SHADER_FILE],
             files: CarType::all()
                 .map(|car_type| PathBuf::from(car_type.data_file()))
                 .collect(),

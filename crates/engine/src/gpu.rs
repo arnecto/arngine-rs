@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use winit::window::Window;
 
@@ -124,6 +125,8 @@ impl std::error::Error for CaptureError {}
 /// An acquired surface texture; pass it back to `Gpu::present`.
 pub struct Frame {
     pub texture: wgpu::SurfaceTexture,
+    /// How long `acquire` took.
+    pub(crate) waited: Duration,
     reconfigure_after: bool,
 }
 
@@ -188,6 +191,7 @@ impl Gpu {
     /// Acquires the next frame. `None` when the surface is temporarily unavailable.
     pub fn acquire(&mut self) -> Option<Frame> {
         use wgpu::CurrentSurfaceTexture as Cst;
+        let start = Instant::now();
         let (texture, reconfigure_after) = match self.surface.get_current_texture() {
             Cst::Success(frame) => (frame, false),
             // Usable this frame; the surface must be reconfigured only after the frame
@@ -207,6 +211,7 @@ impl Gpu {
         }
         Some(Frame {
             texture,
+            waited: start.elapsed(),
             reconfigure_after,
         })
     }
