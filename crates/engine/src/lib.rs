@@ -26,6 +26,7 @@ mod editor;
 mod editor_settings;
 #[cfg(feature = "editor")]
 mod editor_ui;
+mod effects;
 mod environment;
 mod fly_camera;
 mod follow_camera;
@@ -64,6 +65,7 @@ mod zone;
 
 pub use audio::{LoopId, PlayParams, SoundId};
 pub use base::Pose;
+pub use effects::BuiltinEffect;
 pub use game::{
     Error, Event, Game, Headless, ModuleEvent, Panel, Place, PlayerId, Program, SaveValue, Setup,
     Tick, TimerId, Ui,

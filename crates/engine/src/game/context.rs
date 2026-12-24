@@ -10,6 +10,7 @@ use super::save::SaveValue;
 use super::state::{Request, State, level_error};
 use crate::audio::{LoopId, PlayParams, SoundId};
 use crate::base::Pose;
+use crate::effects::BuiltinEffect;
 use crate::scene::SceneApp;
 use crate::world::ObjectId;
 
@@ -48,6 +49,28 @@ impl ContextMut for Tick<'_> {
         self.app
     }
 }
+
+/// The switches of the engine's effects, which are on at first. A switch holds until it is
+/// set again, also over a restart and another level. Effects only look: they never change a
+/// run.
+macro_rules! effect_commands {
+    ($context:ident) => {
+        impl $context<'_> {
+            /// Switches all effects, those the engine emits by itself included.
+            pub fn set_effects(&mut self, on: bool) {
+                self.app.set_effects(on);
+            }
+
+            /// Switches one of the engine's effects, for example the sparks.
+            pub fn set_effect(&mut self, effect: BuiltinEffect, on: bool) {
+                self.app.set_effect(effect, on);
+            }
+        }
+    };
+}
+
+effect_commands!(Setup);
+effect_commands!(Tick);
 
 impl Setup<'_> {
     /// Loads the level called `name`: a file of the folder of levels, without `.json`. A

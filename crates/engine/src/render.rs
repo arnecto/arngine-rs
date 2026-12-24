@@ -29,6 +29,7 @@ use crate::world::{ObjectId, Prop};
 
 pub(crate) mod mesh;
 pub(crate) mod models;
+pub(crate) mod particles;
 mod pipeline;
 mod props;
 mod shade;

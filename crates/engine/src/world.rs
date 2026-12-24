@@ -192,6 +192,12 @@ impl Solid {
         self.collider
     }
 
+    /// The box around it where it was last put: where its middle is, and its half extents.
+    pub fn block(&self) -> (Pose, Vec3) {
+        let [min, max] = self.bounds;
+        (self.placed((min + max) * 0.5), (max - min) * 0.5)
+    }
+
     /// `point` of the object's frame, turned as the object is, in the world.
     fn placed(&self, point: Vec3) -> Pose {
         Pose {
@@ -244,10 +250,7 @@ impl Still<'_> {
     /// The box around it: where its middle is, and its half extents.
     pub fn block(&self, at: usize) -> (Pose, Vec3) {
         match self.solid(at) {
-            Some(solid) => {
-                let [min, max] = solid.bounds;
-                (solid.placed((min + max) * 0.5), (max - min) * 0.5)
-            }
+            Some(solid) => solid.block(),
             None => (self.props[at].pose(), self.props[at].half_extents()),
         }
     }

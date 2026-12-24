@@ -13,6 +13,7 @@ use super::{Error, Game};
 use crate::app::App;
 use crate::assets::Folders;
 use crate::audio::{Audio, SOUNDS_DIR};
+use crate::effects::BuiltinEffect;
 use crate::gpu::RenderOptions;
 use crate::log;
 use crate::scene::SceneApp;
@@ -27,6 +28,9 @@ pub struct Program {
     levels: Option<PathBuf>,
     saves: Option<PathBuf>,
     actions: Actions,
+    effects: bool,
+    /// Those switched off.
+    effects_off: Vec<BuiltinEffect>,
     /// The first thing that was wrong with what the program was told.
     error: Option<String>,
 }
@@ -42,6 +46,8 @@ impl Program {
             levels: None,
             saves: None,
             actions: Actions::default(),
+            effects: true,
+            effects_off: Vec::new(),
             error: None,
         }
     }
@@ -87,6 +93,22 @@ impl Program {
         self
     }
 
+    /// Switches all effects (sparks, dust, shards). They are on without this; a game can
+    /// switch them later, too (`Tick::set_effects`).
+    pub fn effects(mut self, on: bool) -> Self {
+        self.effects = on;
+        self
+    }
+
+    /// Switches one of the engine's effects, which are on without this.
+    pub fn effect(mut self, effect: BuiltinEffect, on: bool) -> Self {
+        self.effects_off.retain(|&off| off != effect);
+        if !on {
+            self.effects_off.push(effect);
+        }
+        self
+    }
+
     /// Runs the game in a window until the player closes it.
     pub fn run(self, game: impl Game) -> Result<(), Error> {
         let (config, app) = into_app(self, game)?;
@@ -119,7 +141,11 @@ impl Program {
             folders.editor_settings = None;
         }
         let modules = self.modules.into_iter().map(|module| module.open(&folders));
-        let app = SceneApp::with_modules(&folders, modules.collect::<Result<_, _>>()?)?;
+        let mut app = SceneApp::with_modules(&folders, modules.collect::<Result<_, _>>()?)?;
+        app.set_effects(self.effects);
+        for effect in self.effects_off {
+            app.set_effect(effect, false);
+        }
         let (save, told) = match self.saves {
             Some(folder) => Save::open(folder),
             None if heard => Save::of_profile(&self.title),

@@ -17,6 +17,7 @@ use super::{FrameEnd, KeyAction, KeyContext, LayerFrame, MAX_MODULES, Scene, Sce
 use crate::app::{App, KeyPress};
 use crate::assets::Folders;
 use crate::base::Pose;
+use crate::effects::BuiltinEffect;
 use crate::fly_camera::{self, FlyInput};
 use crate::game::ModuleEvent;
 use crate::gpu::{Gpu, RenderOptions};
@@ -26,6 +27,7 @@ use crate::level;
 use crate::log;
 use crate::obstacle::ObstacleKind;
 use crate::render::models::{self, ModelLayer};
+use crate::render::particles::{self, ParticleLayer};
 use crate::render::{self, RenderLayer, SceneRenderer, SceneView, Stage as DrawStage};
 use crate::stats::DrawCount;
 use crate::sun::Sun;
@@ -63,6 +65,8 @@ pub struct SceneApp {
     renderer: Option<Box<SceneRenderer>>,
     /// Draws the models; there with a renderer.
     models: Option<Box<ModelLayer>>,
+    /// Draws the particles of the effects; there with a renderer.
+    particles: Option<Box<ParticleLayer>>,
     /// The light of the level. The renderer is given it for each frame.
     sun: Sun,
     #[cfg(feature = "editor")]
@@ -148,6 +152,7 @@ impl SceneApp {
             camera: ViewCamera::new(),
             renderer: None,
             models: None,
+            particles: None,
             sun,
             #[cfg(feature = "editor")]
             editor: Editor::default(),
@@ -380,6 +385,14 @@ impl SceneApp {
         self.renderer.as_ref().map(|renderer| renderer.gpu())
     }
 
+    pub(crate) fn set_effects(&mut self, on: bool) {
+        self.scene.set_effects(on);
+    }
+
+    pub(crate) fn set_effect(&mut self, effect: BuiltinEffect, on: bool) {
+        self.scene.set_effect(effect, on);
+    }
+
     /// The hash of the simulation's state.
     pub(crate) fn state_hash(&self) -> u64 {
         self.scene.state_hash()
@@ -394,6 +407,7 @@ impl App for SceneApp {
     fn watch_list(&self) -> WatchList {
         let mut list = self.scene.modules.watch_list(render::SHADER_FILE);
         list.shaders.push(models::SHADER_FILE);
+        list.shaders.push(particles::SHADER_FILE);
         list
     }
 
@@ -412,6 +426,7 @@ impl App for SceneApp {
             module.create_layer(&self.scene.world, &renderer, measure)?;
         }
         self.models = Some(Box::new(ModelLayer::new(renderer.gpu())));
+        self.particles = Some(Box::new(ParticleLayer::new(renderer.gpu())));
         self.renderer = Some(Box::new(renderer));
         // Without the folder the window has reported it.
         if has_assets && let Err(error) = self.reload_shader() {
@@ -597,8 +612,8 @@ impl App for SceneApp {
             props: self.scene.world.props(),
             highlight,
         };
-        // The engine's models, then the modules.
-        let mut layers: [&dyn RenderLayer; MAX_MODULES + 1] = [&NoLayer; MAX_MODULES + 1];
+        // The engine's models and particles, then the modules.
+        let mut layers: [&dyn RenderLayer; MAX_MODULES + 2] = [&NoLayer; MAX_MODULES + 2];
         let mut count = 0;
         if let Some(models) = &mut self.models {
             models.prepare(
@@ -609,6 +624,11 @@ impl App for SceneApp {
                 highlight,
             );
             layers[count] = &**models;
+            count += 1;
+        }
+        if let Some(particles) = &mut self.particles {
+            particles.prepare(renderer.gpu(), self.scene.effects.particles.alive());
+            layers[count] = &**particles;
             count += 1;
         }
         for layer in self
@@ -792,12 +812,18 @@ impl App for SceneApp {
         if let Some(models) = &mut self.models {
             models.load_shader(renderer)?;
         }
+        if let Some(particles) = &mut self.particles {
+            particles.load_shader(renderer)?;
+        }
         for module in &mut self.scene.modules.0 {
             module.load_shader(renderer)?;
         }
         renderer.use_pipelines(pipelines);
         if let Some(models) = &mut self.models {
             models.use_shader();
+        }
+        if let Some(particles) = &mut self.particles {
+            particles.use_shader();
         }
         for module in &mut self.scene.modules.0 {
             module.use_shader();

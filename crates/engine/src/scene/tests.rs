@@ -447,3 +447,110 @@ fn a_level_with_a_model_is_read_back_as_it_was_written() {
     refused(&object("wall", model), "only a model");
     refused(&object("model", ""), "it has no model");
 }
+
+/// A scene with a wall and a movable crate with its middle at `height`, thrown with
+/// `velocity`; its bottom is 0.5 m below the middle.
+fn thrown_crate(height: f32, velocity: Vec3) -> (Scene, ObjectId) {
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut scene = Scene::new();
+    scene.set_assets(Some(assets));
+    scene.add(WALL, at(4.0), Vec3::X).expect("room");
+    let model = scene.library.model_ref("models/crate.glb").expect("reads");
+    let id = scene.add_model(model, at(0.0)).expect("there is room");
+    scene.set_value(id, crate::model_object::MOTION, Value::Choice(1));
+    let resting = scene.pose(id).expect("placed");
+    scene.place(
+        id,
+        Pose {
+            position: Vec3::new(0.0, height, 0.0),
+            ..resting
+        },
+    );
+    let body = scene.world.loose()[0].body();
+    scene.world.physics.bodies[body].set_linvel(crate::base::to_rapier(velocity), true);
+    (scene, id)
+}
+
+/// How many particles live after each of `steps` steps, and the state hash at the end.
+fn watch(scene: &mut Scene, steps: usize) -> (Vec<usize>, u64) {
+    let counts = (0..steps)
+        .map(|_| {
+            scene.advance();
+            scene.effects.particles.alive().count()
+        })
+        .collect();
+    (counts, scene.state_hash())
+}
+
+#[test]
+fn a_landing_crate_throws_particles_and_a_resting_one_none() {
+    let (mut scene, _) = thrown_crate(3.0, Vec3::ZERO);
+    let (counts, _) = watch(&mut scene, 600);
+    assert_eq!(counts[0], 0);
+    let most = counts.iter().copied().max().expect("steps");
+    assert!(most > 10, "{most}");
+    // All is gone, and nothing new comes of the resting contact.
+    assert_eq!(counts[400..].iter().max(), Some(&0));
+
+    // One that stands on the ground from the start.
+    let (mut scene, _) = thrown_crate(0.5, Vec3::ZERO);
+    assert_eq!(watch(&mut scene, 120).0.iter().max(), Some(&0));
+    // One that slides over it.
+    let (mut scene, _) = thrown_crate(0.5, Vec3::Z * 4.0);
+    assert_eq!(watch(&mut scene, 120).0.iter().max(), Some(&0));
+}
+
+#[test]
+fn a_crate_that_hits_a_wall_hard_makes_effects_and_a_restart_clears_them() {
+    let (mut scene, _) = thrown_crate(0.5, Vec3::X * 12.0);
+    let (counts, _) = watch(&mut scene, 40);
+    assert!(counts.iter().any(|&n| n > 30), "{counts:?}");
+    scene.reset();
+    assert_eq!(scene.effects.particles.alive().count(), 0);
+}
+
+#[test]
+fn effects_and_their_switches_do_not_change_the_run() {
+    let run = |switch: fn(&mut Scene)| {
+        let (mut scene, id) = thrown_crate(2.0, Vec3::X * 9.0);
+        switch(&mut scene);
+        let (counts, hash) = watch(&mut scene, 300);
+        let pose = scene.pose(id).expect("there");
+        (counts.into_iter().max(), hash, pose)
+    };
+    let on = run(|_| {});
+    let off = run(|scene| scene.set_effects(false));
+    let none = run(|scene| {
+        for effect in [
+            BuiltinEffect::Sparks,
+            BuiltinEffect::Dust,
+            BuiltinEffect::Shards,
+        ] {
+            scene.set_effect(effect, false);
+        }
+    });
+    let no_dust = run(|scene| scene.set_effect(BuiltinEffect::Dust, false));
+    assert!(on.0 > Some(0));
+    assert_eq!((off.0, none.0), (Some(0), Some(0)));
+    assert!(no_dust.0 > Some(0) && no_dust.0 < on.0);
+    for other in [off, none, no_dust] {
+        assert_eq!((other.1, other.2), (on.1, on.2));
+    }
+}
+
+/// A body that is no model, as a module has them, gets nothing where it hits the ground and
+/// a prop: the module has its own effects for that.
+#[test]
+fn what_is_no_model_makes_no_effects_where_it_hits() {
+    let (mut scene, _) = thrown_crate(0.5, Vec3::ZERO);
+    let body = rapier3d::prelude::RigidBodyBuilder::dynamic()
+        .translation(crate::base::to_rapier(Vec3::new(0.0, 3.0, 8.0)))
+        .linvel(crate::base::to_rapier(Vec3::X * 12.0));
+    let shape = rapier3d::prelude::ColliderBuilder::cuboid(0.5, 0.5, 0.5);
+    scene.world.physics.insert(body, shape);
+    scene
+        .add(WALL, Vec3::new(4.0, 0.0, 8.0), Vec3::X)
+        .expect("room");
+    let (counts, _) = watch(&mut scene, 120);
+    assert_eq!(counts.iter().max(), Some(&0));
+}

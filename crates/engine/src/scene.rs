@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use glam::{Quat, Vec3};
 
 use crate::base::Pose;
+use crate::effects::{BuiltinEffect, Effects};
 use crate::game::{Context, ContextMut, ModuleEvent};
 use crate::hash::Fnv1a64;
 use crate::hierarchy::{Parents, zone_key};
@@ -23,6 +24,7 @@ use crate::model_library::ModelLibrary;
 use crate::model_object;
 use crate::object::{self, Catalog, ModelRef, ObjectKind, PropertyKind, Stands, Value, Values};
 use crate::placement::{clamped, floor_height, free_spot, heading};
+use crate::time::DT;
 use crate::world::{ObjectId, PropLook, PropSpec, System, World};
 
 mod app;
@@ -66,6 +68,8 @@ pub struct Scene {
     modules: Modules,
     /// The model files, for the colliders and the pictures of the models.
     library: ModelLibrary,
+    /// Particles and their switches. They only look: no step or hash reads them.
+    effects: Effects,
     restarts: u64,
     edits: u64,
 }
@@ -93,6 +97,7 @@ impl Scene {
             moved: Vec::new(),
             modules: Modules::default(),
             library: ModelLibrary::default(),
+            effects: Effects::default(),
             restarts: 0,
             edits: 0,
         }
@@ -290,6 +295,7 @@ impl Scene {
         world.passive = std::mem::take(&mut self.world.passive);
         self.world = world;
         self.moved.clear();
+        self.effects.clear();
     }
 
     /// Tells a module that its objects have changed.
@@ -734,9 +740,21 @@ impl Scene {
         self.edits += 1;
     }
 
-    /// Runs one fixed step.
+    /// Runs one fixed step, and after it the particles.
     pub fn advance(&mut self) {
+        self.effects.before_step(&self.world);
         self.world.step(&mut self.modules);
+        self.effects.after_step(&self.world, DT);
+    }
+
+    /// Switches all effects (`effects`), which are on at first. A restart keeps the switch.
+    pub fn set_effects(&mut self, on: bool) {
+        self.effects.set_all(on);
+    }
+
+    /// Switches one of the engine's effects, which are on at first.
+    pub fn set_effect(&mut self, effect: BuiltinEffect, on: bool) {
+        self.effects.set(effect, on);
     }
 
     /// The hash of the state: that of the modules, then of the engine's objects that were
