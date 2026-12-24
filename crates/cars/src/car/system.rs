@@ -23,7 +23,7 @@ use engine::module::time::DT;
 use engine::module::world::{Events, Prop, System, World};
 
 /// The cars of a scene and what they share.
-pub(super) struct CarSystem {
+pub struct CarSystem {
     /// In the order their bodies were added to the world; never empty.
     pub(super) cars: Vec<Car>,
     /// The loose pieces of all cars. Looks only: not part of the hash.

@@ -37,7 +37,7 @@ use crate::breakage::{Breakage, Impact, Pane, PaneKind, PaneState};
 use crate::car_body::{self, PART_COUNT, PartKind, Section, Surface};
 use crate::car_model::CarModel;
 use crate::car_params::{BreakageParams, CarParams, MassParams};
-use crate::car_profile::{Phase, Profile};
+use crate::car_profile::Profile;
 use crate::car_type::CarType;
 use crate::crease::Creases;
 use crate::damage::{CORE_MAX, Dent, DriveDamage, HoodFold, ObstacleShape, zone_for};
@@ -61,10 +61,11 @@ mod ground;
 mod jam;
 pub mod launch;
 mod pair;
+mod set;
 mod system;
 
-use launch::{Launch, launch_velocity, spin_rad};
-use system::CarSystem;
+use launch::Launch;
+pub use set::CarSet;
 
 /// Height of the body centre above flat ground when the car rests on its wheels.
 pub const CAR_REST_HEIGHT: f32 = 0.845;
@@ -540,29 +541,12 @@ struct CarTimes {
 /// The car scene: the engine's world and the cars as a system of it, side by side, so that
 /// the world can lend itself to the system; and the layout they are built from.
 pub struct CarSim {
-    /// Its props are `GROUND`, then those of `layout.obstacles` in its order. Its ids name
-    /// the obstacles and the cars.
+    /// Its props are `GROUND`, then those of the layout's obstacles in its order. Its ids
+    /// name the obstacles and the cars.
     world: World,
-    /// The accessors that name no car (`car_pose`, `body`, ...) read the driven one of its
-    /// cars.
-    system: CarSystem,
-    /// How often `reset` has rebuilt the scene; kept through it.
-    restarts: u64,
-    layout: Layout,
-    /// Counts the cars added and removed (not resets), for whoever keeps data per car.
-    roster: u64,
-    /// Phase times, if `enable_profile` was called; kept through resets.
-    profile: Option<Box<Profile>>,
-    /// The model and car data last used for each type: what a car of that type is built
-    /// from when none of its type is in the scene.
-    kits: Vec<Option<Kit>>,
-}
-
-/// The assets a car of one type is built from.
-#[derive(Clone)]
-struct Kit {
-    model: Option<Arc<CarModel>>,
-    params: CarParams,
+    /// The cars and their layout. The accessors that name no car (`car_pose`, `body`, ...)
+    /// read the driven one.
+    system: CarSet,
 }
 
 /// What `Car::new` needs besides the world and the place.
@@ -644,21 +628,20 @@ impl CarSim {
         Self::build_reusing(layout, vec![build], Default::default())
     }
 
-    /// Builds the scene with one car for each of `builds` (each of the model, type, car
-    /// data, topology of paint and start velocity it holds; a build that may differ in
-    /// type from the layout's until the car is rebuilt for it). `kits` are the assets
-    /// remembered by an earlier build.
+    /// Builds the world of `layout` with one car for each of `builds` (`CarSet::fill`).
+    /// `kits` are the assets remembered by an earlier build.
+    fn build_reusing(layout: Layout, builds: Vec<CarBuild>, kits: Vec<Option<set::Kit>>) -> Self {
+        let mut system = CarSet::new(layout, kits);
+        let mut world = Self::world_of(&system.layout.obstacles);
+        system.fill(&mut world, builds);
+        Self { world, system }
+    }
+
+    /// A new world with the obstacles in it, ready for the cars.
     ///
-    /// The world is filled in a fixed order, which is part of the run: the ground, the
-    /// obstacles in the order of the layout, then the cars in order, each with its body,
-    /// its collision parts and its wheel cylinders.
-    fn build_reusing(
-        mut layout: Layout,
-        builds: Vec<CarBuild>,
-        mut kits: Vec<Option<Kit>>,
-    ) -> Self {
-        layout.cars.truncate(builds.len().min(MAX_CARS));
-        kits.resize_with(CarType::count(), || None);
+    /// It is filled in a fixed order, which is part of the run: the ground, the obstacles in
+    /// the order of the layout, then the cars (`CarSet::fill`).
+    fn world_of(obstacles: &Obstacles) -> World {
         let mut world = World::new(scene::GROUND, scene::GROUND_CENTRE);
         // The default scene can come back at any time (`restore_default`).
         for id in [
@@ -668,116 +651,28 @@ impl CarSim {
         ] {
             world.ids.use_up(id);
         }
-        layout.obstacles.build(&mut world);
-        for car in &layout.cars {
-            world.ids.use_up(car.id.0);
-        }
-        let max_pieces = builds.first().map_or_else(
-            || CarParams::default().breakage.max_pieces,
-            |build| build.params.breakage.max_pieces,
-        );
-        let mut cars = Vec::with_capacity(MAX_CARS);
-        for ((index, build), spawn) in builds.into_iter().enumerate().zip(&layout.cars) {
-            let pose = spawn.pose;
-            kits[build.model_type.index()] = Some(Kit {
-                model: build.model.clone(),
-                params: build.params,
-            });
-            cars.push(Car::new(&mut world.physics, index, pose, build));
-        }
-        Self {
-            world,
-            system: CarSystem::new(cars, Debris::new(max_pieces)),
-            restarts: 0,
-            layout,
-            roster: 0,
-            profile: None,
-            kits,
-        }
+        obstacles.build(&mut world);
+        world
     }
 
-    /// Builds the scene anew from `builds` and the layout, keeping what survives a reset:
-    /// the count of restarts, the ids that are used up, the zones, the roster of cars and the
-    /// remembered assets.
-    fn rebuild(&mut self, builds: Vec<CarBuild>) {
-        let (ids, restarts, roster) = (self.world.ids, self.restarts, self.roster);
-        let kits = std::mem::take(&mut self.kits);
-        let passive = std::mem::take(&mut self.world.passive);
-        let mut profile = self.profile.take();
-        let start = Instant::now();
-        *self = Self::build_reusing(self.layout.clone(), builds, kits);
-        if let Some(profile) = &mut profile {
-            profile.record(Phase::SimBuild, start.elapsed());
-        }
-        self.profile = profile;
-        self.world.ids.follow(ids);
-        self.world.passive = passive;
-        self.restarts = restarts + 1;
-        self.roster = roster;
-    }
-
-    /// What each car of the layout is built from when the scene is rebuilt: a car that is
-    /// there and of the layout's type gives its own model, car data, topology of paint and
-    /// start velocity; any other is built from the assets last used for its type. A car
-    /// whose type has no such assets yet stays as built (`wanted_type` tells).
-    fn builds_for_layout(&mut self) -> Vec<CarBuild> {
-        let mut builds = Vec::with_capacity(MAX_CARS);
-        for index in 0..self.layout.cars.len().min(MAX_CARS) {
-            let CarSpawn { id, car_type, .. } = self.layout.cars[index];
-            let known = self.kits[car_type.index()].is_some();
-            let kit = self.kit(car_type);
-            let from_kit = |start_velocity| CarBuild {
-                id,
-                model: kit.model,
-                model_type: car_type,
-                params: kit.params,
-                paint: None,
-                start_velocity,
-            };
-            builds.push(match self.system.cars.iter_mut().find(|car| car.id == id) {
-                Some(car) if car.model_type == car_type || !known => CarBuild {
-                    id,
-                    model: car.model.take(),
-                    model_type: car.model_type,
-                    params: car.params,
-                    paint: Some(car.paint.topology()),
-                    start_velocity: car.start_velocity,
-                },
-                Some(car) => from_kit(car.start_velocity),
-                None => from_kit(Vec3::ZERO),
-            });
-        }
-        builds
-    }
-
-    /// The assets a car of `car_type` is built from: those last used for the type, else
-    /// the generated body and the built-in car data.
-    fn kit(&self, car_type: CarType) -> Kit {
-        self.kits[car_type.index()].clone().unwrap_or(Kit {
-            model: None,
-            params: CarParams::default(),
-        })
-    }
-
-    /// Whether there are assets to build a car of `car_type` from.
+    /// See `CarSet::has_kit`.
     pub(crate) fn has_kit(&self, car_type: CarType) -> bool {
-        self.kits[car_type.index()].is_some()
+        self.system.has_kit(car_type)
     }
 
-    /// Sets the model (`None`: the generated body) and car data that cars of `car_type`
-    /// are built from from now on. The cars in the scene stay as they are.
+    /// See `CarSet::set_kit`.
     pub fn set_kit(&mut self, car_type: CarType, model: Option<Arc<CarModel>>, params: CarParams) {
-        self.kits[car_type.index()] = Some(Kit { model, params });
+        self.system.set_kit(car_type, model, params);
     }
 
     /// The car the driver controls.
     fn car(&self) -> &Car {
-        &self.system.cars[self.driven_index()]
+        self.system.driven()
     }
 
     /// What can be read of each car (for drawing), in the order of the cars; never empty.
     pub fn cars(&self) -> impl ExactSizeIterator<Item = CarView<'_>> + '_ {
-        self.system.cars.iter().map(|car| CarView {
+        self.system.moving.cars.iter().map(|car| CarView {
             car,
             world: &self.world.physics,
         })
@@ -785,12 +680,12 @@ impl CarSim {
 
     /// How many cars the scene has: one to `MAX_CARS`.
     pub fn car_count(&self) -> usize {
-        self.system.cars.len()
+        self.system.moving.cars.len()
     }
 
-    /// The index in `cars` of the car the driver controls.
+    /// See `CarSet::driven_index`.
     pub fn driven_index(&self) -> usize {
-        self.layout.driven_index()
+        self.system.driven_index()
     }
 
     /// What can be read of the car the driver controls.
@@ -801,46 +696,32 @@ impl CarSim {
         }
     }
 
-    /// Makes car `index` the one the driver controls; false (nothing changes) if there is
-    /// no such car. The layout keeps it, so a saved scene does too.
+    /// See `CarSet::set_driven`.
     pub fn set_driven(&mut self, index: usize) -> bool {
-        let found = self.layout.cars.get(index).map(|spawn| spawn.id);
-        if let Some(id) = found {
-            self.layout.driven = id;
-        }
-        found.is_some()
+        self.system.set_driven(index)
     }
 
-    /// Hands the driving to the next car, after the last to the first (Tab).
+    /// See `CarSet::cycle_driven`.
     pub fn cycle_driven(&mut self) {
-        self.set_driven((self.driven_index() + 1) % self.system.cars.len());
+        self.system.cycle_driven();
     }
 
-    /// The name of car `index` for the user: its type and its number among the cars of
-    /// that type (`sedan 1`, `crossover 1`, `sedan 2`).
+    /// See `CarSet::car_name`.
     pub fn car_name(&self, index: usize) -> String {
-        self.layout.cars.get(index).map_or_else(
-            || "nothing".to_string(),
-            |spawn| format!("{} {}", spawn.car_type.name(), spawn.number),
-        )
+        self.system.car_name(index)
     }
 
-    /// Counts the cars added, removed and reordered (not resets), for whoever keeps data
-    /// per car.
+    /// See `CarSet::roster`.
     pub fn roster(&self) -> u64 {
-        self.roster
+        self.system.roster()
     }
 
-    /// Adds a car of `car_type` at `pose`, at rest and with no launch, to the end of the
-    /// cars, from the model and car data last used for the type (the generated body and
-    /// the built-in data if there were none). Returns its index. The layout gets it too,
-    /// so that a reset brings it back.
+    /// See `CarSet::add_car`.
     pub fn add_car(&mut self, car_type: CarType, pose: Pose) -> Result<usize, TooManyCars> {
-        let kit = self.kit(car_type);
-        self.add_car_built(car_type, pose, kit.model, kit.params)
+        self.system.add_car(&mut self.world, car_type, pose)
     }
 
-    /// `add_car` with the model (`None`: the generated body) and car data to build it from.
+    /// See `CarSet::add_car_built`.
     pub fn add_car_built(
         &mut self,
         car_type: CarType,
@@ -848,89 +729,25 @@ impl CarSim {
         model: Option<Arc<CarModel>>,
         params: CarParams,
     ) -> Result<usize, TooManyCars> {
-        if self.system.cars.len() >= MAX_CARS {
-            return Err(TooManyCars);
-        }
-        let spawn = CarSpawn {
-            id: CarId(self.world.ids.issue()),
-            car_type,
-            number: self.layout.next_number(car_type, None),
-            pose,
-            launch: Launch::default(),
-        };
-        self.set_kit(car_type, model, params);
-        let index = self.system.cars.len();
-        self.insert_car(index, spawn);
-        self.cars_changed();
-        Ok(index)
+        self.system
+            .add_car_built(&mut self.world, car_type, pose, model, params)
     }
 
-    /// Takes car `index` out of the scene and the layout; false (nothing changes) if there
-    /// is no such car or it is the only one. The cars after it move up one place. If it
-    /// was the driven one, the car now at its place (or the last) is driven.
+    /// See `CarSet::remove_car`.
     pub fn remove_car(&mut self, index: usize) -> bool {
-        if self.system.cars.len() <= 1 || index >= self.system.cars.len() {
-            return false;
-        }
-        let driven = self.layout.cars[index].id == self.layout.driven;
-        self.take_out(index);
-        if driven {
-            self.set_driven(index.min(self.system.cars.len() - 1));
-        }
-        self.cars_changed();
-        true
-    }
-
-    /// Puts a new car into the world and at `index` of the cars and the layout, from the
-    /// assets of its type. `cars_changed` must follow.
-    fn insert_car(&mut self, index: usize, spawn: CarSpawn) {
-        let kit = self.kit(spawn.car_type);
-        // The same body of the same type has the same topology of paint.
-        let paint = self
-            .system
-            .cars
-            .iter()
-            .find(|car| {
-                car.model_type == spawn.car_type
-                    && match (&car.model, &kit.model) {
-                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                        (None, None) => true,
-                        _ => false,
-                    }
-            })
-            .map(|car| car.paint.topology());
-        let build = CarBuild {
-            id: spawn.id,
-            model: kit.model,
-            model_type: spawn.car_type,
-            params: kit.params,
-            paint,
-            start_velocity: Vec3::ZERO,
-        };
-        let car = Car::new(&mut self.world.physics, index, spawn.pose, build);
-        self.system.cars.insert(index, car);
-        self.layout.cars.insert(index, spawn);
-        self.world.ids.use_up(spawn.id.0);
-    }
-
-    /// Takes car `index` out of the world, the cars and the layout. `cars_changed` must
-    /// follow.
-    fn take_out(&mut self, index: usize) {
-        let gone = self.system.cars.remove(index);
-        gone.remove_from(&mut self.world.physics);
-        self.layout.cars.remove(index);
-    }
-
-    /// Brings what depends on the list of cars up to date.
-    fn cars_changed(&mut self) {
-        self.system.cars_changed();
-        self.roster += 1;
+        self.system.remove_car(&mut self.world, index)
     }
 
     /// Puts the scene back to its layout, with undamaged cars.
     pub fn reset(&mut self) {
-        let builds = self.builds_for_layout();
-        self.rebuild(builds);
+        let builds = self.system.builds_for_layout();
+        let start = Instant::now();
+        let mut world = Self::world_of(&self.system.layout.obstacles);
+        world.ids.follow(self.world.ids);
+        world.passive = std::mem::take(&mut self.world.passive);
+        self.system.fill(&mut world, builds);
+        self.world = world;
+        self.system.restarted(start.elapsed());
     }
 
     /// The type of the driven car as built: that of the model, the car data, the hulls and
@@ -939,35 +756,19 @@ impl CarSim {
         self.driven_car().car_type()
     }
 
-    /// A type that the layout asks of a car that is not built for it yet (the editor
-    /// changed it, or an undo step did). The owner of the car's assets then calls
-    /// `switch_type` with those of that type.
+    /// See `CarSet::wanted_type`.
     pub fn wanted_type(&self) -> Option<CarType> {
-        self.layout
-            .cars
-            .iter()
-            .zip(&self.system.cars)
-            .find(|(spawn, car)| spawn.car_type != car.model_type)
-            .map(|(spawn, _)| spawn.car_type)
+        self.system.wanted_type()
     }
 
-    /// Asks for car `id` to be of `car_type`: only the layout changes (see
-    /// `wanted_type`), and the car gets the next number of that type.
+    /// See `CarSet::set_car_type`.
     pub fn set_car_type(&mut self, id: CarId, car_type: CarType) {
-        let number = self.layout.next_number(car_type, Some(id));
-        if let Some(spawn) = self.layout.cars.iter_mut().find(|c| c.id == id)
-            && spawn.car_type != car_type
-        {
-            spawn.car_type = car_type;
-            spawn.number = number;
-        }
+        self.system.set_car_type(id, car_type);
     }
 
-    /// Sets how Enter launches car `id`, within the editor's limits.
+    /// See `CarSet::set_launch`.
     pub fn set_launch(&mut self, id: CarId, launch: Launch) {
-        if let Some(spawn) = self.layout.cars.iter_mut().find(|c| c.id == id) {
-            spawn.launch = launch.limited();
-        }
+        self.system.set_launch(id, launch);
     }
 
     /// The loaded model in use by the driven car; `None` for the generated body.
@@ -978,33 +779,20 @@ impl CarSim {
     /// The loaded model of each car that has one, with its type.
     pub(crate) fn models(&self) -> impl Iterator<Item = (CarType, Arc<CarModel>)> + '_ {
         self.system
+            .moving
             .cars
             .iter()
             .filter_map(|car| Some((car.model_type, car.model.clone()?)))
     }
 
-    /// Builds anew each car that the layout wants of the `wanted_type`, with that type's
-    /// `model` (`None`: the generated body) and car data. Such a car is undamaged and at
-    /// rest at its place in the layout; every other car keeps its damage and motion.
+    /// See `CarSet::switch_type`.
     pub fn switch_type(&mut self, model: Option<Arc<CarModel>>, params: CarParams) {
-        let Some(car_type) = self.wanted_type() else {
-            return;
-        };
-        self.set_kit(car_type, model, params);
-        for index in 0..self.system.cars.len() {
-            let spawn = self.layout.cars[index];
-            if spawn.car_type == car_type && self.system.cars[index].model_type != car_type {
-                self.take_out(index);
-                self.insert_car(index, spawn);
-            }
-        }
-        self.cars_changed();
+        self.system.switch_type(&mut self.world, model, params);
     }
 
-    /// How often the scene has been rebuilt by `reset` (also through R, Enter, loading a
-    /// scene or the default scene), so that a listener can tell a restart.
+    /// See `CarSet::restarts`.
     pub fn restarts(&self) -> u64 {
-        self.restarts
+        self.system.restarts()
     }
 
     /// The car data in use by the driven car.
@@ -1012,59 +800,25 @@ impl CarSim {
         &self.car().params
     }
 
-    /// Changes the car data of the driven car while it runs, without repairing it.
-    /// `params` must be values that `CarParams::from_json` accepts.
-    ///
-    /// At once: mass, engine, brakes, steering, suspension, tyres, hinge stretch and the
-    /// bend of already damaged wheels. From the next crushing: damage zones, the loosen
-    /// and break-off depths and the engine damage (power already lost stays lost). Parts
-    /// that are already loose or off keep their mass until `reset`.
+    /// See `CarSet::set_params`.
     pub fn set_params(&mut self, params: CarParams) {
-        self.apply_params(self.driven_index(), params);
+        self.system.set_params(&mut self.world, params);
     }
 
-    /// `set_params` for every car of `car_type`: the file of a type changed.
+    /// See `CarSet::set_type_params`.
     pub fn set_type_params(&mut self, car_type: CarType, params: CarParams) {
-        // Also for the cars of the type that are added later.
-        if let Some(kit) = &mut self.kits[car_type.index()] {
-            kit.params = params;
-        }
-        for index in 0..self.system.cars.len() {
-            if self.system.cars[index].model_type == car_type {
-                self.apply_params(index, params);
-            }
-        }
-    }
-
-    fn apply_params(&mut self, index: usize, params: CarParams) {
-        let car = &mut self.system.cars[index];
-        if let Some(kit) = &mut self.kits[car.model_type.index()] {
-            kit.params = params;
-        }
-        if params == car.params {
-            return;
-        }
-        if params.mass != car.params.mass {
-            self.world.physics.bodies[car.car]
-                .set_additional_mass_properties(mass_properties(&params.mass), true);
-        }
-        car.params = params;
-        self.system.debris.set_capacity(params.breakage.max_pieces);
-        car.vehicle.set_params(&params);
-        car.apply_drive_damage();
-        car.reported.0 = car.wheel_toe();
+        self.system
+            .set_type_params(&mut self.world, car_type, params);
     }
 
     /// Forgets all editing: the default layout with one undamaged car, which is driven, and
     /// no zones.
     pub fn restore_default(&mut self) {
-        self.layout = Layout::default();
+        self.system.layout = Layout::default();
         self.world.passive = Passive::default();
-        for car in &mut self.system.cars {
-            car.start_velocity = Vec3::ZERO;
-        }
+        self.system.forget_start_velocities();
         self.reset();
-        self.roster += 1;
+        self.system.replaced();
     }
 
     /// Replaces the whole scene (loading a scene file): undamaged cars at rest, given as
@@ -1095,13 +849,13 @@ impl CarSim {
             cars = Layout::default().cars;
         }
         let obstacles = Obstacles::with_ids(obstacles, ids);
-        self.layout = Layout {
+        self.system.layout = Layout {
             driven: cars.get(driven).unwrap_or(&cars[0]).id,
             cars,
             obstacles,
         };
         self.reset();
-        self.roster += 1;
+        self.system.replaced();
     }
 
     /// The world: physics, props and time.
@@ -1116,53 +870,53 @@ impl CarSim {
 
     /// Where `reset` puts everything; the obstacles always stand there.
     pub fn layout(&self) -> &Layout {
-        &self.layout
+        &self.system.layout
     }
 
-    /// Moves car `id` to `pose` at rest, keeping its damage; hanging parts go with it.
-    /// `reset` then puts it there too. Does nothing if there is no such car.
+    /// See `CarSet::place_car`.
     pub fn place_car(&mut self, id: CarId, pose: Pose) {
-        if let Some(index) = self.layout.index_of(id) {
-            self.system.cars[index].place(&mut self.world.physics, pose);
-            self.layout.cars[index].pose = pose;
-        }
+        self.system.place_car(&mut self.world, id, pose);
     }
 
-    /// World pose of car `id`, if there is one.
+    /// See `CarSet::pose_of_car`.
     pub fn pose_of_car(&self, id: CarId) -> Option<Pose> {
-        let car = self.system.cars.iter().find(|car| car.id == id)?;
-        Some(car.pose(&self.world.physics))
+        self.system.pose_of_car(&self.world, id)
     }
 
-    /// The index of the car that is the object `id`.
+    /// See `CarSet::index_of_object`.
     pub fn index_of_object(&self, id: ObjectId) -> Option<usize> {
-        let mut cars = self.system.cars.iter();
-        cars.position(|car| car.id.0 == id)
+        self.system.index_of_object(id)
     }
 
     /// Where the car or obstacle `id` is now.
     pub fn pose_of_object(&self, id: ObjectId) -> Option<Pose> {
         self.pose_of_car(CarId(id))
-            .or_else(|| self.layout.obstacles.pose(id))
+            .or_else(|| self.system.layout.obstacles.pose(id))
     }
 
     /// Moves an obstacle; does nothing if there is none with this id.
     pub fn place_obstacle(&mut self, id: ObstacleId, pose: Pose) {
-        self.layout.obstacles.place(&mut self.world, id, pose);
+        self.system
+            .layout
+            .obstacles
+            .place(&mut self.world, id, pose);
     }
 
     /// Adds an obstacle at `pose`, keeping the car as it is; `None` if the layout already
     /// holds `MAX_OBSTACLES`.
     pub fn add_obstacle(&mut self, kind: ObstacleKind, pose: Pose) -> Option<ObstacleId> {
-        self.layout.obstacles.add(&mut self.world, kind, pose)
+        self.system
+            .layout
+            .obstacles
+            .add(&mut self.world, kind, pose)
     }
 
     /// Removes an obstacle, keeping the car as it is. Returns whether there was one.
     pub fn remove_obstacle(&mut self, id: ObstacleId) -> bool {
-        let removed = self.layout.obstacles.remove(&mut self.world, id);
+        let removed = self.system.layout.obstacles.remove(&mut self.world, id);
         if removed {
             // The boxes after it moved up one place.
-            self.system.forget_box_contacts();
+            self.system.props_changed();
         }
         removed
     }
@@ -1172,74 +926,28 @@ impl CarSim {
     /// current one; a car the layout lacks is taken out, and one it has in addition is
     /// built undamaged. A change of type is left to `wanted_type`.
     pub fn set_layout(&mut self, layout: &Layout) {
-        self.set_cars(layout);
+        self.system.set_cars(&mut self.world, layout);
         // The boxes may change places.
-        self.system.forget_box_contacts();
-        self.layout
+        self.system.props_changed();
+        self.system
+            .layout
             .obstacles
             .change_to(&mut self.world, &layout.obstacles);
     }
 
-    /// The part of `set_layout` for the cars.
-    fn set_cars(&mut self, layout: &Layout) {
-        let wanted = &layout.cars[..layout.cars.len().min(MAX_CARS)];
-        let mut changed = false;
-        // Put in the new ones before taking out, so that there is always a car.
-        for (index, &target) in wanted.iter().enumerate() {
-            match self.layout.index_of(target.id) {
-                Some(found) => {
-                    if found != index {
-                        let car = self.system.cars.remove(found);
-                        let spawn = self.layout.cars.remove(found);
-                        self.system.cars.insert(index, car);
-                        self.layout.cars.insert(index, spawn);
-                        changed = true;
-                    }
-                    if self.layout.cars[index].pose != target.pose {
-                        self.system.cars[index].place(&mut self.world.physics, target.pose);
-                    }
-                    self.layout.cars[index] = target;
-                }
-                None => {
-                    self.insert_car(index, target);
-                    changed = true;
-                }
-            }
-        }
-        while self.system.cars.len() > wanted.len().max(1) {
-            self.take_out(self.system.cars.len() - 1);
-            changed = true;
-        }
-        self.layout.driven = layout.driven;
-        if changed {
-            self.cars_changed();
-        }
-    }
-
-    /// Gives every car the velocity and spin of its launch in the layout, relative to its
-    /// heading; a car without a launch is left as it is.
+    /// See `CarSet::launch_all`.
     pub fn launch_all(&mut self) {
-        for (car, spawn) in self.system.cars.iter_mut().zip(&self.layout.cars) {
-            let launch = spawn.launch;
-            if launch.is_still() {
-                continue;
-            }
-            let rotation = car.pose(&self.world.physics).rotation;
-            let velocity = launch_velocity(launch.speed_kmh, launch.direction, rotation);
-            car.launch_spinning(&mut self.world.physics, velocity, spin_rad(launch.spin_dps));
-        }
+        self.system.launch_all(&mut self.world);
     }
 
-    /// Gives the driven car the velocity `velocity` without any spin.
+    /// See `CarSet::launch`.
     pub fn launch(&mut self, velocity: Vec3) {
-        self.launch_spinning(velocity, Vec3::ZERO);
+        self.system.launch(&mut self.world, velocity);
     }
 
-    /// Gives the driven car the velocity `velocity` and the spin `spin` (rad/s about the
-    /// car's own x, y and z axes: roll to the right, yaw to the left, pitch nose up).
+    /// See `CarSet::launch_spinning`.
     pub fn launch_spinning(&mut self, velocity: Vec3, spin: Vec3) {
-        let driven = self.driven_index();
-        self.system.cars[driven].launch_spinning(&mut self.world.physics, velocity, spin);
+        self.system.launch_spinning(&mut self.world, velocity, spin);
     }
 
     /// Runs one fixed step of `DT` with the driver holding `input`, which the driven car
@@ -1255,45 +963,17 @@ impl CarSim {
 
     /// `step` with a driver in any of the cars, by index; one without gets no input.
     pub fn step_inputs(&mut self, inputs: [Option<CarInput>; MAX_CARS]) {
-        let start = Instant::now();
-        self.system.inputs = inputs;
-        self.world.step(&mut self.system);
-        self.record_step(start.elapsed());
+        self.system.step(&mut self.world, inputs);
     }
 
-    /// Adds the times of the step just run to the profile, if there is one, and clears
-    /// those the cars gathered.
-    fn record_step(&mut self, total: Duration) {
-        let mut sum = CarTimes::default();
-        let mut dented = false;
-        for car in &mut self.system.cars {
-            let times = std::mem::take(&mut car.times);
-            sum.crumple += times.crumple;
-            sum.bend += times.bend;
-            sum.hulls += times.hulls;
-            dented |= car.damage_version != car.carry.damage_version;
-        }
-        let Some(profile) = &mut self.profile else {
-            return;
-        };
-        profile.record(Phase::Step, total);
-        profile.record(Phase::Rapier, self.world.physics_time());
-        if dented {
-            profile.record(Phase::Crushing, self.system.crush_time);
-        }
-        profile.record_nonzero(Phase::Crumple, sum.crumple);
-        profile.record_nonzero(Phase::LatticeBend, sum.bend);
-        profile.record_nonzero(Phase::Hulls, sum.hulls);
-    }
-
-    /// Starts gathering phase times of the steps and resets (`--profile`).
+    /// See `CarSet::enable_profile`.
     pub fn enable_profile(&mut self) {
-        self.profile.get_or_insert_default();
+        self.system.enable_profile();
     }
 
-    /// The times gathered since `enable_profile`; gathering stops.
+    /// See `CarSet::take_profile`.
     pub fn take_profile(&mut self) -> Option<Box<Profile>> {
-        self.profile.take()
+        self.system.take_profile()
     }
 
     /// The paint damage (looks only).
@@ -1308,7 +988,7 @@ impl CarSim {
 
     /// The loose shards, chips and sparks.
     pub fn debris(&self) -> &Debris {
-        &self.system.debris
+        &self.system.moving.debris
     }
 
     /// Undamaged positions of the points of `body`.
@@ -1316,27 +996,20 @@ impl CarSim {
         self.driven_car().body_rest()
     }
 
-    /// The summary of a hit that has ended since the last call, of any car (the first
-    /// car's first).
+    /// See `CarSet::take_hit_report`.
     pub fn take_hit_report(&mut self) -> Option<HitReport> {
-        self.system
-            .cars
-            .iter_mut()
-            .find_map(|car| car.report.take())
+        self.system.take_hit_report()
     }
 
-    /// The oldest event that has not been taken yet, of any car (the first car's first).
+    /// See `CarSet::take_event`.
     pub fn take_event(&mut self) -> Option<CarEvent> {
-        self.system
-            .cars
-            .iter_mut()
-            .find_map(|car| car.events.pop_front())
+        self.system.take_event()
     }
 
     /// What happened to all cars in the last step (nothing before the first one), car by
     /// car; each event names its car.
     pub fn step_events(&self) -> &[SimEvent] {
-        self.system.events.all()
+        self.system.moving.events.all()
     }
 
     /// The driving state after the last step.
@@ -1421,7 +1094,7 @@ impl CarSim {
     /// FNV-1a 64-bit hash of the state of the cars, one after the other in their order
     /// (see `Car::hash_state`).
     pub fn state_hash(&self) -> u64 {
-        self.world.state_hash(&self.system)
+        self.world.state_hash(&self.system.moving)
     }
 }
 
