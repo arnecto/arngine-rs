@@ -1,8 +1,8 @@
 //! Renderer of the car scene (spec section 3.12). `CarRenderer` is its front: the engine's
 //! scene renderer (`render`), the layer that draws the cars, the camera (the engine's
-//! `ViewCamera`), the highlight and the measurements.
+//! `ViewCamera`) and the highlight.
 //!
-//! `CarLayer` draws the cars and their debris in the scene: the body and wheels (from the
+//! `CarLayer` draws the cars and their debris in the scene and measures the frames: the body and wheels (from the
 //! loaded model, or generated in code), each mesh with its own vertex buffer, transform,
 //! colour and material (`car.wgsl`). Each car of `CarsView::cars` has a `CarGpu` with its own
 //! meshes and buffers, built from its model and updated from its `CarView`. The body's
@@ -47,8 +47,8 @@ use engine::module::render::mesh::{
     highlighted, instance, instance_buffer,
 };
 use engine::module::render::{
-    GroundShade, GroundShades, LitPipeline, MESH_BUFFERS, RenderLayer, SceneRenderer, SceneShader,
-    SceneView, ShadowMap, Stage, in_far_shadow_map, in_near_shadow_map,
+    FrameCost, GroundShade, GroundShades, LitPipeline, MESH_BUFFERS, RenderLayer, SceneRenderer,
+    SceneShader, SceneView, ShadowMap, Stage, in_far_shadow_map, in_near_shadow_map,
 };
 use engine::module::stats::DrawCount;
 use engine::module::sun::Sun;
@@ -706,11 +706,14 @@ struct CarGpu {
     interior: Vec<Option<PartKind>>,
 }
 
-/// Everything the cars need to be drawn in the scene. `InFrame` is what the engine calls.
-struct CarLayer {
+/// Everything the cars need to be drawn in the scene, and the `RenderLayer` that draws
+/// them. `prepare` brings it up to date with the cars; it keeps what drawing reads.
+pub(crate) struct CarLayer {
     shared: SharedGpu,
     /// `None` when a shader is missing or invalid; no car is drawn then.
     pipelines: Option<CarPipelines>,
+    /// Built by `load_shader`, for `use_shader`.
+    loaded: Option<CarPipelines>,
     /// One per car of the scene, in the order of `CarsView::cars`.
     cars: Vec<CarGpu>,
     /// `CarsView::roster` of the last frame: the cars are built anew when it changes.
@@ -723,6 +726,19 @@ struct CarLayer {
     debris_instances: Vec<f32>,
     /// The lamp colours last uploaded.
     lamps: Option<[[f32; 3]; 2]>,
+    /// Of each car of the last `prepare`, in the order of `cars`.
+    poses: Vec<Pose>,
+    /// The car that the camera and the near shadow map follow, and the middle of that map.
+    near: Option<usize>,
+    focus: Vec3,
+    /// How many pieces of debris there are.
+    debris: u32,
+    /// What the last `prepare` took, for `drawn`.
+    uploads: Duration,
+    rebuilding: Duration,
+    rebuild_parts: RebuildTimes,
+    /// What is measured, if `enable_stats` was called.
+    stats: Option<Box<RenderStats>>,
 }
 
 pub struct CarRenderer {
@@ -732,8 +748,6 @@ pub struct CarRenderer {
     /// shadows follow too).
     camera: ViewCamera,
     highlight: Option<ObjectId>,
-    /// What is measured, if `enable_stats` was called.
-    stats: Option<Box<RenderStats>>,
 }
 
 impl CarGpu {
@@ -1422,7 +1436,6 @@ impl CarRenderer {
             layer,
             camera: ViewCamera::new(),
             highlight: None,
-            stats: None,
         };
         // Without the folder the window has reported it.
         if has_assets && let Err(err) = renderer.reload_shader() {
@@ -1434,13 +1447,12 @@ impl CarRenderer {
     /// Starts measuring frames (`--frames`, `--profile`); `created` is the time `new`
     /// took.
     pub fn enable_stats(&mut self, created: Duration) {
-        let stats = self.stats.get_or_insert_default();
-        stats.profile.record(Phase::RendererCreation, created);
+        self.layer.enable_stats(created);
     }
 
     /// What was measured since `enable_stats`; measuring stops.
     pub fn take_stats(&mut self) -> Option<Box<RenderStats>> {
-        self.stats.take()
+        self.layer.take_stats()
     }
 
     pub fn gpu(&self) -> &Gpu {
@@ -1486,15 +1498,15 @@ impl CarRenderer {
     }
 
     /// The followed thing: its id, the index of the car if it is one, and where it is.
-    fn subject(&self, sim: CarsView) -> (Option<ObjectId>, Option<usize>, Pose) {
+    fn subject(&self, sim: CarsView) -> (Option<ObjectId>, Pose) {
         let followed = self.camera.follow().and_then(|id| {
             let pose = sim.pose_of_object(id)?;
-            Some((Some(id), sim.index_of_object(id), pose))
+            Some((Some(id), pose))
         });
         followed.unwrap_or_else(|| {
             let driven = sim.driven_index();
             let id = sim.layout().cars.get(driven).map(|car| car.id.object());
-            (id, Some(driven), sim.car_pose())
+            (id, sim.car_pose())
         })
     }
 
@@ -1535,7 +1547,7 @@ impl CarRenderer {
 
     /// Whether there is what it takes to draw the scene.
     pub fn ready(&self) -> bool {
-        self.scene.ready() && self.layer.pipelines.is_some()
+        self.scene.ready() && self.layer.ready()
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -1547,115 +1559,44 @@ impl CarRenderer {
     /// cars always fit together, and the error is returned.
     pub fn reload_shader(&mut self) -> Result<(), String> {
         let scene = self.scene.build_pipelines()?;
-        let group = &self.layer.shared.group;
-        let cars = self
-            .scene
-            .load_shader(Some(SHADER_FILE), |shader| CarPipelines::new(shader, group))?;
+        self.layer.load_shader(&self.scene)?;
         self.scene.use_pipelines(scene);
-        self.layer.pipelines = Some(cars);
+        self.layer.use_shader();
         Ok(())
     }
 
     /// Renders one frame. Skips it when the surface is temporarily unavailable.
     /// The UI, if any, is drawn on top.
     pub fn render(&mut self, sim: CarsView, ui: Option<&mut UiLayer>) {
-        if !self.layer.sync_cars(self.scene.gpu(), sim) {
-            return;
-        }
-        let driven = sim.driven_index();
-        // `sync_cars` keeps one per car, and the driven one is among them.
-        let Some(driven_gpu) = self.layer.cars.get(driven) else {
-            return;
-        };
-        let colours = driven_gpu.colours;
-        let start = Instant::now();
         let Some(frame) = self.scene.gpu_mut().acquire() else {
             return;
         };
-        let acquire_time = start.elapsed();
-        let start = Instant::now();
-        let (subject, _, pose) = self.subject(sim);
+        let (subject, pose) = self.subject(sim);
         let (eye, target) = self.camera.update(subject, pose, sim.time());
         let gpu = self.scene.gpu();
-        self.layer
-            .update_lamps(gpu, [colours[HEADLIGHT], colours[TAILLIGHT]]);
-        let restarts = sim.restarts();
-        // Of the bodies whose rebuild can wait, one a frame: rebuilding one takes most of
-        // a frame's time.
-        let waiting = self.layer.cars.iter().zip(sim.cars()).map(|(built, car)| {
-            built
-                .rebuild_can_wait(car, restarts)
-                .then_some(built.body_waited)
-        });
-        let chosen = next_rebuild(waiting, driven);
-        let cars = self.layer.cars.iter_mut().zip(sim.cars());
-        let mut upload_time = start.elapsed();
-        let mut rebuild_time = Duration::ZERO;
-        let mut rebuild_parts = RebuildTimes::default();
-        for (index, ((built, car), spawn)) in cars.zip(&sim.layout().cars).enumerate() {
-            let selected = self.highlight == Some(spawn.id.object());
-            timed(&mut upload_time, || {
-                built.update_instances(gpu, car, selected)
-            });
-            if chosen != Some(index) && built.rebuild_can_wait(car, restarts) {
-                built.body_waited = built.body_waited.saturating_add(1);
-            } else {
-                let start = Instant::now();
-                if let Some(times) = built.update_body(gpu, car, restarts, &mut self.layer.scratch)
-                {
-                    let total = start.elapsed();
-                    rebuild_time += total;
-                    rebuild_parts.normals += times.normals;
-                    rebuild_parts.turns += times.turns;
-                    rebuild_parts.writes += times.writes;
-                    if let Some(stats) = &mut self.stats {
-                        stats.rebuild(index, total);
-                    }
-                }
-            }
-            timed(&mut upload_time, || built.update_paint(gpu, car, restarts));
+        if !self
+            .layer
+            .prepare(gpu, sim, subject, pose.position, self.highlight)
+        {
+            return;
         }
-        let start = Instant::now();
-        let debris = self.layer.update_debris(gpu, sim, &colours);
-        upload_time += start.elapsed();
-        let (_, near, focus) = self.subject(sim);
         let view = SceneView {
             eye,
             target,
             // The shadow maps follow the same car as the camera.
-            focus: focus.position,
+            focus: pose.position,
             props: sim.world().props(),
             // A car is no prop; its own instances show it.
             highlight: self.highlight,
         };
-        let cars = InFrame {
-            layer: &self.layer,
-            sim,
-            near,
-            focus: focus.position,
-            debris,
-        };
-        let cost = self.scene.render(frame, &view, &[&cars], ui);
-        let Some(stats) = &mut self.stats else {
-            return;
-        };
-        stats.frame(cost.drawn);
-        let profile = &mut stats.profile;
-        profile.record(Phase::Acquire, acquire_time);
-        // Only the frames that rebuilt a body.
-        profile.record_nonzero(Phase::Rebuild, rebuild_time);
-        profile.record_nonzero(Phase::Normals, rebuild_parts.normals);
-        profile.record_nonzero(Phase::NormalTurns, rebuild_parts.turns);
-        profile.record_nonzero(Phase::VertexWrites, rebuild_parts.writes);
-        profile.record(Phase::Uploads, upload_time + cost.uploads);
-        profile.record(Phase::Encode, cost.encode);
-        profile.record(Phase::Submit, cost.submit);
-        profile.record(Phase::Present, cost.present);
+        let cost = self.scene.render(frame, &view, &[&self.layer], ui);
+        self.layer.drawn(&cost);
     }
 }
 
 impl CarLayer {
-    fn new(gpu: &Gpu, sim: CarsView) -> Result<Self, String> {
+    /// The meshes of the cars of `sim`; no pipelines yet (`load_shader`, `use_shader`).
+    pub(crate) fn new(gpu: &Gpu, sim: CarsView) -> Result<Self, String> {
         let shared = SharedGpu::new(gpu);
         let mut scratch = Vec::new();
         let mut cars: Vec<CarGpu> = Vec::with_capacity(MAX_CARS);
@@ -1677,6 +1618,7 @@ impl CarLayer {
         Ok(Self {
             shared,
             pipelines: None,
+            loaded: None,
             cars,
             roster: 0,
             scratch,
@@ -1684,7 +1626,137 @@ impl CarLayer {
             debris_buffer: instance_buffer(gpu, "car debris instances", most_debris),
             debris_instances: Vec::with_capacity(most_debris * FLOATS_PER_INSTANCE),
             lamps: None,
+            poses: Vec::with_capacity(MAX_CARS),
+            near: None,
+            focus: Vec3::ZERO,
+            debris: 0,
+            uploads: Duration::ZERO,
+            rebuilding: Duration::ZERO,
+            rebuild_parts: RebuildTimes::default(),
+            stats: None,
         })
+    }
+
+    /// Builds the cars' pipelines from the scene's shader file and `car.wgsl`, and keeps
+    /// them aside for `use_shader`.
+    pub(crate) fn load_shader(&mut self, scene: &SceneRenderer) -> Result<(), String> {
+        let group = &self.shared.group;
+        let built = scene.load_shader(Some(SHADER_FILE), |shader| CarPipelines::new(shader, group));
+        self.loaded = Some(built?);
+        Ok(())
+    }
+
+    /// Puts the pipelines of the last `load_shader` to use.
+    pub(crate) fn use_shader(&mut self) {
+        if let Some(pipelines) = self.loaded.take() {
+            self.pipelines = Some(pipelines);
+        }
+    }
+
+    pub(crate) fn ready(&self) -> bool {
+        self.pipelines.is_some()
+    }
+
+    /// Starts measuring frames (`--frames`, `--profile`); `created` is the time making the
+    /// renderer took.
+    pub(crate) fn enable_stats(&mut self, created: Duration) {
+        let stats = self.stats.get_or_insert_default();
+        stats.profile.record(Phase::RendererCreation, created);
+    }
+
+    /// What was measured since `enable_stats`; measuring stops.
+    pub(crate) fn take_stats(&mut self) -> Option<Box<RenderStats>> {
+        self.stats.take()
+    }
+
+    /// Brings everything up to date with the cars before a frame: `followed` is what the
+    /// camera follows, `focus` the middle of the near shadow map and `highlight` the object
+    /// to show as selected. Returns whether the cars can be drawn.
+    pub(crate) fn prepare(
+        &mut self,
+        gpu: &Gpu,
+        sim: CarsView,
+        followed: Option<ObjectId>,
+        focus: Vec3,
+        highlight: Option<ObjectId>,
+    ) -> bool {
+        if !self.sync_cars(gpu, sim) {
+            return false;
+        }
+        let driven = sim.driven_index();
+        // `sync_cars` keeps one per car, and the driven one is among them.
+        let Some(driven_gpu) = self.cars.get(driven) else {
+            return false;
+        };
+        let colours = driven_gpu.colours;
+        let start = Instant::now();
+        self.update_lamps(gpu, [colours[HEADLIGHT], colours[TAILLIGHT]]);
+        let restarts = sim.restarts();
+        // Of the bodies whose rebuild can wait, one a frame: rebuilding one takes most of
+        // a frame's time.
+        let waiting = self.cars.iter().zip(sim.cars()).map(|(built, car)| {
+            built
+                .rebuild_can_wait(car, restarts)
+                .then_some(built.body_waited)
+        });
+        let chosen = next_rebuild(waiting, driven);
+        let cars = self.cars.iter_mut().zip(sim.cars());
+        let mut upload_time = start.elapsed();
+        let mut rebuild_time = Duration::ZERO;
+        let mut rebuild_parts = RebuildTimes::default();
+        for (index, ((built, car), spawn)) in cars.zip(&sim.layout().cars).enumerate() {
+            let selected = highlight == Some(spawn.id.object());
+            timed(&mut upload_time, || {
+                built.update_instances(gpu, car, selected)
+            });
+            if chosen != Some(index) && built.rebuild_can_wait(car, restarts) {
+                built.body_waited = built.body_waited.saturating_add(1);
+            } else {
+                let start = Instant::now();
+                if let Some(times) = built.update_body(gpu, car, restarts, &mut self.scratch) {
+                    let total = start.elapsed();
+                    rebuild_time += total;
+                    rebuild_parts.normals += times.normals;
+                    rebuild_parts.turns += times.turns;
+                    rebuild_parts.writes += times.writes;
+                    if let Some(stats) = &mut self.stats {
+                        stats.rebuild(index, total);
+                    }
+                }
+            }
+            timed(&mut upload_time, || built.update_paint(gpu, car, restarts));
+        }
+        let start = Instant::now();
+        self.debris = self.update_debris(gpu, sim, &colours);
+        upload_time += start.elapsed();
+        self.poses.clear();
+        self.poses.extend(sim.cars().map(|car| car.pose()));
+        self.near = followed.and_then(|id| sim.index_of_object(id));
+        self.focus = focus;
+        self.uploads = upload_time;
+        self.rebuilding = rebuild_time;
+        self.rebuild_parts = rebuild_parts;
+        true
+    }
+
+    /// Notes what the frame that was just drawn took.
+    pub(crate) fn drawn(&mut self, cost: &FrameCost) {
+        let Some(stats) = &mut self.stats else {
+            return;
+        };
+        stats.frame(cost.drawn);
+        let parts = &self.rebuild_parts;
+        let profile = &mut stats.profile;
+        profile.record(Phase::Acquire, cost.acquire);
+        // Only the frames that rebuilt a body.
+        profile.record_nonzero(Phase::Rebuild, self.rebuilding);
+        profile.record_nonzero(Phase::Normals, parts.normals);
+        profile.record_nonzero(Phase::NormalTurns, parts.turns);
+        profile.record_nonzero(Phase::VertexWrites, parts.writes);
+        profile.record(Phase::Uploads, self.uploads + cost.uploads);
+        profile.record(Phase::Encode, cost.encode);
+        profile.record(Phase::Submit, cost.submit);
+        profile.record(Phase::Present, cost.present);
     }
 
     /// Uploads the colours of the lamps if they are others than before.
@@ -1771,18 +1843,7 @@ impl CarLayer {
     }
 }
 
-/// The cars of one frame, brought up to date, as the engine draws them.
-struct InFrame<'a> {
-    layer: &'a CarLayer,
-    sim: CarsView<'a>,
-    /// The car that the camera and the near shadow map follow, and the middle of that map.
-    near: Option<usize>,
-    focus: Vec3,
-    /// How many pieces of debris there are.
-    debris: u32,
-}
-
-impl InFrame<'_> {
+impl CarLayer {
     /// Draws the meshes passing `drawn` of every car, in the order of the cars.
     fn draw_cars(
         &self,
@@ -1790,7 +1851,7 @@ impl InFrame<'_> {
         counted: &mut DrawCount,
         drawn: impl Fn(usize) -> bool,
     ) {
-        for car in &self.layer.cars {
+        for car in &self.cars {
             car.draw(pass, counted, &drawn);
         }
     }
@@ -1805,8 +1866,8 @@ impl InFrame<'_> {
         let centre = self.focus;
         let whole = |i| !is_window_mesh(i);
         let parts = |i| i > WINDOW_MESH && !is_window_mesh(i);
-        for (index, (car, view)) in self.layer.cars.iter().zip(self.sim.cars()).enumerate() {
-            let position = view.pose().position;
+        for (index, (car, pose)) in self.cars.iter().zip(&self.poses).enumerate() {
+            let position = pose.position;
             match map {
                 // The near map follows one car. Other cars shade through the far map,
                 // except those that reach into the near map's area: there the shader reads
@@ -1826,16 +1887,16 @@ impl InFrame<'_> {
     }
 }
 
-impl RenderLayer for InFrame<'_> {
+impl RenderLayer for CarLayer {
     fn ground_shades(&self, shades: &mut GroundShades) {
-        for car in self.sim.cars() {
-            shades.push(contact_shade(car.pose()));
+        for &pose in &self.poses {
+            shades.push(contact_shade(pose));
         }
     }
 
     /// Per pipeline every car; the debris after the cars, the windows last.
     fn draw(&self, stage: Stage, pass: &mut wgpu::RenderPass<'_>, counted: &mut DrawCount) {
-        let Some(pipelines) = &self.layer.pipelines else {
+        let Some(pipelines) = &self.pipelines else {
             return;
         };
         match stage {
@@ -1852,19 +1913,19 @@ impl RenderLayer for InFrame<'_> {
                     !is_crack_mesh(i) && !is_window_mesh(i) && paint_slot(i).is_none()
                 });
                 pass.set_pipeline(&pipelines.paint);
-                for car in &self.layer.cars {
+                for car in &self.cars {
                     pass.set_bind_group(2, &car.bind_group, &[]);
                     car.draw(pass, counted, |i| paint_slot(i).is_some());
                 }
                 pass.set_pipeline(&pipelines.crack);
-                for car in &self.layer.cars {
+                for car in &self.cars {
                     pass.set_bind_group(2, &car.bind_group, &[]);
                     car.draw(pass, counted, is_crack_mesh);
                 }
                 if self.debris > 0 {
                     pass.set_pipeline(&pipelines.debris);
-                    pass.set_vertex_buffer(0, self.layer.shard_buffer.slice(..));
-                    pass.set_vertex_buffer(1, self.layer.debris_buffer.slice(..));
+                    pass.set_vertex_buffer(0, self.shard_buffer.slice(..));
+                    pass.set_vertex_buffer(1, self.debris_buffer.slice(..));
                     pass.draw(0..SHARD_VERTICES, 0..self.debris);
                     counted.draw(SHARD_VERTICES / 3, self.debris);
                 }
