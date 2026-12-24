@@ -1,11 +1,9 @@
-//! Games on a small stage of the engine's own: a runner that a game moves along x, past the
-//! obstacles and zones of a level.
+//! Games on the engine's scene with a small module: a runner that a game moves along x,
+//! past the obstacles and zones of a level.
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
 use glam::{Quat, Vec3};
-use winit::window::Window;
 
 use super::actions::Players;
 use super::ui::Ui;
@@ -14,201 +12,133 @@ use super::*;
 use crate::app::{App, KeyPress};
 use crate::assets::Folders;
 use crate::base::Pose;
-use crate::gpu::{Gpu, RenderOptions};
 use crate::hash::Fnv1a64;
-use crate::hot_reload::WatchList;
 use crate::input::{Input, KeyCode};
-use crate::level;
-use crate::object::Catalog;
-use crate::obstacle::{self, ObstacleKind, Obstacles};
-use crate::ui_layer::UiLayer;
-use crate::world::{ObjectId, PropLook, PropSpec, World};
+use crate::level::{Level, LevelObject};
+use crate::object::{Catalog, Group, ObjectKind, Stands, Turns, Values};
+use crate::scene::{SceneModule, SceneObject, module_mut};
+use crate::world::{ObjectId, System, World};
 
 mod screens;
 
 static CATALOG: Catalog = Catalog {
-    groups: &[obstacle::GROUP],
-    kinds: &[ObstacleKind::Wall.object_kind(0)],
+    groups: &[Group {
+        title: "RUNNERS",
+        many: "runners",
+        icon: &[],
+        least: 0,
+        most: 1,
+        needed: "",
+    }],
+    kinds: &[ObjectKind {
+        name: RUNNER,
+        group: 0,
+        turns: Turns::Yaw,
+        stands: Stands::AtPoint,
+        sections: &[],
+        called: |_| "runner",
+        bounds: |_| [Vec3::splat(-0.5), Vec3::splat(0.5)],
+    }],
     additions: &[],
     older: None,
-    objects: "obstacle",
+    objects: "runner",
     keys: "",
 };
 
-const GROUND: PropSpec = PropSpec {
-    half_extents: Vec3::new(100.0, 0.5, 100.0),
-    friction: 0.6,
-    restitution: 0.1,
-    look: PropLook::plain([0.3; 3]),
-};
+const RUNNER: &str = "test.runner";
 
 struct Track;
 
 impl Module for Track {
-    fn open(self: Box<Self>, _folders: &Folders) -> Result<Box<dyn Stage>, String> {
-        let mut world = World::new(GROUND, Vec3::NEG_Y * 0.5);
-        Ok(Box::new(TrackStage {
-            runner: world.ids.issue(),
-            world,
-            obstacles: Obstacles::default(),
-            x: 0.0,
-            speed: 0.0,
-            jumped: false,
-            restarts: 0,
-            editing: false,
-        }))
+    fn open(self: Box<Self>, _folders: &Folders) -> Result<Opened, String> {
+        Ok(Opened::Scene(Box::new(TrackModule::default())))
     }
 }
 
-struct TrackStage {
-    world: World,
-    obstacles: Obstacles,
-    runner: ObjectId,
+/// A module with one kind, which the game moves along x. It has no body: only zones notice
+/// it.
+#[derive(Default)]
+struct TrackModule {
+    runner: Option<ObjectId>,
     x: f32,
     /// Metres in a step, for the next one.
     speed: f32,
     jumped: bool,
-    restarts: u64,
-    editing: bool,
 }
 
-impl App for TrackStage {
-    fn watch_list(&self) -> WatchList {
-        WatchList {
-            shaders: &[],
-            files: Vec::new(),
-        }
-    }
+impl System for TrackModule {
+    fn before_step(&mut self, _world: &mut World) {}
 
-    fn create_renderer(
-        &mut self,
-        _window: Arc<Window>,
-        _options: RenderOptions,
-        _assets_dir: Option<PathBuf>,
-        _measure: bool,
-    ) -> Result<(), String> {
-        Err("there is none".to_string())
-    }
-
-    fn gpu_mut(&mut self) -> Option<&mut Gpu> {
-        None
-    }
-
-    fn ready(&self) -> bool {
-        false
-    }
-
-    fn step(&mut self, _input: &Input) {}
-
-    fn render(&mut self, _ui: Option<&mut UiLayer>) {}
-
-    fn resize(&mut self, _width: u32, _height: u32) {}
-
-    /// E edits, R puts the runner back.
-    fn key(&mut self, press: KeyPress, _input: &mut Input) -> Option<String> {
-        match press.key {
-            KeyCode::KeyE if press.pressed => self.editing = !self.editing,
-            KeyCode::KeyR if press.pressed => {
-                self.x = 0.0;
-                self.restarts += 1;
-            }
-            _ => {}
-        }
-        None
-    }
-}
-
-impl Stage for TrackStage {
-    fn load(&mut self, path: &Path) -> Result<(), String> {
-        let level = level::load_file(path, &CATALOG).map_err(|error| error.to_string())?;
-        let obstacles = level.objects.iter().map(|object| {
-            let kind = ObstacleKind::of(object.kind).unwrap_or(ObstacleKind::Wall);
-            (kind, object.number, object.pose)
-        });
-        // The old world goes; its ids are not used again.
-        let mut world = World::new(GROUND, Vec3::NEG_Y * 0.5);
-        world.ids.follow(self.world.ids);
-        self.world = world;
-        self.obstacles = Obstacles::with_ids(obstacles, &mut self.world.ids);
-        self.obstacles.build(&mut self.world);
-        self.world.load_passive(&level.zones, level.unknown);
-        (self.x, self.speed, self.jumped) = (0.0, 0.0, false);
-        self.restarts += 1;
-        Ok(())
-    }
-
-    fn restart(&mut self) {
-        self.x = 0.0;
-        self.speed = 0.0;
-        self.jumped = false;
-        self.restarts += 1;
-    }
-
-    fn world(&self) -> &World {
-        &self.world
-    }
-
-    fn object(&self, name: &str) -> Option<ObjectId> {
-        if name == "runner" {
-            return Some(self.runner);
-        }
-        self.obstacles.find(name)
-    }
-
-    fn pose(&self, id: ObjectId) -> Option<Pose> {
-        if id == self.runner {
-            return Some(Pose {
-                position: Vec3::X * self.x,
-                rotation: Quat::IDENTITY,
-            });
-        }
-        self.obstacles.pose(id)
-    }
-
-    fn movers(&self, each: &mut dyn FnMut(ObjectId, Vec3)) {
-        each(self.runner, Vec3::X * self.x);
-    }
-
-    fn advance(&mut self) {
+    fn after_step(&mut self, _world: &mut World) {
         self.x += std::mem::take(&mut self.speed);
         self.jumped = self.x > 4.5 && !self.jumped;
     }
 
+    fn hash(&self, _world: &World, hasher: &mut Fnv1a64) {
+        hasher.write(&self.x.to_bits().to_le_bytes());
+    }
+}
+
+impl SceneModule for TrackModule {
+    fn catalog(&self) -> &'static Catalog {
+        &CATALOG
+    }
+
+    fn start(&self) -> Option<Level> {
+        let runner = LevelObject {
+            kind: &CATALOG.kinds[0],
+            number: 1,
+            pose: Pose {
+                position: Vec3::Y * 0.5,
+                rotation: Quat::IDENTITY,
+            },
+            values: Values::default(),
+        };
+        Some(Level {
+            objects: vec![runner],
+            ..Level::default()
+        })
+    }
+
+    fn build(&mut self, _world: &mut World, objects: &[SceneObject]) {
+        *self = Self {
+            runner: objects.first().map(|object| object.id),
+            ..Self::default()
+        };
+    }
+
+    fn change(&mut self, _world: &mut World, objects: &[SceneObject]) {
+        self.runner = objects.first().map(|object| object.id);
+    }
+
+    fn put(&mut self, _world: &mut World, _id: ObjectId, pose: Pose) {
+        self.x = pose.position.x;
+    }
+
+    fn pose(&self, _world: &World, id: ObjectId) -> Option<Pose> {
+        (self.runner == Some(id)).then(|| Pose {
+            position: Vec3::X * self.x,
+            rotation: Quat::IDENTITY,
+        })
+    }
+
+    fn movers(&self, _world: &World, each: &mut dyn FnMut(ObjectId, Vec3)) {
+        if let Some(runner) = self.runner {
+            each(runner, Vec3::X * self.x);
+        }
+    }
+
     fn events(&self, each: &mut dyn FnMut(ModuleEvent)) {
-        if self.jumped {
+        if let Some(runner) = self.runner.filter(|_| self.jumped) {
             each(ModuleEvent {
                 name: "track.jumped",
-                object: self.runner,
+                object: runner,
                 other: None,
                 part: "left foot",
                 position: Vec3::X * self.x,
                 amount: 0.5,
             });
         }
-    }
-
-    fn restarts(&self) -> u64 {
-        self.restarts
-    }
-
-    fn editing(&self) -> bool {
-        self.editing
-    }
-
-    fn follow(&mut self, _id: Option<ObjectId>) {}
-
-    fn view(&self) -> Option<(Vec3, Vec3)> {
-        None
-    }
-
-    fn gpu(&self) -> Option<&Gpu> {
-        None
-    }
-
-    fn state_hash(&self) -> u64 {
-        let mut hash = Fnv1a64::new();
-        hash.write(&self.x.to_bits().to_le_bytes());
-        hash.finish()
     }
 }
 
@@ -219,7 +149,7 @@ trait RunnerCommands {
 
 impl<C: ContextMut> RunnerCommands for C {
     fn run(&mut self, metres: f32) {
-        if let Some(track) = stage_mut::<TrackStage>(self) {
+        if let Some((track, _)) = module_mut::<TrackModule>(self) {
             track.speed = metres;
         }
     }
@@ -252,12 +182,12 @@ impl Game for Notes {
     fn start(&mut self, cx: &mut Tick) {
         self.starts += 1;
         self.timer = Some(cx.start_timer(0.1));
-        cx.follow(cx.object("runner").expect("it is there"));
+        cx.follow(cx.object("runner 1").expect("it is there"));
     }
 
     fn event(&mut self, cx: &mut Tick, event: Event) {
         let step = (cx.time() * 60.0).round();
-        let runner = cx.object("runner").expect("it is there");
+        let runner = cx.object("runner 1").expect("it is there");
         let goal = cx.zone("goal");
         self.lines.push(match event {
             Event::ZoneEntered { zone, object } => {
@@ -420,7 +350,7 @@ impl Desk {
     }
 
     fn x(&self) -> f32 {
-        let runner = self.app.run.stage.object("runner").expect("it is there");
+        let runner = self.app.run.stage.object("runner 1").expect("it is there");
         let pose = self.app.run.stage.pose(runner);
         pose.expect("it is somewhere").position.x
     }

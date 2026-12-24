@@ -1,7 +1,9 @@
 {
   "version": 3,
   "sun": null,
-  "objects": [],
+  "objects": [
+    { "kind": "test.runner", "number": 1, "position": [0.0, 0.5, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] }
+  ],
   "zones": [
     { "name": "goal", "shape": "box", "half_extents": [1.0, 1.0, 1.0],
       "position": [8.0, 1.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] }

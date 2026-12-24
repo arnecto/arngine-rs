@@ -11,6 +11,7 @@ use crate::app::App;
 use crate::assets::Folders;
 use crate::base::Pose;
 use crate::gpu::Gpu;
+use crate::scene::SceneModule;
 use crate::world::{ObjectId, World};
 
 /// A module as a game names it for `Program::module`.
@@ -19,7 +20,15 @@ pub trait Module {
     /// that the module begins with. Data that cannot be used is reported, and the module's
     /// own is used, if it has some; an error ends the program. (Players who share a run must
     /// have the same data: a module that has fallen back must not take part in one.)
-    fn open(self: Box<Self>, folders: &Folders) -> Result<Box<dyn Stage>, String>;
+    fn open(self: Box<Self>, folders: &Folders) -> Result<Opened, String>;
+}
+
+/// What a module gives to play a game on.
+pub enum Opened {
+    /// A program of its own.
+    Stage(Box<dyn Stage>),
+    /// A module of the engine's scene.
+    Scene(Box<dyn SceneModule>),
 }
 
 /// A module's scene with a game on it: the program that shows, edits and reloads it (`App`),

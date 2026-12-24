@@ -30,6 +30,54 @@ pub struct Catalog {
     pub keys: &'static str,
 }
 
+/// Joins the catalogs of a scene, those of the modules and then the engine's: groups,
+/// kinds and Add entries in this order. `objects` is joined with " or ", the engine's
+/// first, and `keys` with ", ". One catalog alone is itself; else the result is made once
+/// and leaked. An error for two kinds of one name or two readers of older files.
+///
+/// Groups are told apart by address, so only the joined catalog may be used afterwards.
+pub(crate) fn join(parts: &[&'static Catalog]) -> Result<&'static Catalog, String> {
+    if let [only] = parts {
+        return Ok(only);
+    }
+    let mut groups = Vec::new();
+    let mut kinds: Vec<ObjectKind> = Vec::new();
+    let mut additions = Vec::new();
+    let mut older = None;
+    for part in parts {
+        for kind in part.kinds {
+            if kinds.iter().any(|known| known == kind) {
+                return Err(format!("two modules have a kind \"{}\"", kind.name));
+            }
+            kinds.push(ObjectKind {
+                group: kind.group + groups.len(),
+                ..*kind
+            });
+        }
+        groups.extend_from_slice(part.groups);
+        additions.extend_from_slice(part.additions);
+        if part.older.is_some() && std::mem::replace(&mut older, part.older).is_some() {
+            return Err("two modules read level files of older versions".to_string());
+        }
+    }
+    // The engine's is the last part.
+    let mut engine_first: Vec<&str> = parts.iter().map(|part| part.objects).collect();
+    engine_first.rotate_right(1);
+    let keys: Vec<&str> = parts
+        .iter()
+        .map(|part| part.keys)
+        .filter(|keys| !keys.is_empty())
+        .collect();
+    Ok(Box::leak(Box::new(Catalog {
+        groups: groups.leak(),
+        kinds: kinds.leak(),
+        additions: additions.leak(),
+        older,
+        objects: engine_first.join(" or ").leak(),
+        keys: keys.join(", ").leak(),
+    })))
+}
+
 /// See `Catalog::older`.
 pub type OlderReader = fn(u64, &str) -> Option<Result<Draft, LevelError>>;
 
@@ -46,7 +94,7 @@ impl Catalog {
 }
 
 /// Kinds that are listed, counted and limited together.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Group {
     /// The heading in the object list.
     pub title: &'static str,
@@ -93,7 +141,7 @@ pub enum Turns {
 }
 
 /// A kind of object.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct ObjectKind {
     /// Its name in level files, never changed once files have it. A module that others may
     /// use puts its own name and a dot before it.
@@ -310,7 +358,7 @@ impl Values {
 }
 
 /// An entry of the Add menu.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Addition {
     pub label: &'static str,
     /// The name of the kind it adds one of.

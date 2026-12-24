@@ -23,7 +23,7 @@ use crate::vehicle::CarInput;
 use engine::ModuleEvent;
 use engine::module::assets::Folders;
 use engine::module::base::Pose;
-use engine::module::game::{Module, Stage};
+use engine::module::game::{Module, Opened, Stage};
 use engine::module::gpu::Gpu;
 use engine::module::world::{ObjectId, World};
 
@@ -44,7 +44,7 @@ impl Cars {
 }
 
 impl Module for Cars {
-    fn open(self: Box<Self>, folders: &Folders) -> Result<Box<dyn Stage>, String> {
+    fn open(self: Box<Self>, folders: &Folders) -> Result<Opened, String> {
         let assets = folders.assets.as_deref();
         if let Some(error) = car_list::install_from(assets) {
             eprintln!("error: {error}");
@@ -61,7 +61,7 @@ impl Module for Cars {
             eprintln!("error: {}", status.text);
         }
         let app = CarApp::new(sim, None, car_files, Box::new(NoHooks), folders);
-        Ok(Box::new(app))
+        Ok(Opened::Stage(Box::new(app)))
     }
 }
 
@@ -308,7 +308,10 @@ mod tests {
         let scene = scene_file::load_file(&root().join("scenes/test-two-head-on.json"));
         let scene = scene.expect("a good scene");
         let folders = Folders::beside(root().join("assets"));
-        let mut stage = Box::new(Cars::new()).open(&folders).expect("it opens");
+        let opened = Box::new(Cars::new()).open(&folders).expect("it opens");
+        let Opened::Stage(mut stage) = opened else {
+            panic!("the cars have a program of their own");
+        };
         let app: &mut dyn std::any::Any = &mut *stage;
         let app = app.downcast_mut::<CarApp>().expect("the car scene");
         let types = scene.cars.iter().map(|car| car.car_type);
@@ -340,7 +343,10 @@ mod tests {
     #[test]
     fn a_change_of_level_and_a_restart_free_the_old_world() {
         let folders = Folders::beside(root().join("assets"));
-        let open = || Box::new(Cars::new()).open(&folders).expect("it opens");
+        let open = || match Box::new(Cars::new()).open(&folders).expect("it opens") {
+            Opened::Stage(stage) => stage,
+            Opened::Scene(_) => panic!("the cars have a program of their own"),
+        };
         let held = |stage: &dyn Stage| {
             let physics = &stage.world().physics;
             (physics.bodies.len(), physics.colliders.len())
@@ -368,7 +374,10 @@ mod tests {
     #[test]
     fn cars_are_added_and_driven_by_name() {
         let folders = Folders::beside(root().join("assets"));
-        let mut stage = Box::new(Cars::new()).open(&folders).expect("it opens");
+        let opened = Box::new(Cars::new()).open(&folders).expect("it opens");
+        let Opened::Stage(mut stage) = opened else {
+            panic!("the cars have a program of their own");
+        };
         let app: &mut dyn std::any::Any = &mut *stage;
         let app = app.downcast_mut::<CarApp>().expect("the car scene");
         let beside = Pose {

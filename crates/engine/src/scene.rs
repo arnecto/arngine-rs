@@ -1,16 +1,22 @@
-//! The level that runs: the world with its ground, the layout of the engine's objects and
-//! the props that follow it (`docs/PLAN_SCENE.md`). It needs no window, renderer or editor;
-//! `SceneApp` is the program that shows and edits it.
+//! The level that runs: the world with its ground, the layout of its objects, the props
+//! that follow the engine's and the modules that make the rest (`docs/PLAN_SCENE.md`). It
+//! needs no window, renderer or editor; `SceneApp` is the program that shows and edits it.
 //!
 //! An object stands where the layout has it, until a game `put`s it elsewhere: the layout
 //! is not told, so `reset` puts it back.
+//!
+//! The order of the bodies, which is part of every hash: the ground, the engine's objects
+//! in the order of the layout, then each module's, in the order of the modules.
+
+use std::any::Any;
 
 use glam::{Quat, Vec3};
 
 use crate::base::Pose;
+use crate::game::{Context, ContextMut, ModuleEvent, stage, stage_mut};
 use crate::hash::Fnv1a64;
 use crate::level::{Level, LevelObject};
-use crate::object::{Catalog, PropertyKind, Stands, Value};
+use crate::object::{self, Catalog, ObjectKind, PropertyKind, Stands, Value};
 use crate::obstacle;
 use crate::placement::{clamped, free_spot};
 use crate::world::{ObjectId, PropLook, PropSpec, System, World};
@@ -23,6 +29,7 @@ mod objects;
 
 pub use app::SceneApp;
 use modules::Modules;
+pub use modules::SceneModule;
 pub use objects::{Layout, SceneObject};
 use objects::{change_to, insert_prop, is_called, keep_only_ones, next_number, prop_spec};
 
@@ -48,7 +55,7 @@ pub struct Scene {
     catalog: &'static Catalog,
     /// The objects that were `put` since the level began.
     moved: Vec<ObjectId>,
-    /// What moves in the scene; empty so far.
+    /// What moves in the scene.
     modules: Modules,
     restarts: u64,
     edits: u64,
@@ -80,6 +87,25 @@ impl Scene {
             restarts: 0,
             edits: 0,
         }
+    }
+
+    /// A scene with these modules, in this order, which is part of a run. Its catalog is
+    /// theirs joined with the engine's; an error if they cannot be joined. It begins with
+    /// the objects of the modules' `start`.
+    pub(crate) fn with_modules(modules: Vec<Box<dyn SceneModule>>) -> Result<Self, String> {
+        let mut parts: Vec<&'static Catalog> = modules.iter().map(|m| m.catalog()).collect();
+        parts.push(&obstacle::CATALOG);
+        let mut scene = Self::with_catalog(object::join(&parts)?);
+        let objects: Vec<LevelObject> = modules
+            .iter()
+            .filter_map(|module| module.start())
+            .flat_map(|level| level.objects)
+            .collect();
+        scene.modules = Modules(modules);
+        scene.layout = scene.layout_of(&objects);
+        scene.start = scene.layout.clone();
+        scene.build();
+        Ok(scene)
     }
 
     /// What the scene can hold.
@@ -114,24 +140,49 @@ impl Scene {
         self.world.load_passive(&level.zones, level.unknown.clone());
     }
 
-    /// `load` for the objects alone; the zones stay. What is too many of a group is left
-    /// out.
+    /// `load` for the objects alone; the zones stay. What is too many of a group, or of a
+    /// kind that nothing here has, is left out.
     fn load_objects(&mut self, objects: &[LevelObject]) {
-        let mut own: Vec<SceneObject> = Vec::with_capacity(objects.len());
-        for object in objects {
-            let group = object.kind.group;
-            let most = self.catalog.groups.get(group).map_or(0, |group| group.most);
-            let taken = own.iter().filter(|o| o.object.kind.group == group).count();
-            if prop_spec(object.kind).is_some() && taken < most {
-                own.push(SceneObject {
-                    id: self.world.ids.issue(),
-                    object: object.clone(),
-                });
-            }
-        }
-        self.layout = Layout { own };
+        self.layout = self.layout_of(objects);
         self.edits += 1;
         self.reset();
+    }
+
+    /// Who makes the bodies of a kind: a module (`Some`) or the engine; `None` if nobody.
+    fn owner(&self, kind: &ObjectKind) -> Option<Option<usize>> {
+        let mut modules = self.modules.0.iter();
+        match modules.position(|module| module.catalog().kind(kind.name).is_some()) {
+            Some(index) => Some(Some(index)),
+            None => prop_spec(kind).map(|_| None),
+        }
+    }
+
+    /// A layout with these objects, with new ids in their order.
+    fn layout_of(&mut self, objects: &[LevelObject]) -> Layout {
+        let mut layout = Layout {
+            own: Vec::new(),
+            modules: self.modules.0.iter().map(|_| Vec::new()).collect(),
+        };
+        for object in objects {
+            let Some(kind) = self.catalog.kind(object.kind.name) else {
+                continue;
+            };
+            let Some(owner) = self.owner(kind) else {
+                continue;
+            };
+            let most = self.catalog.groups.get(kind.group).map_or(0, |g| g.most);
+            if count_of(&layout, kind.group) >= most {
+                continue;
+            }
+            layout.list_mut(owner).push(SceneObject {
+                id: self.world.ids.issue(),
+                object: LevelObject {
+                    kind,
+                    ..object.clone()
+                },
+            });
+        }
+        layout
     }
 
     /// The scene the program starts with, without zones.
@@ -144,16 +195,37 @@ impl Scene {
 
     /// Puts everything back to the layout, in a new world. The zones stay.
     pub fn reset(&mut self) {
+        self.build();
+        self.restarts += 1;
+    }
+
+    /// Makes the world of the layout anew.
+    fn build(&mut self) {
         let mut world = World::new(GROUND, GROUND_CENTRE);
         world.ids.follow(self.world.ids);
-        for (index, object) in self.layout.own.iter().enumerate() {
+        for object in self.layout.all() {
             world.ids.use_up(object.id);
+        }
+        for (index, object) in self.layout.own.iter().enumerate() {
             insert_prop(&mut world, index + 1, object);
+        }
+        for (module, objects) in self.modules.0.iter_mut().zip(&self.layout.modules) {
+            module.build(&mut world, objects);
         }
         world.passive = std::mem::take(&mut self.world.passive);
         self.world = world;
         self.moved.clear();
-        self.restarts += 1;
+    }
+
+    /// Tells a module that its objects have changed.
+    fn change_module(&mut self, index: usize) {
+        self.modules.0[index].change(&mut self.world, &self.layout.modules[index]);
+    }
+
+    fn props_changed(&mut self) {
+        for module in &mut self.modules.0 {
+            module.props_changed();
+        }
     }
 
     /// Adds what the entry `addition` of the catalog's Add menu says. `at` is the point on
@@ -162,15 +234,9 @@ impl Scene {
     pub fn add(&mut self, addition: usize, at: Vec3, facing: Vec3) -> Option<ObjectId> {
         let entry = self.catalog.additions.get(addition)?;
         let kind = self.catalog.kind(entry.kind)?;
-        prop_spec(kind)?;
+        let owner = self.owner(kind)?;
         let most = self.catalog.groups.get(kind.group)?.most;
-        let own = &self.layout.own;
-        if own
-            .iter()
-            .filter(|o| o.object.kind.group == kind.group)
-            .count()
-            >= most
-        {
+        if count_of(&self.layout, kind.group) >= most {
             return None;
         }
         let values = objects::values_of(kind, entry.values);
@@ -182,14 +248,15 @@ impl Scene {
         };
         let pose = match kind.stands {
             Stands::FreeSpot => {
-                let others = own
-                    .iter()
+                let others = self
+                    .layout
+                    .all()
                     .map(|o| (o.object.pose, (o.object.kind.bounds)(&o.object.values)));
                 free_spot(others, wanted, bounds)
             }
             Stands::AtPoint | Stands::Rising(_) => clamped(wanted, bounds),
         };
-        let number = next_number(own, kind, &values);
+        let number = next_number(self.layout.all(), kind, &values);
         let object = SceneObject {
             id: self.world.ids.issue(),
             object: LevelObject {
@@ -200,35 +267,68 @@ impl Scene {
             },
         };
         let id = object.id;
-        insert_prop(&mut self.world, self.layout.own.len() + 1, &object);
-        self.layout.own.push(object);
-        keep_only_ones(&mut self.layout.own, kind);
+        if owner.is_none() {
+            let place = self.layout.own.len() + 1;
+            insert_prop(&mut self.world, place, &object);
+        }
+        let list = self.layout.list_mut(owner);
+        list.push(object);
+        keep_only_ones(list, kind);
+        match owner {
+            Some(index) => self.change_module(index),
+            // Boxes of a module that stood there have moved up.
+            None if self.world.props().len() > self.layout.own.len() + 1 => self.props_changed(),
+            None => {}
+        }
         self.edits += 1;
         Some(id)
     }
 
-    /// Takes an object out. Returns whether there was one. The props after it move up one
-    /// place; what only one of its kind has goes to the first that is left.
+    /// Takes an object out. Returns whether there was one that could go: not one of the
+    /// last that its group needs. The props after it move up one place; what only one of
+    /// its kind has goes to the first that is left.
     pub fn remove(&mut self, id: ObjectId) -> bool {
-        let Some(index) = self.layout.own.iter().position(|o| o.id == id) else {
+        let Some(kind) = self.layout.get(id).map(|o| o.object.kind) else {
             return false;
         };
-        let removed = self.layout.own.remove(index);
-        self.world.remove_prop(id);
-        self.moved.retain(|&other| other != id);
-        keep_only_ones(&mut self.layout.own, removed.object.kind);
+        let least = self.catalog.groups.get(kind.group).map_or(0, |g| g.least);
+        if count_of(&self.layout, kind.group) <= least {
+            return false;
+        }
+        let owner = self.layout.module_of(id);
+        let list = self.layout.list_mut(owner);
+        list.retain(|o| o.id != id);
+        keep_only_ones(list, kind);
+        match owner {
+            Some(index) => self.change_module(index),
+            None => {
+                self.world.remove_prop(id);
+                self.moved.retain(|&other| other != id);
+                self.props_changed();
+            }
+        }
         self.edits += 1;
         true
     }
 
-    /// Moves an object in the layout and in the world, as the editor does.
+    /// Moves an object in the layout and in the world, as the editor does. An object of a
+    /// module that the layout already has there, but that has moved away since, is only
+    /// `put` back.
     pub fn place(&mut self, id: ObjectId, pose: Pose) {
+        let owner = self.layout.module_of(id);
         let Some(object) = self.layout.get_mut(id) else {
             return;
         };
+        let changed = object.object.pose != pose;
         object.object.pose = pose;
-        self.world.place_prop(id, pose);
-        self.moved.retain(|&other| other != id);
+        match owner {
+            Some(index) if changed => self.change_module(index),
+            Some(index) => self.modules.0[index].put(&mut self.world, id, pose),
+            None => {
+                self.world.place_prop(id, pose);
+                self.moved.retain(|&other| other != id);
+            }
+        }
         self.edits += 1;
     }
 
@@ -245,6 +345,11 @@ impl Scene {
         }
         let object = &object.object;
         let pose = clamped(pose, (object.kind.bounds)(&object.values));
+        if let Some(index) = self.layout.module_of(id) {
+            let module = &mut self.modules.0[index];
+            module.put(&mut self.world, id, pose);
+            return module.pose(&self.world, id).is_some();
+        }
         if !self.world.place_prop(id, pose) {
             return false;
         }
@@ -267,9 +372,13 @@ impl Scene {
             return;
         };
         let value = known.limited(value);
+        let owner = self.layout.module_of(id);
         if matches!(known.kind, PropertyKind::OnlyOne { .. }) {
             if value == Value::Flag(true) {
-                objects::give_only_one(&mut self.layout.own, id, known.name);
+                objects::give_only_one(self.layout.list_mut(owner), id, known.name);
+                if let Some(index) = owner {
+                    self.change_module(index);
+                }
                 self.edits += 1;
             }
             return;
@@ -281,8 +390,14 @@ impl Scene {
         let pose = object.object.pose;
         let lifted = clamped(pose, (kind.bounds)(&object.object.values));
         self.edits += 1;
-        if lifted != pose {
-            self.place(id, lifted);
+        match owner {
+            // One change for both.
+            Some(index) => {
+                object.object.pose = lifted;
+                self.change_module(index);
+            }
+            None if lifted != pose => self.place(id, lifted),
+            None => {}
         }
     }
 
@@ -293,19 +408,22 @@ impl Scene {
 
     /// The object that the user calls `name`, for example "wall 2".
     pub fn object(&self, name: &str) -> Option<ObjectId> {
-        let mut all = self.layout.own.iter();
+        let mut all = self.layout.all();
         all.find(|o| is_called(&o.object, name)).map(|o| o.id)
     }
 
     /// Where the object `id` is now.
     pub fn pose(&self, id: ObjectId) -> Option<Pose> {
         self.layout.get(id)?;
-        self.world.prop(id).map(|prop| prop.pose())
+        match self.layout.module_of(id) {
+            Some(index) => self.modules.0[index].pose(&self.world, id),
+            None => self.world.prop(id).map(|prop| prop.pose()),
+        }
     }
 
-    /// The objects that were `put` since the level began, with where they are now, in the
-    /// order of the layout.
-    pub(crate) fn moved(&self) -> impl Iterator<Item = (ObjectId, Pose)> + '_ {
+    /// The engine's objects that were `put` since the level began, with where they are now,
+    /// in the order of the layout.
+    fn moved(&self) -> impl Iterator<Item = (ObjectId, Pose)> + '_ {
         let moved = self
             .layout
             .own
@@ -314,13 +432,67 @@ impl Scene {
         moved.filter_map(|o| Some((o.id, self.world.prop(o.id)?.pose())))
     }
 
+    /// Gives `each` the objects that move, with the middle of each: those of the modules,
+    /// then those that were `put`.
+    pub(crate) fn movers(&self, each: &mut dyn FnMut(ObjectId, Vec3)) {
+        for module in &self.modules.0 {
+            module.movers(&self.world, each);
+        }
+        for (id, pose) in self.moved() {
+            each(id, pose.position);
+        }
+    }
+
+    /// Gives `each` what the modules say of the last step, in their order.
+    pub(crate) fn events(&self, each: &mut dyn FnMut(ModuleEvent)) {
+        for module in &self.modules.0 {
+            module.events(each);
+        }
+    }
+
+    /// The first object that a module has for the camera to follow.
+    pub(crate) fn subject(&self) -> Option<ObjectId> {
+        self.modules.0.iter().find_map(|module| module.subject())
+    }
+
+    /// Sets the modules' things in motion (Enter, a loaded level).
+    pub fn begin(&mut self) {
+        for module in &mut self.modules.0 {
+            module.begin(&mut self.world);
+        }
+    }
+
+    /// The module of type `M`, with the world.
+    pub fn module<M: SceneModule>(&self) -> Option<(&M, &World)> {
+        let module = self.modules.0.iter().find_map(|module| {
+            let module: &dyn Any = &**module;
+            module.downcast_ref::<M>()
+        })?;
+        Some((module, &self.world))
+    }
+
+    /// `module`, to change it.
+    pub fn module_mut<M: SceneModule>(&mut self) -> Option<(&mut M, &mut World)> {
+        let module = self.modules.0.iter_mut().find_map(|module| {
+            let module: &mut dyn Any = &mut **module;
+            module.downcast_mut::<M>()
+        })?;
+        Some((module, &mut self.world))
+    }
+
     /// The objects as a level file has them, where a reset puts them.
     pub fn capture(&self) -> Vec<LevelObject> {
-        self.layout.own.iter().map(|o| o.object.clone()).collect()
+        self.layout.all().map(|o| o.object.clone()).collect()
     }
 
     /// Changes the scene to `layout` (undo and redo). What stays keeps its state.
     pub fn set_layout(&mut self, layout: &Layout) {
+        // The modules first, as their things may leave places that the props take.
+        for (module, objects) in self.modules.0.iter_mut().zip(&layout.modules) {
+            module.change(&mut self.world, objects);
+        }
+        self.layout.modules.clone_from(&layout.modules);
+        self.props_changed();
         change_to(&mut self.world, &mut self.layout, layout);
         self.moved.retain(|&id| layout.get(id).is_some());
         self.edits += 1;
@@ -331,9 +503,9 @@ impl Scene {
         self.world.step(&mut self.modules);
     }
 
-    /// The hash of the state: that of the modules, then of the objects that were `put`, their
-    /// place in the layout and their pose, in the order of the layout. Ids are not in it: a
-    /// reload gives new ones.
+    /// The hash of the state: that of the modules, then of the engine's objects that were
+    /// `put`, their place in the layout and their pose, in the order of the layout. Ids are
+    /// not in it: a reload gives new ones.
     pub fn state_hash(&self) -> u64 {
         let mut hasher = Fnv1a64::new();
         self.modules.hash(&self.world, &mut hasher);
@@ -361,5 +533,26 @@ impl Scene {
     }
 }
 
+/// How many objects of the group there are.
+fn count_of(layout: &Layout, group: usize) -> usize {
+    layout
+        .all()
+        .filter(|o| o.object.kind.group == group)
+        .count()
+}
+
+/// The module of type `M` of the scene that the game runs on, with its world; `None` if it
+/// runs on no such module. For the queries that a module adds to the contexts of a game.
+pub fn module<M: SceneModule>(context: &impl Context) -> Option<(&M, &World)> {
+    stage::<SceneApp>(context)?.scene().module()
+}
+
+/// `module`, to change it, for a module's commands.
+pub fn module_mut<M: SceneModule>(context: &mut impl ContextMut) -> Option<(&mut M, &mut World)> {
+    stage_mut::<SceneApp>(context)?.scene_mut().module_mut()
+}
+
+#[cfg(all(test, feature = "editor"))]
+mod module_tests;
 #[cfg(test)]
 mod tests;

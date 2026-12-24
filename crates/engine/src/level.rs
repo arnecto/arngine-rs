@@ -519,7 +519,17 @@ impl Level {
             read_v3(text, catalog)?
         } else {
             let older = catalog.older.and_then(|read| read(probe.version, text));
-            older.ok_or(LevelError::UnsupportedVersion(probe.version))??
+            let mut draft = older.ok_or(LevelError::UnsupportedVersion(probe.version))??;
+            // The reader is a module's and knows its own catalog, whose groups are not
+            // those of a joined one.
+            for object in &mut draft.objects {
+                let name = object.kind.name;
+                object.kind = catalog.kind(name).ok_or_else(|| LevelError::Unknown {
+                    what: name.to_string(),
+                    detail: "there is no such kind".to_string(),
+                })?;
+            }
+            draft
         };
         checked(draft, catalog)
     }

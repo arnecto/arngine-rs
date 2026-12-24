@@ -11,7 +11,7 @@ use std::sync::Arc;
 use glam::{Quat, Vec3};
 use winit::window::Window;
 
-use super::Scene;
+use super::{Scene, SceneModule};
 use crate::app::{App, KeyPress};
 use crate::assets::Folders;
 use crate::base::Pose;
@@ -42,6 +42,8 @@ use crate::{
 /// the keys work.
 pub struct SceneApp {
     scene: Scene,
+    /// A level was loaded, so putting it back sets the modules' things in motion.
+    level_loaded: bool,
     camera: ViewCamera,
     renderer: Option<Box<SceneRenderer>>,
     /// The light of the level. The renderer is given it for each frame.
@@ -59,14 +61,37 @@ pub struct SceneApp {
 
 impl SceneApp {
     /// An empty scene: the ground. The editor keeps its levels and settings in `folders`.
-    #[cfg_attr(not(feature = "editor"), expect(unused_variables))]
     pub fn new(folders: &Folders) -> Self {
-        let scene = Scene::new();
+        Self::of(Scene::new(), folders)
+    }
+
+    /// `new` with modules in the scene, in this order; an error if their catalogs cannot
+    /// be joined.
+    pub(crate) fn with_modules(
+        folders: &Folders,
+        modules: Vec<Box<dyn SceneModule>>,
+    ) -> Result<Self, String> {
+        Ok(Self::of(Scene::with_modules(modules)?, folders))
+    }
+
+    /// The scene that the program edits and shows.
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    /// `scene`, to change it.
+    pub fn scene_mut(&mut self) -> &mut Scene {
+        &mut self.scene
+    }
+
+    #[cfg_attr(not(feature = "editor"), expect(unused_variables))]
+    fn of(scene: Scene, folders: &Folders) -> Self {
         let sun = Sun::default();
         #[cfg(feature = "editor")]
         let files = LevelFiles::new(folders.scenes.clone(), None, &scene, sun);
         Self {
             scene,
+            level_loaded: false,
             camera: ViewCamera::new(),
             renderer: None,
             sun,
@@ -242,6 +267,7 @@ impl App for SceneApp {
         let subject = self
             .camera
             .follow()
+            .or_else(|| self.scene.subject())
             .and_then(|id| Some((id, self.scene.pose(id)?)));
         // With nothing to follow it looks at the middle of the ground.
         let pose = subject.map_or(
@@ -366,6 +392,8 @@ impl Stage for SceneApp {
             log::warning("level", format_args!("{}: {warning}", path.display()));
         }
         self.scene.load(&level);
+        self.scene.begin();
+        self.level_loaded = true;
         self.sun = level.sun;
         #[cfg(feature = "editor")]
         {
@@ -377,6 +405,9 @@ impl Stage for SceneApp {
 
     fn restart(&mut self) {
         self.scene.reset();
+        if self.level_loaded {
+            self.scene.begin();
+        }
     }
 
     fn world(&self) -> &World {
@@ -391,11 +422,9 @@ impl Stage for SceneApp {
         self.scene.pose(id)
     }
 
-    /// The objects that the game has moved.
+    /// The modules' and those that the game has moved.
     fn movers(&self, each: &mut dyn FnMut(ObjectId, Vec3)) {
-        for (id, pose) in self.scene.moved() {
-            each(id, pose.position);
-        }
+        self.scene.movers(each);
     }
 
     fn put(&mut self, id: ObjectId, pose: Pose) -> bool {
@@ -406,7 +435,9 @@ impl Stage for SceneApp {
         self.scene.advance();
     }
 
-    fn events(&self, _each: &mut dyn FnMut(ModuleEvent)) {}
+    fn events(&self, each: &mut dyn FnMut(ModuleEvent)) {
+        self.scene.events(each);
+    }
 
     fn restarts(&self) -> u64 {
         self.scene.restarts()

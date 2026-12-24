@@ -6,7 +6,7 @@ use super::actions::{Actions, Players};
 use super::headless::Headless;
 use super::run::Run;
 use super::save::Save;
-use super::stage::Module;
+use super::stage::{Module, Opened, Stage};
 use super::state::{Presence, State, Timers};
 use super::window::GameApp;
 use super::{Error, Game};
@@ -119,8 +119,11 @@ impl Program {
             // Without a window nothing of the editor is remembered.
             folders.editor_settings = None;
         }
-        let stage = match self.module {
-            Some(module) => module.open(&folders)?,
+        let stage: Box<dyn Stage> = match self.module {
+            Some(module) => match module.open(&folders)? {
+                Opened::Stage(stage) => stage,
+                Opened::Scene(module) => Box::new(SceneApp::with_modules(&folders, vec![module])?),
+            },
             None => Box::new(SceneApp::new(&folders)),
         };
         let (save, told) = match self.saves {

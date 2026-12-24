@@ -22,8 +22,8 @@ impl Scene {
             group: self.catalog.groups.get(kind.group)?,
             turns: kind.turns,
             sections: kind.sections,
-            // A put object is not where the layout has it.
-            pose: self.world.prop(*id)?.pose(),
+            // What has moved is not where the layout has it.
+            pose: self.pose(*id)?,
             bounds: (kind.bounds)(&object.values),
         })
     }
@@ -53,8 +53,7 @@ impl EditScene for Scene {
     }
 
     fn objects(&self) -> impl Iterator<Item = ObjectView<'_>> {
-        let objects = self.layout.objects().iter();
-        objects.filter_map(|object| self.view(object))
+        self.layout.all().filter_map(|object| self.view(object))
     }
 
     fn value(&self, id: ObjectId, property: &str) -> Option<Value> {
@@ -93,11 +92,14 @@ impl EditScene for Scene {
         self.reset();
     }
 
-    /// Nothing of the engine's objects moves by itself.
-    fn begin(&mut self) {}
+    fn begin(&mut self) {
+        self.begin();
+    }
 
+    /// Where what the camera follows is, else the middle of the ground.
     fn centre(&self) -> Vec3 {
-        Vec3::ZERO
+        let subject = self.subject().and_then(|id| self.pose(id));
+        subject.map_or(Vec3::ZERO, |pose| pose.position)
     }
 
     fn status(&self, _editing: bool, _selected: Option<ObjectId>) -> String {

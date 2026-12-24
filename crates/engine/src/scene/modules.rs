@@ -1,15 +1,75 @@
-//! Several systems of one world as one: what moves in a scene with more than one module.
+//! What a module adds to a `Scene` (`SceneModule`), and the modules of a scene as the one
+//! system that its world is stepped with.
 
+use std::any::Any;
+
+use glam::Vec3;
 use rapier3d::prelude::{ContactModificationContext, PairFilterContext, PhysicsHooks, SolverFlags};
 
+use super::SceneObject;
+use crate::base::Pose;
+use crate::game::ModuleEvent;
 use crate::hash::Fnv1a64;
-use crate::world::{System, World};
+use crate::level::Level;
+use crate::object::Catalog;
+use crate::world::{ObjectId, System, World};
+
+/// Things of its own kinds in a `Scene`, which move them. The scene owns the layout, the
+/// plain data that says which there are and where; the module makes the bodies of the
+/// world from it. Its `System` is its part of each step and of the hash.
+///
+/// Nothing here may need a renderer. `objects` is always the module's part of the layout:
+/// the objects of its kinds, in their order, within the limits of their groups and of
+/// their properties, with the kinds of the scene's joined catalog (compare them by name).
+///
+/// A system is asked about every hooked contact pair, so it leaves alone what is not its
+/// own.
+pub trait SceneModule: System + Any + Sync {
+    /// Its own groups and kinds only; the engine joins them with the others'.
+    fn catalog(&self) -> &'static Catalog;
+
+    /// The scene until a level is loaded; only its objects are used.
+    fn start(&self) -> Option<Level> {
+        None
+    }
+
+    /// Makes its part of a fresh world. What moves stands as the layout says, at rest.
+    fn build(&mut self, world: &mut World, objects: &[SceneObject]);
+
+    /// Changes its part of the world to `objects` (edit, undo): what stays keeps its state.
+    /// It compares with the objects that it had before.
+    fn change(&mut self, world: &mut World, objects: &[SceneObject]);
+
+    /// Puts an object there at rest; the layout is not told.
+    fn put(&mut self, world: &mut World, id: ObjectId, pose: Pose);
+
+    /// Sets things in motion, from where they are (Enter, a loaded level).
+    fn begin(&mut self, _world: &mut World) {}
+
+    /// The places of the boxes in `World::props` have moved.
+    fn props_changed(&mut self) {}
+
+    /// Where an object is now.
+    fn pose(&self, world: &World, id: ObjectId) -> Option<Pose>;
+
+    /// Gives `each` the objects that move, which are those that zones notice, in an order
+    /// that is the same in every run, with the middle of each.
+    fn movers(&self, world: &World, each: &mut dyn FnMut(ObjectId, Vec3));
+
+    /// Gives `each` what happened in the last step, in its order.
+    fn events(&self, _each: &mut dyn FnMut(ModuleEvent)) {}
+
+    /// What the camera follows by itself.
+    fn subject(&self) -> Option<ObjectId> {
+        None
+    }
+}
 
 /// The systems of a scene's modules, in the order of the modules. The step and the hash go
 /// through them in that order, with one hasher, so that one system alone gives exactly the
 /// bits it gives without this. The order is part of a run.
 #[derive(Default)]
-pub(super) struct Modules(Vec<Box<dyn System + Sync>>);
+pub(super) struct Modules(pub(super) Vec<Box<dyn SceneModule>>);
 
 impl System for Modules {
     fn before_step(&mut self, world: &mut World) {
@@ -141,6 +201,24 @@ mod tests {
         World::new(GROUND, GROUND_CENTRE)
     }
 
+    impl SceneModule for Ball {
+        fn catalog(&self) -> &'static Catalog {
+            &crate::obstacle::CATALOG
+        }
+
+        fn build(&mut self, _world: &mut World, _objects: &[SceneObject]) {}
+
+        fn change(&mut self, _world: &mut World, _objects: &[SceneObject]) {}
+
+        fn put(&mut self, _world: &mut World, _id: ObjectId, _pose: Pose) {}
+
+        fn pose(&self, _world: &World, _id: ObjectId) -> Option<Pose> {
+            None
+        }
+
+        fn movers(&self, _world: &World, _each: &mut dyn FnMut(ObjectId, Vec3)) {}
+    }
+
     /// The hash of `system` after two seconds in `world`, and the world.
     fn run(mut world: World, system: &mut dyn System) -> (u64, World) {
         for _ in 0..120 {
@@ -152,7 +230,7 @@ mod tests {
     /// The hash of two balls after two seconds.
     fn two_balls() -> u64 {
         let mut world = world();
-        let modules: Vec<Box<dyn System + Sync>> = vec![
+        let modules: Vec<Box<dyn SceneModule>> = vec![
             Box::new(Ball::new(&mut world, 0.0, false)),
             Box::new(Ball::new(&mut world, 5.0, false)),
         ];
@@ -186,14 +264,14 @@ mod tests {
             let low = Ball::new(&mut world, 10.0, false);
             let collider = low.collider;
             // Two more that only answer: one of them may refuse the third ball.
-            let judges: Vec<Box<dyn System + Sync>> = (0..2)
+            let judges: Vec<Box<dyn SceneModule>> = (0..2)
                 .map(|i| {
                     let judge = Ball {
                         body: balls[i].body,
                         collider,
                         refuses: refusing == Some(i),
                     };
-                    Box::new(judge) as Box<dyn System + Sync>
+                    Box::new(judge) as Box<dyn SceneModule>
                 })
                 .collect();
             let (_, world) = run(world, &mut Modules(judges));

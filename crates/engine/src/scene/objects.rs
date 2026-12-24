@@ -19,6 +19,8 @@ pub struct SceneObject {
 pub struct Layout {
     /// The engine's own objects, in the order in which their bodies are added.
     pub(super) own: Vec<SceneObject>,
+    /// Those of each module, in the order of the modules.
+    pub(super) modules: Vec<Vec<SceneObject>>,
 }
 
 impl Layout {
@@ -27,12 +29,33 @@ impl Layout {
         &self.own
     }
 
+    /// All objects, in the order of level files and of the object list: those of the
+    /// modules, then the engine's own.
+    pub(super) fn all(&self) -> impl Iterator<Item = &SceneObject> + Clone {
+        self.modules.iter().flatten().chain(&self.own)
+    }
+
     pub(super) fn get(&self, id: ObjectId) -> Option<&SceneObject> {
-        self.own.iter().find(|object| object.id == id)
+        self.all().find(|object| object.id == id)
     }
 
     pub(super) fn get_mut(&mut self, id: ObjectId) -> Option<&mut SceneObject> {
-        self.own.iter_mut().find(|object| object.id == id)
+        let mut all = self.modules.iter_mut().flatten().chain(&mut self.own);
+        all.find(|object| object.id == id)
+    }
+
+    /// The module whose object `id` is; `None` for the engine's own and for no object.
+    pub(super) fn module_of(&self, id: ObjectId) -> Option<usize> {
+        let mut modules = self.modules.iter();
+        modules.position(|objects| objects.iter().any(|object| object.id == id))
+    }
+
+    /// The list of a module, or the engine's own.
+    pub(super) fn list_mut(&mut self, module: Option<usize>) -> &mut Vec<SceneObject> {
+        match module {
+            Some(index) => &mut self.modules[index],
+            None => &mut self.own,
+        }
     }
 }
 
@@ -54,11 +77,13 @@ pub(super) fn values_of(kind: &ObjectKind, set: &[(&'static str, Value)]) -> Val
 }
 
 /// The number after those of the objects that are called like one of `kind` with `values`.
-pub(super) fn next_number(objects: &[SceneObject], kind: &ObjectKind, values: &Values) -> u32 {
+pub(super) fn next_number<'a>(
+    objects: impl Iterator<Item = &'a SceneObject>,
+    kind: &ObjectKind,
+    values: &Values,
+) -> u32 {
     let called = (kind.called)(values);
-    let same = objects
-        .iter()
-        .filter(|o| (o.object.kind.called)(&o.object.values) == called);
+    let same = objects.filter(|o| (o.object.kind.called)(&o.object.values) == called);
     let highest = same.map(|o| o.object.number).max().unwrap_or(0);
     (highest + 1).min(MAX_NUMBER)
 }
