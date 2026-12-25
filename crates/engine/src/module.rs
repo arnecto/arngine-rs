@@ -110,6 +110,8 @@ pub mod editor_ui {
 }
 
 pub mod scene {
+    #[cfg(feature = "editor")]
+    pub use crate::scene::AfterUpdate;
     pub use crate::scene::{
         FrameEnd, GROUND, GROUND_CENTRE, KeyAction, KeyContext, LayerFrame, Layout, MAX_MODULES,
         Scene, SceneApp, SceneModule, SceneObject, module, module_mut,

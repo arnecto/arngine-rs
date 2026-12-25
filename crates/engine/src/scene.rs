@@ -35,6 +35,8 @@ mod objects;
 mod queries;
 mod runtime;
 
+#[cfg(feature = "editor")]
+pub use app::AfterUpdate;
 pub use app::SceneApp;
 use modules::Modules;
 pub use modules::{FrameEnd, KeyAction, KeyContext, LayerFrame, MAX_MODULES, SceneModule};

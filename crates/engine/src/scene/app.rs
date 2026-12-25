@@ -47,6 +47,24 @@ use crate::{
 #[cfg(feature = "editor")]
 type Chosen = Box<dyn FnMut(usize) -> Result<(), String>>;
 
+/// What a program's `on_update` asks for.
+#[cfg(feature = "editor")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterUpdate {
+    Stay,
+    /// Another window has taken over: this one closes, unless the level has unsaved
+    /// changes, in which case it stays and says so.
+    Replaced,
+}
+
+/// A program's `on_update`.
+#[cfg(feature = "editor")]
+type OnUpdate = Box<dyn FnMut() -> Result<AfterUpdate, String>>;
+
+/// A program's `on_level_saved`.
+#[cfg(feature = "editor")]
+type OnSaved = Box<dyn FnMut(&str) -> Result<(), String>>;
+
 /// Fills the unused places of the array of layers.
 struct NoLayer;
 
@@ -82,6 +100,13 @@ pub struct SceneApp {
     /// What the program does for each of its menus, in the order they were added.
     #[cfg(feature = "editor")]
     menus: Vec<Chosen>,
+    #[cfg(feature = "editor")]
+    on_update: Option<OnUpdate>,
+    #[cfg(feature = "editor")]
+    on_saved: Option<OnSaved>,
+    /// The window is to close.
+    #[cfg(feature = "editor")]
+    exit: bool,
     /// The folder of the level files.
     #[cfg(feature = "editor")]
     levels: Option<PathBuf>,
@@ -168,6 +193,57 @@ impl SceneApp {
         }
     }
 
+    /// Loads the level in the file, as `open` does with its `start`; a level that cannot be
+    /// loaded is shown as a failed file action is, and nothing changes. It ends edit mode.
+    #[cfg(feature = "editor")]
+    pub fn open_level(&mut self, path: &Path) {
+        if let Err(error) = self.load(path) {
+            let shown = path.display();
+            self.files.fail(format!("cannot load {shown}: {error}"));
+        }
+    }
+
+    /// What the program does once in every frame of the window, such as waiting for
+    /// something of its own; an error is shown as a failed file action is.
+    #[cfg(feature = "editor")]
+    pub fn on_update(&mut self, update: impl FnMut() -> Result<AfterUpdate, String> + 'static) {
+        self.on_update = Some(Box::new(update));
+    }
+
+    /// What the program does after the editor saved a level, with its name.
+    #[cfg(feature = "editor")]
+    pub fn on_level_saved(&mut self, saved: impl FnMut(&str) -> Result<(), String> + 'static) {
+        self.on_saved = Some(Box::new(saved));
+    }
+
+    /// Tells the program of a saved level, then does what it wants of this frame.
+    #[cfg(feature = "editor")]
+    fn run_program(&mut self) {
+        self.tell_saved();
+        let Some(update) = &mut self.on_update else {
+            return;
+        };
+        match update() {
+            Ok(AfterUpdate::Stay) => {}
+            Ok(AfterUpdate::Replaced) if self.files.unsaved(&self.scene, self.sun) => {
+                self.files
+                    .fail("this window stays open, as its level has unsaved changes".to_string());
+            }
+            Ok(AfterUpdate::Replaced) => self.exit = true,
+            Err(error) => self.files.fail(error),
+        }
+    }
+
+    #[cfg(feature = "editor")]
+    fn tell_saved(&mut self) {
+        if let Some(name) = self.files.take_saved()
+            && let Some(saved) = &mut self.on_saved
+            && let Err(error) = saved(&name)
+        {
+            self.files.fail(error);
+        }
+    }
+
     /// The scene that the program edits and shows.
     pub fn scene(&self) -> &Scene {
         &self.scene
@@ -185,7 +261,7 @@ impl SceneApp {
     }
 
     fn of(mut scene: Scene, folders: &Folders) -> Self {
-        scene.set_assets(folders.assets.clone());
+        scene.set_assets(folders.content_assets().cloned());
         let sun = Sun::default();
         #[cfg(feature = "editor")]
         let files = LevelFiles::new(folders.scenes.clone(), None, &scene, sun);
@@ -209,6 +285,12 @@ impl SceneApp {
             panels: editor_ui::EditorUi::open(folders.editor_settings.clone()).browsing(folders),
             #[cfg(feature = "editor")]
             menus: Vec::new(),
+            #[cfg(feature = "editor")]
+            on_update: None,
+            #[cfg(feature = "editor")]
+            on_saved: None,
+            #[cfg(feature = "editor")]
+            exit: false,
             #[cfg(feature = "editor")]
             levels: folders.scenes.clone(),
             #[cfg(feature = "editor")]
@@ -531,7 +613,20 @@ impl App for SceneApp {
         }
     }
 
+    #[cfg(feature = "editor")]
+    fn wants_exit(&self) -> bool {
+        self.exit
+    }
+
+    #[cfg(feature = "editor")]
+    fn closing(&mut self) {
+        // A level saved in the last frame.
+        self.tell_saved();
+    }
+
     fn update(&mut self, input: &Input, seconds: f32) {
+        #[cfg(feature = "editor")]
+        self.run_program();
         // The editor shows and changes the level as loaded, without what a game did to it.
         if self.editing() {
             self.scene.drop_runtime();
@@ -993,6 +1088,45 @@ mod tests {
         assert!(status.starts_with("RUN"), "{status}");
         app.step(&input);
         assert!(app.scene.world().time() > 0.0);
+    }
+
+    #[test]
+    fn a_replaced_window_closes_only_without_unsaved_changes() {
+        let mut app = app();
+        app.on_update(|| Ok(AfterUpdate::Replaced));
+        let spawn = Spawn {
+            at: Vec3::ZERO,
+            facing: Vec3::X,
+        };
+        app.start_editing();
+        app.editor.add(&mut app.scene, 0, spawn);
+        app.update(&Input::default(), 0.0);
+        assert!(!app.wants_exit());
+        assert!(app.files.message().is_some_and(|message| message.error));
+        app.editor.undo(&mut app.scene, &mut app.sun);
+        app.update(&Input::default(), 0.0);
+        assert!(app.wants_exit());
+    }
+
+    #[test]
+    fn a_saved_level_is_told_to_the_program_once() {
+        let dir = std::env::temp_dir().join(format!("arngine-saved-{}", std::process::id()));
+        let mut app = SceneApp::new(&Folders {
+            scenes: Some(dir.clone()),
+            ..Folders::default()
+        });
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let hears = told.clone();
+        app.on_level_saved(move |name| {
+            hears.borrow_mut().push(name.to_string());
+            Ok(())
+        });
+        app.files.name = "main".to_string();
+        app.files.save(&app.scene, app.sun);
+        app.update(&Input::default(), 0.0);
+        app.closing();
+        assert_eq!(*told.borrow(), ["main"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

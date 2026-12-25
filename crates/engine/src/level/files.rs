@@ -44,6 +44,8 @@ pub struct LevelFiles<S: EditScene> {
     baseline: Baseline<S::Layout>,
     /// The levels as `refresh_list` last found them, or why it could not.
     listed: Result<Vec<String>, String>,
+    /// The name of a level that was saved, until `take_saved`.
+    saved: Option<String>,
 }
 
 impl<S: EditScene> LevelFiles<S> {
@@ -72,6 +74,7 @@ impl<S: EditScene> LevelFiles<S> {
             confirm: None,
             baseline: Baseline::of(scene, sun),
             listed: Ok(Vec::new()),
+            saved: None,
         }
     }
 
@@ -96,6 +99,11 @@ impl<S: EditScene> LevelFiles<S> {
     /// The name of the level last loaded or saved here.
     pub fn current(&self) -> Option<&str> {
         self.current.as_deref()
+    }
+
+    /// The name of a level that was saved since the last call, once.
+    pub(crate) fn take_saved(&mut self) -> Option<String> {
+        self.saved.take()
     }
 
     pub fn message(&self) -> Option<&Message> {
@@ -170,6 +178,7 @@ impl<S: EditScene> LevelFiles<S> {
             .and_then(|()| save_file(&path, &level, scene.catalog()));
         match saved {
             Ok(()) => {
+                self.saved = Some(name.clone());
                 self.current = Some(name);
                 self.baseline = Baseline::of(scene, sun);
                 self.report(format!("saved {shown}"), false);

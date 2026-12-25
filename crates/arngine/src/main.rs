@@ -1,9 +1,12 @@
-//! The standalone engine program: the engine's window, opened in the editor on an empty level.
+//! The standalone engine program: the engine's window, opened in the editor, on an empty
+//! level or on a project.
 //! Game logic is Rust; there is no scripting.
 
 mod examples;
+mod project;
+mod project_menu;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use engine::module::assets::Folders;
@@ -12,19 +15,24 @@ use engine::module::scene::SceneApp;
 use engine::module::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::module::window::{self, WindowConfig};
 
+use crate::project::Project;
+
 /// The folder of this program's levels, beside `assets`.
 const LEVELS_DIR: &str = "levels";
 
 const USAGE: &str = "\
 usage: arngine [options]
-  --frames <n>    draw n frames and exit (smoke test)
-  --help          print this message
+  --project <dir>  open the project in this folder
+  --frames <n>     draw n frames and exit (smoke test)
+  --help           print this message
 
-Opens the editor on an empty level. Levels are saved in the `levels` folder beside `assets`.";
+Opens the editor on an empty level. Without a project, levels are saved in the `levels`
+folder beside `assets`.";
 
 #[derive(Debug, Default, PartialEq)]
 struct Args {
     frames: Option<u32>,
+    project: Option<PathBuf>,
     help: bool,
 }
 
@@ -39,6 +47,10 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 let frames = value.parse().ok().filter(|&frames: &u32| frames > 0);
                 parsed.frames =
                     Some(frames.ok_or_else(|| format!("invalid value for --frames: {value}"))?);
+            }
+            "--project" => {
+                let value = iter.next().ok_or("--project needs a folder")?;
+                parsed.project = Some(value.into());
             }
             "--help" | "-h" => parsed.help = true,
             other => return Err(format!("unknown argument: {other}")),
@@ -62,12 +74,35 @@ fn folders(found: Folders) -> Result<Folders, String> {
 }
 
 fn run(args: &Args) -> Result<(), String> {
-    let folders = folders(Folders::find())?;
+    let mut folders = folders(Folders::find())?;
+    let project = match &args.project {
+        Some(dir) => {
+            let dir = std::path::absolute(dir)
+                .map_err(|error| format!("cannot open {}: {error}", dir.display()))?;
+            Some(Project::open(&dir).map_err(|error| error.to_string())?)
+        }
+        None => None,
+    };
+    let mut title = "arngine".to_string();
+    if let Some(project) = &project {
+        title = format!("arngine - {}", project.name);
+        folders = project.folders(folders);
+    }
     let mut app = SceneApp::new(&folders);
+    if let Some(project) = project {
+        if let Some(level) = project.start_file() {
+            app.open_level(&level);
+        }
+        app.on_level_saved(move |name| {
+            project::set_start_level_if_none(&project.dir, name).map_err(|error| error.to_string())
+        });
+    }
+    // After the level, which begins outside edit mode.
     app.start_editing();
+    project_menu::add_menu(&mut app);
     examples::add_menu(&mut app);
     let config = WindowConfig {
-        title: "arngine".to_string(),
+        title,
         width: 1280,
         height: 720,
         render: RenderOptions {
@@ -107,8 +142,6 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Args, String> {
@@ -127,6 +160,9 @@ mod tests {
         assert!(parse(&["--frames", "0"]).is_err());
         assert!(parse(&["--frames", "x"]).is_err());
         assert!(parse(&["--car"]).is_err());
+        let project = parse(&["--project", "MyGame"]).expect("valid").project;
+        assert_eq!(project, Some(PathBuf::from("MyGame")));
+        assert!(parse(&["--project"]).is_err());
     }
 
     #[test]

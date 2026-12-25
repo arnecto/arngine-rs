@@ -16,3 +16,7 @@ required-features = ["editor"]
 
 [dependencies]
 engine = { path = "../engine", default-features = false }
+# The system's folder dialog, for New and Open project.
+rfd = "0.18.0"
+serde = { workspace = true }
+serde_json = { workspace = true }

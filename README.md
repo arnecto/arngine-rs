@@ -53,6 +53,21 @@ It needs the `assets` folder above the program or the current directory, and sav
 
 The `Examples` menu of its toolbar starts `Car game` and `Wreck minute`. They are separate programs that must lie beside `arngine`; build all of them first with `cargo build --release`.
 
+### Projects
+
+A project is a folder of its own:
+
+```
+MyGame/
+  project.json   {"version": 1, "name": "MyGame", "start_level": "main"}
+  levels/        the level files
+  assets/        models/, sounds/, effects/
+```
+
+In `arngine`, `Project > New project...` asks for an empty folder and makes these in it; the folder's name is the project's. `Project > Open project...` asks for the folder of one. Each opens in a new window, and the old one closes unless its level has unsaved changes. From the command line: `arngine --project <dir>`.
+
+`start_level` is optional: the level opened with the project. The first level saved into a project without one becomes it. Fields of `project.json` that `arngine` does not know are kept. Models, sounds and effects come from the project's `assets`; shaders stay with the program and are not copied. A new project has no models: copy `.glb` or `.gltf` files into `assets/models`.
+
 ## Portable build (Windows)
 
 ```powershell

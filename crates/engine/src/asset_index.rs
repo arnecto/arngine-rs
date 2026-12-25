@@ -67,7 +67,7 @@ pub(crate) struct Roots {
 impl Roots {
     pub(crate) fn of(folders: &Folders) -> Self {
         Self {
-            assets: folders.assets.clone(),
+            assets: folders.content_assets().cloned(),
             scenes: folders.scenes.clone(),
         }
     }

@@ -17,6 +17,10 @@ pub struct Folders {
     pub scenes: Option<PathBuf>,
     /// The editor's settings file.
     pub editor_settings: Option<PathBuf>,
+    /// Another `assets` folder for what a level is made of: models, effects and the files
+    /// of the asset browser. Shaders and the program's other files stay in `assets`. `None`
+    /// takes `assets` for both.
+    pub content: Option<PathBuf>,
 }
 
 impl Folders {
@@ -24,6 +28,11 @@ impl Folders {
     /// the editor's settings file next to it.
     pub fn find() -> Self {
         find_assets_dir().map_or_else(Self::default, Self::beside)
+    }
+
+    /// Where the models, effects and sounds of levels are.
+    pub fn content_assets(&self) -> Option<&PathBuf> {
+        self.content.as_ref().or(self.assets.as_ref())
     }
 
     /// The default layout around `assets`.
@@ -37,6 +46,7 @@ impl Folders {
             scenes: root.map(|root| root.join(SCENES_DIR_NAME)),
             editor_settings,
             assets: Some(assets),
+            content: None,
         }
     }
 }

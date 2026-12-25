@@ -1702,3 +1702,14 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Choices: the script deletes no folder; it lists what it made in `package-files.txt`, refuses a filled folder without that list, and keeps a level that was changed there. Build-time paths left outside tests: `crates/engine/examples/shared/gate_game.rs`, which is not packaged.
 - Metrics recorded: `dist/arngine` is 69.6 MB (39 files).
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace; a copy of the folder under `%TEMP%` runs `arngine`, `slice --car` and `wreck-minute` with `--frames 120` (all exit 0) and starts Wreck minute from the menu; a second run of the script keeps a changed scene and a user's level. Not verified: another computer, Linux.
+
+### 2026-12-25 - projects in arngine, step 4 - coder agent
+- Done: a project is a folder with `project.json`, `levels/` and `assets/`; `Project` menu (new, open through the system's folder dialog) and `--project`; the start level is loaded and set by the first save. Engine: `Folders::content` (models, effects, asset browser, thumbnails and their hot reload, apart from the program's shaders), `SceneApp::open_level`, `on_update`, `on_level_saved`.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: `rfd` 0.18.0 in `arngine` only, approved by the owner (decision log); `serde`, `serde_json` in `arngine`.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): a project without an `assets` folder logged an error for the watcher, seen only in a run of the window and fixed.
+- Choices: an empty scene takes only shaders (and the car module's data) from the program's assets; built-in effects and obstacle meshes are code. The dialog runs on its own thread, as it has a message loop of its own, so it is not modal to the window. A project opens in a new process. Unknown fields of `project.json` are kept.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace; `arngine --frames 120` with and without `--project`; in a window, with posted messages: new project, save (sets the start level), open another, refusal of a folder that is no project. Not verified: Cancel in the dialog, a real mouse, the portable build with `rfd`, Linux, macOS.

@@ -17,7 +17,7 @@ use crate::app::{App, KeyPress, RunReport};
 use crate::assets::Folders;
 use crate::bmp;
 use crate::gpu::{CaptureError, Gpu, RenderOptions};
-use crate::hot_reload::{AssetWatcher, ReadyChanges};
+use crate::hot_reload::{AssetWatcher, ReadyChanges, WatchList};
 use crate::input::Input;
 use crate::log;
 use crate::orbit_camera::MouseDrag;
@@ -73,6 +73,8 @@ struct Runner {
     frames_rendered: u32,
     /// `None` when hot reload is unavailable (no assets directory, watcher failed).
     watcher: Option<AssetWatcher>,
+    /// That of `Folders::content`.
+    content_watcher: Option<AssetWatcher>,
     /// The keys held right now.
     input: Input,
     /// Mouse buttons and cursor for turning a camera.
@@ -454,12 +456,18 @@ impl ApplicationHandler for Runner {
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        let ready = self
-            .watcher
-            .as_mut()
-            .and_then(|watcher| watcher.poll(Instant::now()));
+        let now = Instant::now();
+        let ready = self.watcher.as_mut().and_then(|watcher| watcher.poll(now));
         if let Some(ready) = ready {
             self.hot_reload(ready);
+        }
+        // Only the effects come from a folder of content of its own.
+        let ready = self
+            .content_watcher
+            .as_mut()
+            .and_then(|watcher| watcher.poll(now));
+        if ready.is_some_and(|ready| ready.changes.effects) {
+            self.app.effects_changed();
         }
         // Continuous rendering; pacing comes from vsync (Fifo) unless `--no-vsync`.
         if let Some(window) = &self.window {
@@ -508,6 +516,22 @@ pub fn run(config: WindowConfig, app: Box<dyn App>) -> Result<RunReport, String>
             None
         }
     };
+    let content = config.folders.content.as_ref();
+    // A project may be without an `assets` folder.
+    let watched_content = content.filter(|dir| capture.is_none() && dir.is_dir());
+    let content_watcher =
+        watched_content.and_then(
+            |dir| match AssetWatcher::start(dir, &WatchList::default()) {
+                Ok(watcher) => Some(watcher),
+                Err(err) => {
+                    log::error(
+                        "window",
+                        format_args!("{err}; its effects are not reloaded"),
+                    );
+                    None
+                }
+            },
+        );
     let input = Input::new(app.bindings());
     let mut runner = Runner {
         config,
@@ -519,6 +543,7 @@ pub fn run(config: WindowConfig, app: Box<dyn App>) -> Result<RunReport, String>
         frame_ms: Vec::new(),
         frames_rendered: 0,
         watcher,
+        content_watcher,
         input,
         mouse: MouseDrag::default(),
         ui: None,
