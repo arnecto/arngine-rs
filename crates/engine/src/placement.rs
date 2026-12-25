@@ -124,14 +124,12 @@ pub fn free_spot(
 /// Yaw (about the world's vertical), pitch (about the object's side axis) and roll (about
 /// its forward axis) of a rotation in degrees, applied in that order. Pitch is within 90
 /// degrees either way; yaw and roll within 180.
-#[cfg(any(test, feature = "editor"))]
 pub(crate) fn euler_degrees(rotation: Quat) -> [f32; 3] {
     let (yaw, pitch, roll) = rotation.to_euler(glam::EulerRot::YZX);
     [yaw.to_degrees(), pitch.to_degrees(), roll.to_degrees()]
 }
 
 /// The inverse of `euler_degrees`.
-#[cfg(any(test, feature = "editor"))]
 pub(crate) fn rotation_from_degrees([yaw, pitch, roll]: [f32; 3]) -> Quat {
     Quat::from_euler(
         glam::EulerRot::YZX,

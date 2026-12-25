@@ -145,8 +145,8 @@ fn bounds(values: &Values) -> [Vec3; 2] {
     })
 }
 
-/// Why `path` cannot name a model below `assets`.
-pub(crate) fn check_path(path: &str) -> Result<(), &'static str> {
+/// Why `path` cannot name a file below a folder of the assets.
+pub(crate) fn check_relative(path: &str) -> Result<(), &'static str> {
     if path.is_empty() || path.chars().count() > MAX_PATH_CHARS {
         return Err("the path must be of 1 to 200 characters");
     }
@@ -162,6 +162,12 @@ pub(crate) fn check_path(path: &str) -> Result<(), &'static str> {
     {
         return Err("the path must stay inside `assets`");
     }
+    Ok(())
+}
+
+/// Why `path` cannot name a model below `assets`.
+pub(crate) fn check_path(path: &str) -> Result<(), &'static str> {
+    check_relative(path)?;
     let lower = path.to_ascii_lowercase();
     if !(lower.ends_with(".glb") || lower.ends_with(".gltf")) {
         return Err("the file must be a .glb or .gltf");

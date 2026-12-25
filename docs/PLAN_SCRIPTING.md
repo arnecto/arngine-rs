@@ -1,6 +1,6 @@
 # Plan: games in Lua
 
-Status: accepted by the owner with every recommendation of section 7 (2026-12-25). **L1 is done** (`crates/script`); section 8 has its numbers and what this plan had wrong. L2 is next.
+Status: accepted by the owner with every recommendation of section 7 (2026-12-25). **L1 is done** (`crates/script`); section 8 has its numbers and what this plan had wrong. **L2 is done** (`engine::calls`, `docs/SCRIPT_API.md`; section 9). L3 is next.
 
 Decided before this plan: a game is written in Rust, in Lua, or in both together. Someone without Rust makes one with the ready `arngine.exe`: new project, write a script, Play; saving a script reloads it. A broken script never ends the program, its error goes to the console. Cars stay an optional module and `crates/engine` car-free.
 
@@ -277,3 +277,26 @@ All in microseconds. A clean release build of the workspace takes 433 s with `cr
 - A script that was stopped for its memory has to be dropped: what it still holds is missing for the others.
 - `tostring` of a table or function shows an address, which differs from run to run. The reference should say so.
 - Ids are printed as `userdata: 0x...`; a name for each sort would help authors.
+
+## 9. Result of L2 (2026-12-25)
+
+The list is `crates/engine/src/game/calls.rs`, public as `engine::calls`. `crates/script` makes `docs/SCRIPT_API.md` from it (`script::reference`).
+
+**Where it differs from 3.2 and 3.8:**
+
+- A row says of each argument what holds when it is left out, and there are optional results (`Kind::Maybe`). Several results are `CallValue::Several`, beside `List` (one table).
+- Two more kinds of row: `Run::Panel` (`ui.panel`) and `Run::Show` (what is in one). A `Show` row gives a `Shown`, the plain item that is kept from the step to the frames (3.4) and draws itself with the method of `Panel`.
+- An id is its sort and number (`CallValue::Id`), as `script::Value` has it.
+- A rotation is a vector of yaw, pitch and roll in degrees, as the editor's. `pose` gives position and rotation; `place` keeps the rotation that is left out.
+- `Tick::sound` returns an error for a path outside `assets/sounds` or a file that is no `.wav`; a missing or broken file is silent, as with `Setup::sound`. Each file is read once in a run of the program.
+- `Tick::random` starts from the same seed at every start of a level and is in no hash.
+- Without a row, beyond those of 3.2: `level` (`Setup`), `sound_loop` and `set_loop`, as a script has no moment before anything runs. Scripts have no loops of sound until a call like `Tick::sound_loop` is wanted.
+- `Module::calls` is left to L9, when there is a module with rows.
+
+**For L3:**
+
+- **Waiting for the disk:** `Call::waits` marks `spawn`, `sound` and `write_save`. The script's clock has to stand while such a row runs; a slow disk then stops no script.
+- `start_timer` takes the seconds only, as the method does. The name of 3.4 is the script's side: L3 adds it to the arguments and keeps which timer has which.
+- `script::Value` needs several results, and its `Sort` should become `calls::Sort` (`Loop` has no use).
+- `vector` results of `pose` and `velocity` are new values in each call; nothing is cached.
+

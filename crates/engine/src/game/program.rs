@@ -7,7 +7,7 @@ use super::headless::Headless;
 use super::module::Module;
 use super::run::Run;
 use super::save::Save;
-use super::state::{Presence, State, Timers};
+use super::state::{Presence, RANDOM_SEED, State, Timers};
 use super::window::GameApp;
 use super::{Error, Game};
 use crate::app::App;
@@ -16,6 +16,7 @@ use crate::audio::{Audio, SOUNDS_DIR};
 use crate::effects::BuiltinEffect;
 use crate::gpu::RenderOptions;
 use crate::log;
+use crate::random::XorShift64Star;
 use crate::scene::{Contacts, SceneApp};
 use crate::window::{self, Screenshot, WindowConfig};
 
@@ -221,6 +222,8 @@ impl Program {
             },
             levels: folders.scenes.clone(),
             sounds: folders.assets.as_ref().map(|dir| dir.join(SOUNDS_DIR)),
+            sound_files: Default::default(),
+            random: XorShift64Star::new(RANDOM_SEED),
             paused: false,
             quit: false,
             request: None,

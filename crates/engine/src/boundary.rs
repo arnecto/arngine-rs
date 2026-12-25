@@ -140,6 +140,7 @@ fn the_game_api_shows_no_type_of_a_library() {
     let mut checked = 0;
     for file in [
         "actions",
+        "calls",
         "context",
         "event",
         "headless",

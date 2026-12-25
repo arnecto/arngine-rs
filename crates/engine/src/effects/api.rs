@@ -224,3 +224,15 @@ impl Emitter {
 /// An emitter that a game has started. No two emitters of a run have the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EmitterId(pub(super) u32);
+
+impl EmitterId {
+    /// Its number, for the list of calls of scripts.
+    pub(crate) fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// The emitter of a number that `raw` gave.
+    pub(crate) fn from_raw(number: u32) -> Self {
+        Self(number)
+    }
+}

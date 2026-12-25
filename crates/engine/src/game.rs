@@ -9,6 +9,7 @@
 use std::fmt;
 
 mod actions;
+pub mod calls;
 mod context;
 mod event;
 mod headless;

@@ -12,6 +12,7 @@ use super::state::{Request, State, level_error};
 use crate::audio::{LoopId, PlayParams, SoundId};
 use crate::base::Pose;
 use crate::effects::{BuiltinEffect, Effect, Emission, Emitter, EmitterId};
+use crate::model_object::check_relative;
 use crate::scene::SceneApp;
 use crate::world::ObjectId;
 
@@ -98,9 +99,10 @@ impl Setup<'_> {
     /// Reads a sound of the folder `sounds` in the assets, for example `horn.wav`. One that
     /// is missing or broken is reported and stays silent.
     pub fn sound(&mut self, file: &str) -> SoundId {
-        let folder = self.state.sounds.as_deref();
-        let path = folder.unwrap_or(std::path::Path::new("")).join(file);
-        self.state.audio.load(&path)
+        let sound = read_sound(self.state, file);
+        let files = &mut self.state.sound_files;
+        files.entry(file.to_string()).or_insert(sound);
+        sound
     }
 
     /// Reads a sound that plays over and over for as long as the program runs. It is not
@@ -110,6 +112,12 @@ impl Setup<'_> {
         let silent = PlayParams::new(0.0, 1.0);
         self.state.audio.start_loop(sound, silent)
     }
+}
+
+fn read_sound(state: &mut State, file: &str) -> SoundId {
+    let folder = state.sounds.as_deref();
+    let path = folder.unwrap_or(std::path::Path::new("")).join(file);
+    state.audio.load(&path)
 }
 
 /// The questions that a game can ask in a step and while it draws.
@@ -389,6 +397,36 @@ impl Tick<'_> {
     /// Lets the camera follow an object from behind.
     pub fn follow(&mut self, object: ObjectId) {
         self.state.followed = Some(object);
+    }
+
+    /// The sound of a file of the folder `sounds` in the assets, for example `horn.wav`.
+    /// The first call for a file reads it, unless `Setup::sound` has; one that is missing
+    /// or broken is reported and stays silent.
+    ///
+    /// An error for a path that leaves that folder or is no `.wav` file.
+    pub fn sound(&mut self, file: &str) -> Result<SoundId, Error> {
+        if let Some(&sound) = self.state.sound_files.get(file) {
+            return Ok(sound);
+        }
+        let failed = |why: &str| {
+            let file = crate::level::quoted(file);
+            Error::new(format!("sound \"{file}\": {why}"))
+        };
+        // Before anything is read: nothing outside the assets.
+        check_relative(file).map_err(failed)?;
+        if !file.to_ascii_lowercase().ends_with(".wav") {
+            return Err(failed("the file must be a .wav"));
+        }
+        let sound = read_sound(self.state, file);
+        self.state.sound_files.insert(file.to_string(), sound);
+        Ok(sound)
+    }
+
+    /// A number in [0, 1) from the engine's seeded generator: after every start of a level
+    /// the same numbers in the same order. It is for the game's own chances and changes no
+    /// state hash by itself.
+    pub fn random(&mut self) -> f32 {
+        self.state.random.next_f32()
     }
 
     /// Plays a sound once. Nothing comes back, because what can be heard may differ from

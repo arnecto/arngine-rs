@@ -1,6 +1,7 @@
 //! What a running game has besides its own data and the module's simulation: the input of
 //! the step, timers, who is in which zone, the camera and the sound.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use glam::Vec3;
@@ -9,8 +10,9 @@ use super::Error;
 use super::actions::{Actions, Held, PlayerId, Players};
 use super::event::{Event, TimerId};
 use super::save::Save;
-use crate::audio::Audio;
+use crate::audio::{Audio, SoundId};
 use crate::level;
+use crate::random::XorShift64Star;
 use crate::scene::Contacts;
 use crate::time::DT;
 use crate::world::ObjectId;
@@ -28,6 +30,10 @@ pub(super) struct State {
     /// What the camera follows; `None` leaves it to the module.
     pub(super) followed: Option<ObjectId>,
     pub(super) audio: Audio,
+    /// The sounds that have been read, by their file, over all levels.
+    pub(super) sound_files: BTreeMap<String, SoundId>,
+    /// What `Tick::random` draws from; the same after every start of a level.
+    pub(super) random: XorShift64Star,
     pub(super) levels: Option<PathBuf>,
     pub(super) sounds: Option<PathBuf>,
     pub(super) paused: bool,
@@ -37,6 +43,9 @@ pub(super) struct State {
     pub(super) request: Option<Request>,
     pub(super) save: Save,
 }
+
+/// Seed of `Tick::random` at the start of every level.
+pub(super) const RANDOM_SEED: u64 = 0x6a09_e667_f3bc_c909;
 
 pub(super) enum Request {
     Restart,
@@ -48,6 +57,7 @@ impl State {
     pub(super) fn begin(&mut self) {
         self.players = Players::default();
         self.steps = 0;
+        self.random = XorShift64Star::new(RANDOM_SEED);
         self.timers.running.clear();
         self.presence.inside.clear();
         self.contacts.clear();

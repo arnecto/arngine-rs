@@ -97,6 +97,18 @@ impl PlayParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SoundId(u16);
 
+impl SoundId {
+    /// Its number, for the list of calls of scripts.
+    pub(crate) fn raw(self) -> u16 {
+        self.0
+    }
+
+    /// The sound of a number that `raw` gave.
+    pub(crate) fn from_raw(number: u16) -> Self {
+        Self(number)
+    }
+}
+
 /// A started loop (or a silent stand-in when it could not start).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LoopId(u8);

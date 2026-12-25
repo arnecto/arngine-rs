@@ -19,6 +19,7 @@ use crate::object::{Catalog, Group, ObjectKind, Stands, Turns, Values};
 use crate::scene::{SceneModule, SceneObject, module_mut};
 use crate::world::{ObjectId, System, World};
 
+mod calls;
 mod effects;
 mod objects;
 mod screens;

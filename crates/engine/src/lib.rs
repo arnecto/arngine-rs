@@ -75,6 +75,8 @@ pub use base::Pose;
 pub use effects::{
     Behaviour, BuiltinEffect, Effect, Emission, Emitter, EmitterId, ParticleShape, ParticleView,
 };
+/// What a script can call, as plain data: for the crate that binds a scripting language.
+pub use game::calls;
 pub use game::{
     Error, Event, Game, Headless, ModelSpawn, ModuleEvent, Panel, Place, PlayerId, Program, RayHit,
     SaveValue, Setup, Tick, TimerId, Ui, Velocity,
