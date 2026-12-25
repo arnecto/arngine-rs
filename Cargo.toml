@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/engine", "crates/cars", "crates/slice", "crates/arngine", "examples/wreck-minute", "examples/obstacle-course"]
+members = ["crates/engine", "crates/cars", "crates/slice", "crates/arngine", "crates/script", "examples/wreck-minute", "examples/obstacle-course"]
 
 [workspace.package]
 edition = "2024"
@@ -22,3 +22,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 wgpu = "30.0.2"
 winit = "0.30.13"
+
+# Luau's C++ without optimization needs up to 1.9 MB of stack before it stops a recursion of a
+# script; the main thread has 1 MB on Windows. Optimized it needs 0.4 MB (`script`, tests/stack.rs).
+[profile.dev.package.mlua-sys]
+opt-level = 2

@@ -1,0 +1,18 @@
+[package]
+name = "script"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["editor"]
+editor = ["engine/editor"]
+
+[dependencies]
+engine = { path = "../engine", default-features = false }
+# The math functions of scripts, the same on every system.
+libm = "0.2.16"
+# Luau, a dialect of Lua: C++, built from source. Pinned, because a newer Luau may change what a
+# script computes; raise it on purpose only, and look at the tests of this crate when you do.
+mlua = { version = "=0.12.3", features = ["luau"] }

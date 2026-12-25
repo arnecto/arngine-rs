@@ -137,12 +137,25 @@ In both, F1 opens the editor.
 
 The editor is behind the Cargo feature `editor`, on by default. A game that is released turns it off with `default-features = false` for `engine` and `cars`.
 
+### Scripts (in progress)
+
+Games are going to be possible in [Luau](https://luau.org), a dialect of Lua, without Rust (`docs/PLAN_SCRIPTING.md`). So far there is the machine that runs a script, and a program without a window to try it with:
+
+```
+cargo run --release -p script --example run_script -- crates/script/examples/scripts/good.luau
+```
+
+A script cannot reach files, the network or other programs, and is stopped when it runs for too long or uses too much memory. That protects well from mistakes and reasonably from a stranger's script, but it is no guarantee.
+
+Building `crates/script` compiles C++; on Windows it needs the C++ build tools of Visual Studio, whose linker Rust uses anyway.
+
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `crates/engine` | the engine library: window, input, assets, audio, cameras, world, renderer, levels, editor; it knows no cars |
 | `crates/cars` | the cars, a module on top of the engine: simulation, deformation, drawing, car data and the car scene |
+| `crates/script` | games in Luau, a dialect of Lua: so far the machine that runs scripts within limits, not yet a way to write a game |
 | `crates/slice` | the program: arguments and the sphere demo (simulation, physics, renderer) |
 | `crates/arngine` | the standalone engine program: the editor on an empty level |
 | `assets` | meshes, shaders, the car list, car data and sounds, loaded at run time |
