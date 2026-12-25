@@ -6,7 +6,7 @@ function Main:start()
 end
 
 local function move(wall)
-    local position = gmae.pose(wall).position
+    local position = gmae.pose(wall)
     game.place(wall, position + vector.create(0, 0, 0.1))
 end
 

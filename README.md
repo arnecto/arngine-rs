@@ -49,7 +49,7 @@ All options: `cargo run --release -p slice -- --help`.
 cargo run --release -p arngine
 ```
 
-It needs the `assets` folder above the program or the current directory, and saves levels in a `levels` folder beside it. Game logic is written in Rust; there is no scripting. The program builds and edits levels, and plays built-in examples. `--help` lists the options.
+It needs the `assets` folder above the program or the current directory, and saves levels in a `levels` folder beside it. The program builds and edits levels, plays built-in examples, and plays projects whose rules are a script (below). Games can also be written in Rust, as the examples are. `--help` lists the options.
 
 The `Examples` menu of its toolbar starts `Car game` and `Wreck minute`. They are separate programs that must lie beside `arngine`; build all of them first with `cargo build --release`. A second game on the same API, an obstacle course against the clock, is not in the menu yet: `cargo run --release -p obstacle-course` (see `examples/obstacle-course/README.md`).
 
@@ -62,11 +62,24 @@ MyGame/
   project.json   {"version": 1, "name": "MyGame", "start_level": "main"}
   levels/        the level files
   assets/        models/, sounds/, effects/
+  scripts/       main.luau, the rules of the game (optional)
 ```
 
 In `arngine`, `Project > New project...` asks for an empty folder and makes these in it; the folder's name is the project's. `Project > Open project...` asks for the folder of one. Each opens in a new window, and the old one closes unless its level has unsaved changes. From the command line: `arngine --project <dir>`.
 
 `start_level` is optional: the level opened with the project. The first level saved into a project without one becomes it. Fields of `project.json` that `arngine` does not know are kept. Models, sounds and effects come from the project's `assets`; shaders stay with the program and are not copied. A new project has no models: copy `.glb` or `.gltf` files into `assets/models`.
+
+### Games in Luau
+
+A project with `scripts/main.luau` is a game that needs no Rust. `examples/goal` is one, with a `README.md` that says what to change in it:
+
+```sh
+cargo run --release -p arngine -- --play examples/goal
+```
+
+The script is Luau, a dialect of Lua. `docs/SCRIPT_API.md` says what it can do, and `"actions": {"jump": ["Space"]}` in `project.json` names its keys. A script with a mistake stops with the file and the line in the console, and the window stays open. For now a changed script needs a new start of the game, and the editor's own Play does not run scripts (`docs/PLAN_SCRIPTING.md`, steps L4 and L5).
+
+A script cannot reach files, the network or other programs. That protects well from mistakes and reasonably from a stranger's project, but it is no guarantee: Luau and its binding are large C++ and `unsafe` code.
 
 ## Local network play (experiment)
 

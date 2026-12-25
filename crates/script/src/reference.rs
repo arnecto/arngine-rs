@@ -5,12 +5,44 @@ use std::fmt::Write;
 
 use engine::calls::{Call, Kind, RUST_ONLY, Run, TOPICS};
 
+use crate::handlers::HANDLERS;
+
 /// What the page says before the calls.
 const HEAD: &str = r#"# What a script can call
 
 This page is made from the list of calls of the engine (`crates/engine/src/game/calls.rs`). Do not edit it by hand: `UPDATE_SCRIPT_API=1 cargo test -p script` writes it anew, and a test fails while it is out of date.
 
-**No script can call these yet.** The list is step L2 of `docs/PLAN_SCRIPTING.md`; running a script as a game is step L3.
+A script is the file `scripts/main.luau` of a project, and `arngine --play <folder of the project>` runs it. `examples/goal` is a small game to begin with. The language is Luau, a dialect of Lua (<https://luau.org>).
+
+## A script
+
+The file returns a table with the functions that the engine calls, the handlers:
+
+```lua
+local Main = {}
+
+function Main:start()
+    self.state.crate = game.object("model 1")
+end
+
+function Main:tick()
+    if game.pressed("jump") then
+        game.apply_impulse(self.state.crate, vector.create(0, 300, 0))
+    end
+end
+
+function Main:ui()
+    ui.panel("top", function() ui.text(`Time: {game.time()}`) end)
+end
+
+return Main
+```
+
+- `self.state` is a table for what the script has to remember. It is empty at `start`.
+- The keys of an action such as `jump` are in `project.json`: `"actions": {"jump": ["Space"]}`. The keys are `A` to `Z`, `0` to `9`, `Up`, `Down`, `Left`, `Right`, `Space`, `Enter`, `Tab`, `Backspace`, `Shift` and `Ctrl`. An action with an empty list is for a button.
+- `print(...)` writes a line to the console.
+- An error stops the script until the level begins again; the console has the file, the line and the reason. The game itself goes on.
+- All scripts together have 64 MB of memory, and one second for a step.
 
 ## How to read it
 
@@ -51,6 +83,23 @@ fn signature(call: &Call) -> String {
 /// The text of the page.
 pub fn reference() -> String {
     let mut page = String::from(HEAD);
+    page.push_str("\n## Handlers\n\n");
+    page.push_str("The engine calls them in this order. All can be left out.\n");
+    for handler in HANDLERS {
+        let takes: Vec<_> = handler
+            .takes
+            .iter()
+            .map(|(name, kind)| format!("{name}: {}", kind.name()))
+            .collect();
+        let _ = write!(
+            page,
+            "\n### `{}`\n\n```\nfunction Main:{}({})\n```\n\n{}\n",
+            handler.name,
+            handler.name,
+            takes.join(", "),
+            handler.help
+        );
+    }
     for topic in TOPICS {
         let _ = write!(page, "\n## {}\n", topic.title);
         for call in topic.calls {

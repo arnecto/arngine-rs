@@ -64,7 +64,7 @@ impl Actions {
         for key in keys {
             let found = KEYS.iter().find(|(known, _)| known == key);
             let (_, of_key) = found.ok_or_else(|| {
-                format!("action \"{name}\": there is no key \"{key}\" (see `Program::action`)")
+                format!("action \"{name}\": there is no key \"{key}\"; the keys are {KEY_NAMES}")
             })?;
             codes.extend_from_slice(of_key);
         }
@@ -96,6 +96,10 @@ impl Actions {
         on.fold(0, |bits, (index, _)| bits | 1 << index)
     }
 }
+
+/// `KEYS` for the reader of an error.
+const KEY_NAMES: &str = "A to Z, 0 to 9, Up, Down, Left, Right, Space, Enter, Tab, Backspace, \
+                         Shift and Ctrl";
 
 /// The names of the keys. Escape is not among them, because it closes the window, nor is F1,
 /// which opens the editor.

@@ -1,0 +1,25 @@
+{
+  "version": 3,
+  "sun": null,
+  "objects": [
+    { "kind": "wall", "number": 1, "position": [19.0, 1.5, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
+    { "kind": "pillar", "number": 1, "position": [14.0, 2.0, -5.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
+    { "kind": "pillar", "number": 2, "position": [14.0, 2.0, 5.0], "rotation": [0.0, 0.0, 0.0, 1.0] },
+    { "kind": "model", "number": 1, "position": [-14.0, 0.5, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0],
+      "model": { "path": "models/pusher.glb", "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5] },
+      "properties": { "scale": 100, "collider": "box", "motion": "movable" } },
+    { "kind": "model", "number": 2, "position": [-6.0, 0.5, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0],
+      "model": { "path": "models/crate.glb", "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5] },
+      "properties": { "scale": 100, "collider": "box", "motion": "movable" } },
+    { "kind": "model", "number": 3, "position": [0.0, 0.5, -5.0], "rotation": [0.0, 0.0, 0.0, 1.0],
+      "model": { "path": "models/crate.glb", "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5] },
+      "properties": { "scale": 100, "collider": "box", "motion": "movable" } },
+    { "kind": "model", "number": 4, "position": [0.0, 0.5, 5.0], "rotation": [0.0, 0.0, 0.0, 1.0],
+      "model": { "path": "models/crate.glb", "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5] },
+      "properties": { "scale": 100, "collider": "box", "motion": "movable" } }
+  ],
+  "zones": [
+    { "name": "goal", "shape": "box", "half_extents": [2.0, 1.5, 4.5],
+      "position": [16.5, 1.5, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0] }
+  ]
+}

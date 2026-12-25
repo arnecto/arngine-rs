@@ -1,8 +1,9 @@
 //! The standalone engine program: the engine's window, opened in the editor, on an empty
-//! level or on a project.
-//! Game logic is Rust; there is no scripting.
+//! level or on a project. With `--play` it is the game of a project instead: its first level
+//! with the rules of its script (`crates/script`).
 
 mod examples;
+mod play;
 mod project;
 mod project_menu;
 
@@ -23,6 +24,7 @@ const LEVELS_DIR: &str = "levels";
 const USAGE: &str = "\
 usage: arngine [options]
   --project <dir>  open the project in this folder
+  --play <dir>     play the project in this folder: its level and scripts/main.luau
   --frames <n>     draw n frames and exit (smoke test)
   --help           print this message
 
@@ -33,6 +35,7 @@ folder beside `assets`.";
 struct Args {
     frames: Option<u32>,
     project: Option<PathBuf>,
+    play: Option<PathBuf>,
     help: bool,
 }
 
@@ -52,11 +55,24 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 let value = iter.next().ok_or("--project needs a folder")?;
                 parsed.project = Some(value.into());
             }
+            "--play" => {
+                let value = iter.next().ok_or("--play needs the folder of a project")?;
+                parsed.play = Some(value.into());
+            }
             "--help" | "-h" => parsed.help = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    if parsed.play.is_some() && parsed.project.is_some() {
+        return Err("--play and --project cannot be used together".to_string());
+    }
     Ok(parsed)
+}
+
+fn open_project(dir: &Path) -> Result<Project, String> {
+    let dir = std::path::absolute(dir)
+        .map_err(|error| format!("cannot open {}: {error}", dir.display()))?;
+    Project::open(&dir).map_err(|error| error.to_string())
 }
 
 /// The default folders, with the levels in `levels` instead of `scenes`.
@@ -75,14 +91,10 @@ fn folders(found: Folders) -> Result<Folders, String> {
 
 fn run(args: &Args) -> Result<(), String> {
     let mut folders = folders(Folders::find())?;
-    let project = match &args.project {
-        Some(dir) => {
-            let dir = std::path::absolute(dir)
-                .map_err(|error| format!("cannot open {}: {error}", dir.display()))?;
-            Some(Project::open(&dir).map_err(|error| error.to_string())?)
-        }
-        None => None,
-    };
+    if let Some(dir) = &args.play {
+        return play::run(&open_project(dir)?, folders.assets, args.frames);
+    }
+    let project = args.project.as_deref().map(open_project).transpose()?;
     let mut title = "arngine".to_string();
     if let Some(project) = &project {
         title = format!("arngine - {}", project.name);
@@ -163,6 +175,10 @@ mod tests {
         let project = parse(&["--project", "MyGame"]).expect("valid").project;
         assert_eq!(project, Some(PathBuf::from("MyGame")));
         assert!(parse(&["--project"]).is_err());
+        let play = parse(&["--play", "MyGame"]).expect("valid").play;
+        assert_eq!(play, Some(PathBuf::from("MyGame")));
+        assert!(parse(&["--play"]).is_err());
+        assert!(parse(&["--play", "a", "--project", "b"]).is_err());
     }
 
     #[test]

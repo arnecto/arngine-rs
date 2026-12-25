@@ -2,7 +2,37 @@
 
 This page is made from the list of calls of the engine (`crates/engine/src/game/calls.rs`). Do not edit it by hand: `UPDATE_SCRIPT_API=1 cargo test -p script` writes it anew, and a test fails while it is out of date.
 
-**No script can call these yet.** The list is step L2 of `docs/PLAN_SCRIPTING.md`; running a script as a game is step L3.
+A script is the file `scripts/main.luau` of a project, and `arngine --play <folder of the project>` runs it. `examples/goal` is a small game to begin with. The language is Luau, a dialect of Lua (<https://luau.org>).
+
+## A script
+
+The file returns a table with the functions that the engine calls, the handlers:
+
+```lua
+local Main = {}
+
+function Main:start()
+    self.state.crate = game.object("model 1")
+end
+
+function Main:tick()
+    if game.pressed("jump") then
+        game.apply_impulse(self.state.crate, vector.create(0, 300, 0))
+    end
+end
+
+function Main:ui()
+    ui.panel("top", function() ui.text(`Time: {game.time()}`) end)
+end
+
+return Main
+```
+
+- `self.state` is a table for what the script has to remember. It is empty at `start`.
+- The keys of an action such as `jump` are in `project.json`: `"actions": {"jump": ["Space"]}`. The keys are `A` to `Z`, `0` to `9`, `Up`, `Down`, `Left`, `Right`, `Space`, `Enter`, `Tab`, `Backspace`, `Shift` and `Ctrl`. An action with an empty list is for a button.
+- `print(...)` writes a line to the console.
+- An error stops the script until the level begins again; the console has the file, the line and the reason. The game itself goes on.
+- All scripts together have 64 MB of memory, and one second for a step.
 
 ## How to read it
 
@@ -21,6 +51,98 @@ The game goes in fixed steps of 1/60 s, and the same input gives the same run. F
 - Write `math.pow(x, y)`, not `x ^ y`, unless `y` is 2, 3 or 0.5 written as a number: the operator may differ between Windows and Linux in the last bit.
 - `pairs` over keys that are tables or functions goes in the order of their addresses, which differs from run to run. Keys that are ids, numbers or texts are safe. What `tostring` says of a table or a function is not safe either: it shows the address.
 - What a table with weak keys or values still holds differs from run to run.
+
+## Handlers
+
+The engine calls them in this order. All can be left out.
+
+### `start`
+
+```
+function Main:start()
+```
+
+The level stands at its beginning, also after a restart or a change of level. Each time the script is new: its variables and `self.state` are as in the file.
+
+### `module_event`
+
+```
+function Main:module_event(name: text, object: object, other: object?, part: text, position: vector, amount: number)
+```
+
+Something that a module of the engine reports.
+
+### `impact`
+
+```
+function Main:impact(object: object, other: object?, position: vector, speed: number)
+```
+
+A model hit something, or was hit, at 2 m/s or more. `other` is the second object if that is a model too.
+
+### `contact_ended`
+
+```
+function Main:contact_ended(object: object, other: object?)
+```
+
+They no longer touch, or one of the two is gone.
+
+### `contact_began`
+
+```
+function Main:contact_began(object: object, other: object?)
+```
+
+Two things began to touch; the first can be moved. The ground does not count.
+
+### `zone_entered`
+
+```
+function Main:zone_entered(zone: object, object: object)
+```
+
+The middle of an object that moves came into a zone.
+
+### `zone_left`
+
+```
+function Main:zone_left(zone: object, object: object)
+```
+
+It left the zone, or one of the two is gone.
+
+### `timer`
+
+```
+function Main:timer(name: text?, timer: timer)
+```
+
+The time of a timer is over. `name` is what `game.start_timer` was given.
+
+### `tick`
+
+```
+function Main:tick()
+```
+
+Once in every step, 60 times a second, after the events.
+
+### `paused_tick`
+
+```
+function Main:paused_tick()
+```
+
+Instead of all of the above in every step while the game is paused.
+
+### `ui`
+
+```
+function Main:ui()
+```
+
+Once in every step, after `tick` or `paused_tick`, and after `start`: what the game shows, with the calls of `ui`. It can ask but not command.
 
 ## Finding objects and zones
 
@@ -238,10 +360,14 @@ Question. Seconds of the simulation since the level began; they stand while paus
 ### `game.start_timer`
 
 ```
-game.start_timer(seconds: number) -> timer
+game.start_timer(seconds: number, name?: text) -> timer
 ```
 
-Command. Starts a timer of so many seconds of the simulation; the game is told when they are over.
+Command. Starts a timer of so many seconds of the simulation. When they are over, the handler `timer` is called with the name.
+
+Left out:
+
+- `name`: the timer has none
 
 ### `game.stop_timer`
 

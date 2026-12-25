@@ -743,14 +743,18 @@ pub static TOPICS: &[Topic] = &[
             ),
             row(
                 "start_timer",
-                &[need("seconds", Kind::Number)],
+                &[
+                    need("seconds", Kind::Number),
+                    may("name", Kind::Text, "the timer has none"),
+                ],
                 &[TIMER],
+                // The name is for whoever calls the script's handler; the engine has only the id.
                 Run::Do(|cx, a| {
                     let timer = cx.start_timer(number(a, 0)?);
                     Ok(CallValue::Id(Sort::Timer, timer.0))
                 }),
-                "Starts a timer of so many seconds of the simulation; the game is told when \
-                 they are over.",
+                "Starts a timer of so many seconds of the simulation. When they are over, the \
+                 handler `timer` is called with the name.",
             ),
             row(
                 "stop_timer",

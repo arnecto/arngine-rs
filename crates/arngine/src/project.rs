@@ -1,7 +1,9 @@
-//! A project: a folder with `project.json`, `levels/` and `assets/`.
+//! A project: a folder with `project.json`, `levels/`, `assets/` and, if it is a game,
+//! `scripts/`.
 //!
-//! `project.json` is `{"version": 1, "name": "...", "start_level": "..."}`, the last one
-//! optional. Fields that this program does not know are kept when it writes the file.
+//! `project.json` is `{"version": 1, "name": "...", "start_level": "...", "actions": {...}}`,
+//! the last two optional. The actions of the game have their keys: `{"jump": ["Space"]}`.
+//! Fields that this program does not know are kept when it writes the file.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -19,6 +21,7 @@ const VERSION: u64 = 1;
 const MAX_BYTES: u64 = 64 * 1024;
 const LEVELS: &str = "levels";
 const ASSETS: &str = "assets";
+const SCRIPTS: &str = "scripts";
 const ASSET_FOLDERS: [&str; 3] = ["models", "sounds", "effects"];
 
 #[derive(Debug)]
@@ -30,6 +33,8 @@ pub(crate) enum ProjectError {
     Json(PathBuf, serde_json::Error),
     Version(PathBuf),
     StartLevel(PathBuf, String),
+    /// The keys of this action are not a list of texts.
+    Action(PathBuf, String),
     /// Something that a new project would replace is already there.
     Occupied(PathBuf),
     NoName(PathBuf),
@@ -54,6 +59,11 @@ impl fmt::Display for ProjectError {
             Self::StartLevel(path, name) => {
                 write!(f, "{}: `{name}` is not a level name", path.display())
             }
+            Self::Action(path, name) => write!(
+                f,
+                "{}: the keys of the action `{name}` must be a list like [\"Space\"]",
+                path.display()
+            ),
             Self::Occupied(path) => write!(
                 f,
                 "cannot make a project here: {} is already there",
@@ -70,6 +80,8 @@ struct Manifest {
     name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start_level: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    actions: BTreeMap<String, Value>,
     #[serde(flatten)]
     unknown: BTreeMap<String, Value>,
 }
@@ -79,6 +91,8 @@ pub(crate) struct Project {
     pub(crate) dir: PathBuf,
     pub(crate) name: String,
     pub(crate) start_level: Option<String>,
+    /// The actions of the game and their keys.
+    pub(crate) actions: Vec<(String, Vec<String>)>,
 }
 
 impl Project {
@@ -108,6 +122,7 @@ impl Project {
                 version: VERSION,
                 name: name.to_string(),
                 start_level: None,
+                actions: BTreeMap::new(),
                 unknown: BTreeMap::new(),
             },
         )?;
@@ -115,13 +130,23 @@ impl Project {
             dir: dir.to_path_buf(),
             name: name.to_string(),
             start_level: None,
+            actions: Vec::new(),
         })
     }
 
     /// Reads the project in `dir`. Writes nothing.
     pub(crate) fn open(dir: &Path) -> Result<Self, ProjectError> {
         let manifest = read(dir)?;
+        let actions =
+            manifest
+                .actions
+                .into_iter()
+                .map(|(name, keys)| match serde_json::from_value(keys) {
+                    Ok(keys) => Ok((name, keys)),
+                    Err(_) => Err(ProjectError::Action(dir.join(FILE_NAME), name)),
+                });
         Ok(Self {
+            actions: actions.collect::<Result<_, _>>()?,
             dir: dir.to_path_buf(),
             name: manifest.name,
             start_level: manifest.start_level,
@@ -132,16 +157,28 @@ impl Project {
     /// they are made of are the project's.
     pub(crate) fn folders(&self, program: Folders) -> Folders {
         Folders {
-            scenes: Some(self.dir.join(LEVELS)),
-            content: Some(self.dir.join(ASSETS)),
+            scenes: Some(self.levels()),
+            content: Some(self.assets()),
             ..program
         }
+    }
+
+    pub(crate) fn levels(&self) -> PathBuf {
+        self.dir.join(LEVELS)
+    }
+
+    pub(crate) fn assets(&self) -> PathBuf {
+        self.dir.join(ASSETS)
+    }
+
+    pub(crate) fn scripts(&self) -> PathBuf {
+        self.dir.join(SCRIPTS)
     }
 
     /// The file of the level the project starts with, if it names one.
     pub(crate) fn start_file(&self) -> Option<PathBuf> {
         let name = self.start_level.as_ref()?;
-        Some(self.dir.join(LEVELS).join(format!("{name}.json")))
+        Some(self.levels().join(format!("{name}.json")))
     }
 }
 
@@ -304,12 +341,14 @@ mod tests {
         let dir = temp_dir("start");
         put(
             &dir,
-            r#"{"version": 1, "name": "Mine", "author": {"id": 7}}"#,
+            r#"{"version": 1, "name": "Mine", "author": {"id": 7}, "actions": {"go": ["W", "Up"]}}"#,
         );
         set_start_level_if_none(&dir, "main").expect("set");
         set_start_level_if_none(&dir, "second").expect("kept");
         let project = Project::open(&dir).expect("opens");
         assert_eq!(project.name, "Mine");
+        let keys = ["W", "Up"].map(String::from).to_vec();
+        assert_eq!(project.actions, [("go".to_string(), keys)]);
         assert_eq!(
             project.start_file(),
             Some(dir.join("levels").join("main.json"))
@@ -318,6 +357,19 @@ mod tests {
         let value: Value = serde_json::from_str(&text).expect("JSON");
         assert_eq!(value["author"]["id"], 7);
         assert!(!dir.join(TEMPORARY).exists());
+    }
+
+    #[test]
+    fn keys_that_are_no_list_are_an_error_with_the_action() {
+        let dir = temp_dir("actions");
+        for keys in [r#""Space""#, "5", "[5]", "null"] {
+            put(
+                &dir,
+                &format!(r#"{{"version": 1, "name": "a", "actions": {{"jump": {keys}}}}}"#),
+            );
+            let error = Project::open(&dir).expect_err(keys);
+            assert!(error.to_string().contains("the action `jump`"), "{error}");
+        }
     }
 
     #[test]

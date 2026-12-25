@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use common::{Bench, TEST, echo};
 use engine::{Error, Vec3};
-use script::{Id, Library, Limits, Machine, Sort, Value};
+use script::{CallValue, Function, Library, Limits, Machine, Sort};
 
 /// A script that keeps every way to the engine that it can find.
 const KEEPER: &[u8] = b"local Main = {}
@@ -29,11 +29,11 @@ fn what_is_lent_can_be_changed_and_is_given_back() {
     // Neither `'static` nor `Send`, as the context of a game.
     let mut sum = 0.0;
     let on_stack = &mut sum;
-    let mut host = |_: usize, args: &[Value]| {
-        if let Some(Value::Number(number)) = args.first() {
+    let mut host = |_: usize, args: &[CallValue]| {
+        if let Some(CallValue::Number(number)) = args.first() {
             *on_stack += number;
         }
-        Ok(Value::Nothing)
+        Ok(CallValue::Nothing)
     };
     let called = machine.lend(&mut host, |lent| lent.call(&script, "run", &[]));
     assert_eq!(called, Ok(Ok(true)));
@@ -76,14 +76,14 @@ return {run = function() getmetatable(test_keep) end}";
 #[test]
 fn values_come_back_as_they_went() {
     let mut bench = Bench::new();
-    let id = |sort, number| Value::Id(Id { sort, number });
+    let id = CallValue::Id;
     let values = [
-        Value::Nothing,
-        Value::Bool(true),
-        Value::Number(0.1),
-        Value::Number(-3.0),
-        Value::Text("a \u{444} \0 b".into()),
-        Value::Vector(Vec3::new(1.5, -2.25, 0.1)),
+        CallValue::Nothing,
+        CallValue::Bool(true),
+        CallValue::Number(0.1),
+        CallValue::Number(-3.0),
+        CallValue::Text("a \u{444} \0 b".into()),
+        CallValue::Vector(Vec3::new(1.5, -2.25, 0.1)),
         id(Sort::Object, 0),
         id(Sort::Timer, u32::MAX),
     ];
@@ -91,9 +91,9 @@ fn values_come_back_as_they_went() {
     let script = bench.machine.load("a.luau", script).unwrap();
     for value in values {
         let mut got = None;
-        let mut host = |_: usize, args: &[Value]| {
+        let mut host = |_: usize, args: &[CallValue]| {
             got = args.first().cloned();
-            Ok(Value::Nothing)
+            Ok(CallValue::Nothing)
         };
         let args = [value.clone()];
         let called = bench
@@ -113,7 +113,7 @@ fn ids_are_plain_values_in_a_script() {
         assert(names[same] == 'first' and names[timer] == 'timer' and names[other] == nil)
     end}";
     let script = machine.load("a.luau", script).unwrap();
-    let id = |sort, number| Value::Id(Id { sort, number });
+    let id = CallValue::Id;
     let args = [
         id(Sort::Object, 1),
         id(Sort::Object, 1),
@@ -125,23 +125,113 @@ fn ids_are_plain_values_in_a_script() {
 }
 
 #[test]
-fn lists_and_fields_reach_a_script() {
+fn a_list_is_one_table_and_several_results_stand_beside_each_other() {
     let mut bench = Bench::new();
-    let script =
-        b"return {run = function() local v = test.echo() print(v.name, #v.list, v.list[2]) end}";
+    let script = b"return {run = function()
+        local list = test.echo('list')
+        print(#list, list[2])
+        print(select('#', test.echo('several')), test.echo('several'))
+        print(select('#', test.echo('none')), (test.echo('several')))
+    end}";
     let script = bench.machine.load("a.luau", script).unwrap();
-    let mut host = |_: usize, _: &[Value]| {
-        let list = vec![Value::Number(1.0), Value::Number(2.0)];
-        Ok(Value::Fields(vec![
-            ("name", Value::Text("wall".into())),
-            ("list", Value::List(list)),
-        ]))
+    let mut host = |_: usize, args: &[CallValue]| {
+        let numbers = [1.0, 2.0].map(CallValue::Number).to_vec();
+        Ok(match args {
+            [CallValue::Text(what)] if what == "list" => CallValue::List(numbers),
+            [CallValue::Text(what)] if what == "several" => CallValue::Several(numbers),
+            _ => CallValue::Nothing,
+        })
     };
     let called = bench
         .machine
         .lend(&mut host, |lent| lent.call(&script, "run", &[]));
     assert_eq!(called, Ok(Ok(true)));
-    assert_eq!(bench.printed(), ["wall 2 2"]);
+    assert_eq!(bench.printed(), ["2 2", "2 1 2", "1 1"]);
+}
+
+#[test]
+fn an_id_says_what_it_is() {
+    let mut bench = Bench::new();
+    let script = b"return {run = function(self, id) print(id, `{id}`) end}";
+    let script = bench.machine.load("a.luau", script).unwrap();
+    let args = [CallValue::Id(Sort::Object, 5)];
+    let called = bench
+        .machine
+        .lend(&mut echo, |lent| lent.call(&script, "run", &args));
+    assert_eq!(called, Ok(Ok(true)));
+    assert_eq!(bench.printed(), ["object 5 object 5"]);
+}
+
+#[test]
+fn a_wrong_way_to_call_is_said_with_the_name_and_the_line() {
+    let mut bench = Bench::new();
+    for (call, wanted) in [
+        ("test.ecko(1)", "there is no test.ecko"),
+        (
+            "test.echo(1, {})",
+            "test.echo: argument 2: a table cannot be passed",
+        ),
+        (
+            "test:echo(1)",
+            "test.echo: argument 1: a table cannot be passed; if there is a colon before the \
+             name of the call, write a dot",
+        ),
+        ("test.fail()", "it does not work"),
+    ] {
+        let error = bench.run(&format!("\n {call}")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("test.luau:2: {wanted} (in 'run')")
+        );
+    }
+}
+
+/// `test.around` runs a function between two calls.
+#[test]
+fn a_function_that_encloses_another_is_always_ended() {
+    let library = Library {
+        name: "test",
+        functions: &[
+            Function {
+                encloses: true,
+                ..Function::new("around")
+            },
+            Function::new("echo"),
+        ],
+    };
+    let mut machine = Machine::new(Limits::default(), &[library], |_| {}).unwrap();
+    let text = "return {run = function()
+        test.around('a', function() test.echo() end)
+        pcall(test.around, 'b', function() error('caught') end)
+        test.around('c', 5)
+    end}";
+    let script = machine.load("a.luau", text.as_bytes()).unwrap();
+    let mut rows = Vec::new();
+    let mut host = |row: usize, _: &[CallValue]| {
+        rows.push(row);
+        Ok(CallValue::Nothing)
+    };
+    let error = machine
+        .lend(&mut host, |lent| lent.call(&script, "run", &[]))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a.luau:4: test.around: its second argument must be a function, not number (in 'run')"
+    );
+    assert_eq!(rows, [0, 2, 1, 0, 1]);
+
+    let text = "return {run = function()
+        test.around('a', function()
+            local x = nil + 1
+        end)
+    end}";
+    let script = machine.load("b.luau", text.as_bytes()).unwrap();
+    let error = machine
+        .lend(&mut echo, |lent| lent.call(&script, "run", &[]))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!((error.file.as_str(), error.line), ("b.luau", Some(3)));
 }
 
 /// A mistake of the engine is not one of the script: it cannot catch it.
@@ -154,7 +244,7 @@ fn a_panic_of_the_engine_goes_past_the_script() {
     }";
     let script = bench.machine.load("a.luau", script).unwrap();
     let mut calls = 0;
-    let mut host = |_: usize, _: &[Value]| -> Result<Value, Error> {
+    let mut host = |_: usize, _: &[CallValue]| -> Result<CallValue, Error> {
         calls += 1;
         panic!("broken invariant");
     };
@@ -178,16 +268,16 @@ fn the_functions_are_counted_through_all_libraries() {
         TEST,
         Library {
             name: "cars",
-            functions: &["drive"],
+            functions: &[Function::new("drive")],
         },
     ];
     let mut machine = Machine::new(Limits::default(), &libraries, |_| {}).unwrap();
     let script = b"return {run = function() test.fail() cars.drive() test.echo() end}";
     let script = machine.load("a.luau", script).unwrap();
     let mut rows = Vec::new();
-    let mut host = |row: usize, _: &[Value]| {
+    let mut host = |row: usize, _: &[CallValue]| {
         rows.push(row);
-        Ok(Value::Nothing)
+        Ok(CallValue::Nothing)
     };
     let called = machine.lend(&mut host, |lent| lent.call(&script, "run", &[]));
     assert_eq!(called, Ok(Ok(true)));

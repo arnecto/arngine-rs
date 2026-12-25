@@ -7,7 +7,7 @@ publish.workspace = true
 
 [features]
 default = ["editor"]
-editor = ["engine/editor"]
+editor = ["engine/editor", "script/editor"]
 
 [[bin]]
 name = "arngine"
@@ -17,7 +17,14 @@ required-features = ["editor"]
 
 [dependencies]
 engine = { path = "../engine", default-features = false }
+script = { path = "../script", default-features = false }
 # The system's folder dialog, for New and Open project.
 rfd = "0.18.0"
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+# For the sample game in Rust that is compared with its script: the angles of the script and
+# its math functions.
+glam = { workspace = true }
+libm = "0.2.16"

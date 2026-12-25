@@ -9,7 +9,7 @@ end
 
 function Main:tick()
     self.steps += 1
-    local position = game.pose(self.wall).position + vector.create(0, 0, 0.1)
+    local position = game.pose(self.wall) + vector.create(0, 0, 0.1)
     game.place(self.wall, position)
     if self.steps % 60 == 0 then
         print(`after {self.steps} steps the wall is at z = {string.format("%.1f", position.z)}`)

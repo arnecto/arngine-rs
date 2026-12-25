@@ -7,16 +7,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use engine::Error;
+use engine::calls::CallValue;
 use mlua::chunk::{ChunkMode, Compiler};
-use mlua::{Function, Lua, LuaOptions, MultiValue, Table};
+use mlua::{Function as LuaFunction, LightUserData, Lua, LuaOptions, MultiValue, Table};
 
 use crate::error::{ENGINE_CHUNK, ErrorKind, ScriptError, text_of};
 use crate::limits::{Limits, TimeUp, Watchdog};
 use crate::sandbox;
-use crate::value::Value;
+use crate::value::{from_lua, id_text, push_results, to_lua};
 
 /// A longer file is no script.
-const MAX_FILE_BYTES: usize = 1 << 20;
+pub(crate) const MAX_FILE_BYTES: usize = 1 << 20;
 
 /// See `compile`.
 const COMPILER_STACK: usize = 32 << 20;
@@ -26,14 +27,44 @@ const MAX_NAME_BYTES: usize = 200;
 
 /// Functions of Rust that scripts find in the table `name`.
 #[derive(Clone, Copy, Debug)]
-pub struct Library {
-    pub name: &'static str,
-    pub functions: &'static [&'static str],
+pub struct Library<'a> {
+    pub name: &'a str,
+    pub functions: &'a [Function<'a>],
+}
+
+/// One of a `Library`.
+#[derive(Clone, Copy, Debug)]
+pub struct Function<'a> {
+    pub name: &'a str,
+    /// It can wait for the disk, so its time is not the script's.
+    pub waits: bool,
+    /// Its second argument is a function of the script, which is not passed on. It runs after
+    /// the call, and then comes a second call with the next number, which so belongs to this
+    /// function too.
+    pub encloses: bool,
+}
+
+impl<'a> Function<'a> {
+    pub const fn new(name: &'a str) -> Self {
+        Self {
+            name,
+            waits: false,
+            encloses: false,
+        }
+    }
 }
 
 /// What a machine lends its scripts for a while: it is called with the number of a function,
 /// counted through all libraries in their order, and what the script passes to it.
-pub type Host<'a> = dyn FnMut(usize, &[Value]) -> Result<Value, Error> + 'a;
+pub type Host<'a> = dyn FnMut(usize, &[CallValue]) -> Result<CallValue, Error> + 'a;
+
+/// What the machine knows of a number of `Host`.
+#[derive(Debug)]
+struct Row {
+    /// For example `game.remove`.
+    name: String,
+    waits: bool,
+}
 
 /// A script that has been loaded: the table of handlers that its file returned.
 #[derive(Debug)]
@@ -46,6 +77,25 @@ impl Script {
     /// The name that it was loaded with.
     pub fn file(&self) -> &str {
         &self.file
+    }
+
+    /// The functions in the table that the file returned, with the lines where they begin,
+    /// in the order of these.
+    pub(crate) fn functions(&self) -> Vec<(u32, String)> {
+        let mut found: Vec<_> = self
+            .handlers
+            .pairs::<mlua::Value, mlua::Value>()
+            .filter_map(|pair| {
+                let (mlua::Value::String(name), mlua::Value::Function(function)) = pair.ok()?
+                else {
+                    return None;
+                };
+                let line = u32::try_from(function.info().line_defined?).ok()?;
+                Some((line, name.to_string_lossy()))
+            })
+            .collect();
+        found.sort();
+        found
     }
 }
 
@@ -71,8 +121,9 @@ pub struct Machine {
     compiler: Compiler,
     /// The variables that all scripts can read and none can write.
     globals: Table,
-    xpcall: Function,
-    on_error: Function,
+    xpcall: LuaFunction,
+    on_error: LuaFunction,
+    rows: Vec<Row>,
     /// Bytes in use after the last time that all garbage was cleared away.
     held: Cell<usize>,
     /// Holds at 1 the function that scripts reach `Host` with, while it is lent.
@@ -83,7 +134,7 @@ impl Machine {
     /// A machine whose scripts find `libraries`; `print` gets the lines that they print.
     pub fn new(
         limits: Limits,
-        libraries: &[Library],
+        libraries: &[Library<'_>],
         print: impl Fn(&str) + 'static,
     ) -> Result<Self, Error> {
         Self::build(limits, libraries, print).map_err(|why| {
@@ -94,7 +145,7 @@ impl Machine {
 
     fn build(
         limits: Limits,
-        libraries: &[Library],
+        libraries: &[Library<'_>],
         print: impl Fn(&str) + 'static,
     ) -> mlua::Result<Self> {
         let lua = Lua::new_with(sandbox::libraries(), LuaOptions::new())?;
@@ -111,18 +162,43 @@ impl Machine {
             .load(include_str!("engine.luau"))
             .set_name(ENGINE_CHUNK)
             .call((&lent, write))?;
-        globals.raw_set("print", own.raw_get::<Function>("print")?)?;
-        let reach: Function = own.raw_get("reach")?;
-        let mut row = 0;
+        globals.raw_set("print", own.raw_get::<LuaFunction>("print")?)?;
+        let [reach, enclose, missing] =
+            ["reach", "enclose", "missing"].map(|name| own.raw_get::<LuaFunction>(name));
+        let (reach, enclose, missing) = (reach?, enclose?, missing?);
+        let mut rows = Vec::new();
         for library in libraries {
             let table = lua.create_table()?;
-            for name in library.functions {
-                let full = format!("{}.{name}", library.name);
-                table.raw_set(*name, reach.call::<Function>((row, full))?)?;
-                row += 1;
+            for function in library.functions {
+                let name = format!("{}.{}", library.name, function.name);
+                let make = if function.encloses { &enclose } else { &reach };
+                let made: LuaFunction = make.call((rows.len(), name.as_str()))?;
+                table.raw_set(function.name, made)?;
+                if function.encloses {
+                    rows.push(Row {
+                        name: name.clone(),
+                        waits: function.waits,
+                    });
+                }
+                rows.push(Row {
+                    name,
+                    waits: function.waits,
+                });
             }
+            let meta = lua.create_table()?;
+            meta.raw_set("__index", missing.call::<LuaFunction>(library.name)?)?;
+            meta.set_readonly(true);
+            table.set_metatable(Some(meta))?;
             globals.raw_set(library.name, table)?;
         }
+        let ids = lua.create_table()?;
+        let text = lua.create_function(|_, id: LightUserData| Ok(id_text(id)))?;
+        ids.raw_set("__tostring", text)?;
+        ids.raw_set("__metatable", "an id of the engine")?;
+        ids.set_readonly(true);
+        lua.set_type_metatable::<LightUserData>(Some(ids));
+
+        reserve(&lua)?;
 
         let shared = Rc::new(Shared::default());
         let time_up = TimeUp::default();
@@ -142,6 +218,7 @@ impl Machine {
             globals,
             xpcall,
             on_error,
+            rows,
             held: Cell::new(0),
             lent,
         })
@@ -180,16 +257,33 @@ impl Machine {
         let returned = self.protected(file, &chunk, MultiValue::new());
         self.clock.stop();
         match returned? {
-            mlua::Value::Table(handlers) => Ok(Script {
-                file: file.to_string(),
-                handlers,
-            }),
+            mlua::Value::Table(handlers) => {
+                if handlers.is_readonly() {
+                    let text = "the table of handlers must not be frozen: the engine puts \
+                                `state` into it";
+                    return Err(ScriptError::new(ErrorKind::Run, file, text));
+                }
+                // The memory of the script, unless the file has made its own.
+                self.give_state(&handlers)
+                    .map_err(|error| ScriptError::new(ErrorKind::Run, file, text_of(&error)))?;
+                Ok(Script {
+                    file: file.to_string(),
+                    handlers,
+                })
+            }
             other => {
                 let other = other.type_name();
                 let text = format!("the file has to return its table of handlers, not {other}");
                 Err(ScriptError::new(ErrorKind::Run, file, text))
             }
         }
+    }
+
+    fn give_state(&self, handlers: &Table) -> mlua::Result<()> {
+        if handlers.raw_get::<mlua::Value>("state")?.is_nil() {
+            handlers.raw_set("state", self.lua.create_table()?)?;
+        }
+        Ok(())
     }
 
     /// Luau clears garbage away in small parts, and not at once when it runs into the limit.
@@ -207,7 +301,7 @@ impl Machine {
 
     fn start_clock(&self, limit: Duration) {
         self.shared.limit.set(limit);
-        self.clock.start(limit);
+        self.clock.start(limit, self.limits.wait);
     }
 
     /// Variables of a script's own, over those that all scripts read.
@@ -235,24 +329,35 @@ impl Machine {
         let broken = Cell::new(false);
         let result = self.lua.scope(|scope| {
             let call = scope.create_function_mut(|lua, (row, args): (usize, MultiValue)| {
-                // Whether it worked, then the value or the text of the error.
-                let failed = |why: &str| Ok((false, mlua::Value::String(lua.create_string(why)?)));
-                if broken.get() {
+                // Whether it worked, then the results or the text of the error.
+                let failed = |why: &str| {
+                    let why = mlua::Value::String(lua.create_string(why)?);
+                    Ok(MultiValue::from_iter([mlua::Value::Boolean(false), why]))
+                };
+                let (Some(called), false) = (self.rows.get(row), broken.get()) else {
                     return failed(BROKEN);
-                }
+                };
                 let args = match arguments(&args) {
                     Ok(args) => args,
-                    Err(why) => return failed(&why),
+                    Err(why) => return failed(&format!("{}: {why}", called.name)),
                 };
-                match catch_unwind(AssertUnwindSafe(|| host(row, &args))) {
+                let mut run = || catch_unwind(AssertUnwindSafe(|| host(row, &args)));
+                let result = if called.waits {
+                    self.clock.excuse(run)
+                } else {
+                    run()
+                };
+                match result {
                     Ok(Ok(value)) => {
                         // Each write to a table is guarded while there is a limit, which costs
                         // more than all the rest. What the engine gives is small and counts
                         // from the next thing on that the script needs memory for.
                         let limit = lua.set_memory_limit(0)?;
-                        let value = value.to_lua(lua);
+                        let mut results = MultiValue::with_capacity(2);
+                        results.push_back(mlua::Value::Boolean(true));
+                        let pushed = push_results(&value, lua, &mut results);
                         lua.set_memory_limit(limit)?;
-                        Ok((true, value?))
+                        pushed.map(|()| results)
                     }
                     Ok(Err(error)) => failed(&error.to_string()),
                     Err(payload) => {
@@ -282,7 +387,7 @@ impl Machine {
     fn protected(
         &self,
         file: &str,
-        function: &Function,
+        function: &LuaFunction,
         args: MultiValue,
     ) -> Result<mlua::Value, ScriptError> {
         let shared = &self.shared;
@@ -327,7 +432,12 @@ pub struct Lent<'a> {
 impl Lent<'_> {
     /// Calls the handler `name` of a script, as `script:name(...)`. What it returns is not
     /// looked at. Returns whether the script has the handler.
-    pub fn call(&self, script: &Script, name: &str, args: &[Value]) -> Result<bool, ScriptError> {
+    pub fn call(
+        &self,
+        script: &Script,
+        name: &str,
+        args: &[CallValue],
+    ) -> Result<bool, ScriptError> {
         let machine = self.machine;
         let file = script.file();
         let failed = |error: mlua::Error| ScriptError::new(ErrorKind::Run, file, text_of(&error));
@@ -345,7 +455,7 @@ impl Lent<'_> {
         let mut all = MultiValue::with_capacity(args.len() + 1);
         all.push_back(mlua::Value::Table(script.handlers.clone()));
         for arg in args {
-            all.push_back(arg.to_lua(&machine.lua).map_err(failed)?);
+            all.push_back(to_lua(arg, &machine.lua).map_err(failed)?);
         }
         machine.protected(file, &function, all).map(|_| true)
     }
@@ -391,16 +501,34 @@ fn memory_text(limits: Limits) -> String {
     format!("not enough memory: all scripts together may use {megabytes} MB")
 }
 
-fn arguments(args: &MultiValue) -> Result<Vec<Value>, String> {
-    let convert = |(index, value)| {
-        Value::from_lua(value)
-            .map_err(|what| format!("argument {}: {what} cannot be passed", index + 1))
+fn arguments(args: &MultiValue) -> Result<Vec<CallValue>, String> {
+    let convert = |(index, value): (usize, &mlua::Value)| {
+        from_lua(value).map_err(|what| {
+            // `game:remove(it)` passes `game` itself first.
+            let colon = if index == 0 && value.is_table() {
+                "; if there is a colon before the name of the call, write a dot"
+            } else {
+                ""
+            };
+            format!("argument {}: {what} cannot be passed{colon}", index + 1)
+        })
     };
     args.iter().enumerate().map(convert).collect()
 }
 
+/// `mlua` takes a piece of memory for each function of Rust that is running and keeps it for
+/// the next one. Without one at hand, `on_error` could not even begin when the memory is used
+/// up, and the error would have no line. So a few functions run inside each other here.
+fn reserve(lua: &Lua) -> mlua::Result<()> {
+    let nested = lua.create_function(|_, (own, more): (LuaFunction, u32)| match more {
+        0 => Ok(()),
+        _ => own.call((own.clone(), more - 1)),
+    })?;
+    nested.call((nested.clone(), 4))
+}
+
 /// The function that Luau calls with an error while the calls that led to it still stand.
-fn on_error(lua: &Lua, shared: &Rc<Shared>, limits: Limits) -> mlua::Result<Function> {
+fn on_error(lua: &Lua, shared: &Rc<Shared>, limits: Limits) -> mlua::Result<LuaFunction> {
     let shared = Rc::clone(shared);
     lua.create_function(move |lua, value: mlua::Value| {
         // To look at an error takes a little memory, which may be just what was missing.
