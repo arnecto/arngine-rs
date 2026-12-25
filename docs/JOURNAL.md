@@ -1734,3 +1734,6 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Crates used: nothing new (`egui`, `egui-wgpu`).
 - Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
 - Choices: `Gpu::present` paints it with an egui context of its own, so renderers without a UI have it too; a renderer reports its counts with `Gpu::count_drawn`. The text is laid out about twice a second. It stands in the top right of what the editor's panels leave free.
+- AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace; in windows, with a posted F3: `slice`, `slice --car` (with and without the editor), `arngine`, `wreck-minute` (playing and editing), a second press hides it; `--screenshot` of `slice` and `slice --car` is byte identical to the build before. Not verified: a real key press, the floating panel layout, DX12 and GL, a scaled display, Linux.
+- Open: showing it in a renderer without a UI logs egui-wgpu's warning about the sRGB surface, which programs with a UI already log.
