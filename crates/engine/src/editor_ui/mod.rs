@@ -128,6 +128,8 @@ pub struct EditorUi {
     view_menu: Option<menu::ViewMenu>,
     /// Whether a popup (a menu or a colour picker) was open in the last frame.
     popup_open: bool,
+    /// The program's own menus in the toolbar.
+    menus: toolbar::ProgramMenus,
 }
 
 impl EditorUi {
@@ -161,6 +163,7 @@ impl EditorUi {
             dropped: None,
             view_menu: None,
             popup_open: false,
+            menus: toolbar::ProgramMenus::default(),
         }
     }
 
@@ -169,6 +172,18 @@ impl EditorUi {
     pub fn browsing(mut self, folders: &Folders) -> Self {
         self.browser = Browser::new(AssetIndex::new(Roots::of(folders)));
         self
+    }
+
+    /// Adds a menu of the program's own to the toolbar.
+    pub(crate) fn add_program_menu(&mut self, title: &str, entries: &[&str]) {
+        let entries = entries.iter().map(|&entry| entry.to_string()).collect();
+        self.menus.list.push((title.to_string(), entries));
+    }
+
+    /// The entry chosen in one of them, once: which menu, in the order they were added, and
+    /// which entry.
+    pub(crate) fn take_chosen(&mut self) -> Option<(usize, usize)> {
+        self.menus.chosen.take()
     }
 
     /// The model that waits for a click on the ground.
@@ -354,7 +369,7 @@ impl EditorUi {
                 sun,
                 files,
                 frame.spawn,
-                &mut self.settings,
+                (&mut self.settings, &mut self.menus),
             );
         });
         Panel::bottom("editor status").frame(bar).show(root, |ui| {
@@ -1419,6 +1434,29 @@ mod tests {
                 assert!(screen.contains(place), "{entry} at {place:?}");
             }
             harness.click(at);
+        }
+    }
+
+    #[test]
+    fn a_menu_of_the_program_tells_which_entry_was_chosen() {
+        for layout in [PanelLayout::Docked, PanelLayout::Float] {
+            let mut harness = Harness::new();
+            harness.panels.settings.layout = layout;
+            harness.settle();
+            let without = harness.frame(Vec::new());
+            assert!(!without.iter().any(|(text, _)| text == "Extra"));
+            harness
+                .panels
+                .add_program_menu("Extra", &["First", "Second"]);
+            harness.settle();
+            let button = harness.place_of("Extra");
+            harness.click(button);
+            harness.settle();
+            assert_eq!(harness.panels.take_chosen(), None);
+            let entry = harness.place_of("Second");
+            harness.click(entry);
+            assert_eq!(harness.panels.take_chosen(), Some((0, 1)), "{layout:?}");
+            assert_eq!(harness.panels.take_chosen(), None);
         }
     }
 

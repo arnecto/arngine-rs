@@ -1,6 +1,8 @@
 //! The standalone engine program: the engine's window, opened in the editor on an empty level.
 //! Game logic is Rust; there is no scripting.
 
+mod examples;
+
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -63,6 +65,7 @@ fn run(args: &Args) -> Result<(), String> {
     let folders = folders(Folders::find())?;
     let mut app = SceneApp::new(&folders);
     app.start_editing();
+    examples::add_menu(&mut app);
     let config = WindowConfig {
         title: "arngine".to_string(),
         width: 1280,

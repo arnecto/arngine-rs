@@ -132,6 +132,7 @@ pub(super) fn show<S: EditScene>(
                     toolbar::tools(ui, editor, &mut panels.settings.snap);
                     ui.separator();
                     toolbar::add_menu(ui, editor, scene, spawn);
+                    toolbar::program_menus(ui, &mut panels.menus);
                     ui.separator();
                     toolbar::play(ui, editor, scene);
                     ui.separator();

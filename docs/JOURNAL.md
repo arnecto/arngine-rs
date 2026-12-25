@@ -1679,3 +1679,14 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
 - Choices: the binary has `required-features = ["editor"]`, so a build without default features skips it. The asset browser still lists the level folder under `scenes/`, a fixed name of its index.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace; `arngine --frames 120` exits 0; the editor seen in a picture of the window. Not verified: saving and loading by hand in the window, resize, Linux.
+
+### 2026-12-25 - Examples menu in arngine, step 2 - coder agent
+- Done: `arngine` has an `Examples` menu (`Car game`, `Wreck minute`) that starts `slice --car` and `wreck-minute` from beside its own exe; a missing one is an error in the editor. Engine: `SceneApp::add_menu`, a generic menu of a program's own in the toolbar (both layouts), without egui types.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
+- Choices: the program is told the index of the entry and returns an error text, which the editor shows as it shows a failed file action; the child is not waited for.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace clean (709 passed, 1 ignored); in a window, with posted mouse messages: the menu opens, `Car game` starts `slice.exe --car`, a missing `wreck-minute.exe` shows the error. Not verified: a real mouse, `Wreck minute` started from the menu, Linux.

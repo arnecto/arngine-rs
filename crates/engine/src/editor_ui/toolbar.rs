@@ -29,7 +29,7 @@ pub(super) fn show<S: EditScene>(
     sun: &mut Sun,
     files: &mut LevelFiles<S>,
     spawn: Spawn,
-    settings: &mut Settings,
+    (settings, menus): (&mut Settings, &mut ProgramMenus),
 ) {
     ui.horizontal_wrapped(|ui| {
         file_controls(ui, editor, scene, sun, files, false);
@@ -39,6 +39,7 @@ pub(super) fn show<S: EditScene>(
         tools(ui, editor, &mut settings.snap);
         ui.separator();
         add_menu(ui, editor, scene, spawn);
+        program_menus(ui, menus);
         ui.separator();
         play(ui, editor, scene);
         ui.separator();
@@ -192,6 +193,33 @@ fn open_menu<S: EditScene>(
     }
     if let Some(name) = chosen {
         files.load(&name, scene, editor, sun);
+    }
+}
+
+/// The menus that the program added to the toolbar, and the entry chosen in one of them.
+#[derive(Debug, Default)]
+pub(super) struct ProgramMenus {
+    /// The title of each and its entries.
+    pub(super) list: Vec<(String, Vec<String>)>,
+    /// Which menu and which of its entries, until the program takes it.
+    pub(super) chosen: Option<(usize, usize)>,
+}
+
+/// Those menus, each after a separator; nothing if there are none.
+pub(super) fn program_menus(ui: &mut Ui, menus: &mut ProgramMenus) {
+    for (menu, (title, entries)) in menus.list.iter().enumerate() {
+        ui.separator();
+        let button = ui.add(IconButton::new(Icon::ChevronDown, title).boxed());
+        Popup::menu(&button).show(|ui| {
+            for (entry, label) in entries.iter().enumerate() {
+                let item = IconButton::new(Icon::Blank, label)
+                    .align_left()
+                    .min_width(MENU_WIDTH);
+                if ui.add(item).clicked() {
+                    menus.chosen = Some((menu, entry));
+                }
+            }
+        });
     }
 }
 

@@ -43,6 +43,10 @@ use crate::{
     level::message::Message,
 };
 
+/// What a program does when an entry of one of its menus is chosen.
+#[cfg(feature = "editor")]
+type Chosen = Box<dyn FnMut(usize) -> Result<(), String>>;
+
 /// Fills the unused places of the array of layers.
 struct NoLayer;
 
@@ -75,6 +79,9 @@ pub struct SceneApp {
     files: LevelFiles<Scene>,
     #[cfg(feature = "editor")]
     panels: editor_ui::EditorUi,
+    /// What the program does for each of its menus, in the order they were added.
+    #[cfg(feature = "editor")]
+    menus: Vec<Chosen>,
     /// The folder of the level files.
     #[cfg(feature = "editor")]
     levels: Option<PathBuf>,
@@ -136,6 +143,31 @@ impl SceneApp {
         }
     }
 
+    /// Adds a menu of the program's own to the editor's toolbar. `chosen` is told the
+    /// place of the chosen entry in `entries`; an error it returns is logged and shown as a
+    /// failed file action is.
+    #[cfg(feature = "editor")]
+    pub fn add_menu(
+        &mut self,
+        title: &str,
+        entries: &[&str],
+        chosen: impl FnMut(usize) -> Result<(), String> + 'static,
+    ) {
+        self.panels.add_program_menu(title, entries);
+        self.menus.push(Box::new(chosen));
+    }
+
+    /// Does what the program wants for the entry of its menus that was chosen.
+    #[cfg(feature = "editor")]
+    fn run_chosen(&mut self) {
+        if let Some((menu, entry)) = self.panels.take_chosen()
+            && let Some(chosen) = self.menus.get_mut(menu)
+            && let Err(error) = chosen(entry)
+        {
+            self.files.fail(error);
+        }
+    }
+
     /// The scene that the program edits and shows.
     pub fn scene(&self) -> &Scene {
         &self.scene
@@ -175,6 +207,8 @@ impl SceneApp {
             files,
             #[cfg(feature = "editor")]
             panels: editor_ui::EditorUi::open(folders.editor_settings.clone()).browsing(folders),
+            #[cfg(feature = "editor")]
+            menus: Vec::new(),
             #[cfg(feature = "editor")]
             levels: folders.scenes.clone(),
             #[cfg(feature = "editor")]
@@ -573,6 +607,7 @@ impl App for SceneApp {
             scene.library.forget_changed();
         }
         self.drop_model(&picture);
+        self.run_chosen();
         (
             self.editor.active(),
             self.editor.selected(),

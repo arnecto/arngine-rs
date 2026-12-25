@@ -123,6 +123,12 @@ impl<S: EditScene> LevelFiles<S> {
         self.message = Some(Message { text, error });
     }
 
+    /// Shows that something the program did for the user failed, as a file action would.
+    pub(crate) fn fail(&mut self, text: String) {
+        log::error("editor", format_args!("{text}"));
+        self.message = Some(Message { text, error: true });
+    }
+
     /// The plain name and the path of the level file `typed` points at.
     fn path_of(&self, typed: &str) -> Result<(String, PathBuf), LevelError> {
         let name = plain_name(typed)?.to_string();
