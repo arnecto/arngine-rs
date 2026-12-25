@@ -164,3 +164,5 @@ The plan was written before the engine and the cars were two crates. The engine 
 - The round trip that is shown is measured from the inputs: from sending one to hearing that it is there. It has the waits of both programs for their next frame in it, about 20 ms on one computer.
 - A minimised window goes on playing, but slower than 60 ticks a second (47 measured), and so does the other side.
 - `--ticks <n> --scripted` plays n ticks by script in the window and prints the hash.
+
+Status of step 6 (2026-12-26): the owner played release 0.1.2 between two different computers (Wi-Fi and Ethernet, same router): it worked, with no desync. Tuning of the input delay was not needed and was not measured.

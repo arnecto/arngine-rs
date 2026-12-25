@@ -10,7 +10,7 @@ A test build for two players on one local network.
 ## Network limits
 
 - For a trusted local network only: packets are not encrypted or signed. Do not use it over the internet.
-- Tried on one computer with two windows; not yet between two computers.
+- Tested between two computers (a laptop on Wi-Fi and an old PC with a GT 640 on Ethernet, same router): the game worked and the two stayed in step.
 - On Wi-Fi, `--net-delay 3` or `4` on the host may be needed.
 - There is no pause, and the editor is off in a network game.
 

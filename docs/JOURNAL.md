@@ -1814,3 +1814,7 @@ Version raised to 0.1.1 (statistics overlay on F3), release notes added. Done in
 ## 2026-12-26 - release 0.1.2 - main session
 
 Version 0.1.2: network play for two players, release notes.
+
+## 2026-12-26 - network play tried on two computers - owner
+
+Release 0.1.2, two different CPUs, no desync. The first try found no host for reasons not established; a later try connected without changes.

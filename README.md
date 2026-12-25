@@ -97,6 +97,8 @@ On two computers both need the same `slice.exe` and the same files, so make the 
 
 The two computers send each other only what the players hold and compare their state twice a second. If the states differ, both stop, say since when and in what, and write `desync-host.json` or `desync-joiner.json` for `--car --headless-hash --replay <file>`. Nothing is encrypted: use it only on a network that you trust. The plan is in `docs/PLAN_NETWORK.md`.
 
+Tried with release 0.1.2 between a laptop on Wi-Fi and an old PC (GeForce GT 640, Pentium G860) on Ethernet behind the same router: the game worked and the two computers never got out of step.
+
 For a check without players, `--ticks 1000 --scripted` on both sides plays scripts, prints a hash and exits; with `--headless-hash` in place of `--scripted` there is no window. Both must print the hash of one process that has both scripts:
 
 ```powershell
