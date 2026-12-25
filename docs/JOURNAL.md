@@ -1657,3 +1657,14 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Choices: the overlay has no depth test, so edges show through objects; a box marquee takes no zones; the G14 collider view is left out, as models' colliders need more than drawing their bounds.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace clean; `slice --car --frames 120` and `wreck-minute --frames 120` exit 0; the selected zone with its handles seen in a picture of the car scene's window. Not verified: dragging and typing by hand in a window, `wreck-minute`'s editor in a window, reference pictures, Linux.
 - Main session afterwards: zones are drawn in edit mode only (they would also have shown while the scene runs); fmt, clippy both ways, release tests and both `--frames 120` runs clean.
+
+### 2026-12-25 - Wreck minute on the object API, check options for games - coder agent
+- Done: `examples/wreck-minute` takes its crates from `objects()`, `is_movable` and `model_of` instead of the zone `arena`, which is gone from the level and the code. `Program::frames` and `Program::screenshot` give a game's binary `--frames` and `--shot`; its `main.rs` no longer imports `engine::module`. Three rows of the game's gap table are closed.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
+- Choices: crates are known at the start, so the demo drives one step earlier than before and wins in 20.83 s (20.87 s with that step delayed, which is what was printed before as 20.9 s).
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace clean (703 passed), with the recorded hashes untouched; `wreck-minute --frames 120` exits 0; `--demo --shot` at tick 1320 shows the confetti of the win. Not verified: the editor round trip in a window, driving by hand, resize, Linux.

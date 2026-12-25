@@ -1,7 +1,7 @@
 # Wreck minute
 
-Knock down every crate with the car in 30 seconds. A small game on `engine` and `cars`, made
-without changing either.
+Knock down every crate with the car in 30 seconds. A small game on `engine` and `cars`, written
+against their public API.
 
 ```powershell
 cargo run --release -p wreck-minute
@@ -20,7 +20,7 @@ cargo run --release -p wreck-minute
 
 ## Rules
 
-- The crates are the movable models of the level that are inside the zone `arena`.
+- The crates are the movable models of the level. A car is not one.
 - A crate is down once it is more than 0.5 m from where it stood or leans more than 35 degrees
   from how it stood. It stays down.
 - The 30 seconds start with the first input of the driver. All down in time wins; else the
@@ -39,8 +39,8 @@ The level is `examples/wreck-minute/levels/wreck-minute.json`.
    `scenes`, but it is the game's `levels`).
 4. Press F1 to go back, then R, so that the game starts the edited level and counts again.
 
-The zone `arena` (60 x 20 x 60 m around the middle) is in the file only: the editor can move
-or delete it but cannot add, resize or draw one. A crate outside it is not counted.
+Every movable model counts, wherever it is. The game uses no zones; the editor can add, see,
+resize and rename them (Add menu, "Zone") for a level or a game that wants one.
 
 ## Checks
 
@@ -50,13 +50,10 @@ or delete it but cannot add, resize or draw one. A crate outside it is not count
 
 ## What the engine lacks
 
-Found while making this game; nothing of the engine was changed.
+Found while making this game. What the engine has added since is not listed.
 
 | Needed | Done instead | Engine addition that would solve it |
 |---|---|---|
-| The crates of a level: a list of objects, and which of them are movable or show which model | A large zone in the level; what enters it and is not a car is a crate. Any other movable model in it counts, too | `objects()`, `is_movable(id)` and `model_of(id)` in the game API |
-| A zone made and seen in the editor | Written into the level file by hand | Adding, resizing and drawing zones (C1 of `PLAN_EDITOR_FULL.md`) |
-| A frame limit and a screenshot for a game's own binary | `main.rs` uses `engine::module`, which is not for games | Options of `Program`, or a public reader of these arguments |
 | A scripted or recorded drive in a window, for checks and pictures with the UI | A `--demo` driver inside the game; `--shot` has no UI | Input fed to a windowed run, and a screenshot with UI |
 | To hear that the editor changed the level | The player presses R after editing | A restart or a call when the editor closes after a change |
 | Sounds of the car (engine, tyres, hits) | The game is silent: the binding of sounds is in `slice` | Move `sound_binding` into `cars` (part of step 10 of `PLAN_ENGINE_SPLIT.md`) |

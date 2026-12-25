@@ -17,7 +17,7 @@ use crate::effects::BuiltinEffect;
 use crate::gpu::RenderOptions;
 use crate::log;
 use crate::scene::{Contacts, SceneApp};
-use crate::window::{self, WindowConfig};
+use crate::window::{self, Screenshot, WindowConfig};
 
 /// A game's program: its title, the modules it is played on if it has any, its folders and
 /// its keys. `run` opens the window and returns when it is closed.
@@ -31,6 +31,9 @@ pub struct Program {
     effects: bool,
     /// Those switched off.
     effects_off: Vec<BuiltinEffect>,
+    /// For checks: see `frames` and `screenshot`.
+    frames: Option<u32>,
+    screenshot: Option<(PathBuf, u64)>,
     /// The first thing that was wrong with what the program was told.
     error: Option<String>,
 }
@@ -48,6 +51,8 @@ impl Program {
             actions: Actions::default(),
             effects: true,
             effects_off: Vec::new(),
+            frames: None,
+            screenshot: None,
             error: None,
         }
     }
@@ -109,10 +114,29 @@ impl Program {
         self
     }
 
+    /// For checks: `run` draws this many frames, prints their average time and ends.
+    pub fn frames(mut self, count: u32) -> Self {
+        self.frames = Some(count);
+        self
+    }
+
+    /// For checks: `run` saves the picture after `tick` steps as a BMP file and ends. It
+    /// takes one step per drawn frame, without input or UI.
+    pub fn screenshot(mut self, path: impl Into<PathBuf>, tick: u64) -> Self {
+        self.screenshot = Some((path.into(), tick));
+        self
+    }
+
     /// Runs the game in a window until the player closes it.
     pub fn run(self, game: impl Game) -> Result<(), Error> {
         let (config, app) = into_app(self, game)?;
-        window::run(config, app)?;
+        let frames = config.frame_limit;
+        let report = window::run(config, app)?;
+        if let Some(frames) = frames {
+            let total: f64 = report.frame_ms.iter().sum();
+            let average = total / report.frame_ms.len().max(1) as f64;
+            println!("{frames} frames, {average:.2} ms on average");
+        }
         Ok(())
     }
 
@@ -184,6 +208,8 @@ impl Program {
 /// The game as a program for `window::run`, for whoever has options of the window to set.
 pub fn into_app(program: Program, game: impl Game) -> Result<(WindowConfig, Box<dyn App>), Error> {
     let title = program.title.clone();
+    let frame_limit = program.frames;
+    let screenshot = program.screenshot.clone();
     let (folders, run) = program.open(game, true)?;
     let config = WindowConfig {
         title,
@@ -191,9 +217,9 @@ pub fn into_app(program: Program, game: impl Game) -> Result<(WindowConfig, Box<
         height: 720,
         render: RenderOptions::default(),
         folders,
-        frame_limit: None,
-        measure: false,
-        screenshot: None,
+        frame_limit,
+        measure: frame_limit.is_some(),
+        screenshot: screenshot.map(|(path, tick)| Screenshot { path, tick }),
     };
     Ok((config, Box::new(GameApp::new(run))))
 }

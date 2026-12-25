@@ -1,10 +1,9 @@
 //! Wreck minute: knock down every crate of the level with the car in 30 seconds. A game on
 //! the engine and the cars that uses only what they give games.
 //!
-//! The crates are the movable models of the level. The game finds them by the zone `arena`:
-//! whatever enters it and is not a car is a crate. A crate is down once it is more than
-//! `MOVED` metres from where it stood when the try began, or leans more than `TILTED`
-//! degrees from how it stood; it stays down.
+//! The crates are the movable models of the level (a car is movable, but is no model). A
+//! crate is down once it is more than `MOVED` metres from where it stood when the try began,
+//! or leans more than `TILTED` degrees from how it stood; it stays down.
 
 mod autopilot;
 
@@ -26,7 +25,6 @@ pub const MOVED: f32 = 0.5;
 /// A crate that leans this much is down, in degrees.
 pub const TILTED: f32 = 35.0;
 
-const ZONE: &str = "arena";
 const HOW_TO: &str = "Knock down all crates. W/S drive, A/D steer, Space brakes, R restarts.";
 
 /// Where a try stands.
@@ -66,7 +64,6 @@ pub struct WreckMinute {
     demo: bool,
     autopilot: autopilot::Autopilot,
     car: Option<ObjectId>,
-    cars: Vec<ObjectId>,
     crates: Vec<Crate>,
     phase: Phase,
     down: usize,
@@ -131,16 +128,20 @@ impl WreckMinute {
         }
     }
 
-    /// Before the try: what was added to or taken from the level is followed, and where the
-    /// crates rest now is where they start.
+    /// Before the try: the crates are those that the level has now, so what was added to or
+    /// taken from it is followed, and where they rest now is where they start.
     fn settle(&mut self, cx: &Tick) {
-        self.crates.retain_mut(|c| match cx.pose(c.id) {
-            Some(pose) => {
-                c.start = pose;
-                true
-            }
-            None => false,
-        });
+        let movable_models = cx
+            .objects()
+            .filter(|&id| cx.model_of(id).is_some() && cx.is_movable(id));
+        self.crates.clear();
+        self.crates.extend(movable_models.filter_map(|id| {
+            Some(Crate {
+                id,
+                start: cx.pose(id)?,
+                down: false,
+            })
+        }));
     }
 
     fn knock_down(&mut self, cx: &Tick) {
@@ -223,8 +224,6 @@ impl Game for WreckMinute {
 
     fn start(&mut self, cx: &mut Tick) {
         self.car = cx.driven_car();
-        self.cars = cx.cars();
-        self.crates.clear();
         self.phase = Phase::Waiting;
         self.down = 0;
         self.shown_count = None;
@@ -234,30 +233,15 @@ impl Game for WreckMinute {
         if let Some(car) = self.car {
             cx.follow(car);
         }
-        if cx.zone(ZONE).is_none() {
-            eprintln!("error: the level has no zone \"{ZONE}\", so no crates are found");
+        self.settle(cx);
+        if self.crates.is_empty() {
+            eprintln!("error: the level has no movable models, so there are no crates");
         }
         self.refresh_texts(cx);
     }
 
     fn event(&mut self, cx: &mut Tick, event: Event) {
         match event {
-            Event::ZoneEntered { zone, object }
-                if self.phase == Phase::Waiting && cx.zone(ZONE) == Some(zone) =>
-            {
-                let new = !self.crates.iter().any(|c| c.id == object);
-                if new
-                    && !self.cars.contains(&object)
-                    && let Some(start) = cx.pose(object)
-                {
-                    let down = false;
-                    self.crates.push(Crate {
-                        id: object,
-                        start,
-                        down,
-                    });
-                }
-            }
             Event::TimerDone(done) if self.phase == Phase::Playing(done) => {
                 // The last crate may have fallen in the last step.
                 self.knock_down(cx);
