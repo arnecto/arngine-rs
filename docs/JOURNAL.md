@@ -1915,3 +1915,10 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - Verification: two builds give the same bytes; the finished files read back: 35 joints, weights add up to 1, loops end on their first pose, `root` never moves; frames of every animation looked at in Blender, and both files played with their rifles in a three.js page.
 - Open: the engine reads no skins and no animations, so nothing of this moves in the game yet, and opening the files in the engine was not tried. The magazine is part of the rifle's mesh and stays in it during `reload`. In `death` the pack still goes up to 1.5 cm into the ground, and for some frames a hand is up to 3 cm short of its planned place.
 - No cargo tests: no engine code changed. Not delegated.
+
+## 2026-12-26 - a magazine that comes off in the reload - main session
+- Done: `make_rig.py` also writes `rifle_parts.glb` and `raider_rifle_parts.glb`: the rifles as two meshes, `rifle` and `magazine`, with one texture. The hidden parts are new: the dark mouth of the well, the neck of the magazine and a cartridge. The skeleton has a bone more, `magazine` under `weapon` (36 in all). `reload` is now 90 frames: the left hand takes the magazine out (the raider's is rocked out), changes it in the pouch at the left of the chest and puts the new one in.
+- `rifle.glb`, `raider_rifle.glb`, `soldier.glb` and `raider.glb` are unchanged; whoever plays `reload` needs the files of the parts.
+- Verification: two builds give the same bytes; both rifles looked at with the magazine in, out and from below; `reload` looked at in Blender and in the three.js page with the finished files.
+- Open: the old and the new magazine are one object, and it goes through the closed lid of the pouch; the bolt does not move. The engine still plays none of this, and its model loader takes the first mesh of a file only, so it would show one of the two parts.
+- No cargo tests: no engine code changed. Not delegated.

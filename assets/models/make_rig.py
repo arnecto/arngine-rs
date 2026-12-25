@@ -1,6 +1,6 @@
 """Gives the soldier and the raider one skeleton and seven animations, and writes them to
-soldier_rigged.glb and raider_rigged.glb next to this file. soldier.glb and raider.glb stay as
-they are.
+soldier_rigged.glb and raider_rigged.glb next to this file, and their rifles with a magazine that
+comes off to rifle_parts.glb and raider_rifle_parts.glb. The files without bones stay as they are.
 
 Run: blender --background --factory-startup --python assets/models/make_rig.py
 With `-- --no-ao` it leaves out the baked shading (faster, for a look at the movement).
@@ -12,6 +12,9 @@ ahead, +z to the right. Every vertex follows at most four bones.
 - `root` lies on the ground and never moves; `hips` hangs on it and carries all else.
 - `weapon` hangs on `hand.R`. Its frame is that of rifle.glb and raider_rifle.glb: a rifle put
   there without any turn or offset lies in the hand.
+- `magazine` hangs on `weapon` and has the same frame: it only moves in `reload`. The files of the
+  parts hold two meshes, `rifle` and `magazine`, both in the frame of the rifle: put the one on the
+  bone `weapon`, the other on the bone `magazine`.
 
 Animations, 30 frames a second. Loops end on the pose they begin with, and stay in place:
 `idle`, `walk` (for SPEED["walk"] m/s), `run` (SPEED["run"] m/s), `aim`. Once: `shoot` (one shot) and
@@ -26,15 +29,16 @@ import math
 import os
 import sys
 
+import bmesh
 import bpy
-import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 import make_raider  # noqa: E402
+import make_raider_rifle  # noqa: E402
 import make_soldier  # noqa: E402
-from make_soldier import GROUND_ROW, SCALE, at, build  # noqa: E402
+from make_soldier import AHEAD, GROUND_ROW, SCALE, Mesh, at, build, plate  # noqa: E402
 
 FPS = 30
 SPEED = {"walk": 1.2, "run": 3.2}
@@ -108,6 +112,7 @@ def bones():
     origin = flipped(WRIST) - to_world @ GRIP_WRIST
     # y of the bone is up on the rifle, its x is ahead: so its axes are those of the file.
     result["weapon"] = ("hand.R", origin, origin + to_world @ Vector((0, 0, .08)), to_world @ Vector((0, -1, 0)))
+    result["magazine"] = ("weapon", *result["weapon"][1:])
     return result
 
 
@@ -375,6 +380,7 @@ class Pose:
         self.shoulders = {".L": turned(), ".R": turned()}
         self.rifle = None  # (turn, place) in the world: columns are ahead, left, up of the rifle
         self.rifle_on_chest = None  # the same, as if the chest were in the A pose
+        self.magazine = None  # the same for the magazine, when it is not in the rifle
         self.hands = {}  # ".L": (columns d, f, n, wrist) in the world
         self.poles = {".L": Vector((-.25, .75, -.8)), ".R": Vector((-.25, -.75, -.8))}
         self.curl = {".L": (55, 65, 55, 65), ".R": (62, 72, 30, 34)}  # fingers 1, 2, index 1, 2
@@ -384,6 +390,13 @@ class Pose:
 
 
 missed = {}
+
+
+def chest_of(pose):
+    """The turn and the place of the chest."""
+    place = HEADS["hips"] + pose.hips + pose.hips_turn @ (HEADS["spine"] - HEADS["hips"])
+    turn_ = pose.hips_turn @ pose.spine
+    return turn_ @ pose.chest, place + turn_ @ (HEADS["chest"] - HEADS["spine"])
 
 
 def solved(pose, front, note=""):
@@ -440,6 +453,13 @@ def solved(pose, front, note=""):
         j[names[1]], j[names[2]] = knee, end
         hang("toe" + mark, toes)
     hang("weapon", g["hand.R"])
+    hang("magazine", g["weapon"])
+    if pose.magazine:
+        # In the A pose the axes of the rifle are those of the bone: ahead, up, right.
+        axes = BONES["weapon"]
+        up, right = (axes[2] - axes[1]).normalized(), axes[3]
+        turn_, j["magazine"] = pose.magazine
+        g["magazine"] = turn_ @ columns(up.cross(right), -right, up).transposed()
     return {n: (g[n], j[n]) for n in g}
 
 
@@ -641,27 +661,49 @@ def blend(a, b, t):
     return between(a[0], b[0], t), a[1].lerp(b[1], t)
 
 
+# The pouch at the left of the chest: a magazine in it, its top up and its front to the middle.
+POUCH = columns(Vector((.70, -.70, .14)).normalized(), Vector((.707, .707, 0)), Vector((.70, -.70, .14)).normalized().cross(Vector((.707, .707, 0))))
+
+
 def reload(who, frame, count):
     p = aiming(who)
     # The rifle comes down from the shoulder, muzzle up and leaning to the left, and goes back.
-    away = curve(frame, [(0, 0.0), (11, 1.0), (62, 1.0), (count, 0.0)])
-    shake = curve(frame, [(16, 0.0), (19, -1.0), (22, 0.0), (43, 0.0), (45, 1.0), (48, 0.0), (55, 0.0), (57, -1.0), (60, 0.0)])
+    away = curve(frame, [(0, 0.0), (12, 1.0), (76, 1.0), (count, 0.0)])
+    shake = curve(frame, [(17, 0.0), (20, -1.0), (24, 0.0), (59, 0.0), (61, 1.0), (64, 0.0), (71, 0.0), (73, -1.0), (76, 0.0)])
     low = pointing((.90, .20, .34), -24), Vector((.330, -.120, 1.300 + .012 * shake))
     p.rifle = blend(p.rifle, low, away)
-    p.head = between(p.head, turned(8, 24, 4), away)
+    look = curve(frame, [(10, 0.0), (26, 0.0), (36, 1.0), (42, 1.0), (54, 0.0)])  # at the pouch
+    p.head = between(p.head, turned(8 + 8 * look, 24 + 8 * look, 4), away)
     p.chest = turned(-3 + 5 * away, 6, 0)
     p.poles[".R"] = p.poles[".R"].lerp(Vector((-.4, -.8, -.6)), away)
     held = HOLDS[who]
-    front, magazine = put(p.rifle, held["front"]), put(p.rifle, held["magazine"])
-    down = magazine[0], magazine[1] + p.rifle[0] @ Vector((.02, .01, -.12))
-    pouch = hold((.10, -.55, -.80), (.85, .45, -.2), (.235, .105, 1.045))
+    front = put(p.rifle, held["front"])
     bolt = put(p.rifle, hold((.75, -.55, .35), (.1, .75, .7), (.080, .030, .125)))
-    stops = [(0, front), (7, front), (15, magazine), (18, magazine), (22, down), (30, pouch), (34, pouch), (41, down), (45, magazine), (48, magazine),
-             (54, bolt), (58, bolt), (68, front), (count, front)]
-    for (a, one), (b, two) in zip(stops, stops[1:]):
-        if a <= frame <= b:
-            p.hands[".L"] = blend(one, two, smooth(a, b, frame))
-    open_ = curve(frame, [(6, 0.0), (10, 1.0), (15, .1), (18, .1), (22, .3), (28, 1.0), (32, .1), (45, .1), (48, 1.0), (53, .6), (59, .7), (64, 1.0), (69, 0.0)])
+
+    def off(ahead, left, up, rock=0.0):
+        return p.rifle[0] @ turned(0, rock), p.rifle[1] + p.rifle[0] @ Vector((ahead, left, up))
+    # The way of the magazine: straight out of the soldier's rifle, rocked out of the raider's.
+    rock = 0 if who == "soldier" else -16
+    seated, pulled, clear = off(0, 0, 0), off(-.045 * math.sin(math.radians(-rock)), 0, -.062, rock), off(.01, .06, -.17, rock)
+    turn_, place = chest_of(p)
+
+    def pouch(up):
+        inside = Vector((.147, .172, 1.140 + up))
+        return turn_ @ POUCH, place + turn_ @ (inside - POUCH @ Vector((.118, 0, -.070)) - HEADS["chest"])
+    way = [(17, seated), (20, seated), (24, pulled), (28, clear), (36, pouch(.165)), (40, pouch(0)), (43, pouch(0)), (47, pouch(.165)),
+           (55, clear), (59, pulled), (62, seated), (64, seated)]
+    if way[0][0] <= frame <= way[-1][0]:
+        for (a, one), (b, two) in zip(way, way[1:]):
+            if a <= frame <= b:
+                p.magazine = blend(one, two, smooth(a, b, frame))
+        p.hands[".L"] = put(p.magazine, held["magazine"])
+    else:
+        grip = put(p.rifle, held["magazine"])
+        stops = [(0, front), (8, front), (17, grip), (64, grip), (71, bolt), (75, bolt), (85, front), (count, front)]
+        for (a, one), (b, two) in zip(stops, stops[1:]):
+            if a <= frame <= b:
+                p.hands[".L"] = blend(one, two, smooth(a, b, frame))
+    open_ = curve(frame, [(7, 0.0), (12, 1.0), (17, .1), (39, .1), (41.5, .6), (44, .1), (64, .1), (67, 1.0), (71, .6), (76, .7), (81, 1.0), (86, 0.0)])
     p.curl[".L"] = tuple(v * (1 - .7 * open_) for v in p.curl[".L"])
     return p
 
@@ -683,20 +725,14 @@ def death(who, frame, count):
     p.hips_turn = turned(curve(f, [(0, -4.0), (14, 6.0), (30, 10.0), (count, 10.0)]), pitch, roll)
     p.spine = turned(0, curve(f, [(0, 2.0), (5, -7.0), (13, 14.0), (22, 16.0), (29, -2.0), (count, -1.0)]), 0)
     p.chest = turned(0, curve(f, [(0, 2.5), (5, -9.0), (13, 12.0), (22, 14.0), (29, 0.0), (count, 1.0)]), 0)
-    chest = p.hips_turn @ p.spine @ p.chest
+    chest, middle = chest_of(p)
     nod = curve(f, [(0, 0.0), (4, 16.0), (10, 24.0), (22, 26.0), (29, -30.0), (33, -20.0), (count, -23.0)])
     p.head = chest @ turned(curve(f, [(0, 0.0), (24, 0.0), (36, 24.0), (count, 24.0)]), nod, 0)
     # The rifle leaves the ready hold and falls beside the body, flat on its left side.
     fallen = columns(Vector((.80, -.60, 0)), Vector((0, 0, -1)), Vector((.60, .80, 0))), Vector((-.52, -.56, .050))
-    p.rifle_on_chest = READY
-    g = chest
     loose = smooth(9, 29, f)
-    low = HEADS["hips"] + p.hips
-    spine = low + p.hips_turn @ (HEADS["spine"] - HEADS["hips"])
-    middle = spine + p.hips_turn @ p.spine @ (HEADS["chest"] - HEADS["spine"])
-    held = g @ READY[0], middle + g @ (READY[1] - HEADS["chest"])
+    held = chest @ READY[0], middle + chest @ (READY[1] - HEADS["chest"])
     out = Vector((.10, -.22, .10)) * math.sin(math.pi * loose)
-    p.rifle_on_chest = None
     p.rifle = blend(held, fallen, loose)
     p.rifle[1].xyz += out
     front = put(held, HOLDS[who]["front"])
@@ -716,7 +752,7 @@ def death(who, frame, count):
 
 
 ANIMATIONS = {"idle": (90, True, idle), "walk": (30, True, walk), "run": (20, True, run), "aim": (90, True, aim), "shoot": (10, False, shoot),
-              "reload": (75, False, reload), "death": (42, False, death)}
+              "reload": (90, False, reload), "death": (42, False, death)}
 
 
 # Blender side.
@@ -763,7 +799,7 @@ def animate(rig, who):
                 last[n] = q
                 bone.rotation_quaternion = q
                 bone.keyframe_insert("rotation_quaternion", frame=frame, group=n)
-                if n == "hips":
+                if n in ("hips", "magazine"):
                     bone.location = basis.translation
                     bone.keyframe_insert("location", frame=frame, group=n)
         rig.animation_data.action = None
@@ -789,26 +825,77 @@ def skinned(who, mesh, groups, **options):
     return rig, obj
 
 
+def separate(who, mesh):
+    """The rifle and its magazine as two objects with one texture. What the magazine hid is added:
+    the dark mouth of the well, and on the magazine its neck with a cartridge."""
+    soldiers = who == "soldier"
+    name = "rifle magazine" if soldiers else "magazine"
+    x0, x1, half, z0, z1 = (.0800, .1400, .0117, .008, .050) if soldiers else (.0840, .1445, .0133, .046, .066)
+    mouth, depth = (.0036, .0105) if soldiers else (.0396, .0118)
+    body, magazine = Mesh(), Mesh()
+    for face in mesh.faces:
+        (magazine if face[2]["name"].startswith(name) else body).faces.append(face)
+    plate(body, [(x0 + .002, mouth), (x1 - .002, mouth), (x1 - .002, mouth + .0024), (x0 + .002, mouth + .0024)], depth, "metal", .0002, "well")
+    plate(magazine, [(x0, z0), (x1, z0), (x1, z1), (x0, z1)], half, "metal", .0010, "neck of the magazine")
+    for side in (-1, 1):
+        plate(magazine, [(x0 + .003, z1 - .001), (x1 - .016, z1 - .001), (x1 - .019, z1 + .0050), (x0 + .003, z1 + .0050)], .0011, "metal", .0004,
+              "part", side * (half - .0024))
+    magazine.tube([Vector((x0 + x, 0, z1 + .0022)) for x in (.004, .038, .043, .054)], [.0056, .0056, .0036, .0010], "metal", 9, name="cartridge", axis=AHEAD)
+
+    def flat(colour):
+        def work(c):
+            c.colour[:] = colour
+        return work
+    whole = Mesh()
+    whole.extend(body)
+    # Apart while the shading is baked, or the neck would be black.
+    away = Vector((0, 0, -.40))
+    whole.faces += [([p + away for p in points], uv, island, copy) for points, uv, island, copy in magazine.faces]
+    painters = make_soldier.PAINTERS if soldiers else make_raider_rifle.painters(whole)
+    own = {"well": flat((.03, .03, .03)), "well edge": flat((.03, .03, .03)), "well cap": flat((.03, .03, .03))}
+    own |= {"cartridge" + end: flat((.62, .47, .20)) for end in ("", " cap", " edge")}
+    rifle = build(who.capitalize() + " rifle", whole, "--no-ao" not in sys.argv, {**painters, **own}, {} if not soldiers else make_soldier.DENSITY)
+    other = bpy.data.objects.new("magazine", rifle.data.copy())
+    bpy.context.scene.collection.objects.link(other)
+    for obj, lower_part in ((rifle, False), (other, True)):
+        shape = bmesh.new()
+        shape.from_mesh(obj.data)
+        bmesh.ops.delete(shape, geom=[v for v in shape.verts if (v.co.z < -.25) != lower_part], context="VERTS")
+        if lower_part:
+            for v in shape.verts:
+                v.co -= away
+        shape.to_mesh(obj.data)
+        shape.free()
+    rifle.name = "rifle"
+    return rifle, other
+
+
+def export(objects, file, **options):
+    for other in bpy.context.scene.objects:
+        other.select_set(other in objects)
+    bpy.ops.export_scene.gltf(filepath=os.path.join(os.path.dirname(os.path.abspath(__file__)), file), export_format="GLB", use_selection=True,
+                              export_yup=True, export_image_format="JPEG", export_image_quality=92, **options)
+
+
+def clear():
+    for old in [*bpy.data.objects, *bpy.data.actions]:
+        (bpy.data.objects if isinstance(old, bpy.types.Object) else bpy.data.actions).remove(old)
+
+
 def main():
-    scene = bpy.context.scene
-    scene.render.fps = FPS
-    folder = os.path.dirname(os.path.abspath(__file__))
+    bpy.context.scene.render.fps = FPS
     for who, make in (("soldier", soldier), ("raider", raider)):
-        for old in list(bpy.data.objects):
-            bpy.data.objects.remove(old)
-        for old in list(bpy.data.actions):
-            bpy.data.actions.remove(old)
+        clear()
         mesh, groups = make()
         options = {} if who == "soldier" else {"painters": make_raider.painters(mesh), "density": make_raider.DENSITY}
         rig, obj = skinned(who, mesh, groups, **options)
         animate(rig, who)
-        for other in scene.objects:
-            other.select_set(other in (rig, obj))
-        bpy.ops.export_scene.gltf(
-            filepath=os.path.join(folder, who + "_rigged.glb"), export_format="GLB", use_selection=True, export_yup=True,
-            export_image_format="JPEG", export_image_quality=92, export_skins=True, export_influence_nb=4, export_all_influences=False,
-            export_animations=True, export_animation_mode="NLA_TRACKS", export_force_sampling=True, export_frame_step=1,
-            export_anim_slide_to_zero=True, export_optimize_animation_size=True, export_rest_position_armature=True)
+        export((rig, obj), who + "_rigged.glb", export_skins=True, export_influence_nb=4, export_all_influences=False, export_animations=True,
+               export_animation_mode="NLA_TRACKS", export_force_sampling=True, export_frame_step=1, export_anim_slide_to_zero=True,
+               export_optimize_animation_size=True, export_rest_position_armature=True)
+        clear()
+        parts = separate(who, make_soldier.rifle() if who == "soldier" else make_raider_rifle.raider_rifle())
+        export(parts, "rifle_parts.glb" if who == "soldier" else "raider_rifle_parts.glb", export_animations=False)
     far = {n: round(v * 1000, 1) for n, v in missed.items() if v > .001}
     print("Out of reach (mm):", far or "nothing")
 
