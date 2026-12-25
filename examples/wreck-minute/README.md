@@ -59,5 +59,4 @@ Found while making this game. What the engine has added since is not listed.
 | Sounds of the car (engine, tyres, hits) | The game is silent: the binding of sounds is in `slice` | Move `sound_binding` into `cars` (part of step 10 of `PLAN_ENGINE_SPLIT.md`) |
 | A car that is not damaged, or is repaired, within a try | Damage stays and costs engine power | A switch for damage, or `repair(car)` in `cars::game` |
 | Text in the UI without keeping strings | Strings are cached and written when they change | `Panel::text` that takes `format_args!` |
-| A level and assets found beside a shipped executable | Paths are those of the repository, fixed at build time | Folders relative to the executable in `Program` |
 | New crates that are movable from the start | Duplicate an existing one | A default per model, or a "crate" preset in the Add menu |

@@ -1690,3 +1690,15 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
 - Choices: the program is told the index of the entry and returns an error text, which the editor shows as it shows a failed file action; the child is not waited for.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace clean (709 passed, 1 ignored); in a window, with posted mouse messages: the menu opens, `Car game` starts `slice.exe --car`, a missing `wreck-minute.exe` shows the error. Not verified: a real mouse, `Wreck minute` started from the menu, Linux.
+
+### 2026-12-25 - portable build folder, step 3 - coder agent
+- Done: `tools/package.ps1` makes `dist/arngine` (the three programs with a static C runtime, the assets loaded at run time, `scenes`, the level of Wreck minute); `examples/wreck-minute` no longer uses a build-time path. Engine: `Program::find_levels`, which searches as the assets are searched. One row of the game's gap table is closed.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed; the first build of the package took 6 min 37 s.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
+- Choices: the script deletes no folder; it lists what it made in `package-files.txt`, refuses a filled folder without that list, and keeps a level that was changed there. Build-time paths left outside tests: `crates/engine/examples/shared/gate_game.rs`, which is not packaged.
+- Metrics recorded: `dist/arngine` is 69.6 MB (39 files).
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace; a copy of the folder under `%TEMP%` runs `arngine`, `slice --car` and `wreck-minute` with `--frames 120` (all exit 0) and starts Wreck minute from the menu; a second run of the script keeps a changed scene and a user's level. Not verified: another computer, Linux.

@@ -53,6 +53,14 @@ It needs the `assets` folder above the program or the current directory, and sav
 
 The `Examples` menu of its toolbar starts `Car game` and `Wreck minute`. They are separate programs that must lie beside `arngine`; build all of them first with `cargo build --release`.
 
+## Portable build (Windows)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/package.ps1
+```
+
+This builds `arngine`, `slice` and `wreck-minute` with a static C runtime (into `target/package`) and puts them with the files they load into `dist/arngine`. Copy that folder to another Windows computer and run `arngine.exe`; it needs a GPU supported by wgpu and nothing else installed. Running the script again updates the folder: it keeps the levels that you changed there and leaves alone every file that it did not make.
+
 ## Controls in the car scene
 
 | Action | Keys |

@@ -1,5 +1,6 @@
 /target
 /levels/
+/dist/
 *.log
 /scenes/*.tmp
 /editor_settings.json

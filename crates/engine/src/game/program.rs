@@ -1,6 +1,6 @@
 //! How a program runs a game.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::actions::{Actions, Players};
 use super::headless::Headless;
@@ -11,7 +11,7 @@ use super::state::{Presence, State, Timers};
 use super::window::GameApp;
 use super::{Error, Game};
 use crate::app::App;
-use crate::assets::Folders;
+use crate::assets::{self, Folders};
 use crate::audio::{Audio, SOUNDS_DIR};
 use crate::effects::BuiltinEffect;
 use crate::gpu::RenderOptions;
@@ -76,6 +76,21 @@ impl Program {
     /// The folder of the levels. Without this it is the folder `scenes` beside the assets.
     pub fn levels(mut self, folder: impl Into<PathBuf>) -> Self {
         self.levels = Some(folder.into());
+        self
+    }
+
+    /// The folder of the levels at `path`, such as `games/mine/levels`, searched upwards
+    /// from the program's own folder and then from the current one, as the assets are. So a
+    /// program that is copied with its files finds them. `run` reports a folder that is not
+    /// found.
+    pub fn find_levels(mut self, path: &str) -> Self {
+        match assets::find_dir(Path::new(path)) {
+            Some(folder) => self.levels = Some(folder),
+            None => {
+                let missing = format!("no folder `{path}` of levels was found");
+                self.error = self.error.or(Some(missing));
+            }
+        }
         self
     }
 

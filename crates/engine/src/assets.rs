@@ -53,11 +53,16 @@ impl Folders {
 /// a short pause: a directory check on a network-mounted folder has been seen to fail
 /// once transiently and then succeed.
 pub fn find_assets_dir() -> Option<PathBuf> {
+    find_dir(Path::new("assets"))
+}
+
+/// The directory at `relative`, searched for as `find_assets_dir` searches for `assets`.
+pub(crate) fn find_dir(relative: &Path) -> Option<PathBuf> {
     for attempt in 0..=SEARCH_RETRIES {
         if attempt > 0 {
             std::thread::sleep(SEARCH_RETRY_DELAY);
         }
-        if let Some(dir) = find_assets_dir_once() {
+        if let Some(dir) = find_dir_once(relative) {
             return Some(dir);
         }
     }
@@ -67,21 +72,21 @@ pub fn find_assets_dir() -> Option<PathBuf> {
 const SEARCH_RETRIES: u32 = 2;
 const SEARCH_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 
-fn find_assets_dir_once() -> Option<PathBuf> {
+fn find_dir_once(relative: &Path) -> Option<PathBuf> {
     let from_exe = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().and_then(search_upward));
+        .and_then(|exe| exe.parent().and_then(|dir| search_upward(dir, relative)));
     from_exe.or_else(|| {
         std::env::current_dir()
             .ok()
-            .and_then(|cwd| search_upward(&cwd))
+            .and_then(|cwd| search_upward(&cwd, relative))
     })
 }
 
-fn search_upward(start: &Path) -> Option<PathBuf> {
+fn search_upward(start: &Path, relative: &Path) -> Option<PathBuf> {
     start
         .ancestors()
-        .map(|dir| dir.join("assets"))
+        .map(|dir| dir.join(relative))
         .find(|candidate| candidate.is_dir())
 }
 
@@ -254,6 +259,19 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../assets/meshes")
             .join(file)
+    }
+
+    #[test]
+    fn a_folder_is_found_above_where_the_search_starts() {
+        let root = std::env::temp_dir().join(format!("arngine-find-{}", std::process::id()));
+        let wanted = root.join("games").join("one").join("levels");
+        let start = root.join("target").join("release");
+        std::fs::create_dir_all(&wanted).expect("temp dir");
+        std::fs::create_dir_all(&start).expect("temp dir");
+        let relative = Path::new("games/one/levels");
+        assert_eq!(search_upward(&start, relative), Some(root.join(relative)));
+        assert_eq!(search_upward(&start, Path::new("games/two/levels")), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

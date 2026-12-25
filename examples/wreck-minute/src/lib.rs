@@ -8,7 +8,6 @@
 mod autopilot;
 
 use std::fmt::Write as _;
-use std::path::Path;
 
 use cars::game::{CarCommands, CarInput, CarQueries, Cars};
 use engine::{
@@ -304,13 +303,12 @@ impl Game for WreckMinute {
     }
 }
 
-/// The program of the game, with its levels and the assets of the repository.
+/// The program of the game, with its levels. Both they and the assets are found above the
+/// program or the current directory, in the repository and in a copy of it.
 pub fn program() -> Program {
-    let game = Path::new(env!("CARGO_MANIFEST_DIR"));
     Program::new("Wreck minute")
         .module(Cars::new())
-        .assets(game.join("../../assets"))
-        .levels(game.join("levels"))
+        .find_levels("examples/wreck-minute/levels")
         .action("gas", &["W", "Up"])
         .action("reverse", &["S", "Down"])
         .action("left", &["A", "Left"])
