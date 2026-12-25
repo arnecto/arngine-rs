@@ -68,25 +68,40 @@ In `arngine`, `Project > New project...` asks for an empty folder and makes thes
 
 `start_level` is optional: the level opened with the project. The first level saved into a project without one becomes it. Fields of `project.json` that `arngine` does not know are kept. Models, sounds and effects come from the project's `assets`; shaders stay with the program and are not copied. A new project has no models: copy `.glb` or `.gltf` files into `assets/models`.
 
-## Local network play (experiment, no window yet)
+## Local network play (experiment)
 
-Two processes run the same scene and send each other only the inputs of their players over UDP; each drives its own car with a scripted input. Start both, in two terminals:
+Two players on one local network, each with a car of their own, in the car scene. On one computer, in two terminals:
 
 ```powershell
-cargo run --release -p slice -- --car --scene scenes/test-two-head-on.json --ticks 1000 --headless-hash --net-host 127.0.0.1:47000
+cargo run --release -p slice -- --net-host 127.0.0.1:47000
 ```
 
 ```powershell
-cargo run --release -p slice -- --car --scene scenes/test-two-head-on.json --ticks 1000 --headless-hash --net-join 127.0.0.1:47000
+cargo run --release -p slice -- --net-join 127.0.0.1:47000
 ```
 
-Both must print the hash of one process that has both scripts:
+On two computers both need the same `slice.exe` and the same files, so make the portable folder (below) and copy it whole; two builds of the same source refuse each other. On the first, whose window then shows the command for the second:
 
 ```powershell
-cargo run --release -p slice -- --car --scene scenes/test-two-head-on.json --ticks 1000 --headless-hash --players 2
+.\slice.exe --net-host 47000
 ```
 
-Both sides need the same program file, scene and car files. Nothing is encrypted: use it only on a network that you trust. The plan is in `docs/PLAN_NETWORK.md`.
+```powershell
+.\slice.exe --net-join <address of the first computer>
+```
+
+- **Firewall.** At the first `--net-host 47000` Windows asks whether `slice.exe` may be reached from the network. Allow it for the kind of network that you are in: many home networks are set to "public". Whoever cancels gets a rule that blocks the program and is not asked again; the rule is under "Allow an app through Windows Firewall". The second computer needs no rule. With `127.0.0.1` nothing is asked.
+- **Keys.** As in the car scene. `R` restarts for both and works for the host only. `Esc` opens a menu; the game goes on meanwhile. There is no editor.
+- **Scene.** `scenes/lan.json`, or the same `--scene <path>` of two cars or more on both sides.
+- **Delay.** `--net-delay <ticks>` of the host: from a key to its effect, 2 ticks (33 ms) if not given; 3 or 4 may run smoother over Wi-Fi. The corner of the window shows it beside the measured round trip.
+
+The two computers send each other only what the players hold and compare their state twice a second. If the states differ, both stop, say since when and in what, and write `desync-host.json` or `desync-joiner.json` for `--car --headless-hash --replay <file>`. Nothing is encrypted: use it only on a network that you trust. The plan is in `docs/PLAN_NETWORK.md`.
+
+For a check without players, `--ticks 1000 --scripted` on both sides plays scripts, prints a hash and exits; with `--headless-hash` in place of `--scripted` there is no window. Both must print the hash of one process that has both scripts:
+
+```powershell
+cargo run --release -p slice -- --car --scene scenes/lan.json --ticks 1000 --headless-hash --players 2
+```
 
 ## Portable build (Windows)
 

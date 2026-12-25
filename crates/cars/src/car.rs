@@ -5702,6 +5702,7 @@ mod tests {
         let recorded = [
             // The same run as `--car` alone.
             ("default", 0x6916_208d_230b_9d39_u64),
+            ("lan", 0xbfd9_d957_125c_e665),
             ("test-far-car", 0x181f_9488_df9a_31f5),
             ("test-four-idle", 0xa5ee_cfe1_1235_f8ed),
             ("test-thin-front", 0x5a02_57f4_b172_c800),

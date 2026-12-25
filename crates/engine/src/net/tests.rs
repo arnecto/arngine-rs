@@ -305,7 +305,7 @@ fn after_a_difference_each_side_is_told_the_state_of_the_other() {
 }
 
 #[test]
-fn the_round_trip_and_the_silence_are_measured() {
+fn the_round_trip_is_measured() {
     let mut pair = Pair::new(6, 5000, Air::new(1, 0.0, 0));
     assert_eq!(pair.sessions[0].round_trip(), None);
     pair.connect();
@@ -320,12 +320,6 @@ fn the_round_trip_and_the_silence_are_measured() {
         assert!(trip <= 2 * FRAME, "{trips:?}");
     }
     assert!(trips[1] >= Some(FRAME), "{trips:?}");
-    assert!(pair.sessions[0].silence() <= FRAME);
-    for _ in 0..60 {
-        pair.frame_of(0);
-        pair.pass();
-    }
-    assert!(pair.sessions[0].silence() > 50 * FRAME);
 }
 
 #[test]

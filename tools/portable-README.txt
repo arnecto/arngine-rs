@@ -11,6 +11,9 @@ HOW TO RUN
   slice.exe --car          the car game
   wreck-minute.exe         knock down every crate with the car in 30 seconds
   slice.exe                the engine demo (10,000 entities)
+  slice.exe --net-host 47000
+                           the car game for two in a local network; its window says what to
+                           start on the other computer, which needs a copy of this folder
 
   The Examples menu of arngine starts the car game and Wreck minute.
   "arngine.exe --help" and "slice.exe --help" list the options and the editor keys.

@@ -1,6 +1,6 @@
 # Local (LAN) multiplayer: plan
 
-Status: written 2026-12-22 as a proposal; the owner took the recommendations of section 9 (lockstep, UDP with repeated inputs, only the host restarts, a typed address; point 3 is still open). Steps 0 to 4 are done (2026-12-25), steps 5 and 6 are not started. Section 10 lists where the code differs from the text, which is otherwise as it was written. It reads the car scene with several cars, one driven, which is in `main` since `2e6bfe7` (the plan was written against `1c550a2` of that branch).
+Status: written 2026-12-22 as a proposal; the owner took the recommendations of section 9 (lockstep, UDP with repeated inputs, only the host restarts, a typed address; point 3 is still open). Steps 0 to 5 are done (2026-12-25), step 6 is not started. Section 10 lists where the code differs from the text, which is otherwise as it was written. It reads the car scene with several cars, one driven, which is in `main` since `2e6bfe7` (the plan was written against `1c550a2` of that branch).
 
 Scope: two players on one local network, one car each, the car scene. Not in scope: the internet (NAT, matchmaking), dedicated servers, more than `MAX_CARS` (4) cars, spectators, joining a running game.
 
@@ -107,7 +107,7 @@ Who: each step goes to a Sonnet coder agent with a written brief; the main sessi
 | 2 | Component hashes and the input log with `--replay` | `car.rs`, `slice/src/main.rs` | 1 |
 | 3 | Protocol and lockstep buffer, no window, with loss tests | new `engine/src/net.rs`, `lib.rs` | 1 (the packet code needs none of `car.rs` and can start earlier) |
 | 4 | Headless two-process experiment (section 6) | `slice/src/main.rs`, `net.rs` | 2, 3 |
-| 5 | Window: `--net-host`, `--net-join`, lockstep loop, editor and hot reload off, state in the title | `window.rs`, `editor.rs`, `car_renderer.rs` (second chase view only), `slice/src/main.rs` | 4 |
+| 5 | Window: `--net-host`, `--net-join`, lockstep loop, editor and hot reload off, state on the screen | done on 2026-12-25 (section 10) | 4 |
 | 6 | Two PCs on the real LAN: delay setting, stall behaviour, firewall notes in the README | `net.rs`, `README.md` | 5 |
 
 Must wait: the optimisation, LOD and editor plans touch some of the same files; steps 1 and 5 should not run at the same time as them. Simulation changes (damage between cars, the physics plan) do not block any step: lockstep sends inputs, so they need no protocol change.
@@ -139,7 +139,7 @@ The plan was written before the engine and the cars were two crates. The engine 
 - The delay is at most 15 ticks. Then all inputs that the other side may lack are at most 32, so each packet repairs every loss before it, and an input further ahead than an honest side can be is dropped.
 - New: a side that leaves says so (`Farewell`), and so does one that found a difference; the other then stops at once and not after 5 s. New too: `finish`, for a game of a fixed length. A side goes only when both know that both have everything.
 - A flood is read at most 256 datagrams at a time. Packets are not encrypted or signed: see the residual risks in the description of `net.rs`.
-- The `Accumulator` rule of section 4 (no catch-up after a stall) belongs to the window loop and is left to step 5.
+- The `Accumulator` rule of section 4 (no catch-up after a stall) belongs to the window loop and came with step 5.
 
 **Step 4.** `crates/slice/src/net_run.rs`: `--net-host <port>` or `<address>:<port>`, `--net-join <address>:<port>`, `--net-delay <ticks>` (host, 2 if not given).
 
@@ -148,4 +148,19 @@ The plan was written before the engine and the cars were two crates. The engine 
 - The files are compared before the game: the scene, the car list, and the model and data file of every car in the scene.
 - The reference in one process is `--players 2`; its hash for `test-two-head-on` is in a test. The first `delay` ticks of a game have no input; the scripts hold nothing in the first second, so they lose nothing by it.
 - After a difference each side prints the component hashes of its own state at that tick and writes `desync-host.json` or `desync-joiner.json` (or the file of `--record`).
-- Both sides run as fast as they can. The pace of 60 ticks a second comes with the window in step 5.
+- Both sides run as fast as they can. The pace of 60 ticks a second came with the window in step 5.
+
+**Step 5.** `crates/slice/src/net_window.rs` is the program of the window, around the engine's `SceneApp`; the game itself is still `net_run.rs`, now for both. No other file of the plan's list changed much: the second chase view is the ordinary one, on the car that each side watches.
+
+- `cars::players::Track` is what players drive on: `CarSim` without a window, `SceneTrack` (the engine's scene) in it. Both give the same hashes.
+- The engine got one method: `App::try_step` may say that no step can run now. The window then drops the time that is due (`Accumulator::drop_time`), all of it and not all but one step as section 4 has it: a side that runs ahead falls back a little and gives the packets of the other time to arrive.
+- The packets are exchanged in every frame, before the steps and once after them, so an input goes out in the frame it was given in.
+- What may not happen is kept out by a list of what may: of the keys only C, M and R reach anything. The editor, Tab, Enter, Backspace, the launch keys and scene loading are not reachable, and the car data files are not watched. Shaders and effects still reload.
+- **No pause.** Esc opens a menu while the game goes on, with the player's hands off the car. A pause of one side alone cannot be: without its inputs the other side stands, too. The other choice was a pause for both, which would need a packet of its own and lets either player stop the other for as long as they like.
+- `R` restarts, as an input of the host. It does what `Enter` does elsewhere.
+- The two sides wait for each other without a limit, as the user can close the window; with `--ticks` for 60 s.
+- New packet `Details` (protocol 2): after a difference each side sends its hashes for some seconds, so that both can name the cars and components, on the screen and without a window.
+- What moves besides the cars (movable models of a level) is in the compared hash, and the files of the models are in the content hash. An input log runs the cars alone, so a level with movable models cannot be replayed from it.
+- The round trip that is shown is measured from the inputs: from sending one to hearing that it is there. It has the waits of both programs for their next frame in it, about 20 ms on one computer.
+- A minimised window goes on playing, but slower than 60 ticks a second (47 measured), and so does the other side.
+- `--ticks <n> --scripted` plays n ticks by script in the window and prints the hash.

@@ -701,6 +701,7 @@ mod tests {
     use crate::net_run::{ENDLESS, PATIENCE, PLAYERS};
     use cars::car_type::CarType;
     use cars::game::Cars;
+    use cars::input_log::content_with_models;
     use cars::players::Players;
     use engine::module::assets::Folders;
     use engine::module::scene::SceneApp;
@@ -710,14 +711,18 @@ mod tests {
     /// `test-two-head-on` in the engine's scene, without a window.
     fn track() -> SceneTrack {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        track_of(&root.join("scenes/test-two-head-on.json"))
+    }
+
+    fn track_of(path: &Path) -> SceneTrack {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let folders = Folders {
             editor_settings: None,
             ..Folders::beside(root.join("assets"))
         };
         let cars = Cars::new().with_type(CarType::default());
         let cars = cars.module(folders.assets.clone());
-        let path = root.join("scenes/test-two-head-on.json");
-        let app = SceneApp::open(&folders, vec![Box::new(cars)], Some(&path)).expect("opens");
+        let app = SceneApp::open(&folders, vec![Box::new(cars)], Some(path)).expect("opens");
         SceneTrack::new(app).expect("with cars")
     }
 
@@ -915,6 +920,52 @@ mod tests {
             // Both have the same path here.
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    #[test]
+    fn the_scene_of_a_network_game_has_a_car_for_each_and_no_models() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let track = track_of(&root.join("scenes/lan.json"));
+        assert!(Players::of(track.view(), PLAYERS).is_ok());
+        assert_eq!(track.hash_of_others(), None);
+        let content = content_with_models(7, track.app().scene(), Some(&root.join("assets")));
+        assert_eq!(content, 7);
+    }
+
+    const CRATES: &str = r#"{ "version": 3, "sun": null, "objects": [
+        { "kind": "cars.car", "number": 1, "position": [35.0, 0.845, 3.0], "rotation": [0, 1, 0, 0],
+          "properties": { "type": "sedan", "driven": true, "speed_kmh": 40, "direction": "forward", "spin_dps": [0, 0, 0] } },
+        { "kind": "cars.car", "number": 2, "position": [-35.0, 0.845, -3.0], "rotation": [0, 0, 0, 1],
+          "properties": { "type": "sedan", "driven": false, "speed_kmh": 0, "direction": "forward", "spin_dps": [0, 0, 0] } },
+        { "kind": "model", "number": 1, "position": [28.0, 0.5, 3.0], "rotation": [0, 0, 0, 1],
+          "model": { "path": "models/crate.glb", "min": [-0.5, -0.5, -0.5], "max": [0.5, 0.5, 0.5] },
+          "properties": { "scale": 100, "collider": "box", "motion": "movable" } } ] }"#;
+
+    /// A crate before one car: it moves the same on both sides and is compared.
+    #[test]
+    fn a_level_with_crates_is_compared_with_them() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let name = format!("arngine-net-crates-{}.json", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, CRATES).expect("written");
+        let mut tracks = [track_of(&path), track_of(&path)];
+        std::fs::remove_file(&path).expect("removed");
+        let assets = root.join("assets");
+        let content = |assets| content_with_models(7, tracks[0].app().scene(), assets);
+        assert_ne!(content(Some(&*assets)), 7);
+        assert_ne!(content(Some(&*assets)), content(None));
+        let start = tracks[0].hash_of_others();
+        assert!(start.is_some());
+        for track in &mut tracks {
+            let players = Players::of(track.view(), PLAYERS).expect("two cars");
+            for tick in 0..240 {
+                let inputs = [cars::players::scripted_player_input(0, tick); PLAYERS];
+                players.step(track, &inputs);
+            }
+        }
+        let ends = tracks.each_ref().map(Track::hash_of_others);
+        assert_eq!(ends[0], ends[1]);
+        assert_ne!(ends[0], start);
     }
 
     #[test]

@@ -349,15 +349,6 @@ impl<const N: usize> Session<N> {
         self.other
     }
 
-    /// How long this side has heard nothing from the other in a game that is on. After
-    /// some seconds of it the other is lost.
-    pub fn silence(&self) -> Duration {
-        match self.stage {
-            Stage::Playing(_) => self.now.saturating_duration_since(self.heard),
-            _ => Duration::ZERO,
-        }
-    }
-
     /// How long it takes from sending an input until the other is heard to have it, on
     /// average: twice the way, and the waits for the next frame of both programs.
     pub fn round_trip(&self) -> Option<Duration> {

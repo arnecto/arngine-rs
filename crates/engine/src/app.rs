@@ -37,7 +37,7 @@ pub struct RunReport {
 /// accumulator, the frame limit, `--screenshot`, the UI layer and the held keys and mouse
 /// buttons.
 ///
-/// A frame calls `step` zero or more times, then `update`, `build_ui`, `render` and
+/// A frame calls `try_step` zero or more times (`step`, for most programs), then `update`, `build_ui`, `render` and
 /// `after_render`.
 pub trait App {
     /// The actions of `Input` and their keys.
