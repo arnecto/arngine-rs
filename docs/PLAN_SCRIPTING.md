@@ -1,6 +1,6 @@
 # Plan: games in Lua
 
-Status: accepted by the owner with every recommendation of section 7 (2026-12-25). **L1 is done** (`crates/script`); section 8 has its numbers and what this plan had wrong. **L2 is done** (`engine::calls`, `docs/SCRIPT_API.md`; section 9). L3 is next.
+Status: accepted by the owner with every recommendation of section 7 (2026-12-25). **L1 is done** (`crates/script`); section 8 has its numbers and what this plan had wrong. **L2 is done** (`engine::calls`, `docs/SCRIPT_API.md`; section 9). **L3 is done** (`script::ScriptGame`, `arngine --play`, `examples/goal`; section 10). L4 is next.
 
 Decided before this plan: a game is written in Rust, in Lua, or in both together. Someone without Rust makes one with the ready `arngine.exe`: new project, write a script, Play; saving a script reloads it. A broken script never ends the program, its error goes to the console. Cars stay an optional module and `crates/engine` car-free.
 
@@ -299,4 +299,30 @@ The list is `crates/engine/src/game/calls.rs`, public as `engine::calls`. `crate
 - `start_timer` takes the seconds only, as the method does. The name of 3.4 is the script's side: L3 adds it to the arguments and keeps which timer has which.
 - `script::Value` needs several results, and its `Sort` should become `calls::Sort` (`Loop` has no use).
 - `vector` results of `pose` and `velocity` are new values in each call; nothing is cached.
+
+## 10. Result of L3 (2026-12-25)
+
+`ScriptGame` is `crates/script/src/game.rs`, its handlers are `handlers.rs`, `--play` is `crates/arngine/src/play.rs`. The sample is `examples/goal`: a crate that is driven by pushes shoves others into a zone.
+
+**Where it differs from the plan:**
+
+- The events of a step wait for its `tick`, which comes right after them. So the engine is lent once in a step, and the one second is for all handlers of the step together.
+- `ui` runs after `start` and `paused_tick` too, or there would be a frame without panels after a restart. The engine's pause menu is always the one that is shown.
+- `timer` gets the name and the id. A timer that an earlier handler of the same step has stopped does not report; in Rust its event still comes.
+- `module_event(name, object, other, part, position, amount)` instead of one table, so `CallValue` has no named fields, as section 3.2 wanted.
+- A warning about an unknown handler comes only for a name that is close to one (`on_tik`, `zone_enterd`), because a script may have functions of its own in its table.
+- `script::Value` is gone: the machine takes and gives `engine::calls::CallValue`. The hand-made functions of L1 (`examples/shared/trial*.rs`) are gone too.
+- A missing `main.luau` or first level is shown in the window like an error of the script. A broken `project.json` and a key that does not exist end the program with a message before there is a window.
+
+**Limits beyond 3.7**, for what a script can leave with the engine: 1000 timers, 500 things on the screen, 1000 bytes for a text there, 500 letters for a printed line. Waiting for the disk (`Call::waits`) does not count as time of the script, but only up to 20 s in a step.
+
+**Costs with the real list** (`cargo run --release -p script --example cost`, one run on the reference PC): an empty call 0.25 us (0.16 in L1), `game.time` 0.27 us, `game.pose` with its two vectors 0.70 us, lending 0.80 us, 100 ticks with two calls each 0.24 ms, a new machine with all calls 0.60 ms and loading a file of 25 lines 0.30 ms; the last two happen at each start of a level.
+
+**For L4 and later:**
+
+- The file is read once, when the game starts. R begins the same text again.
+- `require` (3.5) has no step in the table. It belongs to L4 or L5, because a reload has to know all files.
+- The warning when scripts take over 4 ms in a step (3.11) is not there yet; no step names it.
+- `arngine` now contains Luau, and `tools/third-party-licenses.ps1` still misses its licence (section 2). **No release before that is fixed in L5.**
+- The saved progress is in a folder with the name of the project, so two projects of one name share it.
 

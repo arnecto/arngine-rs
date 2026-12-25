@@ -94,7 +94,7 @@ fn an_error_of_the_engine_names_the_line_that_called_it() {
     );
     assert_eq!(
         say("test.echo(1, {})"),
-        "test.luau:1: argument 2: a table cannot be passed (in 'run')"
+        "test.luau:1: test.echo: argument 2: a table cannot be passed (in 'run')"
     );
     assert_eq!(
         say("math.sin('x')"),

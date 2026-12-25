@@ -6,12 +6,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use engine::Error;
-use script::{Library, Limits, Machine, ScriptError, Value};
+use script::{CallValue, Function, Library, Limits, Machine, ScriptError};
 
 /// `test.echo` gives back what it gets.
-pub const TEST: Library = Library {
+pub const TEST: Library<'static> = Library {
     name: "test",
-    functions: &["echo", "fail"],
+    functions: &[Function::new("echo"), Function::new("fail")],
 };
 
 /// Long enough for a busy computer, and for a test that uses the memory up.
@@ -19,6 +19,7 @@ pub const LIMITS: Limits = Limits {
     memory: 64 << 20,
     load: Duration::from_secs(20),
     step: Duration::from_secs(20),
+    wait: Duration::from_secs(20),
 };
 
 pub const SHORT: Limits = Limits {
@@ -32,7 +33,7 @@ pub struct Bench {
     printed: Rc<RefCell<Vec<String>>>,
 }
 
-pub fn echo(row: usize, args: &[Value]) -> Result<Value, Error> {
+pub fn echo(row: usize, args: &[CallValue]) -> Result<CallValue, Error> {
     match row {
         0 => Ok(args.first().cloned().unwrap_or_default()),
         _ => Err("it does not work".into()),

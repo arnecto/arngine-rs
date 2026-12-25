@@ -144,7 +144,7 @@ impl Caller {
             number(0.0)
         );
         assert_eq!(self.call(cx, "time", &[]), number(0.0));
-        let timer = self.call(cx, "start_timer", &[number(2.0)]);
+        let timer = self.call(cx, "start_timer", &[number(2.0), text("over")]);
         let one = std::slice::from_ref(&timer);
         assert_eq!(self.call(cx, "time_left", one), number(2.0));
         self.call(cx, "stop_timer", one);

@@ -1,0 +1,12 @@
+{
+  "shape": "spark",
+  "count": 40,
+  "speed": [2.0, 3.5],
+  "spread_degrees": 25,
+  "lifetime": [1.2, 1.8],
+  "size": [0.3, 0.55],
+  "colour": [[0.2, 1.0, 0.35, 1.0], [0.05, 0.6, 0.9, 0.0]],
+  "gravity": 0.0,
+  "drag": 0.0,
+  "bounce": 0.0
+}

@@ -67,3 +67,10 @@ pub struct ModuleEvent {
 /// A timer that a game has started. No two timers of a run have the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TimerId(pub(super) u32);
+
+impl TimerId {
+    /// The number of the timer, for a script or a file.
+    pub fn raw(self) -> u32 {
+        self.0
+    }
+}

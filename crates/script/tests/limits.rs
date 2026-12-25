@@ -6,7 +6,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{Bench, SHORT, echo};
-use script::{ErrorKind, ScriptError};
+use script::{CallValue, ErrorKind, Function, Library, Limits, Machine, ScriptError};
 
 /// The machine still works, for this and for other scripts.
 fn goes_on(bench: &mut Bench) {
@@ -129,6 +129,51 @@ fn many_short_steps_are_never_stopped() {
         assert_eq!(called, Ok(Ok(true)));
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// A slow disk stops no script, but waiting is no way to run for ever.
+#[test]
+fn waiting_for_the_disk_is_not_the_time_of_the_script_within_reason() {
+    let library = |waits| Library {
+        name: "test",
+        functions: if waits {
+            &[Function {
+                name: "read",
+                waits: true,
+                encloses: false,
+            }]
+        } else {
+            &[Function {
+                name: "read",
+                waits: false,
+                encloses: false,
+            }]
+        },
+    };
+    let run = |waits, wait, body: &str| {
+        let limits = Limits { wait, ..SHORT };
+        let mut machine = Machine::new(limits, &[library(waits)], |_| {}).unwrap();
+        let text = format!("return {{run = function() {body} end}}");
+        let script = machine.load("a.luau", text.as_bytes()).unwrap();
+        let mut slow = |_: usize, _: &[CallValue]| {
+            std::thread::sleep(SHORT.step / 4);
+            Ok(CallValue::Nothing)
+        };
+        machine
+            .lend(&mut slow, |lent| lent.call(&script, "run", &[]))
+            .unwrap()
+            .map_err(|error| error.kind)
+    };
+    let eight = "for i = 1, 8 do test.read() end";
+    let long = Duration::from_secs(20);
+    assert_eq!(run(true, long, eight), Ok(true));
+    assert_eq!(run(false, long, eight), Err(ErrorKind::Time));
+    assert_eq!(run(true, SHORT.step / 2, eight), Err(ErrorKind::Time));
+    // The clock goes on after the waiting.
+    let after = "test.read() while true do end";
+    assert_eq!(run(true, long, after), Err(ErrorKind::Time));
+    let hidden = "while true do pcall(test.read) end";
+    assert_eq!(run(true, SHORT.step, hidden), Err(ErrorKind::Time));
 }
 
 /// Runs a handler that must fail for want of memory.

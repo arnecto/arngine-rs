@@ -1,6 +1,7 @@
 //! How much memory and time the scripts of a machine may take. A thread watches the clock, so
 //! a script pays nothing for it while it is in time.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -17,6 +18,9 @@ pub struct Limits {
     pub load: Duration,
     /// How long all handlers of one step may run together.
     pub step: Duration,
+    /// How much of the waiting for the disk is not counted, in one step or load. More of it
+    /// counts, or a script could hold the program up for ever with it.
+    pub wait: Duration,
 }
 
 impl Default for Limits {
@@ -25,6 +29,7 @@ impl Default for Limits {
             memory: 64 << 20,
             load: Duration::from_secs(5),
             step: Duration::from_secs(1),
+            wait: Duration::from_secs(20),
         }
     }
 }
@@ -52,6 +57,13 @@ impl Shared {
         self.times.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The time is up. Under the lock, so it cannot hit scripts that start after these.
+    fn end(&self, times: &mut Times, interrupt: &InterruptHandle) {
+        times.deadline = None;
+        self.over.store(true, Ordering::Relaxed);
+        interrupt.arm();
+    }
+
     fn watch(&self, interrupt: &InterruptHandle) {
         let mut times = self.times();
         while !times.closed {
@@ -63,10 +75,7 @@ impl Shared {
                     .wait(times)
                     .unwrap_or_else(PoisonError::into_inner),
                 Some(deadline) if deadline <= now => {
-                    times.deadline = None;
-                    // Under the lock, so it cannot hit scripts that start after these.
-                    self.over.store(true, Ordering::Relaxed);
-                    interrupt.arm();
+                    self.end(&mut times, interrupt);
                     times
                 }
                 Some(deadline) => {
@@ -96,6 +105,8 @@ pub(crate) struct Watchdog {
     time_up: TimeUp,
     interrupt: InterruptHandle,
     thread: Option<JoinHandle<()>>,
+    /// The waiting that is still not counted.
+    excused: Cell<Duration>,
 }
 
 impl Watchdog {
@@ -108,12 +119,38 @@ impl Watchdog {
             time_up,
             interrupt,
             thread: Some(thread),
+            excused: Cell::new(Duration::ZERO),
         })
     }
 
-    /// Scripts begin to run and have to be done after `limit`.
-    pub fn start(&self, limit: Duration) {
+    /// Scripts begin to run and have to be done after `limit`; up to `wait` of what `excuse`
+    /// runs does not count.
+    pub fn start(&self, limit: Duration, wait: Duration) {
+        self.excused.set(wait);
         self.set(Some(Instant::now() + limit));
+    }
+
+    /// Runs `work`, whose time is not the script's: the clock stands. If the time is up
+    /// already, it stays so.
+    pub fn excuse<R>(&self, work: impl FnOnce() -> R) -> R {
+        let deadline = self.time_up.0.times().deadline.take();
+        let Some(deadline) = deadline else {
+            return work();
+        };
+        let began = Instant::now();
+        let result = work();
+        let credit = began.elapsed().min(self.excused.get());
+        self.excused.set(self.excused.get() - credit);
+        let deadline = deadline + credit;
+        let mut times = self.time_up.0.times();
+        if deadline <= Instant::now() {
+            // The thread could be too slow for this: a script that does nothing but wait
+            // takes the deadline away again at once.
+            self.time_up.0.end(&mut times, &self.interrupt);
+        } else {
+            self.put(&mut times, Some(deadline));
+        }
+        result
     }
 
     /// No script runs.
@@ -124,14 +161,18 @@ impl Watchdog {
     fn set(&self, deadline: Option<Instant>) {
         let shared = &self.time_up.0;
         let mut times = shared.times();
-        times.deadline = deadline;
         shared.over.store(false, Ordering::Relaxed);
         self.interrupt.disarm();
+        self.put(&mut times, deadline);
+    }
+
+    fn put(&self, times: &mut Times, deadline: Option<Instant>) {
+        times.deadline = deadline;
         // While steps follow each other the thread sleeps on towards an older deadline and
         // finds the new one then, so it is woken about once in a second and not in each step.
         let too_late = |deadline| times.looks_at.is_none_or(|looks_at| looks_at > deadline);
         if deadline.is_some_and(too_late) {
-            shared.wake.notify_one();
+            self.time_up.0.wake.notify_one();
         }
     }
 }

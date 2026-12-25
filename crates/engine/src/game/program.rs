@@ -26,6 +26,7 @@ pub struct Program {
     title: String,
     modules: Vec<Box<dyn Module>>,
     assets: Option<PathBuf>,
+    content: Option<PathBuf>,
     levels: Option<PathBuf>,
     saves: Option<PathBuf>,
     actions: Actions,
@@ -49,6 +50,7 @@ impl Program {
             title: title.to_string(),
             modules: Vec::new(),
             assets: None,
+            content: None,
             levels: None,
             saves: None,
             actions: Actions::default(),
@@ -74,6 +76,14 @@ impl Program {
     /// from the program's own folder, and then from the current one, upwards.
     pub fn assets(mut self, folder: impl Into<PathBuf>) -> Self {
         self.assets = Some(folder.into());
+        self
+    }
+
+    /// Another folder of assets for what the levels and the game take from there: models,
+    /// sounds and effects. The engine's shaders and a module's data stay in the folder of the
+    /// assets. Without this that one is for both.
+    pub fn content(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.content = Some(folder.into());
         self
     }
 
@@ -183,6 +193,7 @@ impl Program {
             Some(assets) => Folders::beside(assets),
             None => Folders::find(),
         };
+        folders.content = self.content;
         if self.levels.is_some() {
             folders.scenes = self.levels;
         }
@@ -221,7 +232,7 @@ impl Program {
                 Audio::silent()
             },
             levels: folders.scenes.clone(),
-            sounds: folders.assets.as_ref().map(|dir| dir.join(SOUNDS_DIR)),
+            sounds: folders.content_assets().map(|dir| dir.join(SOUNDS_DIR)),
             sound_files: Default::default(),
             random: XorShift64Star::new(RANDOM_SEED),
             paused: false,

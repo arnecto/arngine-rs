@@ -1,22 +1,38 @@
 //! What the machine costs: `cargo run --release -p script --example cost`.
 //!
 //! The numbers of `docs/PLAN_SCRIPTING.md`, 3.11: an empty call, `game.pose`, and 100 ticks,
-//! with a real level behind them. Each is the best of many rounds, to leave out what else the
-//! computer does.
-
-#[path = "shared/trial.rs"]
-mod trial;
+//! with a real level and the engine's list of calls behind them. Each is the best of many
+//! rounds, to leave out what else the computer does.
 
 use std::cell::Cell;
 use std::error::Error;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
-use engine::{Game, Setup, Tick};
-use script::{Lent, Limits, Machine, Script, Value};
+use engine::calls::{Call, calls};
+use engine::{Game, Program, Setup, Tick};
+use script::{CallValue, Function, Lent, Library, Limits, Machine, Script};
 
 const ROUNDS: u32 = 200;
 const CALLS: u32 = 10_000;
+
+const LIBRARY: Library<'static> = Library {
+    name: "game",
+    functions: &[
+        Function::new("nothing"),
+        Function::new("object"),
+        Function::new("pose"),
+        Function::new("place"),
+        Function::new("time"),
+    ],
+};
+
+/// The engine's calls of `LIBRARY`; `nothing` is none.
+fn rows() -> Vec<Option<&'static Call>> {
+    let named = |name| calls().find(|call| call.name == name);
+    LIBRARY.functions.iter().map(|f| named(f.name)).collect()
+}
 
 const SCRIPT: &str = "
 local Main = {}
@@ -29,17 +45,13 @@ function Main:pose(n)
     wall = wall or game.object('wall 1')
     for i = 1, n do game.pose(wall) end
 end
-function Main:position(n)
-    wall = wall or game.object('wall 1')
-    for i = 1, n do game.position(wall) end
-end
 function Main:sin(n) local x = 0.5 for i = 1, n do math.sin(x) end end
 function Main:floor(n) local x = 0.5 for i = 1, n do math.floor(x) end end
 function Main:max(n) local x = 0.5 for i = 1, n do math.max(x, i) end end
 function Main:empty() end
 function Main:tick()
     wall = wall or game.object('wall 1')
-    local position = game.pose(wall).position
+    local position = game.pose(wall)
     if game.time() > 1e9 or position.y > 1e9 then game.place(wall, position) end
 end
 return Main";
@@ -47,6 +59,7 @@ return Main";
 struct Cost {
     machine: Machine,
     script: Script,
+    rows: Vec<Option<&'static Call>>,
     done: bool,
 }
 
@@ -63,7 +76,11 @@ fn best(mut round: impl FnMut()) -> f64 {
 
 impl Cost {
     fn lend<R>(&mut self, cx: &mut Tick, run: impl FnOnce(&Lent, &Script) -> R) -> R {
-        let mut host = |row: usize, args: &[Value]| trial::call(cx, row, args);
+        let rows = &self.rows;
+        let mut host = |row: usize, args: &[CallValue]| match rows[row] {
+            Some(call) => call.call(cx, args),
+            None => Ok(CallValue::Nothing),
+        };
         let script = &self.script;
         self.machine
             .lend(&mut host, |lent| run(lent, script))
@@ -72,7 +89,7 @@ impl Cost {
 
     /// Nanoseconds of one of `count` things that the handler `name` does.
     fn handler(&mut self, cx: &mut Tick, name: &str, count: u32) -> f64 {
-        let args = [Value::Number(count.into())];
+        let args = [CallValue::Number(count.into())];
         let seconds = best(|| {
             let called = self.lend(cx, |lent, script| lent.call(script, name, &args));
             assert_eq!(called, Ok(true), "{name}");
@@ -99,8 +116,7 @@ impl Game for Cost {
             ("sin", "math.sin (from libm)"),
             ("nothing", "game.nothing, an empty call"),
             ("time", "game.time"),
-            ("position", "game.position, a vector"),
-            ("pose", "game.pose, two tables"),
+            ("pose", "game.pose, two vectors"),
         ] {
             let cost = self.handler(cx, name, CALLS) - nothing;
             println!("{what:31} {cost:8.1} ns");
@@ -128,7 +144,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let printed = Rc::new(Cell::new(0));
     let machine = || {
         let printed = Rc::clone(&printed);
-        Machine::new(Limits::default(), &[trial::LIBRARY], move |_| {
+        Machine::new(Limits::default(), &[LIBRARY], move |_| {
             printed.set(printed.get() + 1);
         })
     };
@@ -148,8 +164,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let cost = Cost {
         machine,
         script,
+        rows: rows(),
         done: false,
     };
-    trial::program().headless(cost)?.steps(1);
+    let levels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/examples/levels");
+    let program = Program::new("cost").levels(levels);
+    program.headless(cost)?.steps(1);
     Ok(())
 }

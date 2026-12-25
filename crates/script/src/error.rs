@@ -179,7 +179,8 @@ fn trace(lua: &Lua) -> Vec<CallSite> {
     sites
 }
 
-fn one_line(text: &str) -> String {
+/// `text` without line breaks and other control characters, and cut if it is very long.
+pub(crate) fn one_line(text: &str) -> String {
     let mut line: String = text
         .chars()
         .take(MAX_TEXT)

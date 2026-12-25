@@ -1,0 +1,432 @@
+//! A game whose rules are a script: `scripts/main.luau` of a project.
+//!
+//! Every error of the script ends the script and not the program: it is one line of the
+//! console and a panel on the screen, the simulation goes on, and the next start of the level
+//! begins the script again.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+
+use engine::calls::{Call, CallValue, Run, Shown, Sort, calls};
+use engine::module::log;
+use engine::{Error, Event, Game, Place, Setup, Tick, Ui};
+
+use crate::error::one_line;
+use crate::handlers::{meant, told};
+use crate::limits::Limits;
+use crate::machine::{Function, Library, MAX_FILE_BYTES, Machine, Script};
+
+/// The script of a game, in the folder of its scripts.
+const MAIN: &str = "main.luau";
+/// Where the lines of the console come from.
+const SOURCE: &str = "script";
+
+// What a script can leave with the engine is outside of its memory, so it has limits of its
+// own. No honest script comes near them.
+const MAX_TIMERS: usize = 1000;
+const MAX_TIMER_NAME: usize = 64;
+const MAX_SHOWN: usize = 500;
+const MAX_SHOWN_TEXT: usize = 1000;
+
+/// Letters in a line of the panel that shows an error.
+const PANEL_WIDTH: usize = 70;
+
+/// What a number of `machine::Host` is.
+#[derive(Clone, Copy)]
+enum Row {
+    Call(&'static Call),
+    PanelEnd,
+}
+
+/// The names of the running timers, by their number.
+type Timers = BTreeMap<u32, Option<String>>;
+
+/// The panels of a script, as `ui` made them in the last step.
+type Panels = Vec<(Place, Vec<Shown>)>;
+
+/// The game of a script. `Program` runs it as it runs one in Rust.
+pub struct ScriptGame {
+    level: Option<String>,
+    limits: Limits,
+    /// The name and the text of the script, or why there is none.
+    file: Result<(String, Vec<u8>), String>,
+    /// Why the first level is not there.
+    level_error: Option<String>,
+    rows: Vec<Row>,
+    /// There while the script runs.
+    running: Option<(Machine, Script)>,
+    /// Why it does not run.
+    stopped: Option<String>,
+    /// Those of the step, until its `tick`.
+    events: Vec<Event>,
+    timers: Timers,
+    panels: Panels,
+    /// The names of the functions have been looked at.
+    looked_at: bool,
+}
+
+impl ScriptGame {
+    /// The game of the scripts in `folder`. A script that is not there or cannot be read is
+    /// reported when the game starts, as an error in it is.
+    pub fn open(folder: &Path) -> Self {
+        Self::of(read(folder).map(|text| (MAIN.to_string(), text)))
+    }
+
+    /// The game of a script that is not in a file; `name` is for its errors.
+    pub fn with_text(name: &str, text: &str) -> Self {
+        Self::of(Ok((name.to_string(), text.into())))
+    }
+
+    fn of(file: Result<(String, Vec<u8>), String>) -> Self {
+        Self {
+            level: None,
+            limits: Limits::default(),
+            file,
+            level_error: None,
+            rows: Vec::new(),
+            running: None,
+            stopped: None,
+            events: Vec::new(),
+            timers: Timers::new(),
+            panels: Panels::new(),
+            looked_at: false,
+        }
+    }
+
+    /// The level that the game begins with; without this it is the empty ground.
+    pub fn level(mut self, name: &str) -> Self {
+        self.level = Some(name.to_string());
+        self
+    }
+
+    /// Other limits of memory and time than the usual ones.
+    pub fn limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Why the script does not run; `None` while it does.
+    pub fn stopped(&self) -> Option<&str> {
+        self.stopped.as_deref()
+    }
+
+    /// What the script shows, as it left it in the last step.
+    pub fn panels(&self) -> &[(Place, Vec<Shown>)] {
+        &self.panels
+    }
+
+    fn stop(&mut self, why: String) {
+        log::error(SOURCE, &why);
+        self.stopped = Some(why);
+        // With the machine goes all that the script held.
+        self.running = None;
+        self.timers.clear();
+        self.panels.clear();
+    }
+
+    /// A machine that has loaded the script.
+    fn machine(&mut self) -> Result<(Machine, Script), String> {
+        if let Some(why) = &self.level_error {
+            return Err(why.clone());
+        }
+        let (name, text) = self.file.as_ref().map_err(String::clone)?;
+        let mut names: [Vec<Function<'static>>; 2] = Default::default();
+        let mut rows: [Vec<Row>; 2] = Default::default();
+        let tables = ["game", "ui"];
+        for call in calls() {
+            let table = usize::from(call.table() == tables[1]);
+            let encloses = matches!(call.run, Run::Panel(_));
+            names[table].push(Function {
+                waits: call.waits,
+                encloses,
+                ..Function::new(call.name)
+            });
+            rows[table].push(Row::Call(call));
+            if encloses {
+                rows[table].push(Row::PanelEnd);
+            }
+        }
+        self.rows = rows.concat();
+        let libraries: Vec<_> = tables
+            .iter()
+            .zip(&names)
+            .map(|(name, functions)| Library { name, functions })
+            .collect();
+        let print = |line: &str| log::info(SOURCE, one_line(line));
+        let mut machine =
+            Machine::new(self.limits, &libraries, print).map_err(|why| why.to_string())?;
+        let script = machine
+            .load(name, text)
+            .map_err(|error| error.to_string())?;
+        if !std::mem::replace(&mut self.looked_at, true) {
+            for (line, function) in script.functions() {
+                if let Some(meant) = meant(&function) {
+                    let line = format!(
+                        "{name}:{line}: the engine never calls '{function}'; is it meant to be \
+                         '{meant}'?"
+                    );
+                    log::warning(SOURCE, one_line(&line));
+                }
+            }
+        }
+        Ok((machine, script))
+    }
+
+    /// Calls the handlers of the events, then `moment`, then `ui`. They share the time of a
+    /// step.
+    fn run(&mut self, cx: &mut Tick, moment: &str) {
+        let Some((machine, script)) = &mut self.running else {
+            self.events.clear();
+            return;
+        };
+        self.panels.clear();
+        let desk = Desk {
+            rows: &self.rows,
+            timers: RefCell::new(&mut self.timers),
+            panels: RefCell::new(&mut self.panels),
+            showing: Cell::new(false),
+            open: Cell::new(false),
+        };
+        let events = &mut self.events;
+        let mut host = |row: usize, args: &[CallValue]| desk.call(cx, row, args);
+        let result = machine.lend(&mut host, |lent| {
+            for (handler, mut args) in events.drain(..).filter_map(|event| told(&event)) {
+                if let [name, CallValue::Id(Sort::Timer, number)] = &mut args[..] {
+                    match desk.timers.borrow_mut().remove(number) {
+                        Some(of) => *name = of.map_or(CallValue::Nothing, CallValue::Text),
+                        // An earlier handler of this step has stopped it.
+                        None => continue,
+                    }
+                }
+                lent.call(script, handler, &args)?;
+            }
+            lent.call(script, moment, &[])?;
+            desk.showing.set(true);
+            lent.call(script, "ui", &[])
+        });
+        if let Err(error) = result.and_then(|called| called) {
+            self.events.clear();
+            self.stop(error.to_string());
+        }
+    }
+}
+
+/// The text of the script in `folder`, or why there is none.
+fn read(folder: &Path) -> Result<Vec<u8>, String> {
+    let path = folder.join(MAIN);
+    let failed = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound if folder.join("main.lua").exists() => format!(
+            "the script of the game has to be called {MAIN}, not main.lua ({})",
+            folder.display()
+        ),
+        io::ErrorKind::NotFound => format!("there is no script {}", path.display()),
+        _ => format!("cannot read {}: {error}", path.display()),
+    };
+    let mut text = Vec::new();
+    // One byte more than is allowed, for the machine to see that it is too much.
+    File::open(&path)
+        .and_then(|file| file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut text))
+        .map_err(failed)?;
+    // Editors on Windows may put a byte order mark first.
+    if text.starts_with(b"\xef\xbb\xbf") {
+        text.drain(..3);
+    }
+    Ok(text)
+}
+
+/// Answers the calls of a script in one step.
+struct Desk<'a> {
+    rows: &'a [Row],
+    timers: RefCell<&'a mut Timers>,
+    panels: RefCell<&'a mut Panels>,
+    /// `ui` runs, which can ask and show but not command.
+    showing: Cell<bool>,
+    /// The last panel is the one that is being filled.
+    open: Cell<bool>,
+}
+
+impl Desk<'_> {
+    fn call(&self, cx: &mut Tick, row: usize, args: &[CallValue]) -> Result<CallValue, Error> {
+        let call = match self.rows.get(row) {
+            Some(Row::Call(call)) => *call,
+            Some(Row::PanelEnd) => {
+                self.open.set(false);
+                return Ok(CallValue::Nothing);
+            }
+            None => return Err(format!("there is no call number {row}").into()),
+        };
+        let refuse = |why: &str| {
+            let (table, name) = (call.table(), call.name);
+            Err(Error::new(format!("{table}.{name}: {why}")))
+        };
+        match call.run {
+            Run::Ask(_) => call.ask(cx, args),
+            Run::Do(_) if self.showing.get() => {
+                refuse("`ui` only shows the game and cannot change it; call this in `tick`")
+            }
+            Run::Do(_) => self.command(cx, call, args),
+            Run::Panel(_) | Run::Show(_) if !self.showing.get() => {
+                refuse("only the handler `ui` can show something")
+            }
+            Run::Panel(_) if self.open.get() => refuse("a panel cannot be inside another"),
+            Run::Panel(_) => {
+                let place = call.place(args)?;
+                if self.is_full() {
+                    return refuse("too much is shown");
+                }
+                self.panels.borrow_mut().push((place, Vec::new()));
+                self.open.set(true);
+                Ok(CallValue::Nothing)
+            }
+            Run::Show(_) if !self.open.get() => {
+                refuse("it has to be in a panel: ui.panel(\"top\", function() ... end)")
+            }
+            Run::Show(_) => {
+                let long = |arg: &CallValue| matches!(arg, CallValue::Text(text) if text.len() > MAX_SHOWN_TEXT);
+                if args.iter().any(long) {
+                    return refuse(&format!("a text is longer than {MAX_SHOWN_TEXT} bytes"));
+                }
+                let item = call.shown(args)?;
+                if self.is_full() {
+                    return refuse("too much is shown");
+                }
+                if let Some((_, items)) = self.panels.borrow_mut().last_mut() {
+                    items.push(item);
+                }
+                Ok(CallValue::Nothing)
+            }
+        }
+    }
+
+    fn is_full(&self) -> bool {
+        let panels = self.panels.borrow();
+        let items: usize = panels.iter().map(|(_, items)| items.len()).sum();
+        panels.len() + items >= MAX_SHOWN
+    }
+
+    /// A call that changes something. The names of the timers are kept here, as the engine
+    /// has none.
+    fn command(&self, cx: &mut Tick, call: &Call, args: &[CallValue]) -> Result<CallValue, Error> {
+        let mut timers = self.timers.borrow_mut();
+        match (call.name, args) {
+            ("start_timer", [_, rest @ ..]) => {
+                let name = match rest.first() {
+                    Some(CallValue::Text(name)) => Some(name.clone()),
+                    _ => None,
+                };
+                let failed = |why: String| Err(Error::new(format!("game.start_timer: {why}")));
+                if name.as_ref().is_some_and(|n| n.len() > MAX_TIMER_NAME) {
+                    return failed(format!("the name is longer than {MAX_TIMER_NAME} bytes"));
+                }
+                if timers.len() == MAX_TIMERS {
+                    return failed(format!("there are {MAX_TIMERS} timers already"));
+                }
+                let timer = call.call(cx, args)?;
+                if let CallValue::Id(Sort::Timer, number) = timer {
+                    timers.insert(number, name);
+                }
+                return Ok(timer);
+            }
+            ("stop_timer", [CallValue::Id(Sort::Timer, number)]) => {
+                timers.remove(number);
+            }
+            _ => {}
+        }
+        call.call(cx, args)
+    }
+}
+
+impl Game for ScriptGame {
+    fn load(&mut self, cx: &mut Setup) -> Result<(), Error> {
+        if let Some(level) = &self.level {
+            // The window stays open, as for an error of the script.
+            self.level_error = cx.level(level).err().map(|error| error.to_string());
+        }
+        Ok(())
+    }
+
+    /// Every try gets a new machine, so that a restart is the same as a first run.
+    fn start(&mut self, cx: &mut Tick) {
+        self.running = None;
+        self.stopped = None;
+        self.events.clear();
+        self.timers.clear();
+        self.panels.clear();
+        match self.machine() {
+            Ok(running) => self.running = Some(running),
+            Err(why) => return self.stop(why),
+        }
+        self.run(cx, "start");
+    }
+
+    /// They wait for `tick`, which comes right after them, so that the script is lent the
+    /// engine once in a step.
+    fn event(&mut self, _cx: &mut Tick, event: Event) {
+        self.events.push(event);
+    }
+
+    fn tick(&mut self, cx: &mut Tick) {
+        self.run(cx, "tick");
+    }
+
+    fn paused_tick(&mut self, cx: &mut Tick) {
+        self.run(cx, "paused_tick");
+    }
+
+    fn ui(&self, cx: &mut Ui) {
+        for (place, items) in &self.panels {
+            cx.panel(*place, |panel| {
+                items.iter().for_each(|item| item.show(panel));
+            });
+        }
+        if let Some(why) = &self.stopped {
+            cx.panel(Place::Bottom, |panel| {
+                panel.text("The script has stopped:");
+                lines(why, PANEL_WIDTH).for_each(|line| panel.text(line));
+                panel.text("Correct the file, save it and start the game again.");
+            });
+        }
+    }
+}
+
+/// `text` in lines of at most `width` letters, broken at spaces where there are some.
+fn lines(text: &str, width: usize) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest
+            .char_indices()
+            .nth(width)
+            .map_or(rest.len(), |(end, _)| end);
+        let space = rest[..end].rfind(' ').filter(|&at| at > 0);
+        let end = if end == rest.len() {
+            end
+        } else {
+            space.unwrap_or(end)
+        };
+        let line = &rest[..end];
+        rest = rest[end..].trim_start();
+        Some(line)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_error_is_broken_into_lines() {
+        let all = |text, width| lines(text, width).collect::<Vec<_>>();
+        assert_eq!(all("one two three", 8), ["one two", "three"]);
+        assert_eq!(all("one", 3), ["one"]);
+        assert_eq!(all("", 3), [""; 0]);
+        // Without a space, and with letters of more than one byte.
+        assert_eq!(all("\u{444}\u{444}\u{444}\u{444}\u{444}", 2).len(), 3);
+        assert_eq!(all(" abcdef", 3), [" ab", "cde", "f"]);
+    }
+}

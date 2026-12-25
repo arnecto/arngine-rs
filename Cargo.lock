@@ -137,7 +137,10 @@ name = "arngine"
 version = "0.1.2"
 dependencies = [
  "engine",
+ "glam 0.34.3",
+ "libm",
  "rfd",
+ "script",
  "serde",
  "serde_json",
 ]
