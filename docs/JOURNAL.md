@@ -1860,3 +1860,12 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - Not delegated: no engine code.
 - AI-agent mistakes (metric 9): sandbags left a gap of 1.2 m to the outer wall (found by the script's check); a wait that had timed out was reported as finished tests, and put right at once.
 - Not verified: the map in the engine, whose import of maps is being written in another session.
+
+## 2026-12-25 - arena for the shooter, details and textures - main session
+- Done: `make_arena.py` now makes the details (corrugated containers with doors, crates of boards, sandbags one by one, barriers with a sloping profile, frames, sills, pipes, lamps, air conditioners, pillars, rubble) and paints 18 repeating colour textures. The layout was agreed with the owner and is the same. Blue marks the side of player 1, orange that of player 2. 36,452 triangles seen, 1,112 for collisions in 82 convex meshes, 4.2 MB.
+- Repeating textures instead of one for the whole map: 170 to 1,700 texels a metre, where one of 2048 over 40 m would have about 50. The price: no baked shading of corners; dirt at the foot of the walls is painted instead.
+- The rough form had walls down to -0.2 m, which the import of maps (`feature/map-import`) would have taken for the bottom of the map; nothing is seen below 0 now, and the script checks it.
+- Verification: two runs give the same file byte for byte; the script's own check of the passages; the seen part looked at in `arngine` from six places, 53 to 60 frames a second with vsync on Intel UHD Graphics at 1600 x 900 (109,369 triangles with both shadow passes, 56 draw calls). For that a copy without the `col_*` meshes was used, as that build has no import of maps yet.
+- Not verified: the import itself with starts, zones and collisions; walking up the stairs; the GT 640.
+- Not delegated: no engine code.
+- AI-agent mistakes (metric 9): marks on the floor ran under the wall that hides the start (seen in a picture, fixed).
