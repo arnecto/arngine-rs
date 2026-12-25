@@ -1811,3 +1811,6 @@ Version raised to 0.1.1 (statistics overlay on F3), release notes added. Done in
 - Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
 - AI-agent mistakes (metric 9): a private tuple field of `EmitterId` used from another module; unit values passed as arguments (clippy); the word "car" in three help texts of the engine (the test of the boundary).
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace (840 passed, 1 ignored), no recorded hash changed, `--frames 120` of `slice --car`, `wreck-minute` and `arngine` exit 0. Not verified: Linux, CI, a debug build; no script has called a row yet (L3).
+## 2026-12-26 - release 0.1.2 - main session
+
+Version 0.1.2: network play for two players, release notes.

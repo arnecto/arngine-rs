@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "arngine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "engine",
  "rfd",
@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "cars"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytemuck",
  "egui",
@@ -685,7 +685,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2189,7 +2189,7 @@ dependencies = [
 
 [[package]]
 name = "obstacle-course"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cars",
  "engine",
@@ -2712,7 +2712,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "script"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "engine",
  "libm",
@@ -2854,7 +2854,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slice"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bytemuck",
  "cars",
@@ -4054,7 +4054,7 @@ dependencies = [
 
 [[package]]
 name = "wreck-minute"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "cars",
  "engine",

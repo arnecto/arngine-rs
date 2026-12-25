@@ -1,4 +1,4 @@
-arngine 0.1.1 - Windows x64
+arngine 0.1.2 - Windows x64
 
 A game engine written in Rust, with a car-crash prototype on top of it. It is in early
 development.
