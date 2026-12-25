@@ -1737,3 +1737,7 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace; in windows, with a posted F3: `slice`, `slice --car` (with and without the editor), `arngine`, `wreck-minute` (playing and editing), a second press hides it; `--screenshot` of `slice` and `slice --car` is byte identical to the build before. Not verified: a real key press, the floating panel layout, DX12 and GL, a scaled display, Linux.
 - Open: showing it in a renderer without a UI logs egui-wgpu's warning about the sRGB surface, which programs with a UI already log.
+
+## 2026-12-26 — release 0.1.1
+
+Version raised to 0.1.1 (statistics overlay on F3), release notes added. Done in the main session.
