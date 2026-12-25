@@ -68,6 +68,26 @@ In `arngine`, `Project > New project...` asks for an empty folder and makes thes
 
 `start_level` is optional: the level opened with the project. The first level saved into a project without one becomes it. Fields of `project.json` that `arngine` does not know are kept. Models, sounds and effects come from the project's `assets`; shaders stay with the program and are not copied. A new project has no models: copy `.glb` or `.gltf` files into `assets/models`.
 
+## Local network play (experiment, no window yet)
+
+Two processes run the same scene and send each other only the inputs of their players over UDP; each drives its own car with a scripted input. Start both, in two terminals:
+
+```powershell
+cargo run --release -p slice -- --car --scene scenes/test-two-head-on.json --ticks 1000 --headless-hash --net-host 127.0.0.1:47000
+```
+
+```powershell
+cargo run --release -p slice -- --car --scene scenes/test-two-head-on.json --ticks 1000 --headless-hash --net-join 127.0.0.1:47000
+```
+
+Both must print the hash of one process that has both scripts:
+
+```powershell
+cargo run --release -p slice -- --car --scene scenes/test-two-head-on.json --ticks 1000 --headless-hash --players 2
+```
+
+Both sides need the same program file, scene and car files. Nothing is encrypted: use it only on a network that you trust. The plan is in `docs/PLAN_NETWORK.md`.
+
 ## Portable build (Windows)
 
 ```powershell
