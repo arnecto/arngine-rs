@@ -53,6 +53,9 @@ pub(super) fn draw(model: &Model, side: usize) -> Result<ImageRgba8, &'static st
         let parent = node.parent.and_then(|parent| worlds.get(parent));
         let world = parent.map_or(node.transform, |parent| *parent * node.transform);
         worlds.push(world);
+        if node.only_collides() {
+            continue;
+        }
         let Some(mesh) = node.mesh.and_then(|mesh| model.meshes.get(mesh)) else {
             continue;
         };

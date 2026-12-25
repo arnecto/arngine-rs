@@ -20,6 +20,7 @@ use glam::Vec3;
 use crate::assets::Folders;
 use crate::level;
 use crate::log;
+use crate::map;
 use crate::model::Model;
 
 /// What the two top folders are called in the paths of the index.
@@ -246,24 +247,41 @@ fn stamp_references(entries: &mut [Entry]) {
 /// What is kept of a model.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Facts {
-    /// As placed by the nodes.
+    /// Of what is drawn, as placed by the nodes.
     pub triangles: usize,
-    /// Of the box around it, in metres; `None` without a triangle.
+    /// Triangles that are only there to collide with.
+    pub collision: usize,
+    /// Of the box around what is drawn, in metres; `None` without a triangle.
     pub size: Option<Vec3>,
+    /// `None` if nothing in it says that it is a map.
+    pub map: Option<MapFacts>,
     pub warnings: Vec<String>,
+}
+
+/// How many of each a map has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MapFacts {
+    pub starts: usize,
+    pub zones: usize,
 }
 
 impl Facts {
     pub(crate) fn of(model: Model) -> Self {
-        let triangles = model
-            .nodes
-            .iter()
-            .filter_map(|node| model.meshes.get(node.mesh?))
-            .flat_map(|mesh| &mesh.primitives)
-            .map(|primitive| primitive.indices.len() / 3)
-            .sum();
+        let triangles = |only_collide: bool| {
+            model
+                .nodes
+                .iter()
+                .filter(|node| node.only_collides() == only_collide)
+                .filter_map(|node| model.meshes.get(node.mesh?))
+                .flat_map(|mesh| &mesh.primitives)
+                .map(|primitive| primitive.indices.len() / 3)
+                .sum()
+        };
+        let [starts, zones] = map::count(&model.nodes);
         Self {
-            triangles,
+            triangles: triangles(false),
+            collision: triangles(true),
+            map: (starts + zones > 0).then_some(MapFacts { starts, zones }),
             size: model.bounds.map(|bounds| bounds.max - bounds.min),
             warnings: model.warnings,
         }

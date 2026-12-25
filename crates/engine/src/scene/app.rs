@@ -49,9 +49,12 @@ type Chosen = Box<dyn FnMut(usize) -> Result<(), String>>;
 
 /// What a program's `on_update` asks for.
 #[cfg(feature = "editor")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AfterUpdate {
     Stay,
+    /// The model file at this path below the assets of the levels becomes the map of the
+    /// level in the editor (`map`). What came of it is shown as a file action is.
+    ImportMap(String),
     /// Another window has taken over: this one closes, unless the level has unsaved
     /// changes, in which case it stays and says so.
     Replaced,
@@ -225,6 +228,10 @@ impl SceneApp {
         };
         match update() {
             Ok(AfterUpdate::Stay) => {}
+            Ok(AfterUpdate::ImportMap(path)) => {
+                self.start_editing();
+                self.import_map(&path);
+            }
             Ok(AfterUpdate::Replaced) if self.files.unsaved(&self.scene, self.sun) => {
                 self.files
                     .fail("this window stays open, as its level has unsaved changes".to_string());
@@ -258,6 +265,12 @@ impl SceneApp {
     #[cfg(all(test, feature = "editor"))]
     pub(crate) fn editing_parts(&mut self) -> (&mut Editor<Scene>, &mut Scene) {
         (&mut self.editor, &mut self.scene)
+    }
+
+    /// The message and the name that the file panel shows, for tests.
+    #[cfg(all(test, feature = "editor"))]
+    pub(crate) fn file_panel(&self) -> (Option<Message>, String) {
+        (self.files.message().cloned(), self.files.name.clone())
     }
 
     fn of(mut scene: Scene, folders: &Folders) -> Self {
@@ -321,9 +334,37 @@ impl SceneApp {
         self.panels.stop_placing();
     }
 
-    /// Puts the model at `path` below `assets` on the ground at `at`.
+    /// Makes the model at `path` below `assets` the map of the level, and says what came of
+    /// it.
+    #[cfg(feature = "editor")]
+    fn import_map(&mut self, path: &str) {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        match self.editor.import_map(&mut self.scene, path) {
+            Ok(imported) => {
+                for warning in &imported.warnings {
+                    log::warning("map", format_args!("{name}: {warning}"));
+                }
+                self.files.tell(format!(
+                    "map {name} is in the level: {}",
+                    imported.summary()
+                ));
+                self.files
+                    .suggest_name(name.rsplit_once('.').map_or(name, |(stem, _)| stem));
+            }
+            Err(why) => self
+                .files
+                .fail(format!("cannot import the map {name}: {why}")),
+        }
+    }
+
+    /// Puts the model at `path` below `assets` on the ground at `at`; a map, which has a
+    /// place of its own, where that is.
     #[cfg(feature = "editor")]
     fn add_model_at(&mut self, path: &str, at: Vec3) {
+        let geometry = self.scene.library.geometry(path);
+        if geometry.is_ok_and(|geometry| !geometry.markers.is_empty()) {
+            return self.import_map(path);
+        }
         match self.scene.library.model_ref(path) {
             Ok(model) => {
                 if !self.editor.add_model(&mut self.scene, model, at) {
@@ -702,6 +743,9 @@ impl App for SceneApp {
             scene.library.forget_changed();
         }
         self.drop_model(&picture);
+        if let Some(path) = self.panels.take_map() {
+            self.import_map(&path);
+        }
         self.run_chosen();
         (
             self.editor.active(),

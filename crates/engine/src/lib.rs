@@ -38,6 +38,8 @@ mod hot_reload;
 mod input;
 mod level;
 mod log;
+#[cfg(feature = "editor")]
+mod map;
 mod model;
 mod model_collider;
 mod model_library;

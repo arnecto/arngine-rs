@@ -525,7 +525,9 @@ impl<S: EditScene> Editor<S> {
         self.commit();
         let ray = camera.ray(cursor);
         if add {
-            if let Some(object) = self.pick_view(scene, camera, cursor) {
+            // What stands around the others is where a box begins.
+            let object = self.pick_view(scene, camera, cursor);
+            if let Some(object) = object.filter(|&object| !scene.is_around(object)) {
                 self.toggle_selected(object);
                 return true;
             }

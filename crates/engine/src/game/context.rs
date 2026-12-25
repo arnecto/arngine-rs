@@ -178,7 +178,9 @@ macro_rules! queries {
                 self.app.scene().ray(from, direction, max_distance, ignore)
             }
 
-            /// The zone with this name.
+            /// The zone with this name. A start point of a map from Blender is one too,
+            /// called `spawn_1`, `spawn_2` and so on; `pose` gives the point and the way one
+            /// faces there, which is +x.
             pub fn zone(&self, name: &str) -> Option<ObjectId> {
                 self.app.world().passive.zones.id_of(name)
             }

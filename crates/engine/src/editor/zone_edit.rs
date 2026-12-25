@@ -5,7 +5,7 @@
 use glam::Vec3;
 
 use super::gizmo::{Camera, distance_to_segment};
-use super::{EditScene, Editor, Spawn, pick, zones};
+use super::{EditScene, Editor, Spawn, pick, pick_around, zones};
 use crate::base::Pose;
 use crate::log;
 use crate::placement::{clamped, free_spot};
@@ -181,15 +181,18 @@ impl<S: EditScene> Editor<S> {
     }
 
     /// What a click in the view takes: the object under the cursor, else a zone by its
-    /// label or an edge.
+    /// label or an edge, else what stands around them.
     pub(crate) fn pick_view(
         &self,
         scene: &S,
         camera: &Camera,
         cursor: (f64, f64),
     ) -> Option<ObjectId> {
-        let object = pick(scene, &camera.ray(cursor)).map(|(id, _)| id);
-        object.or_else(|| self.zone_at(scene, camera, cursor))
+        let ray = camera.ray(cursor);
+        let object = pick(scene, &ray).map(|(id, _)| id);
+        object
+            .or_else(|| self.zone_at(scene, camera, cursor))
+            .or_else(|| pick_around(scene, &ray))
     }
 }
 

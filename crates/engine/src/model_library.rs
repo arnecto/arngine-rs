@@ -12,6 +12,8 @@ use glam::{Mat3, Mat4, Vec3};
 use rapier3d::prelude::SharedShape;
 
 use crate::log;
+#[cfg(feature = "editor")]
+use crate::map::Markers;
 use crate::model::{self, Model};
 use crate::model_collider::ColliderKind;
 use crate::model_object;
@@ -31,13 +33,28 @@ pub(crate) struct Part {
     pub(crate) image: Option<usize>,
 }
 
-/// A model as it is drawn.
+/// The triangles that are only there to collide with (`Node::only_collides`), in the frame
+/// of the model.
+#[derive(Debug, Default)]
+pub(crate) struct Collision {
+    pub(crate) points: Vec<Vec3>,
+    pub(crate) indices: Vec<u32>,
+    /// Minimum and maximum corner.
+    pub(crate) bounds: [Vec3; 2],
+}
+
+/// A model as it is drawn, and what collides in its place.
 #[derive(Debug)]
 pub(crate) struct Geometry {
     pub(crate) parts: Vec<Part>,
     pub(crate) images: Vec<ImageRgba8>,
-    /// Minimum and maximum corner.
+    /// Minimum and maximum corner of what is drawn.
     pub(crate) bounds: [Vec3; 2],
+    /// `None`: what is drawn is also what collides.
+    pub(crate) collision: Option<Collision>,
+    /// The start points and zones of a map.
+    #[cfg(feature = "editor")]
+    pub(crate) markers: Markers,
 }
 
 /// Length and time of the last change of a file; `None` without one.
@@ -139,6 +156,15 @@ impl ModelLibrary {
         Ok(model)
     }
 
+    /// What the file at `path` holds; an error if it cannot be drawn.
+    #[cfg(feature = "editor")]
+    pub(crate) fn geometry(&mut self, path: &str) -> Result<&Geometry, String> {
+        self.load(&path.into())
+            .geometry
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     /// Forgets the files that have changed, appeared or gone, so that they are read again.
     #[cfg_attr(
         not(feature = "editor"),
@@ -162,7 +188,7 @@ fn stamp(file: &Path) -> Stamp {
     Some((metadata.len(), metadata.modified().ok()))
 }
 
-fn read(file: Option<&Path>) -> Result<Geometry, String> {
+pub(crate) fn read(file: Option<&Path>) -> Result<Geometry, String> {
     let file = file.ok_or("there is no `assets` folder")?;
     let model = model::load(file).map_err(|error| error.to_string())?;
     for warning in &model.warnings {
@@ -173,7 +199,16 @@ fn read(file: Option<&Path>) -> Result<Geometry, String> {
 
 /// The meshes of `model` where its nodes put them, joined by material.
 fn bake(model: Model) -> Result<Geometry, String> {
-    let bounds = model.bounds.ok_or("it has no triangles")?;
+    let bounds = model.bounds.ok_or(match model.collision_bounds {
+        Some(_) => {
+            "all its meshes are called `col_...`, which are not drawn: nothing is left to see"
+        }
+        None => "it has no triangles",
+    })?;
+    let mut collision = model.collision_bounds.map(|bounds| Collision {
+        bounds: [bounds.min, bounds.max],
+        ..Collision::default()
+    });
     let mut parts: BTreeMap<Option<usize>, Part> = BTreeMap::new();
     let mut world: Vec<Mat4> = Vec::with_capacity(model.nodes.len());
     for node in &model.nodes {
@@ -184,6 +219,19 @@ fn bake(model: Model) -> Result<Geometry, String> {
         let Some(mesh) = node.mesh.and_then(|mesh| model.meshes.get(mesh)) else {
             continue;
         };
+        if node.only_collides()
+            && let Some(collision) = &mut collision
+        {
+            for primitive in &mesh.primitives {
+                let first = collision.points.len() as u32;
+                let points = primitive.positions.iter();
+                let points = points.map(|p| placed.transform_point3(Vec3::from(*p)));
+                collision.points.extend(points);
+                let indices = primitive.indices.iter().map(|index| first + index);
+                collision.indices.extend(indices);
+            }
+            continue;
+        }
         let turn = Mat3::from_mat4(placed).inverse().transpose();
         for primitive in &mesh.primitives {
             let part = parts.entry(primitive.material).or_insert_with(|| {
@@ -208,6 +256,9 @@ fn bake(model: Model) -> Result<Geometry, String> {
         }
     }
     Ok(Geometry {
+        #[cfg(feature = "editor")]
+        markers: Markers::of(&model.nodes, &world),
+        collision,
         parts: parts
             .into_values()
             .filter(|p| !p.indices.is_empty())

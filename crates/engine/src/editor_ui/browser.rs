@@ -56,6 +56,7 @@ enum Click {
     Play(usize),
     Stop,
     Place(String),
+    Map(String),
     Drag(String),
 }
 
@@ -66,6 +67,8 @@ pub(super) enum Asked {
     Open(String),
     /// To place the model at this path below `assets`.
     Place(String),
+    /// To make that model the map of the level.
+    Map(String),
     /// That model is being dragged, to be let go over the ground.
     Drag(String),
 }
@@ -201,6 +204,7 @@ impl Browser {
             Click::Enter(folder) => self.folder = folder,
             Click::Open(name) => return Some(Asked::Open(name)),
             Click::Place(path) => return Some(Asked::Place(path)),
+            Click::Map(path) => return Some(Asked::Map(path)),
             Click::Drag(path) => return Some(Asked::Drag(path)),
             Click::Play(place) => {
                 let path = &self.index.entries().get(place)?.path;
@@ -414,6 +418,10 @@ impl Browser {
         let size = bytes(entry.size);
         text(ui, rect, size_at, Align2::RIGHT_CENTER, &size, theme.dim);
 
+        // Which has a place of its own in the level.
+        let map = model
+            .and_then(|state| state.as_ref().ok())
+            .and_then(|facts| facts.map);
         let mut click = None;
         if entry.kind == Kind::Sound {
             let playing = self.preview.current() == Some(entry.path.as_str());
@@ -441,7 +449,12 @@ impl Browser {
         } else if let Some(path) = placeable(entry) {
             let button = rect.with_max_x(rect.left() + 28.0);
             let button = ui.interact(button, response.id.with("place"), Sense::click());
-            label(&button, "Place");
+            let hint = if map.is_some() {
+                "Make it the map of the level"
+            } else {
+                "Place in the level"
+            };
+            label(&button, if map.is_some() { "Map" } else { "Place" });
             match texture {
                 Some(texture) => {
                     paint_picture(ui, texture, picture_rect);
@@ -456,8 +469,12 @@ impl Browser {
                 }
                 None => icons::paint(ui.painter(), icon_rect, Icon::Cube, icon_color),
             }
-            if button.on_hover_text("Place in the level").clicked() || response.double_clicked() {
-                click = Some(Click::Place(path.to_string()));
+            if button.on_hover_text(hint).clicked() || response.double_clicked() {
+                click = Some(if map.is_some() {
+                    Click::Map(path.to_string())
+                } else {
+                    Click::Place(path.to_string())
+                });
             }
             if response.drag_started_by(egui::PointerButton::Primary) {
                 click = Some(Click::Drag(path.to_string()));
@@ -496,6 +513,15 @@ impl Browser {
                     if let Some(s) = facts.size {
                         ui.label(format!("{:.2} × {:.2} × {:.2} m", s.x, s.y, s.z));
                     }
+                    if facts.collision > 0 {
+                        ui.label(format!("{} tris only to collide with", facts.collision));
+                    }
+                    if let Some(map) = facts.map {
+                        ui.label(format!(
+                            "Map with start points: {}, zones: {}",
+                            map.starts, map.zones
+                        ));
+                    }
                     for warning in &facts.warnings {
                         ui.label(RichText::new(warning).color(theme.warning));
                     }
@@ -506,7 +532,11 @@ impl Browser {
                 ui.label("Double click to open");
             }
             if placeable(entry).is_some() {
-                ui.label("Drag into the view or double click to place");
+                ui.label(if map.is_some() {
+                    "Double click to make it the map of the level"
+                } else {
+                    "Drag into the view or double click to place"
+                });
             }
         });
         click

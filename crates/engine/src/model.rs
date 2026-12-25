@@ -6,6 +6,9 @@
 //! crate only splits the GLB container, reads the JSON and decodes data URIs and images;
 //! indices, ranges and files are checked here, because its accessors panic on some broken
 //! files. The same files give the same data on every system.
+//!
+//! A node called `col_...` holds triangles that things collide with and that are not drawn
+//! (`Node::only_collides`). The names that a map has beside these are read in `map`.
 
 mod geometry;
 mod images;
@@ -60,8 +63,11 @@ pub struct Model {
     pub materials: Vec<Material>,
     /// The base colour textures of the materials.
     pub images: Vec<ImageRgba8>,
-    /// Around every mesh where its nodes put it; `None` if there is no triangle.
+    /// Around every mesh that is drawn, where its nodes put it; `None` if there is no
+    /// triangle.
     pub bounds: Option<Bounds>,
+    /// The same around the meshes that only collide.
+    pub collision_bounds: Option<Bounds>,
     /// What was left out, for the person who made the model.
     pub warnings: Vec<String>,
 }
@@ -75,6 +81,26 @@ pub struct Node {
     pub parent: Option<usize>,
     /// Index into `Model::meshes`.
     pub mesh: Option<usize>,
+}
+
+/// What the name of a node begins with whose mesh only collides.
+const COLLISION_PREFIX: &str = "col_";
+
+impl Node {
+    /// Whether the mesh of this node is only there to collide with and is not drawn: that of
+    /// a node called `col_...`, in capitals or not.
+    pub fn only_collides(&self) -> bool {
+        self.mesh.is_some() && self.name_after(COLLISION_PREFIX).is_some()
+    }
+
+    /// What follows `prefix` in the name, if the name begins with it, in capitals or not.
+    pub(crate) fn name_after(&self, prefix: &str) -> Option<&str> {
+        let name = self.name.as_deref()?;
+        let start = name.get(..prefix.len())?;
+        start
+            .eq_ignore_ascii_case(prefix)
+            .then(|| &name[prefix.len()..])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -197,13 +223,14 @@ pub fn load(path: &Path) -> Result<Model, ModelError> {
     for node in &mut nodes {
         node.mesh = node.mesh.and_then(|mesh| file_meshes.get(&mesh).copied());
     }
-    let bounds = bounds(&nodes, &meshes)?;
+    let [bounds, collision_bounds] = bounds(&nodes, &meshes)?;
     Ok(Model {
         nodes,
         meshes,
         materials,
         images,
         bounds,
+        collision_bounds,
         warnings: warnings.0,
     })
 }
@@ -315,9 +342,10 @@ fn transform(node: &json::Node, index: usize) -> Result<Mat4, ModelError> {
     matrix.is_finite().then_some(matrix).ok_or_else(bad)
 }
 
-/// The box around all meshes where their nodes put them. A mesh that several nodes use
-/// counts once for each, against the same limits as the stored geometry.
-fn bounds(nodes: &[Node], meshes: &[Mesh]) -> Result<Option<Bounds>, ModelError> {
+/// The boxes around the meshes that are drawn and around those that only collide, where
+/// their nodes put them. A mesh that several nodes use counts once for each, against the
+/// same limits as the stored geometry.
+fn bounds(nodes: &[Node], meshes: &[Mesh]) -> Result<[Option<Bounds>; 2], ModelError> {
     let sizes: Vec<(usize, usize)> = meshes
         .iter()
         .map(|mesh| {
@@ -328,7 +356,7 @@ fn bounds(nodes: &[Node], meshes: &[Mesh]) -> Result<Option<Bounds>, ModelError>
         .collect();
     let (mut vertices, mut triangles) = (0, 0);
     let mut world: Vec<Mat4> = Vec::with_capacity(nodes.len());
-    let mut bounds: Option<Bounds> = None;
+    let mut bounds: [Option<Bounds>; 2] = [None; 2];
     for node in nodes {
         let placed = node
             .parent
@@ -349,6 +377,7 @@ fn bounds(nodes: &[Node], meshes: &[Mesh]) -> Result<Option<Bounds>, ModelError>
                 MAX_TRIANGLES as u64,
             ));
         }
+        let bounds = &mut bounds[usize::from(node.only_collides())];
         for primitive in &meshes[mesh].primitives {
             for &position in &primitive.positions {
                 let point = placed.transform_point3(Vec3::from(position));
