@@ -1869,3 +1869,10 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - Not verified: the import itself with starts, zones and collisions; walking up the stairs; the GT 640.
 - Not delegated: no engine code.
 - AI-agent mistakes (metric 9): marks on the floor ran under the wall that hides the start (seen in a picture, fixed).
+
+## 2026-12-25 - raider, the soldier's opponent, stage 1 (rough form) - main session
+- Done: `assets/models/make_raider.py` builds `raider.glb`: 14,428 triangles, 1.80 m, the pose, axes and joints of the soldier, plain colours in one 2048 x 2048 texture. It uses the tools of `make_soldier.py`; `build` there now takes the painters and densities of a model, and `soldier.glb` and `rifle.glb` come out byte for byte as before. Both characters are meant to carry the same `rifle.glb`.
+- Against the owner's sheet: the scarf is plain instead of checked and the clothes are not camouflage (dark jacket, sand trousers), because the owner's text asks for no hint of real peoples and for a clear difference from the soldier. The knee straps, which hold nothing on the sheet, are left out.
+- Overlap of the outlines with the sheet: front 93 %, side 90 %, back 92 %.
+- AI-agent mistakes (metric 9), found in pictures: the water bottle floated 1.2 m above the head; pockets of the jacket had the colour of the trousers.
+- Open: the owner's remarks on the form; then details and the painted texture. Not looked at in the engine yet. Not delegated: no engine code.
