@@ -1,7 +1,8 @@
 //! The collider of a model object: the box of its level file, or the convex hull or the
-//! triangle mesh of its model file. A shape is made from the file alone, so it is the same
-//! in every run. Without the file, or with one that is too large or has no volume, it is
-//! the box. No GPU types: headless runs make the same shapes.
+//! triangle mesh of its model file. If the file has meshes that only collide (`col_...`),
+//! hull and mesh are made of these alone. A shape is made from the file alone, so it is the
+//! same in every run. Without the file, or with one that is too large or has no volume, it
+//! is the box. No GPU types: headless runs make the same shapes.
 
 use std::sync::Arc;
 
@@ -17,9 +18,12 @@ use crate::obstacle::ObstacleKind;
 use crate::world::SolidSpec;
 
 /// The most triangles of a mesh collider.
-const MAX_MESH_TRIANGLES: usize = 50_000;
+pub(crate) const MAX_MESH_TRIANGLES: usize = 50_000;
 /// The most vertices a convex hull is made of.
 const MAX_HULL_VERTICES: usize = 100_000;
+/// The farthest from the origin that a point of a shape may be (m): that of the largest
+/// model at the largest scale. A file may have grown since it was placed.
+const MAX_REACH: f32 = 1000.0;
 /// The thinnest a box collider is, as half a side (m).
 const MIN_HALF: f32 = 0.01;
 /// The mass of a movable model for each cubic metre of its box (kg): that of a light crate.
@@ -79,6 +83,15 @@ pub(crate) fn solid(library: &mut ModelLibrary, values: &Values) -> Option<Solid
         }
     };
     let size = max - min;
+    // What only collides may reach farther than what is seen.
+    let reach = if is_box {
+        None
+    } else {
+        collision_bounds(library, model)
+    };
+    let bounds = reach.map_or(bounds, |[low, high]| {
+        [min.min(low * scale), max.max(high * scale)]
+    });
     let mass = moves.then(|| (size.x * size.y * size.z * DENSITY).clamp(MASS.0, MASS.1));
     // The surface of a wall.
     let surface = ObstacleKind::Wall.prop();
@@ -91,6 +104,12 @@ pub(crate) fn solid(library: &mut ModelLibrary, values: &Values) -> Option<Solid
         restitution: surface.restitution,
         mass,
     })
+}
+
+/// The box around the meshes of the file of `model` that only collide.
+fn collision_bounds(library: &mut ModelLibrary, model: &ModelRef) -> Option<[Vec3; 2]> {
+    let geometry = library.load(&model.path).geometry.as_ref().ok()?;
+    Some(geometry.collision.as_ref()?.bounds)
 }
 
 /// The hull or the mesh of the file of `model` at `scale`, kept with the file for the next
@@ -118,9 +137,67 @@ fn shaped(
     shape
 }
 
+/// Makes the mesh of the file at `path` at `scale` and keeps it for the objects that want
+/// it; an error says why there is none.
+#[cfg(feature = "editor")]
+pub(crate) fn prepare_mesh(
+    library: &mut ModelLibrary,
+    path: &Arc<str>,
+    scale: f32,
+) -> Result<(), &'static str> {
+    let kind = ColliderKind::Mesh;
+    let known = library.shape(path, kind, scale);
+    if let Some(Some(_)) = known {
+        return Ok(());
+    }
+    let is_new = known.is_none();
+    let shape = match &library.load(path).geometry {
+        Ok(geometry) => build(geometry, kind, scale),
+        Err(_) => Err("the file cannot be read"),
+    };
+    let made = shape.as_ref().map(drop).map_err(|&why| why);
+    if is_new {
+        library.keep_shape(path, kind, scale, shape.ok());
+    }
+    made
+}
+
+/// The points and the corners of the triangles that things collide with, at `scale`.
+fn surface(geometry: &Geometry, scale: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    if let Some(collision) = &geometry.collision {
+        let points = collision.points.iter().map(|&point| point * scale);
+        let (triangles, _) = collision.indices.as_chunks::<3>();
+        return (points.collect(), triangles.to_vec());
+    }
+    let (mut points, mut faces) = (Vec::new(), Vec::new());
+    for part in &geometry.parts {
+        let first = points.len() as u32;
+        let vertices = part.vertices.as_chunks::<6>().0.iter();
+        points.extend(vertices.map(|v| Vec3::new(v[0], v[1], v[2]) * scale));
+        let (triangles, _) = part.indices.as_chunks::<3>();
+        faces.extend(triangles.iter().map(|t| t.map(|index| first + index)));
+    }
+    (points, faces)
+}
+
+/// How many vertices and triangles `surface` gives.
+fn surface_size(geometry: &Geometry) -> (usize, usize) {
+    match &geometry.collision {
+        Some(collision) => (collision.points.len(), collision.indices.len() / 3),
+        None => geometry.parts.iter().fold((0, 0), |(v, t), part| {
+            (v + part.vertices.len() / 6, t + part.indices.len() / 3)
+        }),
+    }
+}
+
+/// How many triangles a mesh collider of the model has.
+#[cfg(feature = "editor")]
+pub(crate) fn mesh_triangles(geometry: &Geometry) -> usize {
+    surface_size(geometry).1
+}
+
 fn build(geometry: &Geometry, kind: ColliderKind, scale: f32) -> Result<SharedShape, &'static str> {
-    let vertices: usize = geometry.parts.iter().map(|p| p.vertices.len() / 6).sum();
-    let triangles: usize = geometry.parts.iter().map(|p| p.indices.len() / 3).sum();
+    let (vertices, triangles) = surface_size(geometry);
     match kind {
         ColliderKind::Hull if vertices > MAX_HULL_VERTICES => {
             return Err("it has too many vertices for a hull");
@@ -130,22 +207,12 @@ fn build(geometry: &Geometry, kind: ColliderKind, scale: f32) -> Result<SharedSh
         }
         _ => {}
     }
-    let mut points = Vec::with_capacity(vertices);
-    let mut faces = Vec::new();
-    for part in &geometry.parts {
-        let first = points.len() as u32;
-        points.extend(
-            part.vertices
-                .as_chunks::<6>()
-                .0
-                .iter()
-                .map(|v| to_rapier(Vec3::new(v[0], v[1], v[2]) * scale)),
-        );
-        if kind == ColliderKind::Mesh {
-            let (triangles, _) = part.indices.as_chunks::<3>();
-            faces.extend(triangles.iter().map(|t| t.map(|index| first + index)));
-        }
+    let (points, faces) = surface(geometry, scale);
+    let near = |point: &Vec3| point.abs().cmple(Vec3::splat(MAX_REACH)).all();
+    if !points.iter().all(near) {
+        return Err("it reaches too far from its origin");
     }
+    let points: Vec<_> = points.into_iter().map(to_rapier).collect();
     match kind {
         // A box needs no file.
         ColliderKind::Box => Err("a box needs no shape"),
@@ -154,8 +221,11 @@ fn build(geometry: &Geometry, kind: ColliderKind, scale: f32) -> Result<SharedSh
             // Contacts do not catch on the edges between triangles, from either side.
             let flags = TriMeshFlags::FIX_INTERNAL_EDGES_TWO_SIDED
                 | TriMeshFlags::DELETE_DEGENERATE_TRIANGLES;
-            SharedShape::trimesh_with_flags(points, faces, flags)
-                .map_err(|_| "its triangles make no mesh")
+            let shape = SharedShape::trimesh_with_flags(points, faces, flags)
+                .map_err(|_| "its triangles make no mesh")?;
+            // Triangles without an area have been left out.
+            let empty = shape.as_trimesh().is_none_or(|m| m.indices().is_empty());
+            (!empty).then_some(shape).ok_or("no triangle has an area")
         }
     }
 }

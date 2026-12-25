@@ -12,6 +12,9 @@ use crate::level::message::Message;
 use crate::log;
 use crate::sun::Sun;
 
+/// What the name field says of a scene without a name.
+const UNNAMED: &str = "untitled";
+
 /// The scene as last loaded or saved, to tell unsaved changes.
 #[derive(Debug)]
 struct Baseline<L> {
@@ -68,7 +71,7 @@ impl<S: EditScene> LevelFiles<S> {
         };
         Self {
             dir,
-            name: name.unwrap_or_else(|| "untitled".to_string()),
+            name: name.unwrap_or_else(|| UNNAMED.to_string()),
             message: None,
             current,
             confirm: None,
@@ -129,6 +132,21 @@ impl<S: EditScene> LevelFiles<S> {
             log::info("scene", format_args!("{text}"));
         }
         self.message = Some(Message { text, error });
+    }
+
+    /// Shows what an action of the editor did, as a file action would.
+    pub(crate) fn tell(&mut self, text: String) {
+        self.report(text, false);
+    }
+
+    /// Gives a scene that is in no file yet, and that nobody has named, the name `name`.
+    pub(crate) fn suggest_name(&mut self, name: &str) {
+        if self.current.is_none()
+            && self.name == UNNAMED
+            && let Ok(name) = plain_name(name)
+        {
+            self.name = name.to_string();
+        }
     }
 
     /// Shows that something the program did for the user failed, as a file action would.

@@ -7,8 +7,12 @@ use super::{Layout, Scene, SceneObject};
 use crate::base::Pose;
 use crate::editor::{EditScene, Name, ObjectView, Spawn};
 use crate::level::LevelObject;
+use crate::model_object;
 use crate::object::{Catalog, ModelRef, Value};
 use crate::world::{ObjectId, World};
+
+/// The least width of a model that stands around other objects (m).
+const AROUND: f32 = 10.0;
 
 impl Scene {
     /// How the editor sees an object. `None` for one without a body, which `add` and
@@ -76,6 +80,19 @@ impl EditScene for Scene {
         self.add_model(model, at)
     }
 
+    /// A still model with a mesh collider and wide sides.
+    fn is_around(&self, id: ObjectId) -> bool {
+        let object = self.layout.models().iter().find(|object| object.id == id);
+        object.is_some_and(|object| {
+            let values = &object.object.values;
+            let [low, high] = (object.object.kind.bounds)(values);
+            let size = high - low;
+            values.choice(model_object::COLLIDER) == 2
+                && values.choice(model_object::MOTION) == 0
+                && size.x.min(size.z) >= AROUND
+        })
+    }
+
     fn model_path(&self, id: ObjectId) -> Option<&str> {
         let model = self.layout.get(id)?.object.values.model()?;
         Some(&model.path)
@@ -133,7 +150,6 @@ mod tests {
     use super::*;
     use crate::editor::{self, Editor, can_add, count};
     use crate::level::{self, Level};
-    use crate::model_object;
     use crate::obstacle::{self, MAX_OBSTACLES};
     use crate::placement::AREA;
     use crate::sun::Sun;

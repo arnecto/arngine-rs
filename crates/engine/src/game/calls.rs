@@ -469,7 +469,9 @@ pub static TOPICS: &[Topic] = &[
                 &[need("name", Kind::Text)],
                 &[Kind::Maybe(&OBJECT)],
                 Run::Ask(|cx, a| Ok(optional(cx.zone(text(a, 0)?)))),
-                "The zone with this name.",
+                "The zone with this name. A start point of a map from Blender is a zone too, \
+                 called `spawn_1`, `spawn_2` and so on: `pose` gives the point and the way one \
+                 faces there.",
             ),
             row(
                 "name",

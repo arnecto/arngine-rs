@@ -124,6 +124,8 @@ pub struct EditorUi {
     dragging: Option<String>,
     /// A model that was let go over the view, and the pixel of the window it was let go at.
     dropped: Option<(String, (f64, f64))>,
+    /// A map that was asked for, by its path below `assets`.
+    map: Option<String>,
     /// The menu of a right click in the 3D view, while it is open.
     view_menu: Option<menu::ViewMenu>,
     /// Whether a popup (a menu or a colour picker) was open in the last frame.
@@ -161,6 +163,7 @@ impl EditorUi {
             placing: None,
             dragging: None,
             dropped: None,
+            map: None,
             view_menu: None,
             popup_open: false,
             menus: toolbar::ProgramMenus::default(),
@@ -206,6 +209,11 @@ impl EditorUi {
     /// The model that was let go over the view, once, and the pixel it was let go at.
     pub(crate) fn take_dropped(&mut self) -> Option<(String, (f64, f64))> {
         self.dropped.take()
+    }
+
+    /// The map that is to be imported, once, by its path below `assets`.
+    pub(crate) fn take_map(&mut self) -> Option<String> {
+        self.map.take()
     }
 
     /// Opens the menu of the selection at a pixel of the window.
@@ -426,6 +434,10 @@ impl EditorUi {
             Some(Tab::Assets) => match self.browser.show(ui) {
                 Some(Asked::Open(name)) => files.load(&name, scene, editor, sun),
                 Some(Asked::Place(path)) => self.placing = Some(path),
+                Some(Asked::Map(path)) => {
+                    self.placing = None;
+                    self.map = Some(path);
+                }
                 Some(Asked::Drag(path)) => {
                     self.placing = None;
                     self.dragging = Some(path);

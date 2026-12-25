@@ -168,7 +168,7 @@ Question. All objects of the running level, zones not among them: those of the l
 game.zone(name: text) -> object?
 ```
 
-Question. The zone with this name.
+Question. The zone with this name. A start point of a map from Blender is a zone too, called `spawn_1`, `spawn_2` and so on: `pose` gives the point and the way one faces there.
 
 ### `game.name`
 

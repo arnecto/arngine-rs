@@ -24,7 +24,7 @@ pub(crate) const MOTION: &str = "motion";
 pub(crate) const MAX_MODELS: usize = 500;
 const MAX_PATH_CHARS: usize = 200;
 /// How far from its origin a model may reach along each axis, in metres at scale 100.
-const MAX_EXTENT: f32 = 100.0;
+pub(crate) const MAX_EXTENT: f32 = 100.0;
 
 pub(crate) const GROUP: Group = Group {
     title: "MODELS",

@@ -3,6 +3,7 @@
 //! with the rules of its script (`crates/script`).
 
 mod examples;
+mod map_file;
 mod play;
 mod project;
 mod project_menu;
@@ -111,7 +112,7 @@ fn run(args: &Args) -> Result<(), String> {
     }
     // After the level, which begins outside edit mode.
     app.start_editing();
-    project_menu::add_menu(&mut app);
+    project_menu::add_menu(&mut app, folders.content_assets().cloned());
     examples::add_menu(&mut app);
     let config = WindowConfig {
         title,

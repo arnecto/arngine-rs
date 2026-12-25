@@ -75,7 +75,7 @@ pub struct Scene {
     /// What moves in the scene.
     modules: Modules,
     /// The model files, for the colliders and the pictures of the models.
-    library: ModelLibrary,
+    pub(crate) library: ModelLibrary,
     /// Particles and their switches. They only look: no step or hash reads them.
     effects: Effects,
     restarts: u64,
@@ -400,6 +400,77 @@ impl Scene {
         );
         // The box stands on the ground also where the origin is below it.
         pose.position.y = floor_height(pose.rotation, bounds);
+        Some(self.insert(None, kind, values, pose))
+    }
+
+    /// The object that shows the file at `path`, the first of several.
+    #[cfg(feature = "editor")]
+    pub(crate) fn map_of(&self, path: &str) -> Option<ObjectId> {
+        let shows = |o: &&SceneObject| o.object.values.model().is_some_and(|m| &*m.path == path);
+        self.layout.models.iter().find(shows).map(|o| o.id)
+    }
+
+    /// Where a map of the file `model` stands, and its scale: in the middle, or where its
+    /// object `there` is; as high as in the file, unless its lowest point would be less than
+    /// `lift` above the ground.
+    #[cfg(feature = "editor")]
+    pub(crate) fn map_place(
+        &self,
+        there: Option<ObjectId>,
+        model: &ModelRef,
+        lift: f32,
+    ) -> (Pose, f32) {
+        let object = there.and_then(|id| self.layout.get(id));
+        let (mut pose, scale) = object.map_or(
+            (
+                Pose {
+                    position: Vec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                },
+                1.0,
+            ),
+            |object| {
+                let scale = model_object::scale(&object.object.values);
+                (object.object.pose, scale)
+            },
+        );
+        let bounds = model.bounds.map(|corner| corner * scale);
+        pose.position.y = (floor_height(pose.rotation, bounds) + lift).max(0.0);
+        (pose, scale)
+    }
+
+    /// Puts a map at `pose`: a still model with a mesh collider, which is the object `there`
+    /// if there is one, else a new one. `None` without room for it.
+    #[cfg(feature = "editor")]
+    pub(crate) fn put_map(
+        &mut self,
+        there: Option<ObjectId>,
+        model: ModelRef,
+        pose: Pose,
+    ) -> Option<ObjectId> {
+        self.drop_runtime();
+        let solid = [
+            (model_object::COLLIDER, Value::Choice(2)),
+            (model_object::MOTION, Value::Choice(0)),
+        ];
+        if let Some(id) = there {
+            let object = &mut self.layout.get_mut(id)?.object;
+            let mut values = object.values.clone().with_model(Some(model));
+            for (name, value) in solid {
+                values.set(name, value);
+            }
+            (object.values, object.pose) = (values, pose);
+            self.edits += 1;
+            self.remake_model(id);
+            return Some(id);
+        }
+        model_object::check(&model).ok()?;
+        let kind = self.catalog.kind(model_object::KIND_NAME)?;
+        let most = self.catalog.groups.get(kind.group)?.most;
+        if count_of(&self.layout, kind.group) >= most {
+            return None;
+        }
+        let values = objects::values_of(kind, &solid).with_model(Some(model));
         Some(self.insert(None, kind, values, pose))
     }
 

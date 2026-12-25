@@ -226,7 +226,8 @@ impl<S: EditScene> Editor<S> {
     }
 
     /// Selects what the box holds as the cursor moves: every object whose middle is in it.
-    /// A box takes no zones: they are places, not things in the view.
+    /// A box takes no zones: they are places, not things in the view. Nor does it take what
+    /// stands around the others.
     pub(super) fn drag_marquee(&mut self, scene: &S, camera: &Camera, cursor: (f64, f64)) {
         let Some(marquee) = self.marquee.as_mut() else {
             return;
@@ -241,7 +242,7 @@ impl<S: EditScene> Editor<S> {
         if !marquee.is_box() {
             return;
         }
-        for object in scene.objects() {
+        for object in scene.objects().filter(|o| !scene.is_around(o.id)) {
             let [low, high] = object.bounds;
             let middle = object.pose.position + object.pose.rotation * ((low + high) * 0.5);
             let inside = camera.project(middle);

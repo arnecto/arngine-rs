@@ -65,9 +65,37 @@ MyGame/
   scripts/       main.luau, the rules of the game (optional)
 ```
 
-In `arngine`, `Project > New project...` asks for an empty folder and makes these in it; the folder's name is the project's. `Project > Open project...` asks for the folder of one. Each opens in a new window, and the old one closes unless its level has unsaved changes. From the command line: `arngine --project <dir>`.
+In `arngine`, `Project > New project...` asks for an empty folder and makes these in it; the folder's name is the project's. `Project > Open project...` asks for the folder of one. Each of the two opens in a new window, and the old one closes unless its level has unsaved changes. From the command line: `arngine --project <dir>`.
 
 `start_level` is optional: the level opened with the project. The first level saved into a project without one becomes it. Fields of `project.json` that `arngine` does not know are kept. Models, sounds and effects come from the project's `assets`; shaders stay with the program and are not copied. A new project has no models: copy `.glb` or `.gltf` files into `assets/models`.
+
+### Making a map in Blender
+
+One `.glb` file is a whole level. In the editor of `arngine`: `Project > Import map (.glb)...`, choose the file, then `Save`. The file is copied into `assets/models` (of the project, if one is open). `assets/models/test_map.glb` is a small sample.
+
+Work in metres, around the middle of the world. What an object is called says what it is for:
+
+| Object in Blender | Name | In the game |
+|---|---|---|
+| any mesh | any other name | what is seen |
+| mesh | `col_floor`, `col_wall`, ... | only collided with, never seen |
+| empty (`Add > Empty`) | `spawn_1`, `spawn_2`, ... | a start point; it faces along its red X axis |
+| empty, best shown as a cube of size 1 m | `zone_goal`, `zone_...` | the zone `goal`: a box 2 m wide at scale 1 |
+
+- **Collision.** With any `col_` mesh, only those collide: make them simple boxes and ramps. Together they may have 50,000 triangles. Without one, everything that is seen collides, with the same limit.
+- **Looks.** About 100,000 triangles at most for what is seen. The map must lie within 100 m of the middle, and its zones and start points within 96 m and 20 m of height.
+- **Zones** may be turned in any way. Size them with *scale* (S), not with the display size of the empty, which is not exported.
+- **Names** count in Blender's outliner for the object, not for its mesh. Numbers of start points go 1, 2, 3; Blender calls a copy `spawn_1.001`, so rename it.
+- **Export.** `File > Export > glTF 2.0`, format `glTF Binary (.glb)`, with `+Y Up` on and mesh compression off, as they are at first.
+
+The map stands on the engine's ground, so if any of it that is seen is lower than 0, all of it, zones too, is raised until nothing is. After a change in Blender, export and import again: the map, its start points and its zones are replaced, and everything else in the level stays. Zones of your own must not lie under the map in the object list, or they go too. What is wrong with a file is said in the status bar; names that were left out are in the console.
+
+A click in the view takes the map only where there is nothing else, and a drag does not move it. A level has the start points as zones called `spawn_1` and so on. In a script:
+
+```lua
+local place, rotation = game.pose(game.zone("spawn_1"))
+game.spawn("models/crate.glb", place + vector.create(0, 0.5, 0), true, 1, "box", rotation)
+```
 
 ### Games in Luau
 

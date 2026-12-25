@@ -147,6 +147,13 @@ pub trait EditScene {
         None
     }
 
+    /// Whether an object stands around the others, as a map does. The view takes such a one
+    /// only where there is nothing else, and by a click alone: a drag there is one on empty
+    /// space.
+    fn is_around(&self, _id: ObjectId) -> bool {
+        false
+    }
+
     /// The file that an object shows, relative to `assets`; `None` if it shows none.
     fn model_path(&self, _id: ObjectId) -> Option<&str> {
         None
@@ -355,11 +362,22 @@ impl Ray {
     }
 }
 
-/// The nearest object under the ray, with the distance to it. Zones are not found: a ray
-/// goes through them (`Editor::zone_at` finds one by its edges and label).
+/// The nearest object under the ray, with the distance to it, without those that stand
+/// around the others. Zones are not found: a ray goes through them (`Editor::zone_at` finds
+/// one by its edges and label).
 pub fn pick<S: EditScene>(scene: &S, ray: &Ray) -> Option<(ObjectId, f32)> {
+    pick_of(scene, ray, false)
+}
+
+/// The nearest object under the ray that stands around the others (`EditScene::is_around`).
+fn pick_around<S: EditScene>(scene: &S, ray: &Ray) -> Option<ObjectId> {
+    pick_of(scene, ray, true).map(|(id, _)| id)
+}
+
+fn pick_of<S: EditScene>(scene: &S, ray: &Ray, around: bool) -> Option<(ObjectId, f32)> {
     scene
         .objects()
+        .filter(|object| scene.is_around(object.id) == around)
         .filter_map(|object| {
             ray.hit_box(object.pose, object.bounds)
                 .map(|distance| (object.id, distance))
@@ -430,6 +448,8 @@ pub struct Editor<S: EditScene> {
     grab: Option<Grab>,
     /// Where a left press on empty space happened.
     empty_press: Option<(f64, f64)>,
+    /// What stands around the others there, for a click.
+    pressed_around: Option<ObjectId>,
     history: History<S::Layout>,
     /// The gizmo tool in use.
     pub tool: Tool,
@@ -449,6 +469,7 @@ impl<S: EditScene> Default for Editor<S> {
             clipboard: Vec::new(),
             grab: None,
             empty_press: None,
+            pressed_around: None,
             history: History {
                 undo: VecDeque::new(),
                 redo: Vec::new(),
@@ -521,6 +542,13 @@ impl<S: EditScene> Editor<S> {
             self.history.redo.clear();
             self.history.merging = true;
         }
+    }
+
+    /// Makes a change of the scene as an undo step of its own.
+    pub(crate) fn step(&mut self, scene: &mut S, change: impl FnOnce(&mut S)) {
+        self.end_step();
+        self.edit(scene, |_, scene| change(scene));
+        self.commit();
     }
 
     /// Changes the sun, light and sky to `new`, as part of the current undo step (so that
@@ -808,6 +836,7 @@ impl<S: EditScene> Editor<S> {
         self.commit();
         let Some((object, distance)) = pick(scene, ray) else {
             self.empty_press = Some(cursor);
+            self.pressed_around = pick_around(scene, ray);
             return false;
         };
         let point = ray.origin + ray.direction * distance;
@@ -894,7 +923,9 @@ impl<S: EditScene> Editor<S> {
             && (now_x - x).hypot(now_y - y) < CLICK_SLOP
         {
             self.selected.clear();
+            self.selected.extend(self.pressed_around);
         }
+        self.pressed_around = None;
     }
 
     /// R: back to the edited layout.
