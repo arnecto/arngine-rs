@@ -1818,3 +1818,13 @@ Version 0.1.2: network play for two players, release notes.
 ## 2026-12-26 - network play tried on two computers - owner
 
 Release 0.1.2, two different CPUs, no desync. The first try found no host for reasons not established; a later try connected without changes.
+
+## 2026-12-25 - soldier and rifle models, stages 1 and 2 - main session
+- Done: `assets/models/make_soldier.py` builds `soldier.glb` (14,226 triangles, 1.80 m to the top of the helmet) and `rifle.glb` (4,950 triangles, origin in the grip): the shapes, their places in the texture, and a painted 2048 x 2048 colour texture for each (camouflage, webbing, seams, folds, baked shading of hollows). Stage 1, the rough form, was approved by the owner before stage 2. No engine change.
+- Not delegated: asset work in Blender, no engine code.
+- Time spent: about half an hour by the clock, waiting for the owner not counted.
+- Blockers: the connection to Blender (MCP) was gone in stage 2; Blender was run in the background instead.
+- Crates used: none. Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9), all found in pictures: tubes that turn back into themselves were twisted at the ends; a pin and a sling loop of the rifle hung in the air; a Velcro panel was painted where the magazines hide it; the first rifle had 5,718 triangles, over the limit.
+- Limits of the engine met: of a material it reads only the base colour and its texture (no normal map, roughness, metal or glow), so folds and the shine of glass are painted; no skeleton or animation.
+- Verification: both files are byte for byte the same in two runs on this computer; one mesh, one primitive, one material and no required extension in each. Not verified: the models in the engine (stage 3), another computer or version of Blender (5.3.1 was used).
