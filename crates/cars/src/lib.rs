@@ -20,6 +20,7 @@ pub mod debris;
 pub mod engine_bay;
 pub mod game;
 pub mod hooks;
+pub mod input_log;
 mod lattice;
 pub mod paint_damage;
 pub mod panels;

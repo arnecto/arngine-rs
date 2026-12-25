@@ -48,7 +48,6 @@ use crate::parts::{PART_GROUP, Part, PartState, Parts, WHEEL_GROUP};
 use crate::side_crease::Ridge;
 use crate::vehicle::{CarInput, Vehicle, WHEEL_COUNT, WHEEL_RADIUS, WHEEL_WIDTH};
 use engine::module::base::{Pose, from_rapier, to_rapier, to_rapier_rotation};
-use engine::module::hash::Fnv1a64;
 use engine::module::level::Passive;
 use engine::module::obstacle::{MAX_OBSTACLES, Obstacle, ObstacleId, ObstacleKind, Obstacles};
 use engine::module::scene;
@@ -62,10 +61,12 @@ mod jam;
 pub mod launch;
 mod pair;
 mod set;
+pub mod state;
 mod system;
 
 use launch::Launch;
 pub use set::{CarSet, CarsMut, CarsView};
+use state::StateHashes;
 
 /// Height of the body centre above flat ground when the car rests on its wheels.
 pub const CAR_REST_HEIGHT: f32 = 0.845;
@@ -1100,6 +1101,11 @@ impl CarSim {
     /// See `CarsView::state_hash`.
     pub fn state_hash(&self) -> u64 {
         self.view().state_hash()
+    }
+
+    /// See `CarsView::component_hashes`.
+    pub fn component_hashes(&self) -> StateHashes {
+        self.view().component_hashes()
     }
 }
 
@@ -2310,33 +2316,6 @@ impl Car {
         let body = &world.bodies[self.car];
         (from_rapier(body.linvel()), from_rapier(body.angvel()))
     }
-
-    /// Writes the car's state to `hasher` (FNV-1a 64-bit, `CarSim::state_hash`): the
-    /// little-endian bytes of the f32 bits of position x, y, z, rotation x, y, z, w, linear
-    /// and angular velocity x, y, z, then per wheel the suspension length, rolling angle and
-    /// steering angle, then x, y, z of every body point in the car frame, then the wheel
-    /// mountings and engine power, then per detachable part its state, position, rotation
-    /// and velocities (zeros while attached), then the displacements of the lattice that
-    /// bends the drawn body.
-    fn hash_state(&self, world: &PhysicsWorld, hasher: &mut Fnv1a64) {
-        let pose = self.pose(world);
-        let (linear, angular) = self.velocity(world);
-        for value in pose
-            .position
-            .to_array()
-            .into_iter()
-            .chain(pose.rotation.to_array())
-            .chain(linear.to_array())
-            .chain(angular.to_array())
-            .chain(self.vehicle.wheel_state())
-            .chain(self.surface.points.iter().flat_map(|p| p.to_array()))
-            .chain(self.drive.state())
-            .chain(self.detachable.state(world))
-            .chain(self.lattice.state())
-        {
-            hasher.write(&value.to_bits().to_le_bytes());
-        }
-    }
 }
 
 /// The pieces of a pane that has just cracked or broken; the pane is at `pose`, its
@@ -2492,6 +2471,7 @@ mod tests {
     use crate::car_params::AirParams;
     use crate::panels::Panel;
     use crate::sheet::SheetTopology;
+    use engine::module::hash::Fnv1a64;
 
     /// The default scene with its car of `car_type` at `pose`.
     fn layout_with(car_type: CarType, pose: Pose) -> Layout {

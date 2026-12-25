@@ -3,6 +3,7 @@
 //! lives here (`sim`, `physics`, `renderer`, `sphere`); the car scene is in the engine
 //! (`cars::car_module`).
 
+mod car_run;
 mod physics;
 mod renderer;
 mod sim;
@@ -21,7 +22,8 @@ use cars::car_params::CarFiles;
 use cars::car_profile::{Phase, Profile};
 use cars::car_type::CarType;
 use cars::game::Cars;
-use cars::players::{PlayerInput, Players, scripted_player_input};
+use cars::input_log::{InputLog, content_hash};
+use cars::players::Players;
 use cars::scene_file::{self, SceneData};
 use engine::module::app::RunReport;
 use engine::module::assets::Folders;
@@ -30,8 +32,10 @@ use engine::module::log;
 use engine::module::scene::SceneApp;
 use engine::module::shadow::DEFAULT_SHADOW_MAP_SIZE;
 use engine::module::stats::{WARM_UP_FRAMES, after_warm_up, frame_stats};
+use engine::module::sun::Sun;
 use engine::module::window::{self, Screenshot, WindowConfig};
 
+use crate::car_run::CarRun;
 use crate::sim::{DEFAULT_ENTITIES, Simulation};
 use crate::sphere::SphereDemo;
 
@@ -79,6 +83,12 @@ usage: slice [options]
   --players <n>               drive n cars of the scene, each with a scripted input of its
                               own: the driven car, then the others in their order (1 to 4,
                               default 1; needs --car and --headless-hash)
+  --record <path>             write the scene, the inputs and hashes of the state to an
+                              input log (needs --car and --headless-hash)
+  --replay <path>             run an input log again and compare the hashes in it; exits
+                              with 1 if one differs (needs --car and --headless-hash; not
+                              with --scene, --car-type or --players, which the log has;
+                              --ticks runs only the first n)
   --help                      print this message";
 
 #[derive(Debug, Default, PartialEq)]
@@ -97,6 +107,8 @@ struct Args {
     ticks: Option<u64>,
     headless_hash: bool,
     players: Option<usize>,
+    record: Option<PathBuf>,
+    replay: Option<PathBuf>,
     screenshot: Option<PathBuf>,
     at_tick: Option<u64>,
     help: bool,
@@ -140,13 +152,15 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 }
                 parsed.players = Some(players);
             }
+            "--record" => parsed.record = Some(parse_value(&arg, iter.next())?),
+            "--replay" => parsed.replay = Some(parse_value(&arg, iter.next())?),
             "--screenshot" => parsed.screenshot = Some(parse_value(&arg, iter.next())?),
             "--at-tick" => parsed.at_tick = Some(parse_value(&arg, iter.next())?),
             "--help" | "-h" => parsed.help = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    if parsed.headless_hash && parsed.ticks.is_none() {
+    if parsed.headless_hash && parsed.ticks.is_none() && parsed.replay.is_none() {
         return Err("--headless-hash needs --ticks <n>".to_string());
     }
     if parsed.ticks.is_some() && !parsed.headless_hash {
@@ -180,8 +194,24 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     if parsed.profile && !parsed.car {
         return Err("--profile needs --car".to_string());
     }
-    if parsed.players.is_some() && !(parsed.car && parsed.headless_hash) {
-        return Err("--players needs --car and --headless-hash".to_string());
+    for (flag, given) in [
+        ("--players", parsed.players.is_some()),
+        ("--record", parsed.record.is_some()),
+        ("--replay", parsed.replay.is_some()),
+    ] {
+        if given && !(parsed.car && parsed.headless_hash) {
+            return Err(format!("{flag} needs --car and --headless-hash"));
+        }
+    }
+    if parsed.replay.is_some()
+        && (parsed.scene.is_some()
+            || parsed.car_type.is_some()
+            || parsed.players.is_some()
+            || parsed.record.is_some())
+    {
+        return Err(
+            "--replay cannot be combined with --scene, --car-type, --players or --record".into(),
+        );
     }
     if parsed.scene.is_some() && !parsed.car {
         return Err("--scene needs --car".to_string());
@@ -290,6 +320,14 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     // Read before anything else starts, so that a bad file stops the program at once.
+    let log = match args.replay.as_deref().map(InputLog::load).transpose() {
+        Ok(log) => log,
+        Err(err) => {
+            let path = args.replay.unwrap_or_default();
+            eprintln!("error: cannot load input log {}: {err}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
     let scene: Option<SceneData> = match &args.scene {
         Some(path) => match scene_file::load_file(path) {
             Ok(scene) => Some(scene),
@@ -298,7 +336,7 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         },
-        None => None,
+        None => log.as_ref().map(|log| log.scene.clone()),
     };
     // A scene file names the type of its car; otherwise `--car-type` does.
     let car_type = scene
@@ -314,44 +352,20 @@ fn main() -> ExitCode {
         {
             log::warning("scene", format_args!("scene {}: {warning}", path.display()));
         }
-        let ticks = args.ticks.unwrap_or(0);
-        let mut profile = Profile::default();
-        let hash = if args.car {
-            let dir = folders.assets.clone();
-            let (mut sim, _) = car_scene(car_type, scene.as_ref(), dir, &mut profile);
-            if args.profile {
-                sim.enable_profile();
-            }
-            let count = args.players.unwrap_or(1);
-            let players = match Players::of(&sim, count) {
-                Ok(players) => players,
+        if args.car {
+            return match car_headless(&args, car_type, scene, log.as_ref(), &folders) {
+                Ok(code) => code,
                 Err(error) => {
                     eprintln!("error: {error}");
-                    return ExitCode::FAILURE;
+                    ExitCode::FAILURE
                 }
             };
-            let mut inputs = [PlayerInput::default(); MAX_CARS];
-            for tick in 0..ticks {
-                for (player, input) in inputs[..count].iter_mut().enumerate() {
-                    *input = scripted_player_input(player, tick);
-                }
-                players.step(&mut sim, &inputs[..count]);
-            }
-            if let Some(steps) = sim.take_profile() {
-                profile.add(&steps);
-            }
-            sim.state_hash()
-        } else {
-            let mut sim = simulation(&args);
-            for _ in 0..ticks {
-                sim.step();
-            }
-            sim.state_hash()
-        };
-        println!("hash: {hash:016x}");
-        if args.profile {
-            println!("{}", profile.report());
         }
+        let mut sim = simulation(&args);
+        for _ in 0..args.ticks.unwrap_or(0) {
+            sim.step();
+        }
+        println!("hash: {:016x}", sim.state_hash());
         return ExitCode::SUCCESS;
     }
 
@@ -405,6 +419,68 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The car scene without a window and without the GPU: only the simulation runs. Prints the
+/// hash of its last state.
+fn car_headless(
+    args: &Args,
+    car_type: CarType,
+    scene: Option<SceneData>,
+    log: Option<&InputLog>,
+    folders: &Folders,
+) -> Result<ExitCode, String> {
+    let assets = folders.assets.as_deref();
+    let mut profile = Profile::default();
+    let (mut sim, _) = car_scene(
+        car_type,
+        scene.as_ref(),
+        folders.assets.clone(),
+        &mut profile,
+    );
+    if args.profile {
+        sim.enable_profile();
+    }
+    let mut code = ExitCode::SUCCESS;
+    let ticks = args.ticks.unwrap_or(u64::MAX);
+    if let Some(log) = log {
+        let content = content_hash(assets, &log.scene).map_err(|error| error.to_string())?;
+        if content != log.content {
+            log::warning(
+                "car",
+                "the input log was made with other car files or another car list",
+            );
+        }
+        let result = car_run::replay(&mut sim, log, ticks)?;
+        println!("{}", car_run::replay_report(&sim, &result));
+        if result.first.is_some() {
+            code = ExitCode::FAILURE;
+        }
+    } else {
+        let count = args.players.unwrap_or(1);
+        let players = Players::of(&sim, count).map_err(|error| error.to_string())?;
+        let mut run = CarRun::new(sim, players);
+        if args.record.is_some() {
+            // Without a scene file the scene is that of the car alone.
+            let scene = scene.unwrap_or_else(|| SceneData::capture(&run.sim, Sun::default()));
+            let content = content_hash(assets, &scene).map_err(|error| error.to_string())?;
+            run.record(scene, content);
+        }
+        run.run_script(ticks);
+        if let Some(path) = &args.record {
+            run.sample_now();
+            if let Some(log) = &run.log {
+                car_run::save_log(log, path)?;
+            }
+        }
+        sim = run.sim;
+    }
+    println!("hash: {:016x}", sim.state_hash());
+    if let Some(steps) = sim.take_profile() {
+        profile.add(&steps);
+        println!("{}", profile.report());
+    }
+    Ok(code)
 }
 
 /// The program on the car scene: the engine's scene with the cars, with the scene file of
@@ -580,6 +656,31 @@ mod tests {
         assert!(with("5").is_err());
         assert!(parse(&["--car", "--players", "2"]).is_err());
         assert!(parse(&["--ticks", "5", "--headless-hash", "--players", "2"]).is_err());
+    }
+
+    #[test]
+    fn log_options() {
+        let run = ["--car", "--headless-hash"];
+        let with = |rest: &[&str]| parse(&[&run[..], rest].concat());
+        let record = with(&["--ticks", "5", "--players", "2", "--record", "a.json"]);
+        let path = Some(PathBuf::from("a.json"));
+        assert_eq!(record.expect("valid").record, path);
+        // The log knows how long it is.
+        assert_eq!(with(&["--replay", "a.json"]).expect("valid").replay, path);
+        assert!(with(&["--replay", "a.json", "--ticks", "5"]).is_ok());
+        assert!(with(&["--record", "a.json"]).is_err());
+        for other in [
+            ["--scene", "b.json"],
+            ["--car-type", "sedan"],
+            ["--players", "2"],
+            ["--record", "b.json"],
+        ] {
+            let rest = [&["--replay", "a.json", "--ticks", "5"], &other[..]].concat();
+            assert!(with(&rest).is_err(), "{other:?}");
+        }
+        assert!(parse(&["--car", "--replay", "a.json"]).is_err());
+        assert!(parse(&["--headless-hash", "--replay", "a.json"]).is_err());
+        assert!(parse(&["--car", "--record", "a.json"]).is_err());
     }
 
     #[test]

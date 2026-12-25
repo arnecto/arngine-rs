@@ -5,3 +5,4 @@
 /scenes/*.tmp
 /editor_settings.json
 /editor_settings.json.tmp
+/desync-*.json

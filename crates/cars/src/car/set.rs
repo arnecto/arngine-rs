@@ -14,6 +14,7 @@ use super::{
     MAX_CARS, SimEvent, TooManyCars,
     launch::{Launch, launch_velocity, spin_rad},
     mass_properties,
+    state::StateHashes,
 };
 use crate::breakage::Breakage;
 use crate::car_body::{PART_COUNT, Surface};
@@ -309,6 +310,15 @@ impl<'a> CarsView<'a> {
     /// (see `Car::hash_state`).
     pub fn state_hash(self) -> u64 {
         self.world.state_hash(&self.set.moving)
+    }
+
+    /// The state that `state_hash` covers, per car and component.
+    pub fn component_hashes(self) -> StateHashes {
+        let physics = &self.world.physics;
+        let cars = self.set.moving.cars.iter();
+        StateHashes {
+            cars: cars.map(|car| car.component_hashes(physics)).collect(),
+        }
     }
 }
 
