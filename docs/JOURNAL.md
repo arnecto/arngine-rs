@@ -1741,3 +1741,14 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 ## 2026-12-26 — release 0.1.1
 
 Version raised to 0.1.1 (statistics overlay on F3), release notes added. Done in the main session.
+
+## 2026-12-26 — obstacle course, step 1 (the second example game) — coder agent
+- Done: `examples/obstacle-course`: one level made of 29 obstacles of the engine and 10 crates, two checkpoints passed in order, a clock from the first input to the finish zone, the best time in the engine's saved progress, a light (particle emitter) on the next target, `--demo` along a fixed route. No engine change. Not in the release package or the `Examples` menu.
+- Delegated: the whole step, to a coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace; `--frames` with and without `--demo`; `--shot` pictures at three places, looked at. The demo finishes in about 26 s. Not verified: driving by hand, the UI texts on screen, F1 editing of this level.
+- Gaps of the engine: in the game's `README.md`.

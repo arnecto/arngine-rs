@@ -51,7 +51,7 @@ cargo run --release -p arngine
 
 It needs the `assets` folder above the program or the current directory, and saves levels in a `levels` folder beside it. Game logic is written in Rust; there is no scripting. The program builds and edits levels, and plays built-in examples. `--help` lists the options.
 
-The `Examples` menu of its toolbar starts `Car game` and `Wreck minute`. They are separate programs that must lie beside `arngine`; build all of them first with `cargo build --release`.
+The `Examples` menu of its toolbar starts `Car game` and `Wreck minute`. They are separate programs that must lie beside `arngine`; build all of them first with `cargo build --release`. A second game on the same API, an obstacle course against the clock, is not in the menu yet: `cargo run --release -p obstacle-course` (see `examples/obstacle-course/README.md`).
 
 ### Projects
 
