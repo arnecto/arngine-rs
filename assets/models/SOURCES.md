@@ -7,7 +7,7 @@
 | `sedan.glb`, `crossover.glb` | Car models of the car types | Built by `make_sedan.py` and `make_crossover.py` in this folder |
 | `soldier.glb`, `rifle.glb` | A soldier in an A-pose without a skeleton, and a rifle with its origin in the grip; one 2048 x 2048 colour texture each | Shapes and textures made by `make_soldier.py` in this folder; no third-party content |
 | `raider.glb` | The soldier's opponent, a raider in civilian clothes, in the same pose and scale, with a painted 2048 x 2048 texture | Shapes and texture made by `make_raider.py` in this folder, with the tools of `make_soldier.py`; no third-party content |
-| `raider_rifle.glb` | The raider's rifle with wooden furniture, in the frame of `rifle.glb`; rough form in plain colours | Shapes and texture made by `make_raider_rifle.py` in this folder, with the tools of `make_soldier.py`; no third-party content |
+| `raider_rifle.glb` | The raider's rifle with wooden furniture, in the frame of `rifle.glb`, with a painted 2048 x 2048 texture | Shapes and texture made by `make_raider_rifle.py` in this folder, with the tools of `make_soldier.py`; no third-party content |
 | `arena.glb` | A map for a shooter for two players, 40 x 40 m, with starts, zones and collision meshes; 18 materials with repeating colour textures | Shapes and textures made by `make_arena.py` in this folder; no third-party content |
 
 The reference sheets used for `sedan.glb` and `crossover.glb` were generated with AI by the owner (stated by the owner, 2026-12-26).

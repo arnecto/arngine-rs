@@ -5,8 +5,6 @@ to this file.
 Run: blender --background --factory-startup --python assets/models/make_raider_rifle.py
 With `-- --no-ao` it leaves out the baked shading (faster, for a look at the shapes).
 
-STAGE 1: the rough form. Each part has one plain colour; the painted texture comes later.
-
 Its layout is a common one, not measured from a real make, and it has no marks. Frame and grip are those of the soldier's rifle in
 make_soldier.py, whose tools this script uses: metres, the origin in the middle of the grip, the
 muzzle along +x of the file. So either character can hold either rifle in the same way. To be
@@ -19,17 +17,19 @@ import os
 import sys
 
 import bpy
+import numpy as np
 from mathutils import Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
-from make_soldier import AHEAD, LEFT, SCALE, Mesh, build, export, oval, plate, turn  # noqa: E402
+from make_soldier import (AHEAD, LEFT, SCALE, Mesh, build, bump, cloud, export, grain, layered, noise, oval,  # noqa: E402
+                          plate, turn)
 
 BORE = .080  # height of the barrel's axis
 GAS = .1055  # height of the gas tube's axis
 
 COLOURS = {  # by the name of the island, else by its kind; as in the texture (sRGB)
-    "wood": (.46, .255, .135), "metal": (.205, .21, .22), "black": (.135, .13, .13), "grip": (.27, .165, .105),
+    "wood": (.43, .25, .145), "metal": (.205, .21, .22), "black": (.135, .13, .13), "grip": (.27, .165, .105),
     "magazine": (.245, .235, .225), "bolt": (.50, .50, .49), "cloth": (.60, .52, .39), "bore": (.03, .03, .03),
 }
 
@@ -156,22 +156,226 @@ def raider_rifle():
     return mesh
 
 
-def plain(mesh):
-    """For stage 1: a painter for every island that fills it with the colour of its part."""
-    def painter(colour):
-        def fill(c):
+# The texture. Lengths are metres; x runs along the rifle, z up.
+
+def wood(c, seed=3):
+    """Fibres along the rifle, darker rings, old varnish that is rubbed off at the edges."""
+    everywhere = np.ones(len(c.p))
+    bend = layered(c.p / np.array([.09, .03, .03]), seed + 40, 2) - .5
+    q = c.p + np.stack([0 * bend, bend * .010, bend * .016], 1)
+    rings = layered(q / np.array([.16, .0075, .0075]), seed, 3)
+    fibres = noise(q / np.array([.022, .0009, .0009]), seed + 9)
+    c.shade(everywhere, .45 + 1.10 * rings)
+    c.shade(everywhere, .90 + .20 * fibres)
+    c.paint(np.clip((rings - .60) * 9, 0, 1) * .50, (.22, .105, .05))
+    pores = noise(q / np.array([.009, .0006, .0006]), seed + 17)
+    c.shade(np.clip((pores - .80) * 9, 0, 1), .70)
+    # Rubbed places are paler and dry, dents are dark.
+    bare = np.clip((layered(c.p / .035, seed + 21) - .60) * 5, 0, 1)
+    c.paint(bare * .40, (.62, .42, .26))
+    dents = np.clip((layered(c.p / np.array([.007, .0022, .0022]), seed + 27) - .77) * 14, 0, 1)
+    c.shade(dents, .74)
+    c.lift(dents, -.0004)
+
+
+def scratches(c, amount=.5, colour=(.44, .44, .45), seed=61):
+    for n, axes in enumerate(([.030, .0009, .0009], [.0009, .003, .022])):
+        thin = noise(c.p / np.array(axes), seed + n)
+        where = layered(c.p / .03, seed + 5 + n)
+        c.paint(np.clip((thin - .86) * 14, 0, 1) * np.clip((where - .48) * 6, 0, 1) * amount, colour)
+
+
+def steel(c, rubbed=.8):
+    """Blued steel: bright where hands and holsters rub, brown where it was damp."""
+    grain(c, .07, .0010)
+    cloud(c, .16, .035)
+    rust = np.clip((layered(c.p / .016, 83) - .60) * 6, 0, 1)
+    c.paint(rust * .38, (.30, .175, .10))
+    rub = np.clip(1.25 - c.edge / .0019, 0, 1) * np.clip(2.4 * layered(c.p / .012, 13) - .55, 0, 1)
+    c.paint(rub * rubbed, (.56, .56, .57))
+    scratches(c)
+
+
+def paint_stock(c):
+    wood(c)
+    x = c.p[:, 0]
+    # Darkened by oil where it meets the steel and the hand.
+    c.shade(np.clip((x + .125) / .04, 0, 1), .72)
+    c.shade(np.clip((-.285 - x) / .015, 0, 1), .80)
+
+
+def paint_guard(c):
+    wood(c, 5)
+    x, z, side = c.p[:, 0], c.p[:, 2], np.abs(c.p[:, 1])
+    c.shade(np.clip((.212 - x) / .012, 0, 1), .70)
+    for n in range(3):  # grooves for the fingers
+        groove = c.line(z - .0610 - n * .0085, .0026) * c.box(.224, .300, .02, .09, x, z) * (side > .012)
+        c.lift(groove, -.0018)
+        c.shade(groove, .52)
+
+
+def paint_upper_guard(c):
+    wood(c, 7)
+    x = c.p[:, 0]
+    c.shade(np.clip((.210 - x) / .010, 0, 1), .70)
+    c.shade(np.clip((x - .290) / .016, 0, 1), .62)  # by the heat of the gas tube
+
+
+def paint_grip(c):
+    wood(c, 11)
+    x, z, side = c.p[:, 0], c.p[:, 2], np.abs(c.p[:, 1])
+    field = (side > .009) * c.inside(np.minimum(.022 - z, z + .034))
+    u, v = x + .30 * z + z, x + .30 * z - z
+    lines = np.maximum(c.line(np.mod(u, .0042) - .0021, .0011), c.line(np.mod(v, .0042) - .0021, .0011))
+    c.shade(field * lines, .55)
+    c.lift(field * lines, -.0006)
+    screw = np.hypot(x + .024, c.p[:, 1])
+    c.paint((z < -.050) * c.inside(.0060 - screw), COLOURS["metal"])
+
+
+def paint_receiver(c):
+    steel(c)
+    x, z = c.p[:, 0], c.p[:, 2]
+    # A pressed hollow over the magazine, the spots of welds, the edge of the port.
+    hollow = np.maximum(np.abs(x - .114) - .022, np.abs(z - .0655) - .0062)
+    c.lift(c.inside(-hollow), -.0016)
+    c.shade(c.inside(-hollow), .84)
+    c.shade(c.line(hollow, .0014), 1.35)
+    for spot in (-.055, -.030, -.005, .030, .055):
+        far = np.hypot(x - spot, z - .0835)
+        c.shade(c.line(far - .0030, .0010), .62)
+        c.shade(c.inside(.0026 - far), .86)
+    right = c.n[:, 1] < -.5
+    port = np.maximum(np.abs(x - .064) - .0440, np.abs(z - .088) - .0088)
+    c.shade(right * c.line(port - .0010, .0026), .42)
+    # The arc that the lever has worn into the side.
+    arc = np.hypot(x + .034, z - .067)
+    worn_ = right * np.clip(1 - np.abs(arc - .108) / .0035, 0, 1) * c.box(.03, .10, .052, .080, x, z)
+    c.paint(worn_ * (.35 + .4 * noise(c.p / .004, 5)), (.50, .50, .51))
+    c.shade(c.line(z - .0900, .0012), .60)
+
+
+def paint_cover(c):
+    steel(c, .6)
+    x = np.mod(c.p[:, 0] + .050, .038)
+    between = (c.p[:, 0] > -.052) & (c.p[:, 0] < .080)
+    c.shade(between * (c.line(x + .0004, .0016) + c.line(x - .0146, .0016)), .60)
+    top = np.clip((c.p[:, 2] - .108) / .004, 0, 1) * between * bump(x, .0070, .0040)
+    c.paint(top * (.3 + .6 * noise(c.p / .006, 31)), (.48, .48, .49))
+
+
+def paint_sight_block(c):
+    steel(c)
+    x, z = c.p[:, 0], c.p[:, 2]
+    c.shade(c.line(z - .0945, .0012), .55)
+    pin = np.hypot(x - .186, z - .1010)
+    c.shade(c.line(pin - .0030, .0012), .5)
+
+
+def paint_leaf(c):
+    steel(c, .5)
+    c.paint(c.line(np.mod(c.p[:, 0], .0060) - .0030, .0012) * (c.p[:, 0] > .130) * (c.p[:, 0] < .172), (.62, .61, .57))
+
+
+def paint_bolt(c):
+    grain(c, .08, .0008)
+    c.shade(np.ones(len(c.p)), .88 + .24 * noise(c.p / np.array([.030, .0007, .0007]), 3))
+    cloud(c, .14, .02)
+    x, z = c.p[:, 0], c.p[:, 2]
+    c.shade(c.line(z - .0845, .0010), .55)
+    c.shade(c.line(x - .070, .0014), .45)
+    c.paint(np.clip(1 - c.edge / .0025, 0, 1) * .6, (.16, .15, .14))
+
+
+def paint_lever(c):
+    steel(c, 1.0)
+    c.shade(c.line(np.hypot(c.p[:, 0] + .034, c.p[:, 2] - .067) - .0042, .0014), .5)
+
+
+def paint_magazine(c):
+    steel(c, .5)
+    t = c.b / c.b.max()
+    for n in range(1, 5):  # dents across, pressed between the ribs
+        mark = c.line(c.b - n * .034, .0034) * (np.abs(np.mod(c.a, c.a.max() / 2) / c.a.max() * 2 - .5) < .30)
+        c.shade(mark, .74)
+        c.lift(mark, -.0010)
+    c.shade(c.line(t - .925, .004), .5)
+    rub = np.clip((np.abs(c.p[:, 1]) - .0118) / .001, 0, 1) * np.clip((layered(c.p / .02, 37) - .42) * 4, 0, 1)
+    c.paint(rub * .16, (.47, .46, .44))
+
+
+def paint_cloth(c):
+    c.shade((np.mod(c.a, .0024) < .0009) * 1.0, .82)
+    c.shade((np.mod(c.b, .0024) < .0009) * 1.0, .86)
+    grain(c, .12, .0010)
+    cloud(c, .20, .02)
+    # Creases that follow the turns, dirt on what stands out.
+    crease = layered(np.stack([c.a / .030, c.b / .0040 + c.a / .05, 0 * c.a], 1), 45, 2)
+    c.lift(np.ones(len(c.p)), .0016 * crease)
+    c.paint(np.clip((layered(c.p / .018, 51) - .45) * 3, 0, 1) * .45, (.30, .235, .165))
+
+
+def paint_barrel(c):
+    steel(c, .3)
+    c.shade(np.clip((c.p[:, 0] - .53) / .03, 0, 1), .62)
+
+
+def paint_gas_tube(c):
+    steel(c, .3)
+    c.paint(np.clip(1 - np.abs(c.p[:, 0] - .325) / .03, 0, 1) * .30, (.33, .22, .17))  # colours of heat
+
+
+def paint_muzzle(c):
+    steel(c)
+    x = c.p[:, 0]
+    c.paint(np.clip((x - .570) / .02, 0, 1) * .55, (.09, .085, .08))
+    for n in range(3):
+        c.shade(c.line(x - .5575 - n * .0050, .0014), .5)
+
+
+def paint_butt(c):
+    steel(c)
+    z, y = c.p[:, 2], c.p[:, 1]
+    behind = c.p[:, 0] < -.3055
+    c.shade(behind * c.line(np.mod(z, .0050) - .0025, .0014) * (np.abs(y) < .012), .55)
+    for height in (-.022, .062):
+        far = np.hypot(y, z - height)
+        c.paint(behind * c.inside(.0050 - far), (.33, .33, .335))
+        c.shade(behind * c.inside(.0044 - far) * c.line(y + (z - height) * .4, .0013), .25)
+        c.shade(behind * c.line(far - .0052, .0012), .4)
+
+
+def paint_bore(c):
+    pass
+
+
+PAINTERS = {
+    "receiver": paint_receiver, "cover": paint_cover, "sight block": paint_sight_block, "leaf": paint_leaf, "bolt": paint_bolt,
+    "handle": paint_bolt, "lever": paint_lever, "grip": paint_grip, "magazine": paint_magazine, "stock": paint_stock, "butt": paint_butt,
+    "cloth": paint_cloth, "lower guard": paint_guard, "upper guard": paint_upper_guard, "barrel": paint_barrel, "gas tube": paint_gas_tube,
+    "muzzle": paint_muzzle, "muzzle cap": paint_bore,
+}
+
+
+def painters(mesh):
+    """For every island its painter, which starts with the plain colour of the part."""
+    def ready(name, kind):
+        part = name.removesuffix(" cap").removesuffix(" edge")
+        colour = COLOURS["bore"] if name == "muzzle cap" else COLOURS.get(part, COLOURS[kind])
+        painter = PAINTERS.get(name) or PAINTERS.get(part) or steel
+
+        def work(c):
             c.colour[:] = colour
-        return fill
-    known = {f[2]["name"]: COLOURS.get(f[2]["name"].removesuffix(" cap").removesuffix(" edge"), COLOURS[f[2]["kind"]]) for f in mesh.faces}
-    known["muzzle cap"] = COLOURS["bore"]
-    return {name: painter(colour) for name, colour in known.items()}
+            painter(c)
+        return work
+    return {f[2]["name"]: ready(f[2]["name"], f[2]["kind"]) for f in mesh.faces}
 
 
 def main():
     for old in list(bpy.data.objects):
         bpy.data.objects.remove(old)
     mesh = raider_rifle()
-    obj = build("Raider rifle", mesh, "--no-ao" not in sys.argv, plain(mesh), {})
+    obj = build("Raider rifle", mesh, "--no-ao" not in sys.argv, painters(mesh), {})
     export(obj, os.path.join(os.path.dirname(os.path.abspath(__file__)), "raider_rifle.glb"))
 
 

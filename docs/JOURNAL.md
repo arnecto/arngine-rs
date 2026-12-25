@@ -1900,3 +1900,9 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - AI-agent mistakes (metric 9), found in pictures: the ears of the front sight hung in the air; the sling loop was half inside the cloth.
 - Verification: two builds give the same bytes; seen in Blender from all sides and beside the raider. Not looked at in the engine yet.
 - Open: the owner's remarks on the form; then the painted texture. Not delegated: no engine code.
+
+## 2026-12-26 - the raider's rifle, stage 2 (texture) - main session
+- Done: `raider_rifle.glb` has its painted 2048 x 2048 colour texture: wood with fibres and dents, blued steel with rubbed edges and rust, cloth on the stock. 4,398 triangles, one material; the painters are in `make_raider_rifle.py`.
+- AI-agent mistakes (metric 9), found in pictures: the first dents in the wood looked like worm holes; a rubbed edge wider than the 8 texels that the distance to an edge is counted for made all the steel grey.
+- Verification: two builds give the same bytes; both characters and both rifles seen in `arngine` (the release build of 2026-12-25): 60 fps with vsync on Intel UHD Graphics.
+- Not verified: the rifle in the hands (no skeleton yet). No cargo tests: no engine code changed. Not delegated.
