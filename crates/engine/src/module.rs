@@ -72,6 +72,13 @@ pub mod hash {
     pub use crate::hash::Fnv1a64;
 }
 
+pub mod net {
+    pub use crate::net::{
+        Connection, End, Farewell, Game, HostSetup, MAX_DELAY, MAX_INPUT_BYTES, MAX_SETUP_BYTES,
+        Player, Refusal, Session, Status, Tick,
+    };
+}
+
 pub mod random {
     pub use crate::random::XorShift64Star;
 }

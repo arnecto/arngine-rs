@@ -43,6 +43,7 @@ mod model_collider;
 mod model_library;
 mod model_object;
 pub mod module;
+mod net;
 mod object;
 mod obstacle;
 mod orbit_camera;
