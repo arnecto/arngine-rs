@@ -1893,3 +1893,10 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - AI-agent mistakes (metric 9), found in pictures: the first eyes were wide open and stared; the folds of the scarf were too strong; both shoulder straps shared texels, so the shadow of the radio showed on the side without a radio.
 - Verification: two builds give the same bytes; seen in Blender from four sides and close up; both characters in one level in `arngine` (a release build made earlier the same day): 60 fps with vsync on Intel UHD Graphics.
 - Not verified: the rifle in the raider's hands and the bending of the joints (no skeleton yet). No cargo tests: no engine code changed. Not delegated.
+
+## 2026-12-26 - the raider's rifle, stage 1 (rough form) - main session
+- Done: `assets/models/make_raider_rifle.py` builds `raider_rifle.glb`: 4,398 triangles, 0.90 m long, plain colours. Its origin is in the middle of the grip and the muzzle points along +x, as in `rifle.glb`, so that either character can hold either rifle. Wooden stock and hand guards, open sights, a bent magazine and a strip of cloth round the stock tell it from the soldier's rifle.
+- Also: the branch with the arena and the raider was merged into local `main` on 2026-12-25 (no Rust code in it, no cargo tests run after it).
+- AI-agent mistakes (metric 9), found in pictures: the ears of the front sight hung in the air; the sling loop was half inside the cloth.
+- Verification: two builds give the same bytes; seen in Blender from all sides and beside the raider. Not looked at in the engine yet.
+- Open: the owner's remarks on the form; then the painted texture. Not delegated: no engine code.
