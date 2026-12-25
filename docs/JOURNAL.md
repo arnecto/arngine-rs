@@ -1752,3 +1752,14 @@ Version raised to 0.1.1 (statistics overlay on F3), release notes added. Done in
 - AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace; `--frames` with and without `--demo`; `--shot` pictures at three places, looked at. The demo finishes in about 26 s. Not verified: driving by hand, the UI texts on screen, F1 editing of this level.
 - Gaps of the engine: in the game's `README.md`.
+
+## 2026-12-26 — obstacle course, step 2 (levels, menu, best times) — coder agent
+- Done: three levels (the first one, "Zigzag", "Spiral"), a menu of levels with their best times (mouse, 1-3, W/S and Enter), restart, next level and back to the menu, a pause menu with the same, a table of the five best times of each level in the saved progress (the old `best` value is still read), `--level` for `--frames`, `--shot` and `--demo`. No engine change: levels are switched with `Tick::change_level`, the menus are panels of the game API.
+- Delegated: the whole step, to a coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace (the demo finishes the levels in about 26, 19 and 34 s); `--shot` pictures of the new levels; in a window with posted key messages: menu, choice, pause menu, back to the menu, finish panel, next level. Not verified: the mouse, driving by hand (so the difficulty), F1 editing of the levels.
+- Gaps of the engine: in the game's `README.md`.
