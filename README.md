@@ -76,6 +76,8 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1
 
 This builds `arngine`, `slice` and `wreck-minute` with a static C runtime (into `target/package`) and puts them with the files they load into `dist/arngine`. Copy that folder to another Windows computer and run `arngine.exe`; it needs a GPU supported by wgpu and nothing else installed. Running the script again updates the folder: it keeps the levels that you changed there and leaves alone every file that it did not make. The folder also holds the licences, the third-party notices and a `README.txt`. With `-Zip` the script also writes `dist/arngine-<version>-windows-x64.zip` from the build and the committed files.
 
+The 0.1.1 release was tried on an old PC (GeForce GT 640, 4 GB RAM, Pentium G860): it ran at 60 fps, rendered correctly and showed no errors.
+
 ## Controls in the car scene
 
 | Action | Keys |
