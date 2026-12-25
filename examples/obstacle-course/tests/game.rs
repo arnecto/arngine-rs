@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use engine::{Headless, PlayerId};
-use obstacle_course::{LEVEL, ObstacleCourse, Phase};
+use obstacle_course::{BEST, LEVEL, LEVELS, ObstacleCourse, Phase};
 
 /// More steps than a run of the demo takes.
 const RUN: u32 = 90 * 60;
@@ -168,4 +168,93 @@ fn the_car_drives_up_the_ramp() {
     assert!(highest > rest + 0.6, "{rest} {highest}");
     assert!(furthest < -14.0, "{furthest}");
     fs::remove_dir_all(folder).expect("removed");
+}
+
+#[test]
+fn the_demo_finishes_every_level() {
+    for level in &LEVELS {
+        println!("{}", level.title);
+        let mut game = headless(ObstacleCourse::on(level.file).demo());
+        let (time, record) = finish(&mut game);
+        let (passed, all) = game.game().progress();
+        println!("{} finished in {time:.2} s", level.title);
+        assert!(record && passed == all && all >= 2, "{passed}/{all}");
+        assert_eq!(game.game().times(), [time]);
+    }
+}
+
+/// One press of an action.
+fn press(game: &mut Headless<ObstacleCourse>, action: &str) {
+    assert!(game.hold(PlayerId::FIRST, action, true), "{action}");
+    game.steps(2);
+    game.hold(PlayerId::FIRST, action, false);
+}
+
+#[test]
+fn the_menu_opens_levels_and_the_finish_leads_to_the_next() {
+    let mut game = headless(ObstacleCourse::new().demo().menu());
+    game.steps(60);
+    assert!(game.game().in_menu());
+    assert_eq!(game.game().phase(), Phase::Waiting);
+    // Down and Enter: the second level.
+    press(&mut game, "reverse");
+    press(&mut game, "choose");
+    assert!(!game.game().in_menu());
+    assert_eq!(game.game().level(), LEVELS[1].file);
+    finish(&mut game);
+    press(&mut game, "next");
+    assert_eq!(game.game().level(), LEVELS[2].file);
+    finish(&mut game);
+    // The last level has no next one.
+    press(&mut game, "next");
+    assert_eq!(game.game().level(), LEVELS[2].file);
+    assert!(matches!(game.game().phase(), Phase::Finished { .. }));
+    press(&mut game, "menu");
+    assert!(game.game().in_menu());
+    assert_eq!(game.game().phase(), Phase::Waiting);
+    press(&mut game, "level1");
+    assert!(!game.game().in_menu());
+    assert_eq!(game.game().level(), LEVEL);
+    assert_eq!(game.game().progress(), (0, 2));
+}
+
+#[test]
+fn the_old_best_time_is_the_start_of_the_first_table() {
+    let saves = scratch("old");
+    fs::write(
+        saves.join("save.json"),
+        format!(r#"{{ "version": 1, "values": {{ "{BEST}": 12.5 }} }}"#),
+    )
+    .expect("written");
+    let start = |level| {
+        obstacle_course::program()
+            .saves(&saves)
+            .headless(ObstacleCourse::on(level).demo())
+            .expect("it loads")
+    };
+    assert_eq!(start(LEVELS[1].file).game().times(), [0.0_f32; 0]);
+    let mut game = start(LEVEL);
+    assert_eq!(game.game().times(), [12.5]);
+    let (time, record) = finish(&mut game);
+    assert!(!record);
+    drop(game);
+    assert_eq!(start(LEVEL).game().times(), [12.5, time]);
+    fs::remove_dir_all(saves).expect("removed");
+}
+
+#[test]
+fn a_saved_value_of_the_wrong_kind_is_no_table() {
+    let saves = scratch("kinds");
+    fs::write(
+        saves.join("save.json"),
+        r#"{ "version": 1, "values": { "best": "fast", "times.obstacle-course": true } }"#,
+    )
+    .expect("written");
+    let game = obstacle_course::program()
+        .saves(&saves)
+        .headless(ObstacleCourse::new())
+        .expect("it loads");
+    assert_eq!(game.game().times(), [0.0_f32; 0]);
+    drop(game);
+    fs::remove_dir_all(saves).expect("removed");
 }

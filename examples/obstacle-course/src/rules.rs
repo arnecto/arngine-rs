@@ -1,4 +1,7 @@
-//! The rules that need no world: which zone counts next, and what a best time is.
+//! The rules that need no world: which zone counts next, what a time is and which are the
+//! best ones.
+
+use std::fmt::Write as _;
 
 /// What entering a zone of the course means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,16 +51,68 @@ impl Order {
     }
 }
 
-/// Whether `time` beats the best time there is, if there is one.
-pub fn is_record(best: Option<f32>, time: f32) -> bool {
-    best.is_none_or(|best| time < best)
+/// How many times are kept for a level.
+pub const TIMES: usize = 5;
+
+/// The best times of a level, the shortest first.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Times {
+    times: [f32; TIMES],
+    count: usize,
+}
+
+impl Times {
+    pub fn as_slice(&self) -> &[f32] {
+        &self.times[..self.count]
+    }
+
+    pub fn best(&self) -> Option<f32> {
+        self.as_slice().first().copied()
+    }
+
+    /// Puts a time in its place, behind those that are equal to it. Returns the place, from
+    /// 0 for a new best time; `None` if it is not among the best or is no time.
+    pub fn add(&mut self, time: f32) -> Option<usize> {
+        if !is_time(time) {
+            return None;
+        }
+        let place = self.as_slice().partition_point(|&kept| kept <= time);
+        if place == TIMES {
+            return None;
+        }
+        self.count = (self.count + 1).min(TIMES);
+        self.times.copy_within(place..TIMES - 1, place + 1);
+        self.times[place] = time;
+        Some(place)
+    }
+
+    /// The times as they are saved: seconds with spaces between them.
+    pub fn to_saved(&self) -> String {
+        let mut text = String::new();
+        for (place, time) in self.as_slice().iter().enumerate() {
+            let gap = if place == 0 { "" } else { " " };
+            let _ = write!(text, "{gap}{time}");
+        }
+        text
+    }
+
+    /// Reads what `to_saved` wrote. What is no time is left out.
+    pub fn from_saved(text: &str) -> Self {
+        let mut times = Self::default();
+        for time in text.split_whitespace().filter_map(|word| word.parse().ok()) {
+            times.add(time);
+        }
+        times
+    }
+}
+
+fn is_time(time: f32) -> bool {
+    time.is_finite() && time > 0.0
 }
 
 /// A saved value as a best time: what is no time is none.
 pub fn best_time(saved: Option<f64>) -> Option<f32> {
-    saved
-        .map(|time| time as f32)
-        .filter(|time| time.is_finite() && *time > 0.0)
+    saved.map(|time| time as f32).filter(|&time| is_time(time))
 }
 
 #[cfg(test)]
@@ -78,14 +133,44 @@ mod tests {
     }
 
     #[test]
-    fn only_a_shorter_time_is_a_record_and_nonsense_is_no_time() {
-        assert!(is_record(None, 40.0));
-        assert!(is_record(Some(40.0), 39.0));
-        assert!(!is_record(Some(40.0), 40.0));
-        assert!(!is_record(Some(40.0), 41.0));
+    fn nonsense_is_no_time() {
         assert_eq!(best_time(Some(12.5)), Some(12.5));
-        for wrong in [None, Some(0.0), Some(-3.0), Some(1e300)] {
+        for wrong in [None, Some(0.0), Some(-3.0), Some(1e300), Some(f64::NAN)] {
             assert_eq!(best_time(wrong), None, "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn the_table_keeps_the_five_shortest_times_in_order() {
+        let mut times = Times::default();
+        assert_eq!(times.best(), None);
+        assert_eq!(times.add(30.0), Some(0));
+        assert_eq!(times.add(40.0), Some(1));
+        assert_eq!(times.add(20.0), Some(0));
+        // An equal time is behind the one that was there.
+        assert_eq!(times.add(20.0), Some(1));
+        assert_eq!(times.add(35.0), Some(3));
+        assert_eq!(times.as_slice(), [20.0, 20.0, 30.0, 35.0, 40.0]);
+        assert_eq!(times.add(40.0), None);
+        assert_eq!(times.add(50.0), None);
+        assert_eq!(times.add(25.0), Some(2));
+        assert_eq!(times.as_slice(), [20.0, 20.0, 25.0, 30.0, 35.0]);
+        for wrong in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(times.add(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_saved_table_is_read_again_and_nonsense_in_it_is_left_out() {
+        let mut times = Times::default();
+        for time in [26.1, 25.983334, 31.5] {
+            times.add(time);
+        }
+        assert_eq!(Times::from_saved(&times.to_saved()), times);
+        assert_eq!(Times::from_saved("").as_slice(), [0.0_f32; 0]);
+        assert_eq!(
+            Times::from_saved("9 x -1 NaN inf 8 7 6 5 4").as_slice(),
+            [4.0, 5.0, 6.0, 7.0, 8.0]
+        );
     }
 }

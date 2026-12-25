@@ -1765,3 +1765,13 @@ Version raised to 0.1.1 (statistics overlay on F3), release notes added. Done in
 - Metrics recorded (reference PC, no other compiler running): clean release build 433 s with the crate, 358 s without, so 76 s more; the added crates alone 65 s; a program with scripts is 1.7 MB larger (10.17 against 8.43 MB); an empty call 0.16 us, `game.pose` 1.2 us with two tables and 0.32 us with a vector, lending 0.7 us, 100 ticks with two calls each 0.23 ms, a new machine 0.46 ms. The build times are one run each.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace (774 passed, 1 ignored), the tests of the crate in a debug build too, recorded hashes untouched; a script that moves the wall of the example `gate` gives the hashes of the same game in Rust in every step; `--frames 120` of `slice --car`, `wreck-minute` and `arngine` exit 0. Not verified: Linux, CI (it needs a push; its jobs will compile the C++ too), the build with a static C runtime of `package.ps1`.
 - Open: a plain search for a very long text (`string.find`, `string.split`) cannot be stopped in time; what else later steps have to decide is in section 8 of the plan.
+## 2026-12-26 — obstacle course, step 2 (levels, menu, best times) — coder agent
+- Done: three levels (the first one, "Zigzag", "Spiral"), a menu of levels with their best times (mouse, 1-3, W/S and Enter), restart, next level and back to the menu, a pause menu with the same, a table of the five best times of each level in the saved progress (the old `best` value is still read), `--level` for `--frames`, `--shot` and `--demo`. No engine change: levels are switched with `Tick::change_level`, the menus are panels of the game API.
+- Delegated: the whole step, to a coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace (the demo finishes the levels in about 26, 19 and 34 s); `--shot` pictures of the new levels; in a window with posted key messages: menu, choice, pause menu, back to the menu, finish panel, next level. Not verified: the mouse, driving by hand (so the difficulty), F1 editing of the levels.
+- Gaps of the engine: in the game's `README.md`.
