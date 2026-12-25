@@ -1,0 +1,18 @@
+[package]
+name = "arngine"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["editor"]
+editor = ["engine/editor"]
+
+[[bin]]
+name = "arngine"
+path = "src/main.rs"
+# The program is the editor, so without it there is nothing to build.
+required-features = ["editor"]
+
+[dependencies]
+engine = { path = "../engine", default-features = false }

@@ -114,15 +114,13 @@ pub(super) fn file_controls<S: EditScene>(
     // In a narrow card: a short name field, and icons without words.
     compact: bool,
 ) {
+    let folder = files.folder_name().to_owned();
     let name = TextEdit::singleline(&mut files.name)
         .char_limit(level::MAX_NAME_LEN)
         .hint_text("Scene name")
         .desired_width(if compact { 130.0 } else { NAME_WIDTH });
     ui.add(name).on_hover_ui(|ui| {
-        ui.label(format!(
-            "Scene name, stored as {}/<name>.json",
-            level::DIR_NAME
-        ));
+        ui.label(format!("Scene name, stored as {folder}/<name>.json"));
     });
     // The room is kept without the dot too, so that nothing moves.
     let (rect, response) = ui.allocate_exact_size(vec2(8.0, ROW_HEIGHT), Sense::hover());

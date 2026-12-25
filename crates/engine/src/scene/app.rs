@@ -127,6 +127,15 @@ impl SceneApp {
         Ok(Self::of(Scene::with_modules(modules)?, folders))
     }
 
+    /// Enters edit mode, as E does; nothing if already in it. For a program that opens in
+    /// the editor.
+    #[cfg(feature = "editor")]
+    pub fn start_editing(&mut self) {
+        if !self.editor.active() {
+            self.editor.toggle();
+        }
+    }
+
     /// The scene that the program edits and shows.
     pub fn scene(&self) -> &Scene {
         &self.scene
@@ -949,6 +958,16 @@ mod tests {
         assert!(status.starts_with("RUN"), "{status}");
         app.step(&input);
         assert!(app.scene.world().time() > 0.0);
+    }
+
+    #[test]
+    fn start_editing_enters_edit_mode_once() {
+        let mut app = app();
+        app.start_editing();
+        app.start_editing();
+        assert!(app.editing());
+        app.step(&Input::default());
+        assert_eq!(app.scene.world().time(), 0.0);
     }
 
     #[test]

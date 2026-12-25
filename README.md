@@ -41,6 +41,16 @@ cargo run --release -p slice -- --car --scene scenes/test-thin-front.json
 
 All options: `cargo run --release -p slice -- --help`.
 
+## The engine program
+
+`arngine` is the engine on its own: it opens in the editor on an empty level (ground only).
+
+```sh
+cargo run --release -p arngine
+```
+
+It needs the `assets` folder above the program or the current directory, and saves levels in a `levels` folder beside it. Game logic is written in Rust; there is no scripting. The program builds and edits levels, and will play built-in examples. `--help` lists the options.
+
 ## Controls in the car scene
 
 | Action | Keys |
@@ -85,6 +95,7 @@ The editor is behind the Cargo feature `editor`, on by default. A game that is r
 | `crates/engine` | the engine library: window, input, assets, audio, cameras, world, renderer, levels, editor; it knows no cars |
 | `crates/cars` | the cars, a module on top of the engine: simulation, deformation, drawing, car data and the car scene |
 | `crates/slice` | the program: arguments and the sphere demo (simulation, physics, renderer) |
+| `crates/arngine` | the standalone engine program: the editor on an empty level |
 | `assets` | meshes, shaders, the car list, car data and sounds, loaded at run time |
 | `scenes` | saved crash scenes of the car scene |
 | `docs` | design notes and the development journal |

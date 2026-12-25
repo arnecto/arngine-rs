@@ -1668,3 +1668,14 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
 - Choices: crates are known at the start, so the demo drives one step earlier than before and wins in 20.83 s (20.87 s with that step delayed, which is what was printed before as 20.9 s).
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace clean (703 passed), with the recorded hashes untouched; `wreck-minute --frames 120` exits 0; `--demo --shot` at tick 1320 shows the confetti of the win. Not verified: the editor round trip in a window, driving by hand, resize, Linux.
+
+### 2026-12-25 - standalone engine program, step 1 - coder agent
+- Done: new binary crate `crates/arngine` (depends on `engine` only): a 1280x720 window "arngine" that opens in the editor on an empty level, with `--frames` and `--help`; levels go to `levels` beside `assets` (ignored by git). Engine: `SceneApp::start_editing`; the panel's save and load messages and the name hint name the level folder instead of always `scenes`.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: no new external crate; one new workspace member.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
+- Choices: the binary has `required-features = ["editor"]`, so a build without default features skips it. The asset browser still lists the level folder under `scenes/`, a fixed name of its index.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace; `arngine --frames 120` exits 0; the editor seen in a picture of the window. Not verified: saving and loading by hand in the window, resize, Linux.

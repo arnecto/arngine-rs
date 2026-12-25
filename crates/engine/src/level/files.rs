@@ -131,6 +131,12 @@ impl<S: EditScene> LevelFiles<S> {
         Ok((name, path))
     }
 
+    /// What the level folder is called in the messages: its own name.
+    pub(crate) fn folder_name(&self) -> &str {
+        let name = self.dir.as_deref().and_then(Path::file_name);
+        name.and_then(|name| name.to_str()).unwrap_or(DIR_NAME)
+    }
+
     /// Saves the scene under the name in the field. An existing file other than the one
     /// last loaded or saved here is only replaced by a second Save.
     pub fn save(&mut self, scene: &S, sun: Sun) {
@@ -138,7 +144,7 @@ impl<S: EditScene> LevelFiles<S> {
             Ok(target) => target,
             Err(error) => return self.report(format!("cannot save: {error}"), true),
         };
-        let shown = format!("{DIR_NAME}/{name}.json");
+        let shown = format!("{}/{name}.json", self.folder_name());
         let asked = self.confirm.take();
         if path.exists() && self.current.as_ref() != Some(&name) && asked.as_ref() != Some(&name) {
             self.confirm = Some(name);
@@ -174,7 +180,7 @@ impl<S: EditScene> LevelFiles<S> {
             Ok(target) => target,
             Err(error) => return self.report(format!("cannot load: {error}"), true),
         };
-        let shown = format!("{DIR_NAME}/{name}.json");
+        let shown = format!("{}/{name}.json", self.folder_name());
         match load_file(&path, scene.catalog()) {
             Ok(level) => {
                 let unsaved = self.unsaved(scene, *sun);
@@ -222,6 +228,10 @@ mod tests {
         files.name = "yard".to_string();
         files.save(&scene, sun);
         assert_eq!(files.current(), Some("yard"), "{:?}", files.message());
+        // The message names the folder the file went to.
+        let shown = format!("saved {}/yard.json", files.folder_name());
+        assert_eq!(files.message().map(|message| &message.text), Some(&shown));
+        assert!(shown.contains("arngine-level-files-"), "{shown}");
         let saved = editor::capture(&scene, sun);
         editor.add(&mut scene, ADD_BLOCK, spawn);
         sun.set_angles(200.0, 30.0);
