@@ -24,6 +24,7 @@ mod lattice;
 pub mod paint_damage;
 pub mod panels;
 pub mod parts;
+pub mod players;
 pub mod scene_file;
 pub mod shading;
 pub mod sheet;

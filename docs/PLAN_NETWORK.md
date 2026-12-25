@@ -1,6 +1,6 @@
 # Local (LAN) multiplayer: plan
 
-Status: proposal, written 2026-12-22. Nothing here is implemented. It reads the car scene with several cars, one driven, which is in `main` since `2e6bfe7` (the plan was written against `1c550a2` of that branch).
+Status: written 2026-12-22 as a proposal; the owner took the recommendations of section 9 (lockstep, UDP with repeated inputs, only the host restarts, a typed address; point 3 is still open). Steps 0 to 4 are done (2026-12-25), steps 5 and 6 are not started. Section 10 lists where the code differs from the text, which is otherwise as it was written. It reads the car scene with several cars, one driven, which is in `main` since `2e6bfe7` (the plan was written against `1c550a2` of that branch).
 
 Scope: two players on one local network, one car each, the car scene. Not in scope: the internet (NAT, matchmaking), dedicated servers, more than `MAX_CARS` (4) cars, spectators, joining a running game.
 
@@ -120,3 +120,9 @@ Must wait: the optimisation, LOD and editor plans touch some of the same files; 
 4. **Restart:** may either player restart the scene, or only the host (recommended: host).
 5. **Order of the work:** network now, or after the editor, optimisation and physics work that changes some of the same files (recommended: steps 1 to 4 can start now, step 5 after the editor work).
 6. **Finding the host:** typed address (recommended for now), or a broadcast search later.
+
+## 10. Where the code differs (2026-12-25)
+
+The plan was written before the engine and the cars were two crates. The engine knows no car, so what it has for the network is about bytes only.
+
+**Step 1.** `CarSim::step_inputs` was there already; it takes `[Option<CarInput>; MAX_CARS]` and does not read which car is driven. `PlayerInput` and its byte are in `crates/cars/src/players.rs`, with `Players`: which car each player drives, and the only way a tick with players is run (`Players::step`). It applies the restart, which is that of the first player only, before the tick, as the scene was started: `reset`, then every car's launch. That is `Enter`, not `R`, so that a scene like `test-two-head-on` begins again as it began. `--players <n>` drives n cars of a scene with scripts in one process.

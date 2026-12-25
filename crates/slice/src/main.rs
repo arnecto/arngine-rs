@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use cars::car::{self, CarSim};
+use cars::car::{CarSim, MAX_CARS};
 use cars::car_list;
 use cars::car_model::{self, CarLibrary};
 use cars::car_module::{CarMeasurements, CarModule};
@@ -21,6 +21,7 @@ use cars::car_params::CarFiles;
 use cars::car_profile::{Phase, Profile};
 use cars::car_type::CarType;
 use cars::game::Cars;
+use cars::players::{PlayerInput, Players, scripted_player_input};
 use cars::scene_file::{self, SceneData};
 use engine::module::app::RunReport;
 use engine::module::assets::Folders;
@@ -75,6 +76,9 @@ usage: slice [options]
                               reload; saves the picture after n steps and exits (both
                               needed; not with --headless-hash, --frames or --profile)
   --ticks <n> --headless-hash run n simulation steps without a window, print the state hash
+  --players <n>               drive n cars of the scene, each with a scripted input of its
+                              own: the driven car, then the others in their order (1 to 4,
+                              default 1; needs --car and --headless-hash)
   --help                      print this message";
 
 #[derive(Debug, Default, PartialEq)]
@@ -92,6 +96,7 @@ struct Args {
     profile: bool,
     ticks: Option<u64>,
     headless_hash: bool,
+    players: Option<usize>,
     screenshot: Option<PathBuf>,
     at_tick: Option<u64>,
     help: bool,
@@ -128,6 +133,13 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 parsed.shadow_size = Some(size);
             }
             "--headless-hash" => parsed.headless_hash = true,
+            "--players" => {
+                let players: usize = parse_value(&arg, iter.next())?;
+                if !(1..=MAX_CARS).contains(&players) {
+                    return Err(format!("--players must be 1 to {MAX_CARS}"));
+                }
+                parsed.players = Some(players);
+            }
             "--screenshot" => parsed.screenshot = Some(parse_value(&arg, iter.next())?),
             "--at-tick" => parsed.at_tick = Some(parse_value(&arg, iter.next())?),
             "--help" | "-h" => parsed.help = true,
@@ -167,6 +179,9 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     }
     if parsed.profile && !parsed.car {
         return Err("--profile needs --car".to_string());
+    }
+    if parsed.players.is_some() && !(parsed.car && parsed.headless_hash) {
+        return Err("--players needs --car and --headless-hash".to_string());
     }
     if parsed.scene.is_some() && !parsed.car {
         return Err("--scene needs --car".to_string());
@@ -307,8 +322,20 @@ fn main() -> ExitCode {
             if args.profile {
                 sim.enable_profile();
             }
+            let count = args.players.unwrap_or(1);
+            let players = match Players::of(&sim, count) {
+                Ok(players) => players,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut inputs = [PlayerInput::default(); MAX_CARS];
             for tick in 0..ticks {
-                sim.step(car::scripted_input(tick));
+                for (player, input) in inputs[..count].iter_mut().enumerate() {
+                    *input = scripted_player_input(player, tick);
+                }
+                players.step(&mut sim, &inputs[..count]);
             }
             if let Some(steps) = sim.take_profile() {
                 profile.add(&steps);
@@ -542,6 +569,17 @@ mod tests {
         assert!(headless.expect("valid").profile);
         assert!(parse(&["--profile"]).is_err());
         assert!(parse(&["--profile", "--ticks", "5", "--headless-hash"]).is_err());
+    }
+
+    #[test]
+    fn players_option() {
+        let run = ["--car", "--ticks", "5", "--headless-hash", "--players"];
+        let with = |players: &str| parse(&[&run[..], &[players]].concat());
+        assert_eq!(with("2").expect("valid").players, Some(2));
+        assert!(with("0").is_err());
+        assert!(with("5").is_err());
+        assert!(parse(&["--car", "--players", "2"]).is_err());
+        assert!(parse(&["--ticks", "5", "--headless-hash", "--players", "2"]).is_err());
     }
 
     #[test]
