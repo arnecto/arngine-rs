@@ -26,6 +26,12 @@ impl Accumulator {
         }
         steps
     }
+
+    /// Forgets the time that is due, because a step could not run now. No steps are made up
+    /// for after a stall, however long it was.
+    pub(crate) fn drop_time(&mut self) {
+        self.accumulated = 0.0;
+    }
 }
 
 #[cfg(test)]
@@ -40,5 +46,16 @@ mod tests {
         assert_eq!(acc.advance(1.0), MAX_STEPS_PER_FRAME);
         // Excess was dropped, so a tiny frame runs no steps.
         assert_eq!(acc.advance(0.0), 0);
+    }
+
+    #[test]
+    fn no_time_builds_up_while_steps_cannot_run() {
+        let mut acc = Accumulator::default();
+        for _ in 0..600 {
+            assert!(acc.advance(DT * 1.01) <= 2);
+            acc.drop_time();
+        }
+        assert_eq!(acc.advance(DT * 0.5), 0);
+        assert_eq!(acc.advance(DT * 0.6), 1);
     }
 }

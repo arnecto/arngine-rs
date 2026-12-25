@@ -74,8 +74,8 @@ pub mod hash {
 
 pub mod net {
     pub use crate::net::{
-        Connection, End, Farewell, Game, HostSetup, MAX_DELAY, MAX_INPUT_BYTES, MAX_SETUP_BYTES,
-        Player, Refusal, Session, Status, Tick,
+        Connection, End, Farewell, Game, HostSetup, MAX_DELAY, MAX_DETAIL_BYTES, MAX_INPUT_BYTES,
+        MAX_SETUP_BYTES, Player, Refusal, Session, Status, Tick,
     };
 }
 

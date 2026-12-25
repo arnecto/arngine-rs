@@ -67,6 +67,14 @@ pub trait App {
     /// Runs one fixed step of `time::DT`.
     fn step(&mut self, input: &Input);
 
+    /// Runs one step, unless the program has to wait, for example for the other player of a
+    /// network game. Returns whether it ran. If not, the window forgets the time that is
+    /// due, so that no steps are made up for later, and asks again when the next is due.
+    fn try_step(&mut self, input: &Input) -> bool {
+        self.step(input);
+        true
+    }
+
     /// The step number `tick` of a `--screenshot` run, which takes no input.
     fn scripted_step(&mut self, _tick: u64) {
         self.step(&Input::default());

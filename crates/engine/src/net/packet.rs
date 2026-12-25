@@ -8,21 +8,26 @@ use super::lockstep::MAX_INPUTS;
 
 const MAGIC: [u8; 2] = *b"AN";
 /// Rises with every change of the packets or of the rules of the lockstep.
-pub(super) const PROTOCOL: u8 = 1;
+pub(super) const PROTOCOL: u8 = 2;
 /// More than any packet; it also fits a single frame of every network.
 pub(super) const MAX_PACKET: usize = 512;
 /// The most bytes of one player's input of one tick.
 pub const MAX_INPUT_BYTES: usize = 8;
 /// The most bytes that a host tells the other about the game (`HostSetup::setup`).
 pub const MAX_SETUP_BYTES: usize = 64;
+/// The most bytes that a side tells the other about its state after a difference
+/// (`Session::explain`).
+pub const MAX_DETAIL_BYTES: usize = 256;
 
 const _: () = assert!(32 + MAX_INPUTS as usize * MAX_INPUT_BYTES <= MAX_PACKET);
+const _: () = assert!(32 + MAX_DETAIL_BYTES <= MAX_PACKET);
 
 const HELLO: u8 = 1;
 const REFUSE: u8 = 2;
 const START: u8 = 3;
 const GAME: u8 = 4;
 const FAREWELL: u8 = 5;
+const DETAILS: u8 = 6;
 
 const FLAG_DONE: u8 = 1 << 0;
 const FLAG_REPORT: u8 = 1 << 1;
@@ -82,6 +87,11 @@ pub(super) enum Packet<'a> {
     },
     Game(GamePacket<'a>),
     Farewell(Farewell),
+    /// After a difference: what the sender's state was after `ticks` ticks, for the game.
+    Details {
+        ticks: u32,
+        details: &'a [u8],
+    },
 }
 
 /// See `Lockstep` for the ticks.
@@ -205,6 +215,12 @@ fn body<'a>(kind: u8, reader: &mut Reader<'a>, input_bytes: usize) -> Option<Pac
             (1, ticks) => Some(Packet::Farewell(Farewell::Desync { ticks })),
             _ => None,
         },
+        DETAILS => {
+            let ticks = reader.u32()?;
+            let length = usize::from(u16::from_le_bytes(reader.array()?));
+            let details = reader.take(length)?;
+            (length <= MAX_DETAIL_BYTES).then_some(Packet::Details { ticks, details })
+        }
         _ => None,
     }
 }
@@ -219,6 +235,7 @@ pub(super) fn encode(session: u32, packet: &Packet<'_>, input_bytes: usize, out:
         Packet::Start { .. } => START,
         Packet::Game(_) => GAME,
         Packet::Farewell(_) => FAREWELL,
+        Packet::Details { .. } => DETAILS,
     };
     out.extend([PROTOCOL, kind]);
     out.extend(session.to_le_bytes());
@@ -269,6 +286,12 @@ pub(super) fn encode(session: u32, packet: &Packet<'_>, input_bytes: usize, out:
             };
             out.push(why);
             out.extend(ticks.to_le_bytes());
+        }
+        Packet::Details { ticks, details } => {
+            out.extend(ticks.to_le_bytes());
+            // At most `MAX_DETAIL_BYTES`, which the session has checked.
+            out.extend((details.len() as u16).to_le_bytes());
+            out.extend(details);
         }
     }
 }
@@ -322,6 +345,14 @@ mod tests {
             }),
             Packet::Farewell(Farewell::Quit),
             Packet::Farewell(Farewell::Desync { ticks: 30 }),
+            Packet::Details {
+                ticks: 30,
+                details: &[],
+            },
+            Packet::Details {
+                ticks: 60,
+                details: &[7; MAX_DETAIL_BYTES],
+            },
         ]
     }
 
@@ -381,7 +412,7 @@ mod tests {
             bytes
         };
         broken(&changed(&hello, 0, b'X'));
-        for kind in [0, 6, u8::MAX] {
+        for kind in [0, 7, u8::MAX] {
             broken(&changed(&hello, 3, kind));
         }
         broken(&changed(&encoded(&samples()[1]), 8, 3));
@@ -390,6 +421,11 @@ mod tests {
         start[9] += 1;
         start.push(0);
         broken(&start);
+        // The same of the details.
+        let mut details = encoded(&samples()[12]);
+        details[12] += 1;
+        details.push(0);
+        broken(&details);
         let game = encoded(&samples()[6]);
         broken(&changed(&game, 8, 0b100));
         broken(&changed(&game, 17, u8::MAX));

@@ -2858,6 +2858,7 @@ version = "0.1.1"
 dependencies = [
  "bytemuck",
  "cars",
+ "egui",
  "engine",
  "glam 0.34.3",
  "hecs",

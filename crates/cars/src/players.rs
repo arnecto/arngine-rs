@@ -1,12 +1,16 @@
 //! The players of a scene with several drivers: what each holds in a tick, as one byte, and
 //! which car each drives. A LAN game, an input log and a scripted run all step the scene
 //! through `Players::step`, so that the same bytes give the same run (`docs/PLAN_NETWORK.md`,
-//! section 3).
+//! section 3). What they step is a `Track`: the cars alone, or the scene of the window.
 
 use std::fmt;
 
-use crate::car::{CarSim, MAX_CARS, scripted_input};
+use crate::car::{CarSim, CarsView, MAX_CARS, scripted_input};
+use crate::car_module::CarModule;
+use crate::car_objects::DRIVEN;
 use crate::vehicle::CarInput;
+use engine::module::object::Value;
+use engine::module::scene::SceneApp;
 
 /// What one player does in one tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,6 +69,107 @@ impl PlayerInput {
     }
 }
 
+/// Where players drive. The same scene gives the same run in each.
+pub trait Track {
+    /// The cars, to read.
+    fn view(&self) -> CarsView<'_>;
+
+    /// Puts everything back as the scene started (`SceneData::start`).
+    fn restart(&mut self);
+
+    /// Runs one step with the inputs of the cars, by their index; a car without one coasts.
+    fn advance(&mut self, inputs: [Option<CarInput>; MAX_CARS]);
+
+    /// Lets the user see and hear the car with this index. It is no part of the run.
+    fn watch(&mut self, car: usize);
+
+    /// A hash of what moves besides the cars, if there is something.
+    fn hash_of_others(&self) -> Option<u64> {
+        None
+    }
+}
+
+impl Track for CarSim {
+    fn view(&self) -> CarsView<'_> {
+        self.into()
+    }
+
+    fn restart(&mut self) {
+        self.reset();
+        self.launch_all();
+    }
+
+    fn advance(&mut self, inputs: [Option<CarInput>; MAX_CARS]) {
+        self.step_inputs(inputs);
+    }
+
+    fn watch(&mut self, car: usize) {
+        self.set_driven(car);
+    }
+}
+
+/// The engine's scene in its window, which has the cars.
+pub struct SceneTrack(SceneApp);
+
+impl SceneTrack {
+    /// An error if the scene has no cars.
+    pub fn new(app: SceneApp) -> Result<Self, String> {
+        match app.scene().module::<CarModule>() {
+            Some(_) => Ok(Self(app)),
+            None => Err("the scene does not run on the cars".to_string()),
+        }
+    }
+
+    pub fn app(&self) -> &SceneApp {
+        &self.0
+    }
+
+    /// The program, to draw and to look around. Its scene changes only by the steps.
+    pub fn app_mut(&mut self) -> &mut SceneApp {
+        &mut self.0
+    }
+
+    fn module_mut(&mut self) -> &mut CarModule {
+        let module = self.0.scene_mut().module_mut::<CarModule>();
+        module
+            .expect("checked by `new`; a scene keeps its modules")
+            .0
+    }
+}
+
+impl Track for SceneTrack {
+    fn view(&self) -> CarsView<'_> {
+        let module = self.0.scene().module::<CarModule>();
+        let (module, world) = module.expect("checked by `new`; a scene keeps its modules");
+        module.view(world)
+    }
+
+    fn restart(&mut self) {
+        let scene = self.0.scene_mut();
+        scene.reset();
+        scene.begin();
+    }
+
+    fn advance(&mut self, inputs: [Option<CarInput>; MAX_CARS]) {
+        self.module_mut().drive_all(inputs);
+        self.0.scene_mut().advance();
+    }
+
+    fn watch(&mut self, car: usize) {
+        let cars = &self.view().layout().cars;
+        if let Some(id) = cars.get(car).map(|car| car.id.object()) {
+            // The layout of the scene has it as well, so a restart keeps it.
+            let scene = self.0.scene_mut();
+            scene.set_value(id, DRIVEN, Value::Flag(true));
+        }
+    }
+
+    fn hash_of_others(&self) -> Option<u64> {
+        let scene = self.0.scene();
+        (!scene.world().loose().is_empty()).then(|| scene.state_hash())
+    }
+}
+
 /// Which car each player drives, for one scene. The cars without a player coast.
 ///
 /// The driven car of the scene (`CarSim::set_driven`) is only the one that is seen and
@@ -102,24 +207,28 @@ impl fmt::Display for PlayersError {
 impl std::error::Error for PlayersError {}
 
 impl Players {
-    /// `count` players in the cars of `sim`: the first in the driven car, the others in the
+    /// `count` players in `cars`: the first in the driven car, the others in the
     /// rest in their order.
-    pub fn of(sim: &CarSim, count: usize) -> Result<Self, PlayersError> {
-        let driven = sim.driven_index();
-        let others = (0..sim.car_count()).filter(|&index| index != driven);
+    pub fn of<'a>(cars: impl Into<CarsView<'a>>, count: usize) -> Result<Self, PlayersError> {
+        let all = cars.into();
+        let driven = all.driven_index();
+        let others = (0..all.car_count()).filter(|&index| index != driven);
         let cars: Vec<usize> = std::iter::once(driven).chain(others).take(count).collect();
         if cars.len() != count {
             return Err(PlayersError::Count {
                 players: count,
-                cars: sim.car_count(),
+                cars: all.car_count(),
             });
         }
-        Self::with_cars(sim, cars)
+        Self::with_cars(all, cars)
     }
 
-    /// The players in `cars` (indices, by player) of `sim`.
-    pub fn with_cars(sim: &CarSim, cars: Vec<usize>) -> Result<Self, PlayersError> {
-        let there = sim.car_count();
+    /// The players in `cars` (indices, by player) of `all`.
+    pub fn with_cars<'a>(
+        all: impl Into<CarsView<'a>>,
+        cars: Vec<usize>,
+    ) -> Result<Self, PlayersError> {
+        let there = all.into().car_count();
         if cars.is_empty() || cars.len() > there {
             return Err(PlayersError::Count {
                 players: cars.len(),
@@ -142,12 +251,10 @@ impl Players {
         &self.cars
     }
 
-    /// Runs one step of `sim` with the input of each player.
-    pub fn step(&self, sim: &mut CarSim, inputs: &[PlayerInput]) {
+    /// Runs one step on `track` with the input of each player.
+    pub fn step(&self, track: &mut impl Track, inputs: &[PlayerInput]) {
         if inputs.first().is_some_and(|first| first.restart) {
-            // As the scene started (`SceneData::start`).
-            sim.reset();
-            sim.launch_all();
+            track.restart();
         }
         let mut by_car = [None; MAX_CARS];
         for (&car, input) in self.cars.iter().zip(inputs) {
@@ -155,7 +262,7 @@ impl Players {
                 *slot = Some(input.car);
             }
         }
-        sim.step_inputs(by_car);
+        track.advance(by_car);
     }
 }
 

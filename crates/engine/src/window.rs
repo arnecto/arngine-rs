@@ -195,7 +195,10 @@ impl Runner {
         let seconds = elapsed.map_or(0.0, |d| d.as_secs_f32());
         let steps = self.accumulator.advance(seconds);
         for _ in 0..steps {
-            self.app.step(&self.input);
+            if !self.app.try_step(&self.input) {
+                self.accumulator.drop_time();
+                break;
+            }
         }
         self.input.advance(seconds);
         self.app.update(&self.input, seconds);

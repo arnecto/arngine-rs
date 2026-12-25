@@ -1,24 +1,24 @@
-//! Runs of the car scene without a window, with an input for each player in every tick:
-//! scripted, or from an input log (`--record`, `--replay`).
+//! Runs of the car scene with an input for each player in every tick: scripted, from an
+//! input log (`--record`, `--replay`), or those of a network game (`net_run`).
 
 use std::path::Path;
 
 use cars::car::state::Component;
-use cars::car::{CarSim, MAX_CARS};
+use cars::car::{CarSim, CarsView, MAX_CARS};
 use cars::input_log::{HASH_EVERY, InputLog, Sample, sample};
-use cars::players::{PlayerInput, Players, scripted_player_input};
+use cars::players::{PlayerInput, Players, Track, scripted_player_input};
 use cars::scene_file::SceneData;
 
 /// A scene that runs, and what is written down of it.
-pub struct CarRun {
-    pub sim: CarSim,
+pub struct CarRun<T = CarSim> {
+    pub sim: T,
     pub players: Players,
     pub log: Option<InputLog>,
 }
 
-impl CarRun {
+impl<T: Track> CarRun<T> {
     /// A run of `sim`, which has just started, with the players in their cars.
-    pub fn new(sim: CarSim, players: Players) -> Self {
+    pub fn new(sim: T, players: Players) -> Self {
         Self {
             sim,
             players,
@@ -40,7 +40,7 @@ impl CarRun {
             // A tick number of the network, so a run of a log is no longer than one.
             let ticks = log.ticks() as u32;
             if ticks.is_multiple_of(HASH_EVERY) {
-                log.add_sample(sample(&self.sim, ticks));
+                log.add_sample(sample(self.sim.view(), ticks));
             }
         }
     }
@@ -48,7 +48,7 @@ impl CarRun {
     /// The state now, which goes into the log as well if it is recorded.
     pub fn sample_now(&mut self) -> Sample {
         let ticks = self.log.as_ref().map_or(0, |log| log.ticks() as u32);
-        let now = sample(&self.sim, ticks);
+        let now = sample(self.sim.view(), ticks);
         if let Some(log) = &mut self.log
             && log.sample(ticks).is_none()
         {
@@ -90,7 +90,7 @@ pub struct Replay {
 /// Runs the first `ticks` ticks of `log`, at most all, in `sim`, which was started with its
 /// scene.
 pub fn replay(sim: &mut CarSim, log: &InputLog, ticks: u64) -> Result<Replay, String> {
-    let players = Players::with_cars(sim, log.cars().to_vec()).map_err(|e| e.to_string())?;
+    let players = Players::with_cars(&*sim, log.cars().to_vec()).map_err(|e| e.to_string())?;
     let mut result = Replay {
         ticks: log
             .ticks()
@@ -138,14 +138,20 @@ pub fn replay_report(sim: &CarSim, replay: &Replay) -> String {
         "replay: {ticks} ticks, the state differs from the log after {} ticks:",
         difference.ticks
     );
-    for car in 0..sim.car_count() {
-        let parts = difference.parts.iter().filter(|(at, _)| *at == car);
-        let parts: Vec<&str> = parts.map(|(_, part)| part.name()).collect();
-        if !parts.is_empty() {
-            text += &format!("\n  {}: {}", sim.car_name(car), parts.join(", "));
-        }
+    for line in part_lines(sim.view(), &difference.parts) {
+        text += &format!("\n  {line}");
     }
     text
+}
+
+/// A line for each car that has something in `parts`, with what it is.
+pub fn part_lines(cars: CarsView<'_>, parts: &[(usize, Component)]) -> Vec<String> {
+    let lines = (0..cars.car_count()).filter_map(|car| {
+        let of_car = parts.iter().filter(|(at, _)| *at == car);
+        let names: Vec<&str> = of_car.map(|(_, part)| part.name()).collect();
+        (!names.is_empty()).then(|| format!("{}: {}", cars.car_name(car), names.join(", ")))
+    });
+    lines.collect()
 }
 
 /// Writes `log` to `path` and says so.

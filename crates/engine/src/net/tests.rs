@@ -268,6 +268,66 @@ fn different_states_end_the_game_on_both_sides() {
     assert_eq!(pair.run(), [End::Desync { ticks: 95 }; 2]);
 }
 
+/// Each side gets what the other says of its state, through losses, and only then.
+#[test]
+fn after_a_difference_each_side_is_told_the_state_of_the_other() {
+    let mut pair = Pair::new(2, 500, Air::new(5, 0.4, 4));
+    pair.toys[0].wrong_at = Some(100);
+    pair.connect();
+    pair.sessions[0].explain(&[1]);
+    assert_eq!(pair.run(), [End::Desync { ticks: 120 }; 2]);
+    let own = [vec![1, 2, 3], vec![9; MAX_DETAIL_BYTES]];
+    for (session, details) in pair.sessions.iter_mut().zip(&own) {
+        assert_eq!(session.explained(), None);
+        session.explain(&[0; MAX_DETAIL_BYTES + 1]);
+        session.explain(details);
+        // Another's word, or one about another tick, does not count.
+        let mut bytes = Vec::new();
+        for (ticks, from) in [(120, STRANGER), (90, session.other().expect("there"))] {
+            let packet = Packet::Details {
+                ticks,
+                details: &[4],
+            };
+            encode(NUMBER, &packet, 1, &mut bytes);
+            session.receive(from, &bytes, pair.now);
+        }
+    }
+    for _ in 0..200 {
+        pair.frame_of(0);
+        pair.frame_of(1);
+        pair.pass();
+    }
+    assert_eq!(pair.sessions[0].explained(), Some(&own[1][..]));
+    assert_eq!(pair.sessions[1].explained(), Some(&own[0][..]));
+    // After some seconds it is quiet.
+    pair.now += Duration::from_secs(3);
+    pair.sessions[0].send(pair.now, &mut |_, _| panic!("it still speaks"));
+}
+
+#[test]
+fn the_round_trip_and_the_silence_are_measured() {
+    let mut pair = Pair::new(6, 5000, Air::new(1, 0.0, 0));
+    assert_eq!(pair.sessions[0].round_trip(), None);
+    pair.connect();
+    for _ in 0..200 {
+        pair.frame_of(0);
+        pair.frame_of(1);
+        pair.pass();
+    }
+    // The joiner is asked last in a frame, so it has its answer in the next one.
+    let trips = pair.sessions.each_ref().map(Session::round_trip);
+    for trip in trips.map(|trip| trip.expect("measured")) {
+        assert!(trip <= 2 * FRAME, "{trips:?}");
+    }
+    assert!(trips[1] >= Some(FRAME), "{trips:?}");
+    assert!(pair.sessions[0].silence() <= FRAME);
+    for _ in 0..60 {
+        pair.frame_of(0);
+        pair.pass();
+    }
+    assert!(pair.sessions[0].silence() > 50 * FRAME);
+}
+
 #[test]
 fn a_side_waits_for_the_other_and_goes_on() {
     let mut pair = Pair::new(2, 500, Air::new(1, 0.0, 0));

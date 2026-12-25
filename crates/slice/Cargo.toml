@@ -13,6 +13,7 @@ editor = ["cars/editor"]
 cars = { path = "../cars", default-features = false }
 engine = { path = "../engine", default-features = false }
 bytemuck = { workspace = true }
+egui = { workspace = true }
 glam = { workspace = true }
 hecs = { workspace = true }
 rapier3d = { workspace = true }

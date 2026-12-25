@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use super::lockstep::{Lockstep, MAX_DELAY, Tick};
 use super::packet::{
-    Farewell, GamePacket, MAX_INPUT_BYTES, Packet, Refusal, Report, Unreadable, decode, encode,
+    Farewell, GamePacket, MAX_DETAIL_BYTES, MAX_INPUT_BYTES, Packet, Refusal, Report, Unreadable,
+    decode, encode,
 };
 
 /// Between two requests to play.
@@ -20,6 +21,9 @@ const LOST_AFTER: Duration = Duration::from_secs(5);
 const LINGER: Duration = Duration::from_secs(1);
 /// The last packet of a session is not repaired by a later one, so it goes out this often.
 const LAST_COPIES: usize = 3;
+/// For so long after a difference a side says what its state was, and so often.
+const EXPLAIN_FOR: Duration = Duration::from_secs(3);
+const EXPLAIN_EVERY: Duration = Duration::from_millis(100);
 /// How many hashes wait for that of the other side.
 const REPORTS_KEPT: usize = 8;
 
@@ -129,7 +133,15 @@ pub struct Session<const N: usize> {
     refused: Option<(SocketAddr, Refusal)>,
     /// The last packet of the session, still to be sent.
     last_words: Option<Vec<u8>>,
+    /// After a difference: what this side says of its state, and what the other said.
+    details: Option<Details>,
+    other_details: Option<Vec<u8>>,
     buffer: Vec<u8>,
+}
+
+struct Details {
+    packet: Vec<u8>,
+    until: Instant,
 }
 
 enum Stage<const N: usize> {
@@ -154,6 +166,9 @@ struct Play<const N: usize> {
     /// Since when this side has run its last tick.
     finished: Option<Instant>,
     other_done: bool,
+    /// An input on its way, as the end of the ticks that have one, and since when.
+    probe: Option<(u32, Instant)>,
+    round_trip: Option<Duration>,
 }
 
 impl<const N: usize> Play<N> {
@@ -168,6 +183,8 @@ impl<const N: usize> Play<N> {
             agreed: None,
             finished: None,
             other_done: false,
+            probe: None,
+            round_trip: None,
         }
     }
 
@@ -200,7 +217,28 @@ impl<const N: usize> Play<N> {
         Ok(())
     }
 
-    fn take(&mut self, packet: &GamePacket<'_>, game: &Game<N>) -> Result<bool, End> {
+    /// Notes that a packet with all inputs that the other lacks goes out.
+    fn time_input(&mut self, now: Instant) {
+        let given = self.lockstep.mine_end();
+        if self.probe.is_none() && given > self.lockstep.other_needs() {
+            self.probe = Some((given, now));
+        }
+    }
+
+    /// Notes what the other has by now.
+    fn time_answer(&mut self, now: Instant) {
+        if let Some((given, at)) = self.probe
+            && self.lockstep.other_needs() >= given
+        {
+            let took = now.saturating_duration_since(at);
+            // A running average, so that it can be read.
+            let average = self.round_trip.map_or(took, |last| (last * 7 + took) / 8);
+            self.round_trip = Some(average);
+            self.probe = None;
+        }
+    }
+
+    fn take(&mut self, packet: &GamePacket<'_>, game: &Game<N>, now: Instant) -> Result<bool, End> {
         let inputs = packet.inputs.as_chunks::<N>().0;
         // The other side can be this far ahead (`lockstep`).
         let ahead = self.lockstep.ticks() + u32::from(MAX_DELAY) + 1;
@@ -210,6 +248,7 @@ impl<const N: usize> Play<N> {
         {
             return Ok(false);
         }
+        self.time_answer(now);
         self.other_done |= packet.done;
         if let Some(report) = packet.report
             && self.theirs.back().is_none_or(|b| report.ticks > b.ticks)
@@ -281,6 +320,8 @@ impl<const N: usize> Session<N> {
             refusing: None,
             refused: None,
             last_words: None,
+            details: None,
+            other_details: None,
             buffer: Vec::new(),
         }
     }
@@ -306,6 +347,52 @@ impl<const N: usize> Session<N> {
     /// The address of the other side, once there is one.
     pub fn other(&self) -> Option<SocketAddr> {
         self.other
+    }
+
+    /// How long this side has heard nothing from the other in a game that is on. After
+    /// some seconds of it the other is lost.
+    pub fn silence(&self) -> Duration {
+        match self.stage {
+            Stage::Playing(_) => self.now.saturating_duration_since(self.heard),
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// How long it takes from sending an input until the other is heard to have it, on
+    /// average: twice the way, and the waits for the next frame of both programs.
+    pub fn round_trip(&self) -> Option<Duration> {
+        match &self.stage {
+            Stage::Playing(play) => play.round_trip,
+            _ => None,
+        }
+    }
+
+    /// After a difference (`End::Desync`): tells the other side what the state of this one
+    /// was, at most `MAX_DETAIL_BYTES` that only the game understands. It is sent while the
+    /// session is polled, for some seconds. Nothing happens at any other time, or with more
+    /// bytes.
+    pub fn explain(&mut self, details: &[u8]) {
+        if let Stage::Ended(End::Desync { ticks }) = self.stage
+            && details.len() <= MAX_DETAIL_BYTES
+        {
+            let mut packet = Vec::new();
+            encode(
+                self.number,
+                &Packet::Details { ticks, details },
+                N,
+                &mut packet,
+            );
+            self.details = Some(Details {
+                packet,
+                until: self.now + EXPLAIN_FOR,
+            });
+            self.sent = None;
+        }
+    }
+
+    /// What the other side gave to `explain`, once it is here. It can be anything.
+    pub fn explained(&self) -> Option<&[u8]> {
+        self.other_details.as_deref()
     }
 
     /// Whom this host refused since the last call, and why.
@@ -415,6 +502,12 @@ impl<const N: usize> Session<N> {
         self.now = now;
         let known = self.other == Some(from);
         match (decode(bytes, N), &mut self.stage) {
+            (
+                Ok((number, Packet::Details { ticks, details })),
+                Stage::Ended(End::Desync { ticks: own }),
+            ) if known && number == self.number && ticks == *own => {
+                self.other_details.get_or_insert_with(|| details.to_vec());
+            }
             (Err(Unreadable::Broken), _) | (_, Stage::Ended(_)) => {}
             (Err(Unreadable::OtherVersion { session }), Stage::Connecting) => match self.player {
                 Player::Host => self.refuse(from, session, Refusal::Protocol),
@@ -437,7 +530,7 @@ impl<const N: usize> Session<N> {
                     // It has not heard that the game is on.
                     Packet::Hello { .. } if self.player == Player::Host => play.start_due = true,
                     Packet::Start { .. } if self.player == Player::Joiner => {}
-                    Packet::Game(packet) => match play.take(&packet, &self.game) {
+                    Packet::Game(packet) => match play.take(&packet, &self.game, now) {
                         Ok(true) => {}
                         Ok(false) => return,
                         Err(end) => self.differ(end),
@@ -589,8 +682,13 @@ impl<const N: usize> Session<N> {
                 if !(std::mem::take(&mut play.news) || due(REPEAT_EVERY)) {
                     return;
                 }
+                play.time_input(now);
                 self.write_game_packet();
             }
+            Stage::Ended(_) if due(EXPLAIN_EVERY) => match &self.details {
+                Some(details) if now <= details.until => self.buffer.clone_from(&details.packet),
+                _ => return,
+            },
             _ => return,
         }
         out(other, &self.buffer);

@@ -54,7 +54,8 @@ impl<const N: usize> Lockstep<N> {
         }
     }
 
-    fn mine_end(&self) -> u32 {
+    /// The first tick for which this side has given no input yet.
+    pub(super) fn mine_end(&self) -> u32 {
         self.mine_from + self.mine.len() as u32
     }
 
@@ -130,6 +131,11 @@ impl<const N: usize> Lockstep<N> {
     /// The next tick to run: how many have run.
     pub(super) fn ticks(&self) -> u32 {
         self.tick
+    }
+
+    /// The first tick for which the other lacks this side's input, as far as is known.
+    pub(super) fn other_needs(&self) -> u32 {
+        self.other_needs
     }
 
     /// Whether the other has what it needs to run as many ticks as this side has.

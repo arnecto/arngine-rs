@@ -12,13 +12,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::car::state::{CarHashes, Component, StateHashes};
-use crate::car::{CarSim, MAX_CARS};
+use crate::car::{CarsView, MAX_CARS};
 use crate::car_list;
 use crate::car_type::CarType;
 use crate::players::PlayerInput;
 use crate::scene_file::SceneData;
 use engine::module::hash::Fnv1a64;
 use engine::module::level::LevelError;
+use engine::module::scene::Scene;
 
 /// Ticks between two hashes of the state: twice a second.
 pub const HASH_EVERY: u32 = 30;
@@ -300,31 +301,56 @@ pub fn content_hash(assets: Option<&Path>, scene: &SceneData) -> Result<u64, Lev
         if !scene.cars.iter().any(|car| car.car_type == car_type) {
             continue;
         }
-        for (file, is_text) in [(car_type.model_file(), false), (car_type.data_file(), true)] {
-            let bytes = assets.and_then(|dir| fs::read(dir.join(file)).ok());
-            hasher.write(&[u8::from(bytes.is_some())]);
-            let mut bytes = bytes.unwrap_or_default();
-            if is_text {
-                bytes.retain(|&byte| byte != b'\r');
-            }
-            hasher.write(&(bytes.len() as u64).to_le_bytes());
-            hasher.write(&bytes);
-        }
+        write_file(&mut hasher, assets, car_type.model_file(), false);
+        write_file(&mut hasher, assets, car_type.data_file(), true);
     }
     Ok(hasher.finish())
 }
 
-/// The state of `sim` after `ticks` ticks.
-pub fn sample(sim: &CarSim, ticks: u32) -> Sample {
+/// Writes whether there is a `file` in `assets`, and what is in it, to `hasher`.
+fn write_file(hasher: &mut Fnv1a64, assets: Option<&Path>, file: impl AsRef<Path>, is_text: bool) {
+    let bytes = assets.and_then(|dir| fs::read(dir.join(file)).ok());
+    hasher.write(&[u8::from(bytes.is_some())]);
+    let mut bytes = bytes.unwrap_or_default();
+    if is_text {
+        bytes.retain(|&byte| byte != b'\r');
+    }
+    hasher.write(&(bytes.len() as u64).to_le_bytes());
+    hasher.write(&bytes);
+}
+
+/// `content`, the `content_hash` of a scene, for a run in the engine's scene, which has the
+/// models of the level as well: with the files of the models from `assets`, if there are any.
+/// What a model file refers to in other files is not read.
+pub fn content_with_models(content: u64, scene: &Scene, assets: Option<&Path>) -> u64 {
+    let objects = scene.capture();
+    let models = objects.iter().filter_map(|object| object.values.model());
+    let mut paths: Vec<&str> = models.map(|model| &*model.path).collect();
+    if paths.is_empty() {
+        return content;
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    let mut hasher = Fnv1a64::new();
+    hasher.write(&content.to_le_bytes());
+    for path in paths {
+        write_file(&mut hasher, assets, path, false);
+    }
+    hasher.finish()
+}
+
+/// The state of `cars` after `ticks` ticks.
+pub fn sample<'a>(cars: impl Into<CarsView<'a>>, ticks: u32) -> Sample {
     Sample {
         ticks,
-        hashes: sim.component_hashes(),
+        hashes: cars.into().component_hashes(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::car::CarSim;
     use crate::players::{Players, scripted_player_input};
     use engine::module::sun::Sun;
 

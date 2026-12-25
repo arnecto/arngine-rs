@@ -25,5 +25,5 @@ mod tests;
 
 pub use connection::Connection;
 pub use lockstep::{MAX_DELAY, Tick};
-pub use packet::{Farewell, MAX_INPUT_BYTES, MAX_SETUP_BYTES, Refusal};
+pub use packet::{Farewell, MAX_DETAIL_BYTES, MAX_INPUT_BYTES, MAX_SETUP_BYTES, Refusal};
 pub use session::{End, Game, HostSetup, Player, Session, Status};

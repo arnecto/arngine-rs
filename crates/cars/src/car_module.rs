@@ -63,7 +63,7 @@ pub(crate) const BINDINGS: [Binding; 5] = [
 #[cfg(feature = "editor")]
 const SPEED_STEP_KMH: i32 = 10;
 
-pub(crate) fn car_input(input: &Input) -> CarInput {
+pub fn car_input(input: &Input) -> CarInput {
     CarInput {
         throttle: input.down(THROTTLE),
         reverse: input.down(REVERSE),
@@ -176,6 +176,11 @@ impl CarModule {
     /// Where everything of the cars stands after a reset; without the obstacles.
     pub fn layout<'a>(&'a self, world: &'a World) -> &'a Layout {
         self.view(world).layout()
+    }
+
+    /// Holds `inputs`, by the index of the car, in the coming step; a car without one coasts.
+    pub(crate) fn drive_all(&mut self, inputs: [Option<CarInput>; MAX_CARS]) {
+        self.commands = inputs;
     }
 
     /// Holds `input` in the driven car in the coming step.

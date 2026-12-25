@@ -5,16 +5,17 @@
 
 mod car_run;
 mod net_run;
+mod net_window;
 mod physics;
 mod renderer;
 mod sim;
 mod sound_binding;
 mod sphere;
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cars::car::{CarSim, MAX_CARS};
 use cars::car_list;
@@ -24,8 +25,8 @@ use cars::car_params::CarFiles;
 use cars::car_profile::{Phase, Profile};
 use cars::car_type::CarType;
 use cars::game::Cars;
-use cars::input_log::{InputLog, content_hash};
-use cars::players::Players;
+use cars::input_log::{InputLog, content_hash, content_with_models};
+use cars::players::{Players, SceneTrack, Track};
 use cars::scene_file::{self, SceneData};
 use engine::module::app::RunReport;
 use engine::module::assets::Folders;
@@ -39,9 +40,13 @@ use engine::module::sun::Sun;
 use engine::module::window::{self, Screenshot, WindowConfig};
 
 use crate::car_run::CarRun;
-use crate::net_run::{NetRun, Side};
+use crate::net_run::{ENDLESS, NetRun, PATIENCE, Side};
+use crate::net_window::{DEFAULT_PORT, NetApp, NetReport, Options};
 use crate::sim::{DEFAULT_ENTITIES, Simulation};
 use crate::sphere::SphereDemo;
+
+/// The scene of a network game without `--scene`, in the folder of scenes.
+const NET_SCENE: &str = "lan.json";
 
 const USAGE: &str = "\
 usage: slice [options]
@@ -88,20 +93,29 @@ usage: slice [options]
                               own: the driven car, then the others in their order (1 to 4,
                               default 1; needs --car and --headless-hash)
   --record <path>             write the scene, the inputs and hashes of the state to an
-                              input log (needs --car and --headless-hash)
+                              input log (needs --car and --headless-hash, or a network game)
   --replay <path>             run an input log again and compare the hashes in it; exits
                               with 1 if one differs (needs --car and --headless-hash; not
                               with --scene, --car-type or --players, which the log has;
                               --ticks runs only the first n)
-  --net-host <port>           play over the local network: wait for the other side on this
-                              UDP port, or on <address>:<port> (127.0.0.1:<port> is reached
-                              from this computer only). Both sides start the same scene of
-                              two cars or more and run --ticks <n> ticks; this one drives
-                              the driven car, the other the next, each with its scripted
-                              input (needs --car, --ticks and --headless-hash)
-  --net-join <address>:<port> play with the host there
+  --net-host <port>           play for two over the local network: wait for the other side on
+                              this UDP port, or on <address>:<port> (127.0.0.1:<port> is
+                              reached from this computer only). Both sides need the same
+                              program file and the same --scene, one of two cars or more
+                              (default scenes/lan.json); the host drives its driven car, the
+                              other side the next. --car is implied. Keys: as in the car
+                              scene, but only the host restarts (R), Esc opens a menu, and
+                              there is no editor
+  --net-join <address>[:<port>]
+                              play with the host there (port 47000 if none is given)
   --net-delay <ticks>         ticks from an input to its effect, for both sides (0 to 15,
                               default 2; needs --net-host)
+  --ticks <n>                 in a network game: end it after n ticks, print the state hash
+                              and exit; both sides need the same n
+  --scripted                  in the window of a network game, for checks: each player's
+                              scripted input in place of the keys. With --headless-hash,
+                              which needs --ticks, a network game has no window and is
+                              always scripted
   --help                      print this message";
 
 #[derive(Debug, Default, PartialEq)]
@@ -125,6 +139,7 @@ struct Args {
     net_host: Option<SocketAddr>,
     net_join: Option<SocketAddr>,
     net_delay: Option<u8>,
+    scripted: bool,
     screenshot: Option<PathBuf>,
     at_tick: Option<u64>,
     help: bool,
@@ -171,7 +186,7 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
             "--record" => parsed.record = Some(parse_value(&arg, iter.next())?),
             "--replay" => parsed.replay = Some(parse_value(&arg, iter.next())?),
             "--net-host" => parsed.net_host = Some(parse_host(iter.next())?),
-            "--net-join" => parsed.net_join = Some(parse_value(&arg, iter.next())?),
+            "--net-join" => parsed.net_join = Some(parse_join(iter.next())?),
             "--net-delay" => {
                 let delay: u8 = parse_value(&arg, iter.next())?;
                 if delay > MAX_DELAY {
@@ -179,17 +194,20 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
                 }
                 parsed.net_delay = Some(delay);
             }
+            "--scripted" => parsed.scripted = true,
             "--screenshot" => parsed.screenshot = Some(parse_value(&arg, iter.next())?),
             "--at-tick" => parsed.at_tick = Some(parse_value(&arg, iter.next())?),
             "--help" | "-h" => parsed.help = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    let net = parsed.net_host.is_some() || parsed.net_join.is_some();
+    parsed.car |= net;
     if parsed.headless_hash && parsed.ticks.is_none() && parsed.replay.is_none() {
         return Err("--headless-hash needs --ticks <n>".to_string());
     }
-    if parsed.ticks.is_some() && !parsed.headless_hash {
-        return Err("--ticks is only used with --headless-hash".to_string());
+    if parsed.ticks.is_some() && !(parsed.headless_hash || net) {
+        return Err("--ticks is only used with --headless-hash or in a network game".to_string());
     }
     if parsed.headless_hash
         && (parsed.frames.is_some()
@@ -221,23 +239,29 @@ fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     }
     for (flag, given) in [
         ("--players", parsed.players.is_some()),
-        ("--record", parsed.record.is_some()),
+        ("--record", parsed.record.is_some() && !net),
         ("--replay", parsed.replay.is_some()),
-        ("--net-host", parsed.net_host.is_some()),
-        ("--net-join", parsed.net_join.is_some()),
     ] {
         if given && !(parsed.car && parsed.headless_hash) {
             return Err(format!("{flag} needs --car and --headless-hash"));
         }
     }
-    let net = parsed.net_host.is_some() || parsed.net_join.is_some();
     if parsed.net_host.is_some() && parsed.net_join.is_some() {
         return Err("--net-host and --net-join exclude each other".to_string());
     }
-    if net && (parsed.players.is_some() || parsed.replay.is_some()) {
+    if net
+        && (parsed.players.is_some()
+            || parsed.replay.is_some()
+            || parsed.car_type.is_some()
+            || parsed.screenshot.is_some())
+    {
         return Err(
-            "--net-host and --net-join cannot be combined with --players or --replay".into(),
+            "--net-host and --net-join cannot be combined with --players, --replay, --car-type or --screenshot"
+                .into(),
         );
+    }
+    if parsed.scripted && (!net || parsed.headless_hash) {
+        return Err("--scripted needs --net-host or --net-join and a window".to_string());
     }
     if parsed.net_delay.is_some() && parsed.net_host.is_none() {
         return Err("--net-delay needs --net-host: the host decides it".to_string());
@@ -281,6 +305,17 @@ fn parse_host(value: Option<String>) -> Result<SocketAddr, String> {
     match port {
         Some(port) => Ok((Ipv4Addr::UNSPECIFIED, port).into()),
         None => parse_value("--net-host", value),
+    }
+}
+
+/// The value of `--net-join`: an address, with a port or for `DEFAULT_PORT`.
+fn parse_join(value: Option<String>) -> Result<SocketAddr, String> {
+    let ip = value
+        .as_ref()
+        .and_then(|value| value.parse::<IpAddr>().ok());
+    match ip {
+        Some(ip) => Ok((ip, DEFAULT_PORT).into()),
+        None => parse_value("--net-join", value),
     }
 }
 
@@ -360,12 +395,13 @@ fn main() -> ExitCode {
     let folders = Folders::find();
     let words: Vec<String> = std::env::args().skip(1).collect();
     // Before the arguments and the scene file, which name cars of the list.
-    if words.iter().any(|word| word == "--car")
+    let with_cars = ["--car", "--net-host", "--net-join"];
+    if words.iter().any(|word| with_cars.contains(&word.as_str()))
         && let Some(error) = car_list::install_from(folders.assets.as_deref())
     {
         eprintln!("error: {error}");
     }
-    let args = match parse_args(words) {
+    let mut args = match parse_args(words) {
         Ok(args) => args,
         Err(err) => {
             eprintln!("error: {err}\n{USAGE}");
@@ -385,6 +421,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let side = net_side(&args);
+    if side.is_some() && args.scene.is_none() {
+        args.scene = folders.scenes.as_ref().map(|dir| dir.join(NET_SCENE));
+    }
     let scene: Option<SceneData> = match &args.scene {
         Some(path) => match scene_file::load_file(path) {
             Ok(scene) => Some(scene),
@@ -446,13 +486,16 @@ fn main() -> ExitCode {
             .map(|(path, tick)| Screenshot { path, tick }),
     };
     let mut load = Profile::default();
-    let result = if args.car {
+    let result = if let Some(side) = side {
+        net_app(&args, side, scene, &folders).and_then(|app| window::run(config, Box::new(app)))
+    } else if args.car {
         car_app(&args, car_type, &folders).and_then(|app| window::run(config, Box::new(app)))
     } else {
         window::run(config, Box::new(SphereDemo::new(simulation(&args))))
     };
     match result {
         Ok(mut report) => {
+            let net = NetReport::take(&mut report);
             // Only the car scene measures anything of its own.
             let car = CarMeasurements::take(&mut report);
             if args.frames.is_some() {
@@ -469,10 +512,27 @@ fn main() -> ExitCode {
                 }
                 println!("{}", load.report());
             }
-            ExitCode::SUCCESS
+            net.map_or(ExitCode::SUCCESS, |net| finish_net(&args, &net))
         }
         Err(err) => {
             eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The last lines of a network game that had a window.
+fn finish_net(args: &Args, net: &NetReport) -> ExitCode {
+    println!("network game: {} ticks", net.ticks);
+    match &net.outcome {
+        Ok(()) => {
+            if args.ticks.is_some() {
+                println!("hash: {:016x}", net.hash);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
             ExitCode::FAILURE
         }
     }
@@ -531,9 +591,9 @@ fn car_headless(
             Some(side) => {
                 let ticks =
                     u32::try_from(ticks).map_err(|_| "too many ticks for a network game")?;
-                let build = net_run::build_hash()
-                    .map_err(|error| format!("cannot read the program's file: {error}"))?;
-                run = NetRun::new(run, side, build, ticks)?.play(args.record.as_deref())?;
+                let build = build_hash()?;
+                run =
+                    NetRun::new(run, side, build, ticks, PATIENCE)?.play(args.record.as_deref())?;
             }
             None => run.run_script(ticks),
         }
@@ -571,6 +631,55 @@ fn car_app(args: &Args, car_type: CarType, folders: &Folders) -> Result<SceneApp
         cars.enable_profile();
     }
     Ok(app)
+}
+
+/// See `net_run::build_hash`.
+fn build_hash() -> Result<u64, String> {
+    net_run::build_hash().map_err(|error| format!("cannot read the program's file: {error}"))
+}
+
+/// The program of a network game in the window. `scene` is what `main` read from the file of
+/// `--scene` or `NET_SCENE`.
+fn net_app(
+    args: &Args,
+    side: Side,
+    scene: Option<SceneData>,
+    folders: &Folders,
+) -> Result<NetApp, String> {
+    let scene = scene.ok_or("a network game needs --scene: there is no folder of scenes")?;
+    let ticks = match args.ticks {
+        // `ENDLESS` is no length.
+        Some(ticks) => u32::try_from(ticks)
+            .ok()
+            .filter(|&ticks| ticks != ENDLESS)
+            .ok_or("too many ticks for a network game")?,
+        None => ENDLESS,
+    };
+    let app = car_app(args, scene.driven_type(), folders)?;
+    let content = content_hash(folders.assets.as_deref(), &scene)
+        .map_err(|error| format!("cannot compare the scene: {error}"))?;
+    let models = folders.content_assets().map(PathBuf::as_path);
+    let content = content_with_models(content, app.scene(), models);
+    let track = SceneTrack::new(app)?;
+    let players = Players::of(track.view(), net_run::PLAYERS).map_err(|error| error.to_string())?;
+    let mut run = CarRun::new(track, players);
+    run.record(scene, content);
+    // Until the host says it, each side expects this car to be its own.
+    let own = run.players.cars()[side.player().index()];
+    run.sim.watch(own);
+    // A user closes the window when the wait is too long.
+    let patience = if args.ticks.is_some() {
+        PATIENCE
+    } else {
+        Duration::MAX
+    };
+    let net = NetRun::new(run, side, build_hash()?, ticks, patience)?;
+    let options = Options {
+        scripted: args.scripted,
+        fixed: args.ticks.is_some(),
+        record: args.record.clone(),
+    };
+    Ok(NetApp::new(net, side, options))
 }
 
 /// The lines of `--frames`: all frame times, then those after the warm-up, then what the
@@ -778,6 +887,11 @@ mod tests {
             &["--net-host", "here"],
             &["--net-host"],
             &["--net-join", "47000"],
+            &["--net-join", "there"],
+            &["--net-host", "47000", "--scripted"],
+            &["--scripted"],
+            &["--net-host", "47000", "--car-type", "sedan"],
+            &["--net-host", "47000", "--replay", "a.json"],
             &["--net-host", "47000", "--net-join", "127.0.0.1:47000"],
             &["--net-host", "47000", "--net-delay", "16"],
             &["--net-host", "47000", "--players", "2"],
@@ -786,7 +900,30 @@ mod tests {
         ] {
             assert!(with(wrong).is_err(), "{wrong:?}");
         }
-        assert!(parse(&["--car", "--net-host", "47000"]).is_err());
+    }
+
+    #[test]
+    fn a_network_game_in_the_window_needs_an_address_only() {
+        let host = parse(&["--net-host", "47000"]).expect("valid");
+        assert!(host.car && !host.headless_hash);
+        assert_eq!((host.ticks, host.scripted), (None, false));
+        let join = parse(&["--net-join", "192.168.1.5"]).expect("valid");
+        let at = "192.168.1.5:47000".parse().expect("an address");
+        assert!(join.car);
+        assert_eq!(net_side(&join), Some(Side::Join { host: at }));
+        let check = ["--net-join", "127.0.0.1:5", "--ticks", "9", "--scripted"];
+        let check = parse(&[&check[..], &["--record", "a.json", "--scene", "b.json"]].concat());
+        let check = check.expect("valid");
+        assert_eq!((check.ticks, check.scripted), (Some(9), true));
+        for wrong in [
+            &["--entities", "5"][..],
+            &["--physics"],
+            &["--screenshot", "a.bmp", "--at-tick", "5"],
+            &["--headless-hash"],
+        ] {
+            let all = [&["--net-host", "47000"], wrong].concat();
+            assert!(parse(&all).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]
