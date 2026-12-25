@@ -1852,3 +1852,11 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - AI-agent mistakes (metric 9): the first search of the session went through the build folders of all worktrees and had to be stopped.
 - Surprises: `arngine` has no option for a picture of a level from a chosen camera, so the window was captured and the wheel turned by window messages from outside.
 - Open: `cargo test` was not run (no Rust code changed). A skeleton and animations need engine work first: the loader reads no skins.
+
+## 2026-12-25 - arena for the shooter, rough form - main session
+- Done: `assets/models/make_arena.py` builds `arena.glb`: 40 x 40 m, the same for both players (half turned by 180 degrees), two buildings with two rooms and a roof reached by stairs, containers, barriers, crates, sandbags. 2,580 triangles seen, 984 for collisions in 82 convex `col_*` meshes, `spawn_1`, `spawn_2`, `zone_base_1`, `zone_base_2`, `zone_middle`. Plain colours; details and textures wait for the owner's word on the layout.
+- The script itself checks that both starts, all rooms and the feet of the stairs are joined by ways 1.5 m wide, and stops if not.
+- Also: the soldier and the rifle were merged into local `main` after `cargo test --workspace` (861 passed, none failed, 1 ignored).
+- Not delegated: no engine code.
+- AI-agent mistakes (metric 9): sandbags left a gap of 1.2 m to the outer wall (found by the script's check); a wait that had timed out was reported as finished tests, and put right at once.
+- Not verified: the map in the engine, whose import of maps is being written in another session.
