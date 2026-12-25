@@ -1906,3 +1906,12 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - AI-agent mistakes (metric 9), found in pictures: the first dents in the wood looked like worm holes; a rubbed edge wider than the 8 texels that the distance to an edge is counted for made all the steel grey.
 - Verification: two builds give the same bytes; both characters and both rifles seen in `arngine` (the release build of 2026-12-25): 60 fps with vsync on Intel UHD Graphics.
 - Not verified: the rifle in the hands (no skeleton yet). No cargo tests: no engine code changed. Not delegated.
+
+## 2026-12-26 - a skeleton and animations for the soldier and the raider - main session
+- Done: `assets/models/make_rig.py` builds `soldier_rigged.glb` and `raider_rigged.glb`: the meshes and textures of the static models on one skeleton of 35 bones, at most four weights a vertex, and seven animations at 30 frames a second: `idle` (90 frames), `walk` (30, for 1.2 m/s), `run` (20, for 3.2 m/s) and `aim` (90) are loops in place; `shoot` (10), `reload` (75) and `death` (42) play once. `soldier.glb` and `raider.glb` are unchanged.
+- The bone `weapon`, a child of `hand.R`, has the frame of the rifle files: a rifle put there without offset lies in the hand. The front hold of the left hand differs (front grip or wooden guard), so each file has its own version of the animations.
+- The movement is computed: paths of the hips, feet and rifle are given, and two-bone chains follow them.
+- AI-agent mistakes (metric 9), found in pictures and measurements: the linings of the raider's cuffs followed the trunk and hung from the arms as long strips; the sights were 5 cm beside the eye; toes went 4 cm into the ground in the run; the raider's pack sank 9 cm into the ground in `death`; an empty call of Python waited for input and cost ten minutes.
+- Verification: two builds give the same bytes; the finished files read back: 35 joints, weights add up to 1, loops end on their first pose, `root` never moves; frames of every animation looked at in Blender, and both files played with their rifles in a three.js page.
+- Open: the engine reads no skins and no animations, so nothing of this moves in the game yet, and opening the files in the engine was not tried. The magazine is part of the rifle's mesh and stays in it during `reload`. In `death` the pack still goes up to 1.5 cm into the ground, and for some frames a hand is up to 3 cm short of its planned place.
+- No cargo tests: no engine code changed. Not delegated.
