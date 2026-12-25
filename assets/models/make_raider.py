@@ -4,7 +4,8 @@ one material and a 2048 x 2048 colour texture, and writes raider.glb next to thi
 Run: blender --background --factory-startup --python assets/models/make_raider.py
 With `-- --no-ao` it leaves out the baked shading (faster, for a look at the shapes).
 
-STAGE 1: the rough form. Each part has one plain colour; the painted texture comes later.
+The texture is painted by the functions in the second half of this file: a plain colour for each
+part, then weave, folds, seams, wear and dust on it.
 
 Frame, height, pose and the way the clothes are joined are those of make_soldier.py, whose tools
 (meshes, islands of the texture, packing, baking, export) this script uses, so that both can have
@@ -23,18 +24,20 @@ import os
 import sys
 
 import bpy
+import numpy as np
 from mathutils import Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
-from make_soldier import (AHEAD, GROUND_ROW, HELMET_ROW, LEFT, SCALE, UP, Mesh, at, build, buckle, export, fold,  # noqa: E402
-                          lerp, oval, table, turn)
+from make_soldier import (AHEAD, GROUND_ROW, HELMET_ROW, LEFT, SCALE, UP, Mesh, at, build, buckle, bump, cloud, export,  # noqa: E402
+                          fold, grain, layered, lerp, noise, oval, paint_belt, paint_black, paint_grip, paint_knuckles,
+                          paint_sole, paint_sole_cap, paint_strap, sewn, table, turn, webbing, worn)
 
 HEAD_ROW = 83
 STRETCH = (GROUND_ROW - HELMET_ROW) / (GROUND_ROW - HEAD_ROW)
 
 COLOURS = {  # by the name of the island, else by its kind; as in the texture (sRGB)
-    "jacket": (.20, .215, .245), "trousers": (.60, .52, .39), "hood": (.37, .37, .385), "scarf": (.50, .20, .14),
+    "jacket": (.20, .215, .245), "trousers": (.60, .52, .39), "hood": (.37, .37, .385), "scarf": (.45, .20, .155),
     "band": (.17, .16, .16), "skin": (.66, .47, .36), "rig": (.33, .25, .175), "pack": (.36, .335, .30),
     "glove": (.15, .145, .14), "black": (.11, .11, .115), "metal": (.42, .42, .42), "brass": (.62, .47, .20),
     "bottle": (.27, .30, .24), "boot": (.33, .235, .155), "sole": (.14, .125, .11),
@@ -270,7 +273,10 @@ def hood():
         path.append(at(y, lerp(184, 188, t) + 22 * t**5, x + 3 + 5 * t))
         radii.append(SCALE * lerp(15.5, 6.5, t))
     mesh.tube(path, radii, "hood", 10, flat=1.0, across=UP, name="hood")
-    mesh.slab(lambda u, v, h: at(47 * u, 194 - 21 * v, -33 - (17 - 6 * u * u - 3 * v) * h), "hood", (8, 5), (.16, .22, .55), rounded=.9, name="hood")
+    mesh.slab(lambda u, v, h: at(47 * u, 194 - 21 * v, -33 - (17 - 6 * u * u - 3 * v) * h), "hood", (8, 5), (.16, .22, .55), rounded=.9, name="hood back")
+    for s in (-1, 1):  # the string of the hood
+        mesh.tube([at(s * 8, 210, 50), at(s * 8, 222, 54), at(s * 8.5, 236, 57.5), at(s * 9, 248, 58.5), at(s * 9, 252, 58.5)],
+                  [.0022, .0022, .0022, .0034, .0024], "band", 5, (False, True), across=LEFT, name="string")
     return mesh
 
 
@@ -292,13 +298,17 @@ def rig():
     out = AHEAD * .72 + LEFT * .7
     half.pouch(at(58, 314, 43), out, (31, 50, 20), "rig", (3, 3), lid=.5, name="pouch")
     half.pouch(at(57.5, 322, 42.5) + out.normalized() * 21 * SCALE, out, (8, 14, 3), "rig", (1, 2), name="tab")
-    half.ribbon([at(41, 279, 62), at(42, 256, 60), at(44, 232, 57), at(47, 210, 51), at(50, 196, 40), at(51, 188, 22), at(51, 185, 2), at(50, 189, -18),
+    straps = Mesh()  # each side has its own texels, as the radio shades only one
+    straps.ribbon([at(41, 279, 62), at(42, 256, 60), at(44, 232, 57), at(47, 210, 51), at(50, 196, 40), at(51, 188, 22), at(51, 185, 2), at(50, 189, -18),
                  at(46, 199, -36), at(39, 214, -47)], LEFT, 21, 6, "rig", "shoulder strap")
     buckle(half, at(41.5, 263, 63), AHEAD, UP, 16, 13)
+    mesh.extend(straps)
+    mesh.extend(straps.mirrored(copy=False))
     mesh.extend(half)
     mesh.extend(half.mirrored())
     mesh.pouch(at(46, 232, 60), AHEAD, (17, 28, 11), "black", (2, 3), name="radio")
     mesh.tube([at(51, 219, 65), at(51, 211, 65), at(52, 196, 62)], [.0045, .003, .0022], "black", 6, name="part")
+    mesh.tube([at(41, 219, 65), at(41, 214, 65), at(41, 213, 65)], [.0052, .0052, .004], "black", 7, (False, True), name="part")
 
     # The cartridge belt over the right shoulder.
     path = [at(-50, 190, 30), at(-46, 200, 47), at(-32, 219, 57), at(-14, 238, 62), at(6, 256, 65), at(26, 270, 66), at(38, 279, 65)]
@@ -327,6 +337,7 @@ def backpack():
     for row in (256, 312):
         half.ribbon([at(47, row + 4, -36), at(52, row + 2, -50), at(51, row, -72), at(42, row - 1, -86)], UP, 8, 3, "rig", "strap")
         half.pouch(at(51, row + 1, -62), LEFT, (13, 11, 4), "black", (1, 1), name="part")
+        half.ribbon([at(53, row + 5, -65), at(54.5, row + 14, -65), at(54, row + 25, -64)], AHEAD, 6, 1.6, "rig", "strap")  # its loose end
     half.ribbon([at(21, 340, -66), at(21, 348, -62), at(21, 364, -58)], LEFT, 8, 3, "rig", "strap")
     half.pouch(at(47, 322, -58), LEFT, (26, 44, 7), "pack", (2, 2), name="side pocket")
     mesh.extend(half)
@@ -425,6 +436,11 @@ def boots():
     half.loft([[sole_point(row, turn(i, 20), *shape) for i in range(20)] for row, *shape in upper], "boot")
     sole = [(709.5, 72, 30, 24.5, 2.4), (710, 74, 31.5, 26, 2.4), (715.5, 74, 31.5, 26, 2.4), (719, 71, 30, 24.5, 2.4)]
     half.loft([[sole_point(row, turn(i, 20), *shape) for i in range(20)] for row, *shape in sole], "sole", (False, True))
+    # The bow of the laces, on the front of the shaft under the trousers.
+    knot = sole_point(645, 0, 20, 21, 17, 2.1, 3)
+    for s in (-1, 1):
+        half.tube([knot + Vector(p) * SCALE for p in ((.6, 0, 0), (1.0, s * 4, 0), (.2, s * 7.5, -4), (.2, s * 6.5, -8.5), (1.0, s * 1.5, -2))],
+                  [.0028] * 5, "sole", 5, (False, False), across=AHEAD, name="lace")
     mesh = Mesh()
     mesh.extend(half)
     mesh.extend(half.mirrored())
@@ -439,20 +455,432 @@ def raider():
     return mesh
 
 
-def plain(mesh):
-    """For stage 1: a painter for every island that fills it with the colour of its part."""
-    def painter(colour):
-        def fill(c):
-            c.colour[:] = colour
-        return fill
-    return {f[2]["name"]: painter(COLOURS.get(f[2]["name"], COLOURS[f[2]["kind"]])) for f in mesh.faces}
+# The texture. The painters get the texels of one island in the measures of the raider's sheet.
+
+CLOTH = np.array(COLOURS["jacket"])
+BACK_OF_HAND = (.2, .95, .25)  # of the left hand
+
+
+def everywhere(c):
+    return np.ones(len(c.p))
+
+
+def creases(c, size, long=.085, short=.034, seed=191):
+    """Soft folds of cloth, longer and fewer than the soldier's."""
+    q = c.p / np.array([long, long, short])
+    warp = layered(c.p / .08, seed + 7, 2) - .5
+    q = q + np.stack([warp, -warp, warp * 2.2], 1)
+    value = 1 - np.abs(2 * layered(q, seed, 2) - 1)
+    c.lift(everywhere(c), .0045 * size * value**2)
+
+
+def cloth(c, size=.5):
+    """Plain woven cloth, faded in places."""
+    c.shade((np.mod(c.a + c.b, .0032) < .0014) * 1.0, .95)
+    grain(c, .05)
+    cloud(c, .13, .07)
+    creases(c, size)
+
+
+def dust(c, amount, colour=(.50, .43, .32), seed=77):
+    c.paint(np.clip(amount, 0, 1) * layered(c.p / .045, seed), colour)
+
+
+def button(c, a, b, size=.0062, colour=(.13, .125, .12)):
+    far = np.hypot(c.a - a, c.b - b)
+    c.shade(c.line(far - size - .001, .0022), .60)
+    c.paint(c.inside(size - far), colour)
+    c.shade(c.line(far - size * .7, .0012), 1.6)
+
+
+def paint_jacket(c):
+    cloth(c, .75)
+    front, across = c.ahead > 20, c.side * SCALE
+    # The sweater in the open neck, with its zip.
+    neck = front * c.inside(((233 - c.row) * .55 - np.abs(c.side)) * SCALE)
+    c.paint(neck, np.array(COLOURS["hood"]) * .9)
+    c.shade(neck * c.line(across, .009), .65)
+    c.shade(neck * c.line(across, .003) * (np.mod(c.row * SCALE, .004) < .002), 2.0)
+    # The strip of buttons, the yokes, the side seams and the hem.
+    below = front & (c.row > 233)
+    c.lift(below * c.line(across, .036), .0014)
+    for side in (-1, 1):
+        c.seam(np.where(below, across * side - .017, 1), c.row * SCALE)
+    for row in (246, 272, 298, 345, 388):
+        far = np.hypot(across, (c.row - row) * SCALE)
+        c.paint(front * c.inside(.0066 - far), (.12, .115, .11))
+        c.shade(front * c.line(far - .0045, .0012), 1.7)
+    c.seam(np.where(c.ahead < 0, (c.row - 222 - .03 * np.abs(c.side)) * SCALE, 1), across, True)
+    c.seam(np.where(front & (np.abs(c.side) > 14), (c.row - 219 + .12 * np.abs(c.side)) * SCALE, 1), across, True)
+    c.seam(np.where(c.row > 300, (c.ahead - 6) * SCALE, 1), c.row * SCALE, True)
+    c.seam((c.row - 406) * SCALE, c.a, True)
+    c.shade(np.clip((c.row - 403) / 10, 0, 1) * (.4 + .6 * noise(c.p / .010, 3)), 1.30)
+    dust(c, (c.row - 340) / 75 * .30)
+
+
+def paint_sleeve(c):
+    t = c.b / c.b.max()
+    cloth(c, .60 + 1.0 * bump(t, .52, .10) + .7 * bump(t, .88, .08))
+    round_ = c.a / c.a.max()
+    c.seam((round_ - .75) * c.a.max(), c.b, True)
+    c.seam(c.b - .004, c.a, True)
+    # The rubbed elbow, and a cuff with a button.
+    elbow = np.sqrt(((c.ahead + 14) / 20) ** 2 + ((c.row - 300) / 26) ** 2)
+    c.paint((c.ahead < 4) * np.clip(1 - elbow, 0, 1) * .55 * (.4 + .6 * layered(c.p / .012, 9)), CLOTH * 1.75)
+    cuff = (t - .925) * c.b.max()
+    c.lift(c.inside(cuff), .0016)
+    c.seam(-cuff, c.a, True)
+    button(c, c.a.max() * .32, c.b.max() * .965)
+    c.shade(np.clip((t - .975) / .025, 0, 1) * (.4 + .6 * noise(c.p / .008, 3)), 1.35)
+    dust(c, (t - .55) * .5)
+
+
+def paint_cloth_pocket(c):
+    cloth(c, .35)
+    sewn(c)
+    c.lift(c.line(c.a, .016), .0010)
+    c.shade(c.line(np.abs(c.a) - .008, .0014), .72)
+    dust(c, everywhere(c) * .14)
+
+
+def paint_cloth_flap(c):
+    cloth(c, .2)
+    sewn(c)
+    button(c, 0, -c.half[1] * .25)
+    worn(c, .003, .35)
+
+
+def paint_collar(c):
+    cloth(c, .2)
+    c.seam(c.edge - .0065, c.a + c.b)
+
+
+def paint_lining(c):
+    grain(c, .05)
+    c.shade(everywhere(c), .55)
+
+
+def paint_waist(c):
+    cloth(c, .5)
+    front, across = c.ahead > 10, c.side * SCALE
+    c.seam(np.where(front, across, 1), c.row * SCALE, True)
+    c.seam(np.where(front, across - .030, 1), c.row * SCALE)
+    c.seam(np.where(c.ahead < 0, across, 1), c.row * SCALE, True)
+    c.seam(np.where(front, (np.abs(c.side) - 58 - (440 - c.row) * -.35) * SCALE, 1), c.row * SCALE, True)
+    c.shade(np.clip((428 - c.row) / 14, 0, 1), .80)
+
+
+def paint_leg(c):
+    cloth(c, .50 + .8 * bump(c.row, 556, 24) + 1.0 * bump(c.row, 612, 16) + .5 * bump(c.row, 450, 14))
+    round_, wide = c.a / c.a.max(), c.a.max()
+    c.seam((round_ - .5) * wide, c.b, True)
+    # The second layer of cloth on the knee, rubbed and dirty.
+    front = c.ahead > np.interp(c.row, [440, 540, 600], [12, 10, -6])
+    knee = front * c.inside(np.minimum(c.row - 508, 590 - c.row) * SCALE)
+    c.lift(knee, .0016)
+    c.shade(knee, .91)
+    for row in (508, 590):
+        c.seam(np.where(front, (c.row - row) * SCALE, 1), c.a, True)
+    middle = np.hypot((c.row - 545) / 24, (c.side - 49) / 20)
+    c.paint(front * np.clip(1 - middle, 0, 1) * (.3 + .7 * layered(c.p / .02, 15)) * .75, (.36, .29, .20))
+    c.shade(front * bump(c.row, 480, 26) * np.clip(layered(c.p / .03, 19) - .35, 0, 1), 1.22)
+    dust(c, (c.row - 560) / 75 * .65, (.34, .27, .19))
+    stain = np.clip((layered(c.p / .055, 23) - .60) * 7, 0, 1)
+    c.shade(stain, .88)
+    c.seam((c.row - 626) * SCALE, c.a)
+
+
+def paint_hood(c):
+    c.shade((np.mod(c.a, .0030) < .0012) * 1.0, .92)
+    grain(c, .10, .0022)
+    cloud(c, .08)
+    creases(c, .55, .06, .022)
+
+
+def paint_hood_back(c):
+    paint_hood(c)
+    c.seam(c.a, c.b, True)
+    c.seam(c.from_edge() - .008, c.a + c.b)
+
+
+def paint_scarf(c):
+    """One colour, thin cloth in many folds."""
+    c.shade((np.mod(c.a, .0034) < .0013) * 1.0, .92)
+    c.shade((np.mod(c.b, .0034) < .0013) * 1.0, .94)
+    grain(c, .08)
+    cloud(c, .14, .05)
+    creases(c, .75, .13, .026, 143)
+    creases(c, .22, .05, .011, 157)
+
+
+def paint_head_scarf(c):
+    paint_scarf(c)
+    # Folds that gather towards the knot.
+    behind = np.clip(-(c.ahead - 10) / 24, 0, 1)
+    ray = np.arctan2(c.row - 130, np.abs(c.side) + 1) * 5.5
+    c.lift(behind * (.5 + .5 * np.sin(ray * 2 + 2 * layered(c.p / .03, 5))), .0030)
+
+
+def paint_scarf_end(c):
+    paint_scarf(c)
+    c.shade(c.line(c.edge - .005, .0018), .72)
+
+
+def paint_band(c):
+    grain(c, .10)
+    cloud(c, .10, .04)
+    creases(c, .3, .09, .012)
+    c.shade(c.line(c.edge - .004, .0014) * (np.mod(c.a, .0056) < .0036), 1.5)
+
+
+def paint_face(c):
+    cloud(c, .07, .03)
+    grain(c, .04)
+    front = c.ahead > 30
+    x, y = np.abs(c.side) - 12.6, c.row - 131
+    c.paint(front * np.exp(-((x / 8) ** 2 + (y / 5.5) ** 2)) * .42, (.36, .215, .16))
+    c.paint(front * bump(c.side, 0, 3) * .25, (.80, .60, .48))
+    c.paint(front * np.clip((c.row - 136) / 4, 0, 1) * .4, (.40, .24, .18))
+    c.paint(np.clip((124.5 - c.row) / 3, 0, 1) * .5, (.30, .18, .13))
+    half = 1.75 * np.clip(1 - (x / 5.2) ** 2, 0, 1) ** .8
+    eye = front * c.inside((half - np.abs(y)) * SCALE)
+    c.paint(eye, (.58, .53, .49))
+    iris = np.hypot(np.abs(c.side) - 12.5, y + .45)
+    c.paint(eye * c.inside((2.0 - iris) * SCALE), (.24, .155, .09))
+    c.paint(eye * c.inside((1.0 - iris) * SCALE), (.03, .03, .03))
+    c.paint(eye * c.inside((.45 - np.hypot(np.abs(c.side) - 13.2, y + 1.1)) * SCALE), (.85, .85, .85))
+    c.paint(eye * np.clip((-y - .1) / 1.6, 0, 1) * .65, (.2, .15, .13))
+    near = front * np.clip((5.2 - np.abs(x)) / 1.2, 0, 1)
+    c.paint(near * c.line((y + half) * SCALE, .0024) * .95, (.08, .055, .045))
+    c.paint(near * c.line((y - half) * SCALE, .0012) * .6, (.25, .13, .10))
+    c.paint(near * c.line((y + half + 1.7) * SCALE, .0012) * .5, (.25, .14, .10))
+    # Eyebrows, of short hairs.
+    line = y + 5.0 + .03 * (x + 1.5) ** 2 + .10 * x
+    thick = 1.35 * np.clip(1 - np.abs(x + .3) / 8.2, 0, 1) ** .5
+    hair = .6 + .4 * noise(c.p / np.array([.004, .0012, .003]), 3)
+    c.paint(front * c.inside((thick - np.abs(line)) * SCALE) * hair, (.10, .07, .05))
+
+
+def paint_fingertip(c):
+    cloud(c, .08, .02)
+    t = c.b / c.b.max()
+    outer = c.n @ np.array(BACK_OF_HAND) > .55
+    nail = outer * c.inside(np.minimum(t - .62, .93 - t) * c.b.max())
+    c.paint(nail * .8, (.76, .60, .52))
+    c.shade(outer * c.line((t - .60) * c.b.max(), .0014), .72)
+    c.shade(c.line((t - .28) * c.b.max(), .0018), .80)
+    c.paint(np.clip((.12 - t) / .12, 0, 1) * .5, (.30, .19, .14))
+
+
+def paint_glove(c):
+    grain(c, .10)
+    cloud(c, .12, .04)
+    creases(c, .35, .03, .014)
+    c.seam(c.b - .010, c.a)
+    strap = c.box(c.a.max() * .02, c.a.max() * .52, .012, .034)
+    c.lift(strap, .002)
+    c.shade(strap, 1.35)
+
+
+def paint_glove_finger(c):
+    grain(c, .10)
+    cloud(c, .12, .03)
+    c.shade(c.line(c.a - c.a.max() * .5, .0014), .6)
+    c.shade(c.line(c.b - c.b.max() + .004, .0020), 1.7)
+
+
+# Canvas: the rig, the backpack, the straps.
+
+def canvas(c, rubbed=.35):
+    c.shade((np.mod(c.a, .0036) < .0015) * 1.0, .94)
+    c.shade((np.mod(c.b, .0036) < .0015) * 1.0, .95)
+    grain(c, .06)
+    cloud(c, .16, .06)
+    worn(c, .0035, rubbed)
+
+
+def bar(c, a, b, wide, tall):
+    """A short strap sewn on."""
+    mask = c.box(a - wide / 2, a + wide / 2, b - tall / 2, b + tall / 2)
+    c.lift(mask, .0020)
+    c.shade(mask, .86)
+    rim = np.maximum(np.abs(c.a - a) - wide / 2 + .003, np.abs(c.b - b) - tall / 2 + .003)
+    c.shade(c.line(rim, .0012) * (np.mod(c.a + c.b, .0056) < .0036), 1.45)
+
+
+def paint_rig_band(c):
+    canvas(c)
+    for row in (290, 308, 326):
+        d = (c.row - row) * SCALE
+        c.lift(c.line(d, .026), .0018)
+        c.shade(c.line(d, .026), 1.08)
+        c.shade(c.line(np.mod(c.a, .040) - .020, .003) * c.line(d, .022), .70)
+
+
+def paint_rig_pouch(c):
+    canvas(c)
+    creases(c, .3)
+    sewn(c, .005)
+    bar(c, 0, -c.half[1] * .35, .024, c.half[1] * .8)
+    c.shade(c.inside(-c.from_edge() - .008) * c.line(-c.from_edge() - .016, .003), .65)
+    dust(c, np.clip(-c.b / c.half[1], 0, 1) * .25)
+
+
+def paint_rig_lid(c):
+    canvas(c, .5)
+    creases(c, .25)
+    sewn(c, .005)
+    bar(c, 0, -c.half[1] * .55, .024, c.half[1] * .9)
+
+
+def paint_tab(c):
+    canvas(c, .3)
+    c.shade(everywhere(c), .85)
+    snap = np.hypot(c.a, c.b + c.half[1] * .35)
+    c.paint(c.inside(.0050 - snap), (.16, .15, .14))
+    c.shade(c.line(snap - .0036, .0012), 1.9)
+
+
+def paint_webbing(c):
+    paint_strap(c)
+    c.shade(c.line(c.edge - .0045, .0014) * (np.mod(c.a + c.b, .0056) < .0036), 1.4)
+    cloud(c, .14, .04)
+
+
+def paint_cartridge(c):
+    t = c.b / c.b.max()
+    c.shade(.5 + .5 * np.sin(c.a / c.a.max() * 4 * math.pi), 1.25)
+    c.paint(c.inside((t - .70) * c.b.max()), (.55, .31, .19))
+    c.shade(c.line((t - .70) * c.b.max(), .0016), .5)
+    c.shade(c.line(c.b - .003, .0016), .5)
+    grain(c, .08)
+
+
+def paint_pack(c):
+    canvas(c)
+    creases(c, .5)
+    wall = -c.from_edge()
+    c.shade(c.line(wall - .034, .010), .55)  # the zip round the main bag
+    c.shade(c.line(wall - .034, .003) * (np.mod(c.a + c.b, .005) < .0025), 2.2)
+    c.seam(wall - .046, c.a + c.b)
+    c.seam(wall - .022, c.a + c.b)
+    c.seam(wall + .006, c.a + c.b)
+    dust(c, np.clip(-c.b / c.half[1], 0, 1) * .35)
+
+
+def paint_pack_pocket(c):
+    canvas(c)
+    creases(c, .35)
+    sewn(c, .006)
+    top = c.half[1] * .55
+    c.shade(c.line(c.b - top, .008) * c.inside(c.half[0] * .86 - np.abs(c.a)), .50)
+    c.shade(c.line(c.b - top, .0026) * (np.mod(c.a, .005) < .0025) * c.inside(c.half[0] * .84 - np.abs(c.a)), 2.4)
+    rows = c.inside(top - .016 - c.b) * c.inside(c.b + c.half[1] * .82) * c.inside(c.half[0] * .82 - np.abs(c.a))
+    webbing(c, rows, .036, .024, top - .016)
+    dust(c, np.clip(-c.b / c.half[1], 0, 1) * .25)
+
+
+def paint_canvas_pouch(c):
+    canvas(c)
+    sewn(c, .005)
+
+
+def paint_bottle(c):
+    cloud(c, .12, .04)
+    grain(c, .06)
+    cap = c.inside((350.5 - c.row) * SCALE)
+    c.paint(cap, (.12, .12, .115))
+    c.shade(cap * (np.mod(c.a, .006) < .003), .65)
+    for row in (361, 384):
+        d = (c.row - row) * SCALE
+        c.lift(c.line(d, .016), .002)
+        c.paint(c.line(d, .016), COLOURS["rig"])
+        c.shade(c.line(np.abs(d) - .006, .0012) * (np.mod(c.a, .0056) < .0036), 1.4)
+
+
+def paint_radio(c):
+    paint_black(c)
+    w, h = c.half
+    c.shade(c.line(c.from_edge() - .0035, .0014), .55)
+    screen = c.box(-w * .62, w * .62, h * .35, h * .72)
+    c.paint(screen, (.20, .235, .19))
+    c.shade(c.line(np.maximum(np.abs(c.a) - w * .62, np.abs(c.b - h * .535) - h * .185), .0016), .5)
+    holes = np.hypot(np.mod(c.a, .0050) - .0025, np.mod(c.b, .0050) - .0025)
+    c.shade(c.box(-w * .6, w * .6, -h * .75, h * .1) * c.inside(.0016 - holes), .35)
+    c.shade(c.inside(-c.from_edge() - .006) * c.box(-w * 2, w * 2, -h * .3, h * .3), 1.35)
+
+
+def paint_shaft_boot(c):
+    cloud(c, .20, .04)
+    grain(c, .10, .0022)
+    creases(c, .35 + .8 * bump(c.row, 668, 10), .05, .016)
+    x, y, yaw = c.ahead + 6, c.side - 61, math.radians(16)
+    ahead = x * math.cos(yaw) + y * math.sin(yaw)
+    side = -x * math.sin(yaw) + y * math.cos(yaw) + np.interp(c.row, [652, 675], [2.5, 0]) + 3 * np.clip(ahead / 74, 0, 1) ** 2
+    toe = (ahead - 50 + .02 * side**2) * SCALE
+    c.seam(-toe, side * SCALE, True)
+    c.shade(c.inside(toe), 1.10)
+    heel = (-ahead - 6 - (c.row - 690) * .30) * SCALE
+    c.seam(np.where(c.row > 655, -heel, 1), c.row * SCALE, True)
+    c.shade(c.inside(heel) * (c.row > 655), .88)
+    c.seam(np.where(ahead < 8, (c.row - 655) * SCALE, 1), side * SCALE, True)
+    # The tongue with its laces, from the top of the shaft down to the toe cap.
+    front = ahead > np.interp(c.row, [627, 675, 690, 706], [8, 10, 14, 60])
+    tongue = front * (ahead < 47) * c.inside((7.5 - np.abs(side)) * SCALE)
+    c.shade(tongue, .70)
+    c.seam(np.where(front & (ahead < 47), (np.abs(side) - 11.5) * SCALE, 1), c.b)
+    along = np.where(c.row < 680, c.row, 680 + (ahead - 24) * .9)
+    zig = np.mod(along + np.abs(side) * .30, 6.4) - 3.2
+    lace = front * (ahead < 47) * c.inside((9 - np.abs(side)) * SCALE) * c.line(zig * SCALE, .0058)
+    c.lift(lace, .003)
+    c.paint(lace, (.19, .14, .10))
+    eyelet = np.hypot(zig, np.abs(side) - 9.3) * SCALE
+    c.paint(front * (ahead < 47) * c.inside(.0042 - eyelet), (.42, .37, .27))
+    c.paint(front * (ahead < 47) * c.inside(.0020 - eyelet), (.08, .07, .06))
+    c.shade(np.clip((layered(c.p / .018, 29) - .58) * 7, 0, 1), 1.25)
+    c.paint(np.clip((c.row - 680) / 36, 0, 1) * .60 * layered(c.p / .03, 99), (.50, .42, .31))
+    c.shade(c.line((c.row - 707) * SCALE, .003), .55)
+
+
+def paint_lace(c):
+    grain(c, .1)
+
+
+PAINTERS = {
+    "jacket": paint_jacket, "sleeve": paint_sleeve, "sleeve pocket": paint_cloth_pocket, "chest pocket": paint_cloth_pocket,
+    "jacket flap": paint_cloth_flap, "collar": paint_collar, "lining": paint_lining, "waist": paint_waist, "leg": paint_leg,
+    "pocket": paint_cloth_pocket, "flap": paint_cloth_flap, "hood": paint_hood, "hood back": paint_hood_back, "string": paint_lace,
+    "head scarf": paint_head_scarf, "mask": paint_scarf, "scarf roll": paint_scarf, "knot": paint_scarf, "end": paint_scarf_end, "band": paint_band,
+    "face": paint_face, "finger tip": paint_fingertip, "palm": paint_glove, "finger": paint_glove_finger, "knuckles": paint_knuckles,
+    "rig band": paint_rig_band, "magazine pouch": paint_rig_pouch, "pouch": paint_rig_pouch, "lid": paint_rig_lid, "tab": paint_tab,
+    "shoulder strap": paint_webbing, "thigh strap": paint_webbing, "strap": paint_webbing, "thin strap": paint_webbing, "cartridge belt": paint_webbing,
+    "cartridge": paint_cartridge, "belt": paint_belt, "holster": paint_canvas_pouch, "grip": paint_grip, "pack": paint_pack,
+    "pack pocket": paint_pack_pocket, "side pocket": paint_canvas_pouch, "bottle": paint_bottle, "radio": paint_radio, "boot": paint_shaft_boot,
+    "lace": paint_lace, "sole": paint_sole, "sole cap": paint_sole_cap,
+}
+DENSITY = {"face": 2.6, "finger tip": 1.3, "lining": .25, "jacket": .95, "sole cap": .5, "head scarf": 1.1, "mask": 1.1, "radio": 1.4}
+
+
+def painters(mesh):
+    """For every island its painter, which starts with the plain colour of the part."""
+    def ready(name, kind):
+        painter = PAINTERS.get(name) or PAINTERS.get(name.removesuffix(" cap")) or (paint_black if kind in ("black", "metal") else paint_webbing)
+        if name.endswith(" cap") and name not in PAINTERS:
+            painter = grain  # the end of a tube has no length to go by
+
+        def work(c):
+            c.colour[:] = COLOURS.get(name, COLOURS[kind])
+            c.ahead, c.side, c.row = c.ahead / STRETCH, c.side / STRETCH, GROUND_ROW - (GROUND_ROW - c.row) / STRETCH
+            painter(c)
+        return work
+    return {f[2]["name"]: ready(f[2]["name"], f[2]["kind"]) for f in mesh.faces}
 
 
 def main():
     for old in list(bpy.data.objects):
         bpy.data.objects.remove(old)
     mesh = raider()
-    obj = build("Raider", mesh, "--no-ao" not in sys.argv, plain(mesh), {"face": 1.4, "lining": .3, "sole": .6})
+    obj = build("Raider", mesh, "--no-ao" not in sys.argv, painters(mesh), DENSITY)
     export(obj, os.path.join(os.path.dirname(os.path.abspath(__file__)), "raider.glb"))
 
 

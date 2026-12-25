@@ -1876,3 +1876,9 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - Overlap of the outlines with the sheet: front 93 %, side 90 %, back 92 %.
 - AI-agent mistakes (metric 9), found in pictures: the water bottle floated 1.2 m above the head; pockets of the jacket had the colour of the trousers.
 - Open: the owner's remarks on the form; then details and the painted texture. Not looked at in the engine yet. Not delegated: no engine code.
+
+## 2026-12-25 - raider, stage 2 (details and texture) - main session
+- Done: `raider.glb` has its painted 2048 x 2048 colour texture (weave, folds, seams, wear, dust, eyes) and small parts: strings of the hood, bows of the laces, loose strap ends, a knob on the radio. 14,857 triangles, 1.80 m, one material. The painters are in `make_raider.py`.
+- AI-agent mistakes (metric 9), found in pictures: the first eyes were wide open and stared; the folds of the scarf were too strong; both shoulder straps shared texels, so the shadow of the radio showed on the side without a radio.
+- Verification: two builds give the same bytes; seen in Blender from four sides and close up; both characters in one level in `arngine` (a release build made earlier the same day): 60 fps with vsync on Intel UHD Graphics.
+- Not verified: the rifle in the raider's hands and the bending of the joints (no skeleton yet). No cargo tests: no engine code changed. Not delegated.
