@@ -1,7 +1,7 @@
 -- Goal: drive the orange crate and push the wooden ones into the green light, all of them
 -- before the time is up.
 --
--- Change a number here, save this file and start the game again.
+-- Change a number here and save this file while the game runs: it changes at once.
 
 local TIME = 60    -- seconds that you have
 local SPEED = 8    -- how fast you drive, in metres a second

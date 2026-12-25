@@ -1,5 +1,7 @@
 //! A game without a window, for tests and for whoever computes a run.
 
+use std::path::PathBuf;
+
 use super::Game;
 use super::actions::{PlayerId, Players};
 use super::run::Run;
@@ -36,6 +38,12 @@ impl<G: Game> Headless<G> {
                 held.pressed = 0;
             }
         }
+    }
+
+    /// Tells the game that files have changed (`Game::files_changed`), as a window does.
+    /// Without a window nothing is watched.
+    pub fn files_changed(&mut self, files: &[PathBuf]) {
+        self.run.files_changed(files);
     }
 
     /// Whether the game is paused.

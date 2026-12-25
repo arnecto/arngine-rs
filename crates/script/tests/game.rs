@@ -406,10 +406,7 @@ fn a_script_is_read_from_its_folder_or_the_reason_is_told() {
     assert!(why.starts_with("there is no script "), "{why}");
     std::fs::write(folder.join("main.lua"), "return {}").expect("written");
     let why = stopped(&folder).expect("another name");
-    assert!(
-        why.contains("has to be called main.luau, not main.lua"),
-        "{why}"
-    );
+    assert!(why.contains("a script has to end in .luau"), "{why}");
     // As Notepad may save it.
     std::fs::write(folder.join("main.luau"), "\u{feff}return {}\r\n").expect("written");
     assert_eq!(stopped(&folder), None);

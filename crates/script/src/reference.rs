@@ -39,10 +39,13 @@ return Main
 ```
 
 - `self.state` is a table for what the script has to remember. It is empty at `start`.
+- A script that is saved while the game runs is taken over at once, also in the pause. The new one gets what is in `self.state`: numbers, texts, booleans, vectors, ids and tables of them. Everything else is as in the new file: `local` variables, other fields of `self`, and functions and metatables that were in `self.state`. `start` is not called again; to begin anew, restart the level.
+- A saved file that does not load leaves the script from before running.
+- `require("parts/score")` runs the file `scripts/parts/score.luau` and gives what it returns, for example a table of functions. A file runs once, however many require it. Write it at the top of a file: it works only while files are loaded, and only for files in `scripts`, in exactly the letters of their names.
 - The keys of an action such as `jump` are in `project.json`: `"actions": {"jump": ["Space"]}`. The keys are `A` to `Z`, `0` to `9`, `Up`, `Down`, `Left`, `Right`, `Space`, `Enter`, `Tab`, `Backspace`, `Shift` and `Ctrl`. An action with an empty list is for a button.
 - `print(...)` writes a line to the console.
-- An error stops the script until the level begins again; the console has the file, the line and the reason. The game itself goes on.
-- All scripts together have 64 MB of memory, and one second for a step.
+- An error stops the script until its file is saved again or the level restarts; the console has the file, the line and the reason. The game itself goes on. Of what happens meanwhile the script hears only that its timers are done.
+- All scripts together have 64 MB of memory, and one second for a step. The console warns, once in a level, if they take more than 4 ms of each step.
 
 ## How to read it
 

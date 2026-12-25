@@ -1,7 +1,8 @@
 //! Games on the engine's scene with a small module: a runner that a game moves along x,
 //! past the obstacles and zones of a level.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec3};
 
@@ -13,6 +14,7 @@ use crate::app::{App, KeyPress};
 use crate::assets::Folders;
 use crate::base::Pose;
 use crate::hash::Fnv1a64;
+use crate::hot_reload::FolderWatcher;
 use crate::input::{Input, KeyCode};
 use crate::level::{Level, LevelObject};
 use crate::object::{Catalog, Group, ObjectKind, Stands, Turns, Values};
@@ -166,6 +168,8 @@ struct Notes {
     lines: Vec<String>,
     starts: u32,
     jumps: u32,
+    /// What `files_changed` was told, each time.
+    changed: Vec<Vec<PathBuf>>,
 }
 
 impl Notes {
@@ -178,6 +182,10 @@ impl Notes {
 }
 
 impl Game for Notes {
+    fn files_changed(&mut self, _cx: &mut Tick, files: &[PathBuf]) {
+        self.changed.push(files.to_vec());
+    }
+
     fn load(&mut self, cx: &mut Setup) -> Result<(), Error> {
         self.level.map_or(Ok(()), |level| cx.level(level))
     }
@@ -462,6 +470,50 @@ fn f1_edits_without_steps_and_the_game_starts_anew_when_the_level_was_put_back()
         (state.steps, state.timers.left(0, timer)),
         (1, 6.0 * crate::time::DT)
     );
+}
+
+/// Also in the pause; in the editor they wait.
+#[test]
+fn a_game_hears_of_the_files_that_it_watches() {
+    let name = format!("arngine-game-files-{}", std::process::id());
+    let folder = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let mut desk = Desk::new();
+    desk.app.watcher = Some(FolderWatcher::start(&folder).expect("it starts"));
+    let hears = |desk: &mut Desk, wanted: &str| {
+        let end = Instant::now() + Duration::from_secs(60);
+        let heard = |game: &Notes| {
+            game.changed
+                .iter()
+                .flatten()
+                .any(|f| f == Path::new(wanted))
+        };
+        while !heard(desk.game()) {
+            assert!(Instant::now() < end, "{wanted}: {:?}", desk.game().changed);
+            std::thread::sleep(Duration::from_millis(10));
+            desk.step();
+        }
+    };
+    std::fs::write(folder.join("a.txt"), "a").expect("written");
+    hears(&mut desk, "a.txt");
+    assert!(desk.app.escape(false));
+    std::fs::write(folder.join("b.txt"), "b").expect("written");
+    hears(&mut desk, "b.txt");
+    assert!(desk.app.run.state.paused);
+    #[cfg(feature = "editor")]
+    {
+        desk.tap(KeyCode::F1);
+        std::fs::write(folder.join("c.txt"), "c").expect("written");
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(10));
+            desk.step();
+        }
+        let heard = desk.game().changed.concat();
+        assert!(!heard.contains(&PathBuf::from("c.txt")));
+        desk.tap(KeyCode::F1);
+        hears(&mut desk, "c.txt");
+    }
+    std::fs::remove_dir_all(&folder).expect("removed");
 }
 
 /// Draws the UI of the game with `events`; returns the texts and where they are, and the

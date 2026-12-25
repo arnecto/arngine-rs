@@ -1,5 +1,6 @@
 -- The engine's own part of a script's world. It runs once, before the libraries are locked.
--- `lent` holds at 1 the function that reaches the engine, while a script is lent one.
+-- `lent` holds at 1 the function that reaches the engine, while a script is lent one, and at 2
+-- the one that finds other files, while a script is loaded.
 local lent, write = ...
 
 local error, pcall, select, tostring, type, typeof = error, pcall, select, tostring, type, typeof
@@ -58,6 +59,34 @@ function own.missing(library)
     return function(_, name)
         error("there is no " .. library .. "." .. tostring(name), 2)
     end
+end
+
+-- What the files that were required have returned, and those that have not returned yet.
+local returned, begun = {}, {}
+
+function own.require(name)
+    if type(name) ~= "string" then
+        error("require: the name of a file has to be a text, not " .. typeof(name), 2)
+    end
+    local value = returned[name]
+    if value ~= nil then
+        return value
+    end
+    local find = lent[2]
+    if find == nil then
+        error("require works only while a file is loaded: write it at the top of the file", 2)
+    end
+    if begun[name] then
+        error("require: " .. name .. " needs itself, by what it requires, or has failed before", 2)
+    end
+    local run = pass(3, find(name))
+    begun[name] = true
+    value = run()
+    if value == nil then
+        error("require: " .. name .. " has to return something, for example a table", 2)
+    end
+    returned[name] = value
+    return value
 end
 
 function own.print(...)

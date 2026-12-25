@@ -7,7 +7,11 @@
 //! main thread polls rarely (slow frames): the quiet period is measured between real
 //! events, not between polls. The classification
 //! and debounce logic below has no file-system or GPU dependency, so it is unit tested.
+//!
+//! `FolderWatcher` does the same for the folder of a game (`Program::watch`), of which the
+//! engine knows nothing but the names.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -153,18 +157,22 @@ impl WatchedFiles {
     /// reloading reads the files and would otherwise trigger itself; a close after
     /// writing counts as a change.
     pub fn classify_event(&self, kind: &EventKind, paths: &[PathBuf]) -> Changes {
-        let relevant = match kind {
-            EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
-            EventKind::Access(_) => false,
-            _ => true,
-        };
         let mut changes = Changes::default();
-        if relevant {
+        if is_change(kind) {
             for path in paths {
                 changes.merge(self.classify_path(path));
             }
         }
         changes
+    }
+}
+
+/// Whether an event can mean that a file is another now. Reading it is none.
+fn is_change(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        EventKind::Access(_) => false,
+        _ => true,
     }
 }
 
@@ -265,6 +273,139 @@ impl AssetWatcher {
             }
         }
         self.debouncer.poll(now)
+    }
+}
+
+/// How often a watched folder that is not there is looked for.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// The changes in a folder, by the names of the files.
+#[derive(Debug, Default)]
+struct FolderChanges {
+    files: BTreeSet<PathBuf>,
+    /// More has changed than there are names for.
+    unknown: bool,
+    last_change: Option<Instant>,
+}
+
+impl FolderChanges {
+    /// Records an event in `folder` that arrived at `at`.
+    fn record(&mut self, folder: &Path, event: &Event, at: Instant) {
+        if event.need_rescan() {
+            self.record_unknown(at);
+        } else if is_change(&event.kind) {
+            for path in &event.paths {
+                match path.strip_prefix(folder) {
+                    Ok(file) if file != Path::new("") => {
+                        self.files.insert(file.to_path_buf());
+                    }
+                    _ => self.unknown = true,
+                }
+                self.last_change = Some(at);
+            }
+        }
+    }
+
+    fn record_unknown(&mut self, at: Instant) {
+        self.unknown = true;
+        self.last_change = Some(at);
+    }
+
+    /// The files, once nothing has changed for `DEBOUNCE`; none of them if not all are known.
+    fn take(&mut self, now: Instant) -> Option<Vec<PathBuf>> {
+        if now.saturating_duration_since(self.last_change?) < DEBOUNCE {
+            return None;
+        }
+        let Self { files, unknown, .. } = std::mem::take(self);
+        Some(if unknown {
+            Vec::new()
+        } else {
+            files.into_iter().collect()
+        })
+    }
+}
+
+/// Watches the folder of a game with all that is in it, also one that is made later.
+pub(crate) struct FolderWatcher {
+    folder: PathBuf,
+    watcher: RecommendedWatcher,
+    events: Receiver<(Instant, notify::Result<Event>)>,
+    changes: FolderChanges,
+    /// When to look for the folder, while it is not watched.
+    looks_at: Option<Instant>,
+    /// That it cannot be watched has been logged.
+    told: bool,
+}
+
+impl FolderWatcher {
+    pub(crate) fn start(folder: &Path) -> Result<Self, String> {
+        let failed = |why: &dyn std::fmt::Display| {
+            let folder = folder.display();
+            format!("cannot watch {folder}: {why}")
+        };
+        // The events have whole paths, whatever the program was told.
+        let folder = std::path::absolute(folder).map_err(|why| failed(&why))?;
+        let (sender, events) = mpsc::channel();
+        let handler = move |event: notify::Result<Event>| {
+            // Fails only while shutting down.
+            let _ = sender.send((Instant::now(), event));
+        };
+        let watcher = notify::recommended_watcher(handler).map_err(|why| failed(&why))?;
+        let mut started = Self {
+            folder,
+            watcher,
+            events,
+            changes: FolderChanges::default(),
+            looks_at: Some(Instant::now()),
+            told: false,
+        };
+        if started.folder.is_dir() {
+            started.attach().map_err(|why| failed(&why))?;
+        }
+        Ok(started)
+    }
+
+    fn attach(&mut self) -> notify::Result<()> {
+        self.watcher.watch(&self.folder, RecursiveMode::Recursive)?;
+        self.looks_at = None;
+        Ok(())
+    }
+
+    /// The files that have changed, relative to the folder, once they are quiet; an empty
+    /// list if it is not known which. Does not wait.
+    pub(crate) fn poll(&mut self, now: Instant) -> Option<Vec<PathBuf>> {
+        while let Ok((at, event)) = self.events.try_recv() {
+            let lost = match event {
+                Ok(event) => {
+                    self.changes.record(&self.folder, &event, at);
+                    matches!(event.kind, EventKind::Remove(_)) && event.paths.contains(&self.folder)
+                }
+                // It ends the watch. Windows tells so of a folder that is being removed, too.
+                Err(_) => true,
+            };
+            if lost {
+                // It fails if the watch has gone with the folder, which is as good.
+                let _ = self.watcher.unwatch(&self.folder);
+                self.looks_at = Some(now + LOOK_AGAIN);
+            }
+        }
+        if self.looks_at.is_some_and(|at| at <= now) {
+            self.looks_at = Some(now + LOOK_AGAIN);
+            if self.folder.is_dir() {
+                match self.attach() {
+                    Ok(()) => {
+                        self.told = false;
+                        self.changes.record_unknown(now);
+                    }
+                    Err(why) if !std::mem::replace(&mut self.told, true) => {
+                        let folder = self.folder.display();
+                        log::error("assets", format_args!("cannot watch {folder}: {why}"));
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        self.changes.take(now)
     }
 }
 
@@ -546,5 +687,88 @@ mod tests {
         ] {
             assert!(!watched.classify_path(&assets.join(path)).any(), "{path}");
         }
+    }
+
+    #[test]
+    fn a_folder_names_its_files_once_they_are_quiet() {
+        let folder = Path::new("root").join("scripts");
+        let event = |kind, files: &[&str]| {
+            let paths = files.iter().map(|file| folder.join(file));
+            paths.fold(Event::new(kind), Event::add_path)
+        };
+        let modify = EventKind::Modify(ModifyKind::Any);
+        let open = EventKind::Access(AccessKind::Open(AccessMode::Any));
+        let (t0, ms) = (Instant::now(), Duration::from_millis);
+        let mut changes = FolderChanges::default();
+        changes.record(&folder, &event(open, &["b"]), t0);
+        assert_eq!(changes.take(t0 + DEBOUNCE), None);
+        changes.record(&folder, &event(modify, &["b", "parts/a"]), t0);
+        changes.record(&folder, &event(modify, &["b"]), t0 + ms(100));
+        assert_eq!(changes.take(t0 + DEBOUNCE), None);
+        let files = changes.take(t0 + ms(100) + DEBOUNCE);
+        let named = [Path::new("b").into(), Path::new("parts").join("a")];
+        assert_eq!(files.as_deref(), Some(&named[..]));
+        assert_eq!(changes.take(t0 + ms(900)), None);
+        // The folder itself, or more events than the system could keep.
+        for unknown in [
+            Event::new(EventKind::Remove(RemoveKind::Folder)).add_path(folder.clone()),
+            Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan),
+        ] {
+            changes.record(&folder, &event(modify, &["b"]), t0);
+            changes.record(&folder, &unknown, t0);
+            assert_eq!(changes.take(t0 + DEBOUNCE), Some(Vec::new()));
+        }
+    }
+
+    /// Waits far longer than it takes, so that a slow computer does not fail.
+    fn wait(watcher: &mut FolderWatcher) -> Vec<PathBuf> {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(files) = watcher.poll(Instant::now()) {
+                return files;
+            }
+            assert!(Instant::now() < end, "nothing was told");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Windows may tell so instead of a removal, when it is asked in the middle of one.
+    #[test]
+    fn a_watch_that_ends_with_an_error_begins_again() {
+        let name = format!("arngine-watch-error-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let mut watcher = FolderWatcher::start(&folder).expect("it starts");
+        let (sender, events) = mpsc::channel();
+        sender
+            .send((Instant::now(), Err(notify::Error::generic("denied"))))
+            .expect("it is heard");
+        let system = std::mem::replace(&mut watcher.events, events);
+        assert_eq!(watcher.poll(Instant::now()), None);
+        watcher.events = system;
+        assert!(wait(&mut watcher).is_empty());
+        std::fs::write(folder.join("a"), "a").expect("written");
+        while !wait(&mut watcher).contains(&PathBuf::from("a")) {}
+        std::fs::remove_dir_all(&folder).expect("removed");
+    }
+
+    #[test]
+    fn a_folder_that_is_made_later_or_again_is_watched() {
+        let name = format!("arngine-watch-{}", std::process::id());
+        let above = std::env::temp_dir().join(name);
+        let folder = above.join("scripts");
+        std::fs::create_dir_all(&above).expect("a folder");
+        let mut watcher = FolderWatcher::start(&folder).expect("it starts");
+        assert_eq!(watcher.poll(Instant::now()), None);
+        for _ in 0..2 {
+            std::fs::create_dir_all(folder.join("parts")).expect("a folder");
+            assert!(wait(&mut watcher).is_empty());
+            let file = Path::new("parts").join("a.luau");
+            std::fs::write(folder.join(&file), "a").expect("written");
+            while !wait(&mut watcher).contains(&file) {}
+            std::fs::remove_dir_all(&folder).expect("removed");
+            while !wait(&mut watcher).is_empty() {}
+        }
+        std::fs::remove_dir_all(&above).expect("removed");
     }
 }
