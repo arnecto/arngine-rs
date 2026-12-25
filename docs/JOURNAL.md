@@ -1877,3 +1877,32 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - Metrics recorded: 100 saves in a window: 290.8 MB of private memory before and after, as many threads and handles. Without a window, with a state of 40,000 tables: 11 MB after 20 saves, 13 MB after 120. The costs of `--example cost` were 0.3 to 0.4 us for an empty call and 0.29 to 0.32 ms for 100 ticks, on a busy computer on which everything else in the list was slower than in L3 too; no change is concluded from that.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace (888 passed, 1 ignored), no recorded hash changed, `--frames 120` of `slice --car`, `wreck-minute`, `arngine` and `arngine --play examples/goal` exit 0; the tests of `script` and `arngine` in a debug build too. In a window, with a copy of the sample, files written by a script, posted keys and pictures looked at: a changed text, a broken file, a change in the pause, a wrong name that stops the script, its repair, a change while F1 is open, a file that is replaced by renaming another. Not verified: driving by a person after a change of speed, saving with a real text editor (Notepad, VS Code), Linux and CI, a network drive.
 - Open: in the F1 editor a saved script waits until the editor is closed (L5); `project.json` is read only at the start.
+## 2026-12-25 - arena for the shooter, rough form - main session
+- Done: `assets/models/make_arena.py` builds `arena.glb`: 40 x 40 m, the same for both players (half turned by 180 degrees), two buildings with two rooms and a roof reached by stairs, containers, barriers, crates, sandbags. 2,580 triangles seen, 984 for collisions in 82 convex `col_*` meshes, `spawn_1`, `spawn_2`, `zone_base_1`, `zone_base_2`, `zone_middle`. Plain colours; details and textures wait for the owner's word on the layout.
+- The script itself checks that both starts, all rooms and the feet of the stairs are joined by ways 1.5 m wide, and stops if not.
+- Also: the soldier and the rifle were merged into local `main` after `cargo test --workspace` (861 passed, none failed, 1 ignored).
+- Not delegated: no engine code.
+- AI-agent mistakes (metric 9): sandbags left a gap of 1.2 m to the outer wall (found by the script's check); a wait that had timed out was reported as finished tests, and put right at once.
+- Not verified: the map in the engine, whose import of maps is being written in another session.
+
+## 2026-12-25 - arena for the shooter, details and textures - main session
+- Done: `make_arena.py` now makes the details (corrugated containers with doors, crates of boards, sandbags one by one, barriers with a sloping profile, frames, sills, pipes, lamps, air conditioners, pillars, rubble) and paints 18 repeating colour textures. The layout was agreed with the owner and is the same. Blue marks the side of player 1, orange that of player 2. 36,452 triangles seen, 1,112 for collisions in 82 convex meshes, 4.2 MB.
+- Repeating textures instead of one for the whole map: 170 to 1,700 texels a metre, where one of 2048 over 40 m would have about 50. The price: no baked shading of corners; dirt at the foot of the walls is painted instead.
+- The rough form had walls down to -0.2 m, which the import of maps (`feature/map-import`) would have taken for the bottom of the map; nothing is seen below 0 now, and the script checks it.
+- Verification: two runs give the same file byte for byte; the script's own check of the passages; the seen part looked at in `arngine` from six places, 53 to 60 frames a second with vsync on Intel UHD Graphics at 1600 x 900 (109,369 triangles with both shadow passes, 56 draw calls). For that a copy without the `col_*` meshes was used, as that build has no import of maps yet.
+- Not verified: the import itself with starts, zones and collisions; walking up the stairs; the GT 640.
+- Not delegated: no engine code.
+- AI-agent mistakes (metric 9): marks on the floor ran under the wall that hides the start (seen in a picture, fixed).
+
+## 2026-12-25 - raider, the soldier's opponent, stage 1 (rough form) - main session
+- Done: `assets/models/make_raider.py` builds `raider.glb`: 14,428 triangles, 1.80 m, the pose, axes and joints of the soldier, plain colours in one 2048 x 2048 texture. It uses the tools of `make_soldier.py`; `build` there now takes the painters and densities of a model, and `soldier.glb` and `rifle.glb` come out byte for byte as before. Both characters are meant to carry the same `rifle.glb`.
+- Against the owner's sheet: the scarf is plain instead of checked and the clothes are not camouflage (dark jacket, sand trousers), because the owner's text asks for no hint of real peoples and for a clear difference from the soldier. The knee straps, which hold nothing on the sheet, are left out.
+- Overlap of the outlines with the sheet: front 93 %, side 90 %, back 92 %.
+- AI-agent mistakes (metric 9), found in pictures: the water bottle floated 1.2 m above the head; pockets of the jacket had the colour of the trousers.
+- Open: the owner's remarks on the form; then details and the painted texture. Not looked at in the engine yet. Not delegated: no engine code.
+
+## 2026-12-25 - raider, stage 2 (details and texture) - main session
+- Done: `raider.glb` has its painted 2048 x 2048 colour texture (weave, folds, seams, wear, dust, eyes) and small parts: strings of the hood, bows of the laces, loose strap ends, a knob on the radio. 14,857 triangles, 1.80 m, one material. The painters are in `make_raider.py`.
+- AI-agent mistakes (metric 9), found in pictures: the first eyes were wide open and stared; the folds of the scarf were too strong; both shoulder straps shared texels, so the shadow of the radio showed on the side without a radio.
+- Verification: two builds give the same bytes; seen in Blender from four sides and close up; both characters in one level in `arngine` (a release build made earlier the same day): 60 fps with vsync on Intel UHD Graphics.
+- Not verified: the rifle in the raider's hands and the bending of the joints (no skeleton yet). No cargo tests: no engine code changed. Not delegated.

@@ -848,7 +848,7 @@ class Place:
         self.a, self.b = local[:, 0], local[:, 1]
         self.ahead, self.side = points[:, 0] / SCALE, points[:, 1] / SCALE
         self.row = GROUND_ROW - points[:, 2] / SCALE
-        self.colour = np.tile(np.array(BASE[self.kind], np.float64), (len(points), 1))
+        self.colour = np.tile(np.array(BASE.get(self.kind, (.5, .5, .5)), np.float64), (len(points), 1))
         self.height = np.zeros(len(points))
 
     def line(self, distance, width):
@@ -1541,7 +1541,7 @@ def blurred(image, reach):
     return image
 
 
-def paint(faces, islands, scale, occlusion):
+def paint(faces, islands, scale, occlusion, painters):
     """The colour texture, bottom row first, as Blender keeps it."""
     numbers = {id(island): n for n, island in enumerate(islands)}
     owner, points, normals, local = raster(faces, numbers, scale)
@@ -1566,7 +1566,7 @@ def paint(faces, islands, scale, occlusion):
         per_metre = scale * island["density"]
         place = Place(island, points.reshape(-1, 3)[where], normals.reshape(-1, 3)[where], local.reshape(-1, 2)[where],
                       edge.ravel()[where] / per_metre, 1 / per_metre)
-        PAINTERS.get(island["name"], paint_black if island["kind"] in ("black", "metal", "rubber") else paint_strap)(place)
+        painters.get(island["name"], paint_black if island["kind"] in ("black", "metal", "rubber") else paint_strap)(place)
         colour.reshape(-1, 3)[where] = place.colour
         height.ravel()[where] = place.height
         size.ravel()[where] = per_metre
@@ -1685,17 +1685,18 @@ def textured(name, colour):
     return material
 
 
-def build(name, mesh, occluded=True):
-    """One object with its material and texture."""
+def build(name, mesh, occluded=True, painters=PAINTERS, density=DENSITY):
+    """One object with its material and texture. `painters` and `density` go by island names;
+    make_raider.py has its own."""
     islands = list({id(f[2]): f[2] for f in mesh.faces}.values())
     for island in islands:
         used = np.array([c for _, uv, owner, copy in mesh.faces if owner is island for c in uv])
         island["low"] = tuple(used.min(0))
         island["size"] = tuple(used.max(0) - used.min(0))
-        island["density"] = DENSITY.get(island["name"], 1.0)
+        island["density"] = density.get(island["name"], 1.0)
     scale = pack(islands)
     occlusion = bake_occlusion(name, mesh.faces, scale, ()) if occluded else None
-    colour, share = paint(mesh.faces, islands, scale, occlusion)
+    colour, share = paint(mesh.faces, islands, scale, occlusion, painters)
     obj = add_object(bpy.context.scene.collection, name, mesh.faces, scale, textured(name, colour))
     print(f"{name}: {triangles(obj)} triangles, {len(islands)} islands, {scale:.0f} texels per metre, "
           f"{share:.0%} of the texture used")
