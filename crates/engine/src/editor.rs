@@ -29,6 +29,7 @@ mod parents;
 mod set;
 #[cfg(test)]
 pub(crate) mod toy;
+pub(crate) mod zone_edit;
 
 use clipboard::Copied;
 use gizmo::{Drag, GizmoView, Tool};
@@ -354,8 +355,8 @@ impl Ray {
     }
 }
 
-/// The nearest object under the ray, with the distance to it. Zones cannot be seen, so they
-/// are not found.
+/// The nearest object under the ray, with the distance to it. Zones are not found: a ray
+/// goes through them (`Editor::zone_at` finds one by its edges and label).
 pub fn pick<S: EditScene>(scene: &S, ray: &Ray) -> Option<(ObjectId, f32)> {
     scene
         .objects()

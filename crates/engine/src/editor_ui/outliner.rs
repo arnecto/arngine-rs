@@ -315,7 +315,7 @@ fn lines<S: EditScene>(scene: &S, query: &str, folded: &[ObjectId]) -> Vec<Line>
         }
     }
     let mut lines = Vec::new();
-    // Zones cannot be added here yet, so their heading is only shown when there are some.
+    // Most levels have no zones: their heading is only shown when there are some.
     let zones = (!scene.world().passive.zones.is_empty()).then_some(&zone::GROUP);
     for group in scene.catalog().groups.iter().chain(zones) {
         lines.push(Line::Heading(group));

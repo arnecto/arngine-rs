@@ -100,8 +100,6 @@ pub(crate) const POSITION_TOLERANCE: f32 = 1e-3;
 const UNIT_TOLERANCE: f64 = 1e-5;
 /// A rotation shorter than this is an error.
 const MIN_ROTATION_LENGTH: f64 = 1e-6;
-/// The least and the greatest half size of a zone, in metres.
-const ZONE_HALF_EXTENTS: std::ops::RangeInclusive<f32> = 0.01..=100.0;
 /// At most this many unknown kinds are named in a message.
 const KINDS_NAMED: usize = 5;
 
@@ -981,8 +979,7 @@ fn checked_zones(mut zones: Vec<Zone>) -> Result<Vec<Zone>, LevelError> {
         let (before, rest) = zones.split_at_mut(index);
         let zone = &mut rest[0];
         let what = format!("zone \"{}\"", quoted(&zone.name));
-        let length = zone.name.chars().count();
-        if !(1..=MAX_NAME_CHARS).contains(&length) || zone.name.chars().any(char::is_control) {
+        if !zone::valid_name(&zone.name) {
             return Err(LevelError::OutOfRange {
                 what,
                 detail: format!("the name must be a line of 1 to {MAX_NAME_CHARS} characters"),
@@ -993,13 +990,13 @@ fn checked_zones(mut zones: Vec<Zone>) -> Result<Vec<Zone>, LevelError> {
         }
         let ZoneShape::Box { half_extents } = zone.shape;
         let sizes = half_extents.to_array();
-        if !sizes.iter().all(|size| ZONE_HALF_EXTENTS.contains(size)) {
+        if !sizes.iter().all(|size| zone::HALF_EXTENTS.contains(size)) {
             return Err(LevelError::OutOfRange {
                 what,
                 detail: format!(
                     "each of half_extents must be from {} to {} m",
-                    ZONE_HALF_EXTENTS.start(),
-                    ZONE_HALF_EXTENTS.end()
+                    zone::HALF_EXTENTS.start(),
+                    zone::HALF_EXTENTS.end()
                 ),
             });
         }

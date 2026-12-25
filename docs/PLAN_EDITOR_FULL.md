@@ -136,7 +136,7 @@ Importing **cars** without code is not in M3: a car needs the fixed nodes, mater
 
 | # | Step | Size | Risk | Waits for | Acceptance |
 |---|---|---|---|---|---|
-| C1 | **Zones** in the editor: add box, sphere or cylinder, resize with handles, name it, see it (hidden in play) | M | low | split 6 | Names are unique; resize is one undo step; round trip through the file (the events themselves are split 8) |
+| C1 | **Zones** in the editor: **box done (2026-12-25)**, sphere and cylinder not done. Add box, sphere or cylinder, resize with handles, name it, see it (hidden in play) | M | low | split 6 | Names are unique; resize is one undo step; round trip through the file (the events themselves are split 8) |
 | C2 | **Object properties**: physics (still or movable, mass, friction, bounce), material (colour, texture), sound (hit, constant loop with distance) | L, in three commits | medium; **high** for movable bodies against cars | M2 | Defaults leave old hashes unchanged; each value is limited and checked on load; visual and sound values do not change a hash |
 | C3 | **Play the game** in the editor: Play runs the game's logic and UI, Stop restores the level | M | medium | split 8, 9 | After Stop the level is as before, saved progress is not touched; a game error is a console line, not a lost level |
 | C4 | **The game's own objects and values** in the Add menu and inspector | M | medium | split 8, the property list of section 4 | A test game declares a kind with three values; they are edited, saved and read back without editor code |

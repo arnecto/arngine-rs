@@ -3,7 +3,7 @@
 
 use std::ops::RangeInclusive;
 
-use egui::{Align, DragValue, Layout, Sense, Slider, TextStyle, Ui, vec2};
+use egui::{Align, DragValue, Layout, Sense, Slider, TextEdit, TextStyle, Ui, vec2};
 use glam::Vec3;
 
 use super::icons::{self, Icon};
@@ -17,6 +17,7 @@ use crate::object::{Property, PropertyKind, Turns, Value};
 use crate::placement;
 use crate::sun::{self, Sun};
 use crate::world::ObjectId;
+use crate::zone::{HALF_EXTENTS, MAX_NAME_CHARS};
 
 /// Everything below the panel's title.
 pub(super) fn show<S: EditScene>(
@@ -29,6 +30,12 @@ pub(super) fn show<S: EditScene>(
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
     let selected = editor.selected();
+    // A name typed for a zone that the fields no longer show is given to it all the same.
+    let alone = selected.filter(|_| editor.selection().len() == 1);
+    if let Some((id, name)) = pending_name(ui).filter(|&(id, _)| Some(id) != alone) {
+        ui.data_mut(|data| data.remove::<Typed>(typed_id()));
+        editor.rename_zone(scene, id, name.trim());
+    }
     let Some(id) = selected.filter(|&id| editor::view(scene, id).is_some()) else {
         title(ui, Icon::Sun, "Environment", |_| {});
         let mut new = *sun;
@@ -65,6 +72,9 @@ pub(super) fn show<S: EditScene>(
                 });
             });
         }
+        if scene.world().passive.zones.get(id).is_some() {
+            spaced(ui, "Zone", |ui| zone_fields(ui, editor, scene, id));
+        }
         spaced(ui, "Transform", |ui| {
             transform(ui, editor, scene, pose, turns);
         });
@@ -74,6 +84,69 @@ pub(super) fn show<S: EditScene>(
                     property_field(ui, editor, scene, id, property);
                 }
             });
+        }
+    });
+}
+
+/// A zone's name as it is typed, before it is given.
+type Typed = (ObjectId, String);
+
+fn typed_id() -> egui::Id {
+    egui::Id::unique("editor zone name")
+}
+
+fn pending_name(ui: &Ui) -> Option<Typed> {
+    ui.data(|data| data.get_temp(typed_id()))
+}
+
+/// The name and size of a zone. The name is given on Enter or on leaving the field, Esc
+/// drops it; one that is no name, or is taken, leaves the old one.
+fn zone_fields<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mut S, id: ObjectId) {
+    let Some(zone) = scene.world().passive.zones.get(id) else {
+        return;
+    };
+    let [_, half] = zone.bounds();
+    let pending = pending_name(ui).filter(|&(of, _)| of == id);
+    let mut name = pending.map_or_else(|| zone.name.clone(), |(_, name)| name);
+    let mut left = false;
+    let mut changed = false;
+    field(ui, "Name", "What a game finds the zone by", |ui| {
+        let text = TextEdit::singleline(&mut name)
+            .char_limit(MAX_NAME_CHARS)
+            .desired_width(f32::INFINITY);
+        let response = ui.add(text);
+        changed = response.changed();
+        left = response.lost_focus();
+    });
+    if left {
+        ui.data_mut(|data| data.remove::<Typed>(typed_id()));
+        if !ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            editor.rename_zone(scene, id, name.trim());
+        }
+    } else if changed {
+        ui.data_mut(|data| data.insert_temp(typed_id(), (id, name)));
+    }
+    let theme = theme::of(ui.ctx());
+    field(ui, "Size", "Size along its own axes, m", |ui| {
+        let tags = [
+            ("X", theme.axis_x),
+            ("Y", theme.axis_y),
+            ("Z", theme.axis_z),
+        ];
+        let tags = tags.map(|(letter, color)| Tag {
+            letter,
+            color,
+            hint: "Size, m",
+        });
+        let size = half * 2.0;
+        let range = f64::from(*HALF_EXTENTS.start()) * 2.0..=f64::from(*HALF_EXTENTS.end()) * 2.0;
+        let mut new = [None; 3];
+        triple(ui, tags, |ui, i, room| {
+            new[i] = number(ui, room, size[i], range.clone(), 0.05);
+        });
+        if new.iter().any(Option::is_some) {
+            let typed = Vec3::from_array(std::array::from_fn(|i| new[i].unwrap_or(size[i])));
+            editor.set_zone_size(scene, id, typed);
         }
     });
 }

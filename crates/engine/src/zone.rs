@@ -14,6 +14,14 @@ pub(crate) const MAX_ZONES: usize = 64;
 /// The longest name of a zone, in characters.
 pub(crate) const MAX_NAME_CHARS: usize = 64;
 
+/// The least and the greatest half size of a zone, in metres.
+pub(crate) const HALF_EXTENTS: std::ops::RangeInclusive<f32> = 0.01..=100.0;
+
+/// Whether `name` can be a zone's: 1 to `MAX_NAME_CHARS` characters, no control ones.
+pub(crate) fn valid_name(name: &str) -> bool {
+    (1..=MAX_NAME_CHARS).contains(&name.chars().count()) && !name.chars().any(char::is_control)
+}
+
 /// How the object list shows zones. A static: the editor knows a group by its address.
 pub(crate) static GROUP: Group = Group {
     title: "ZONES",
@@ -127,6 +135,14 @@ impl Zones {
             kept.chain(number.chars()).collect::<String>()
         });
         names.into_iter().find(|name| self.named(name).is_none())
+    }
+
+    /// The zone with this id, to change. The caller keeps names unique and sizes within
+    /// `HALF_EXTENTS`.
+    #[cfg(feature = "editor")]
+    pub(crate) fn get_mut(&mut self, id: ObjectId) -> Option<&mut Zone> {
+        let found = self.0.iter_mut().find(|(of, _)| *of == id);
+        found.map(|(_, zone)| zone)
     }
 
     /// Puts a zone somewhere else. Returns whether there is one with this id.

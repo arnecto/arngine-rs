@@ -11,6 +11,7 @@ use super::{ANGLE_STEP, EditScene, Editor, HEIGHT_STEP, Ray, pick, place, view};
 use crate::base::Pose;
 use crate::object::Turns;
 use crate::placement::clamped;
+use crate::zone::HALF_EXTENTS;
 
 /// Length of an axis on screen, in points.
 const AXIS_LENGTH: f32 = 90.0;
@@ -76,6 +77,29 @@ impl Camera {
         Some([(x + 1.0) * 0.5 * width, (1.0 - y) * 0.5 * height])
     }
 
+    /// The pixels of the part of the line from `a` to `b` that is in front of the camera.
+    pub(crate) fn project_segment(&self, a: Vec3, b: Vec3) -> Option<[[f32; 2]; 2]> {
+        let forward = self.axes()[0];
+        let depth = |point: Vec3| (point - self.eye).dot(forward);
+        // A little more than `NEAREST`, so that the cut end is projected.
+        let near = NEAREST * 1.5;
+        let (from, to) = (depth(a), depth(b));
+        if from < near && to < near {
+            return None;
+        }
+        let cut = |end: Vec3, at: f32, other: Vec3, far: f32| {
+            if at < near {
+                end.lerp(other, (near - at) / (far - at))
+            } else {
+                end
+            }
+        };
+        Some([
+            self.project(cut(a, from, b, to))?,
+            self.project(cut(b, to, a, from))?,
+        ])
+    }
+
     /// How long something at `point` must be to look `pixels` long when seen side on.
     fn length_at(&self, point: Vec3, pixels: f32) -> f32 {
         let depth = (point - self.eye).dot(self.axes()[0]).max(NEAREST);
@@ -135,11 +159,65 @@ impl Ring {
     }
 }
 
+/// A face of a zone's box, by its own axes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Face {
+    pub axis: Axis,
+    pub positive: bool,
+}
+
+impl Face {
+    /// All six.
+    const ALL: [Self; 6] = [
+        Face {
+            axis: Axis::X,
+            positive: true,
+        },
+        Face {
+            axis: Axis::X,
+            positive: false,
+        },
+        Face {
+            axis: Axis::Y,
+            positive: true,
+        },
+        Face {
+            axis: Axis::Y,
+            positive: false,
+        },
+        Face {
+            axis: Axis::Z,
+            positive: true,
+        },
+        Face {
+            axis: Axis::Z,
+            positive: false,
+        },
+    ];
+
+    /// Which of the three half sizes it moves.
+    fn part(self) -> usize {
+        match self.axis {
+            Axis::X => 0,
+            Axis::Y => 1,
+            Axis::Z => 2,
+        }
+    }
+
+    /// Outwards, in the box's own frame.
+    fn outward(self) -> Vec3 {
+        let way = if self.positive { 1.0 } else { -1.0 };
+        self.axis.direction() * way
+    }
+}
+
 /// A part of the gizmo that can be dragged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Handle {
     Move(Axis),
     Turn(Ring),
+    /// Of the one selected zone, with any tool.
+    Size(Face),
 }
 
 /// A handle as it is seen.
@@ -148,7 +226,8 @@ pub(crate) struct HandleShape {
     pub handle: Handle,
     /// The object's origin on screen, in pixels.
     pub centre: [f32; 2],
-    /// The line that is drawn and grabbed (of an arrow past its free start), in pixels.
+    /// The line that is drawn and grabbed (of an arrow past its free start), in pixels; of
+    /// a face, its middle twice.
     pub line: Vec<[f32; 2]>,
 }
 
@@ -187,6 +266,8 @@ enum Hold {
         turned: f32,
         by: Turning,
     },
+    /// On a face of a zone that had these half sizes, in metres along the face's way out.
+    Face { grabbed: f32, half: Vec3 },
 }
 
 /// How the cursor's movement becomes an angle; chosen when the ring is taken.
@@ -263,7 +344,7 @@ pub(crate) fn snapped(value: f32, step: f32, snap: bool) -> f32 {
     }
 }
 
-fn distance_to_segment(point: [f32; 2], from: [f32; 2], to: [f32; 2]) -> f32 {
+pub(super) fn distance_to_segment(point: [f32; 2], from: [f32; 2], to: [f32; 2]) -> f32 {
     let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
     let length = dx * dx + dy * dy;
     let share = if length > 0.0 {
@@ -288,9 +369,47 @@ impl<S: EditScene> Editor<S> {
     /// The handles of the selected object; none in run mode, with the Select tool or while
     /// the UI is hidden.
     pub(crate) fn handles(&self, scene: &S, camera: &Camera) -> Vec<HandleShape> {
-        if !self.gizmo.shown || self.tool == Tool::Select {
+        if !self.gizmo.shown {
             return Vec::new();
         }
+        let mut shapes = self.face_handles(scene, camera);
+        if self.tool != Tool::Select {
+            shapes.extend(self.tool_handles(scene, camera));
+        }
+        shapes
+    }
+
+    /// The handles on the faces of the zone that is the whole selection.
+    fn face_handles(&self, scene: &S, camera: &Camera) -> Vec<HandleShape> {
+        let &[id] = self.selection() else {
+            return Vec::new();
+        };
+        let Some(zone) = scene.world().passive.zones.get(id) else {
+            return Vec::new();
+        };
+        let [_, half] = zone.bounds();
+        let Some(centre) = camera.project(zone.pose.position) else {
+            return Vec::new();
+        };
+        let at = |face: Face| {
+            let out = face.outward() * half[face.part()];
+            camera.project(zone.pose.position + zone.pose.rotation * out)
+        };
+        Face::ALL
+            .into_iter()
+            .filter_map(|face| {
+                let point = at(face)?;
+                Some(HandleShape {
+                    handle: Handle::Size(face),
+                    centre,
+                    line: vec![point, point],
+                })
+            })
+            .collect()
+    }
+
+    /// The arrows or rings of the tool in use.
+    fn tool_handles(&self, scene: &S, camera: &Camera) -> Vec<HandleShape> {
         let Some((pose, turns)) = self.pivot(scene) else {
             return Vec::new();
         };
@@ -376,7 +495,11 @@ impl<S: EditScene> Editor<S> {
                     .fold(f32::MAX, f32::min);
                 (distance <= reach).then_some((shape.handle, distance))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+            // A face handle is small and the arrows are long: it wins where they meet.
+            .min_by(|a, b| {
+                let arrow = |handle| !matches!(handle, Handle::Size(_));
+                arrow(a.0).cmp(&arrow(b.0)).then(a.1.total_cmp(&b.1))
+            })
             .map(|(handle, _)| handle)
     }
 
@@ -402,12 +525,23 @@ impl<S: EditScene> Editor<S> {
         self.commit();
         let ray = camera.ray(cursor);
         if add {
-            if let Some((object, _)) = pick(scene, &ray) {
+            if let Some(object) = self.pick_view(scene, camera, cursor) {
                 self.toggle_selected(object);
                 return true;
             }
         } else if let Some(drag) = self.grab_handle(scene, camera, &ray, cursor) {
             self.handle = Some(Box::new(drag));
+            return true;
+        } else if pick(scene, &ray).is_none()
+            && let Some(zone) = self.zone_at(scene, camera, cursor)
+        {
+            // As on an object: one of several stays with the others.
+            if self.is_selected(zone) && self.selection().len() > 1 {
+                self.toggle_selected(zone);
+                self.toggle_selected(zone);
+            } else {
+                self.select(Some(zone));
+            }
             return true;
         }
         if !self.press(scene, &ray, cursor) {
@@ -439,6 +573,14 @@ impl<S: EditScene> Editor<S> {
         let (start, _) = self.pivot(scene)?;
         let members = set::members(scene, &self.moving(scene));
         let hold = match handle {
+            Handle::Size(face) => {
+                let zone = scene.world().passive.zones.get(self.selected()?)?;
+                let way = zone.pose.rotation * face.outward();
+                Hold::Face {
+                    grabbed: axis_parameter(ray, start.position, way)?,
+                    half: zone.bounds()[1],
+                }
+            }
             Handle::Move(axis) => {
                 Hold::Along(axis_parameter(ray, start.position, axis.direction())?)
             }
@@ -512,18 +654,34 @@ impl<S: EditScene> Editor<S> {
         cursor: (f64, f64),
         snap: bool,
     ) {
+        if let (Handle::Size(face), Hold::Face { grabbed, half }) = (drag.handle, drag.hold) {
+            let way = drag.start.rotation * face.outward();
+            let Some(along) = axis_parameter(ray, drag.start.position, way) else {
+                return;
+            };
+            let delta = snapped(along - grabbed, HEIGHT_STEP, snap);
+            if !drag.moved && delta.abs() < 1e-4 {
+                return;
+            }
+            drag.moved = true;
+            let (pose, half) = resized(drag.start, half, face.part(), face.outward(), delta);
+            if let Some(id) = self.selected() {
+                self.put_zone(scene, id, pose, half);
+            }
+            return;
+        }
         let [only] = drag.members[..] else {
             let Some(pose) = drag.pose(None, ray, cursor, snap) else {
                 return;
             };
             drag.moved = true;
             let turn = match drag.handle {
-                Handle::Move(_) => Quat::IDENTITY,
+                Handle::Move(_) | Handle::Size(_) => Quat::IDENTITY,
                 Handle::Turn(_) => (pose.rotation * drag.start.rotation.inverse()).normalize(),
             };
             let by = match drag.handle {
                 Handle::Move(_) => pose.position - drag.start.position,
-                Handle::Turn(_) => Vec3::ZERO,
+                Handle::Turn(_) | Handle::Size(_) => Vec3::ZERO,
             };
             self.transform_set(scene, &drag.members, drag.start.position, turn, by);
             return;
@@ -585,10 +743,8 @@ impl Drag {
                 pose.rotation = (Quat::from_axis_angle(*normal, angle) * pose.rotation).normalize();
                 angle
             }
-            // `grab_handle` makes the two match.
-            (Hold::Along(_), Handle::Turn(_)) | (Hold::Round { .. }, Handle::Move(_)) => {
-                return None;
-            }
+            // `grab_handle` makes the two match, and `drag_handle` sizes a zone itself.
+            _ => return None,
         };
         if !self.moved && amount.abs() < 1e-4 {
             return None;
@@ -599,6 +755,45 @@ impl Drag {
             None => pose,
         })
     }
+}
+
+/// A box of `half` sizes at `start` whose face out along `outward` (of the box's own frame,
+/// half size `part`) is `delta` metres farther out, the opposite face staying. It grows
+/// only as far as the limits of a level file allow.
+fn resized(start: Pose, half: Vec3, part: usize, outward: Vec3, delta: f32) -> (Pose, Vec3) {
+    let at = |delta: f32| {
+        let mut new = half;
+        new[part] = (half[part] + delta * 0.5).clamp(*HALF_EXTENTS.start(), *HALF_EXTENTS.end());
+        let shift = start.rotation * outward * (new[part] - half[part]);
+        let position = start.position + shift;
+        (Pose { position, ..start }, new)
+    };
+    // How far outside the limits it is; a file may have it a little outside already.
+    let outside = |(pose, half): (Pose, Vec3)| {
+        clamped(pose, [-half, half])
+            .position
+            .distance(pose.position)
+    };
+    let allowed = outside((start, half)) + 1e-6;
+    let fits = |sized| outside(sized) <= allowed;
+    if fits(at(delta)) {
+        return at(delta);
+    }
+    // The farthest that fits: none of the movement does.
+    let (mut good, mut bad) = (0.0_f32, delta);
+    for _ in 0..32 {
+        let middle = (good + bad) * 0.5;
+        if fits(at(middle)) {
+            good = middle;
+        } else {
+            bad = middle;
+        }
+    }
+    // A face at a limit stays where it is rather than moving by a rounding error.
+    if good.abs() < 1e-4 {
+        return (start, half);
+    }
+    at(good)
 }
 
 #[cfg(test)]

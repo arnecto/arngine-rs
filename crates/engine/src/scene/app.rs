@@ -37,7 +37,7 @@ use crate::world::{ObjectId, World};
 
 #[cfg(feature = "editor")]
 use crate::{
-    editor::{self, Editor, Spawn, gizmo::Camera, keys},
+    editor::{Editor, Spawn, gizmo::Camera, keys},
     editor_ui,
     level::files::LevelFiles,
     level::message::Message,
@@ -135,6 +135,12 @@ impl SceneApp {
     /// `scene`, to change it.
     pub fn scene_mut(&mut self) -> &mut Scene {
         &mut self.scene
+    }
+
+    /// The editor on its scene, for the tests of a game's program.
+    #[cfg(all(test, feature = "editor"))]
+    pub(crate) fn editing_parts(&mut self) -> (&mut Editor<Scene>, &mut Scene) {
+        (&mut self.editor, &mut self.scene)
     }
 
     fn of(mut scene: Scene, folders: &Folders) -> Self {
@@ -795,7 +801,7 @@ impl App for SceneApp {
             return;
         }
         let camera = Self::picture_camera(&self.camera, renderer);
-        if let Some((object, _)) = editor::pick(&self.scene, &camera.ray(cursor))
+        if let Some(object) = self.editor.pick_view(&self.scene, &camera, cursor)
             && !self.editor.is_selected(object)
         {
             self.editor.select(Some(object));

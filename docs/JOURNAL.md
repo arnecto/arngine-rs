@@ -1645,3 +1645,15 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes (metric 9): imports missing in the query macro that the UI context shares; a test level with a wall below the editor's limits; a test that expected the same ids after a restart.
 - Choices: the ray tries every collider and not rapier's broad phase, which only knows the world of the last step; contacts are read from the narrow phase, so no event hooks are switched on; a change of the layout first undoes what a game spawned or removed.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace clean, with the recorded hashes untouched; `slice --car --frames 120` and `wreck-minute --frames 120` exit 0. Not verified: reference pictures, the editor and the new calls by hand in a window, Linux.
+
+### 2026-12-25 - zones in the editor (C1, box only) - coder agent
+- Done: Add menu entry "Zone" (a 4 x 2 x 4 m box where the camera looks, "zone", "zone 2"), zones drawn with the egui painter as named wireframe boxes while editing, handles on the six faces, size fields, renaming in the inspector, a click on an edge or label selects (objects win). All of it is one undo step per action or drag; no level format change.
+- Delegated: the whole step, to a Sonnet coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): a closure called in a const array; a resize limit with a tolerance that let a face at the ground move by a rounding error (found by its test); a test that assumed a point inside a box is far from its edges on screen.
+- Choices: the overlay has no depth test, so edges show through objects; a box marquee takes no zones; the G14 collider view is left out, as models' colliders need more than drawing their bounds.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace clean; `slice --car --frames 120` and `wreck-minute --frames 120` exit 0; the selected zone with its handles seen in a picture of the car scene's window. Not verified: dragging and typing by hand in a window, `wreck-minute`'s editor in a window, reference pictures, Linux.
+- Main session afterwards: zones are drawn in edit mode only (they would also have shown while the scene runs); fmt, clippy both ways, release tests and both `--frames 120` runs clean.

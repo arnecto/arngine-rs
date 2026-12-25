@@ -5,7 +5,7 @@
 use egui::{Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2};
 
 use super::theme::{self, Theme};
-use crate::editor::gizmo::{Axis, Camera, Handle, Ring};
+use crate::editor::gizmo::{Axis, Camera, Handle, HandleShape, Ring};
 use crate::editor::{EditScene, Editor};
 
 /// Line widths, and the length of an arrow head, in points.
@@ -53,6 +53,14 @@ pub(super) fn draw<S: EditScene>(root: &Ui, editor: &Editor<S>, scene: &S, camer
         let held = active == Some(shape.handle);
         let width = if held { WIDTH_ACTIVE } else { WIDTH };
         match shape.handle {
+            Handle::Size(face) => {
+                let half = if held { FACE * 1.4 } else { FACE };
+                let square =
+                    Rect::from_center_size(point(shape.line[0]), egui::Vec2::splat(half * 2.0));
+                painter.rect_filled(square, 1.0, color(theme, face.axis));
+                let edge = Stroke::new(1.0, Color32::WHITE);
+                painter.rect_stroke(square, 1.0, edge, StrokeKind::Outside);
+            }
             Handle::Move(axis) => {
                 let color = color(theme, axis);
                 let centre = point(shape.centre);
@@ -73,8 +81,14 @@ pub(super) fn draw<S: EditScene>(root: &Ui, editor: &Editor<S>, scene: &S, camer
             }
         }
     }
-    painter.circle_filled(point(shapes[0].centre), 4.0, Color32::WHITE);
+    let tool = |shape: &&HandleShape| !matches!(shape.handle, Handle::Size(_));
+    if let Some(shape) = shapes.iter().find(tool) {
+        painter.circle_filled(point(shape.centre), 4.0, Color32::WHITE);
+    }
 }
+
+/// Half the side of the square on a face of a zone, in points.
+const FACE: f32 = 4.5;
 
 /// A filled triangle at `tip`, pointing away from `from`.
 fn arrow_head(from: Pos2, tip: Pos2, length: f32, color: Color32) -> Shape {

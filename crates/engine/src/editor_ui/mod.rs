@@ -20,6 +20,7 @@ mod thumbnails;
 mod toolbar;
 mod tree;
 mod widgets;
+mod zones;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -299,6 +300,10 @@ impl EditorUi {
             snap: self.settings.snap,
             scale: root.ctx().pixels_per_point(),
         });
+        // Never while the scene runs.
+        if !self.hidden && editor.active() {
+            zones::draw(root, editor, scene, &frame.camera);
+        }
         gizmo::draw(root, editor, scene, &frame.camera);
         if self.hidden {
             self.dragging = None;
@@ -1923,5 +1928,55 @@ mod tests {
         harness.place_of("Yaw");
         harness.editor.delete(&mut harness.scene);
         assert!(harness.scene.world.passive.zones.is_empty());
+    }
+
+    #[test]
+    fn a_zone_is_added_from_the_menu_and_named_in_the_inspector() {
+        let mut harness = Harness::new();
+        let add = harness.place_of("Add");
+        harness.click(add);
+        let entry = harness.place_of("Zone");
+        harness.click(entry);
+        let id = harness.editor.selected().expect("the new zone");
+        let name = |harness: &Harness| {
+            let zones = &harness.scene.world.passive.zones;
+            zones.get(id).map(|zone| zone.name.clone())
+        };
+        assert_eq!(name(&harness).as_deref(), Some("zone"));
+        harness.settle();
+        harness.place_of("Size");
+        let type_name = |harness: &mut Harness, text: &str| {
+            // The field is the last place that shows the name: the list is left of it.
+            let texts = harness.frame(Vec::new());
+            let found = texts.iter().filter(|(shown, _)| shown == "zone");
+            let at = found
+                .max_by(|a, b| a.1.x.total_cmp(&b.1.x))
+                .expect("shown")
+                .1;
+            harness.click(at);
+            harness.hold(egui::Modifiers::COMMAND);
+            harness.frame(vec![Event::Key {
+                key: Key::A,
+                physical_key: Some(Key::A),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }]);
+            harness.hold(egui::Modifiers::NONE);
+            harness.frame(vec![Event::Text(text.to_string())]);
+        };
+        type_name(&mut harness, "finish");
+        assert_eq!(name(&harness).as_deref(), Some("zone"), "not while typing");
+        harness.press(Key::Enter);
+        assert_eq!(name(&harness).as_deref(), Some("finish"));
+        harness.editor.undo(&mut harness.scene, &mut harness.sun);
+        assert_eq!(name(&harness).as_deref(), Some("zone"));
+
+        // Selecting something else gives the typed name too.
+        harness.settle();
+        type_name(&mut harness, "pit");
+        harness.editor.select(Some(BLOCK));
+        harness.settle();
+        assert_eq!(name(&harness).as_deref(), Some("pit"));
     }
 }

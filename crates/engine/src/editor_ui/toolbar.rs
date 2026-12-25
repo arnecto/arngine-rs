@@ -13,6 +13,7 @@ use crate::level;
 use crate::level::files::LevelFiles;
 use crate::log;
 use crate::sun::Sun;
+use crate::zone;
 
 /// Width of the scene name field, in points.
 const NAME_WIDTH: f32 = 150.0;
@@ -228,6 +229,20 @@ pub(super) fn add_menu<S: EditScene>(
             if response.clicked() {
                 editor.add(scene, index, spawn);
             }
+        }
+        // Zones are the engine's, in every scene.
+        if above.is_some() {
+            ui.separator();
+        }
+        let entry = IconButton::new(Icon::Marks(zone::GROUP.icon), "Zone")
+            .align_left()
+            .min_width(MENU_WIDTH);
+        let room = scene.world().passive.zones.len() < zone::MAX_ZONES;
+        let response = ui.add_enabled(room, entry).on_disabled_hover_ui(|ui| {
+            ui.label(format!("Limit of {} zones reached.", zone::MAX_ZONES));
+        });
+        if response.clicked() {
+            editor.add_zone(scene, spawn);
         }
     });
 }

@@ -446,3 +446,53 @@ fn the_editor_takes_the_level_back_to_as_loaded() {
     assert_eq!(scene.world().loose().len(), 1);
     assert!(scene.object("wall 1").is_some() && scene.object("model 3").is_none());
 }
+
+/// A zone made in the editor is one of the level: the game hears who is in it.
+#[cfg(feature = "editor")]
+#[test]
+fn a_game_hears_of_a_zone_added_in_the_editor() {
+    use crate::app::{App, KeyPress};
+    use crate::editor::Spawn;
+    use crate::game::window::GameApp;
+    use crate::input::{Input, KeyCode};
+
+    let script = Script {
+        run: |_, _| {},
+        step: 0,
+        events: Vec::new(),
+    };
+    let run = program().headless(script).expect("it loads").run;
+    let mut app = GameApp::new(run);
+    let mut input = Input::default();
+    app.step(&input);
+    let f1 = KeyPress {
+        key: KeyCode::F1,
+        pressed: true,
+        repeat: false,
+    };
+    app.key(f1, &mut input);
+    app.update(&input, 1.0 / 60.0);
+    let (editor, scene) = app.run.app.editing_parts();
+    // Around the movable crate.
+    let spawn = Spawn {
+        at: Vec3::ZERO,
+        facing: Vec3::X,
+    };
+    editor.add_zone(scene, spawn);
+    let zone = editor.selected().expect("the new zone");
+    assert!(editor.rename_zone(scene, zone, "goal"));
+    app.key(f1, &mut input);
+    for _ in 0..3 {
+        app.step(&input);
+    }
+    assert_eq!(
+        app.run.app.scene().world().passive.zones.id_of("goal"),
+        Some(zone)
+    );
+    let entered = |(_, event): &(u32, Event)| matches!(event, Event::ZoneEntered { zone: of, .. } if *of == zone);
+    assert!(
+        app.run.game.events.iter().any(entered),
+        "{:?}",
+        app.run.game.events
+    );
+}
