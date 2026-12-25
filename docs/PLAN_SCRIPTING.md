@@ -1,6 +1,6 @@
 # Plan: games in Lua
 
-Status: **proposal** (2026-12-25, from `c0c9e27`). Nothing is built, no crate is added. Section 7 has the decisions for the owner; L1 waits for numbers 1 and 2.
+Status: accepted by the owner with every recommendation of section 7 (2026-12-25). **L1 is done** (`crates/script`); section 8 has its numbers and what this plan had wrong. L2 is next.
 
 Decided before this plan: a game is written in Rust, in Lua, or in both together. Someone without Rust makes one with the ready `arngine.exe`: new project, write a script, Play; saving a script reloads it. A broken script never ends the program, its error goes to the console. Cars stay an optional module and `crates/engine` car-free.
 
@@ -135,7 +135,7 @@ return Main
 |---|---|
 | Clock, date | `os` is removed; `game.time()` is the time of the simulation |
 | `math.random` (seeded by the time) | Removed; `game.random()` from the engine's seeded generator, the same in Rust |
-| `sin`, `cos`, `exp`, `log`, `math.pow` and `vector.angle` differ between Windows and Linux | Replaced by `libm`. The compiler must also be told not to use its built-in ones (`set_disabled_builtins`), or the replacement is silently ignored |
+| `sin`, `cos`, `exp`, `log`, `math.pow` and `vector.angle` differ between Windows and Linux | Replaced by `libm`. The compiler must also be told that `math` may change (`set_mutable_globals`), or the replacement is silently ignored; `set_disabled_builtins` is not enough (section 8) |
 | `x ^ y` cannot be replaced | Exact on one system; between systems only `^2`, `^3` and `^0.5` written as numbers are sure. The reference says: use `math.pow` |
 | Tables and functions as keys of `pairs` | Order by address: the reference warns. Ids, numbers and texts are repeatable |
 | Memory use, weak tables | `collectgarbage` and `gcinfo` are removed; weak tables are documented as not repeatable |
@@ -147,7 +147,7 @@ return Main
 - Removed: `require` of `mlua` (it reads any file), `loadstring`, `os`, `getfenv`, `setfenv`, `collectgarbage`, `newproxy`. Then `Lua::sandbox(true)`: libraries are read-only. Scripts are loaded as text only. There is no way to a file, the network or a program except the rows of the list.
 - Memory: 64 MB for all scripts; more is an error in the script.
 - Endless loop: a watchdog thread arms the interrupt when a step's scripts take over 1 s (5 s while loading), and again until they return, so that `pcall` in a loop cannot hide it. Time decides only **that** a script is stopped, never what a running one computes.
-- Deep recursion: Luau stops at 200 nested calls through Rust. L1 checks that this fits the 1 MB stack of the main thread on Windows, in debug builds too.
+- Deep recursion: Luau stops at 200 nested calls through Rust. L1 checked that this fits the 1 MB stack of the main thread on Windows; for debug builds only because the C++ is optimized there too (section 8).
 - **Remaining risk:** good protection from mistakes, reasonable from a stranger's project, no guarantee: Luau is C++ and `mlua` has much `unsafe`. The README should say so.
 
 ### 3.8 Errors and reload
@@ -244,3 +244,36 @@ L4 needs L3, L5 needs L4; L7 and L8 need L5. L9, L10 and L11 can change places. 
 | 8 | Do projects of other people run their scripts without a question? | Yes; the scripts cannot reach files or the internet. The README says that this is no full guarantee |
 
 L1 does not start without an answer to 1 and 2. L2 has no Lua in it and could go first. For the others the recommendation would be followed, but 5 is asked again before L9.
+
+## 8. Result of L1 (2026-12-25)
+
+Measured on the reference PC, release build, `cargo run --release -p script --example cost`:
+
+| What | Cost |
+|---|---|
+| Empty call from a script into the engine (limit: 2 microseconds) | 0.16 |
+| `game.pose` with position and rotation as two tables | 1.2 |
+| The same with one vector as its result | 0.32 |
+| Lending the engine for a step | 0.7 |
+| 100 empty handlers in a step | 47 |
+| 100 ticks with 2 calls each (goal: under 1000) | 234 |
+| A new machine; loading a file of 25 lines | 459; 252 |
+
+All in microseconds. A clean release build of the workspace takes 433 s with `crates/script` and 358 s without it: 76 s more (limit: 120 s). The added crates alone take 65 s, nearly all of it for the C++. A program that uses scripts is 1.7 MB larger; the others do not change.
+
+**What this plan had wrong or did not see:**
+
+- `set_disabled_builtins` is forgotten by Luau in a file with a global variable of the same name (`sin = 1` brings the platform's `math.sin` back). `math` as a mutable global has no such hole; `math.floor` then takes 33 ns instead of 12.
+- Without optimization Luau's C++ needs up to 1.9 MB of stack before it stops a recursion, so a debug build would end with a crash. The workspace now optimizes `mlua-sys` in the dev profile. A project outside of this workspace needs the same lines.
+- Luau's **compiler** needs up to 2 MB for text that is nested as deeply as it allows, in release too. It runs on a thread with a stack of its own.
+- A memory error has no line in `mlua`, and Luau clears no garbage when it runs into the limit. The machine finds the line itself, and clears all garbage when it gets tight, so that no script fails because of what another has left.
+- Errors that a Rust function returns reach `pcall` as an object with the engine's own calls in it. Here they are ordinary texts with the line of the script.
+- `mlua` guards each write to a table while there is a limit: results of the engine are built outside of it, else `game.pose` costs 2.7 microseconds. For L2: vectors and several results are much cheaper than tables.
+
+**For the next steps:**
+
+- **A gap in the time limit:** a plain search (`string.find(text, wanted, 1, true)`, `string.split`) has no point where it can be stopped. A plain search in 1.6 MB of text, made for it, took 115 s. No honest script does this, a hostile one could freeze the program until it is closed.
+- A call that waits for the disk (`spawn`, `sound`) counts as time of the script. L2 or L3 has to decide this, or a slow disk stops a script that has done nothing wrong.
+- A script that was stopped for its memory has to be dropped: what it still holds is missing for the others.
+- `tostring` of a table or function shows an address, which differs from run to run. The reference should say so.
+- Ids are printed as `userdata: 0x...`; a name for each sort would help authors.

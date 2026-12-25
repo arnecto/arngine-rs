@@ -1752,3 +1752,16 @@ Version raised to 0.1.1 (statistics overlay on F3), release notes added. Done in
 - AI-agent mistakes (metric 9): none found by the compiler, clippy or the tests.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace; `--frames` with and without `--demo`; `--shot` pictures at three places, looked at. The demo finishes in about 26 s. Not verified: driving by hand, the UI texts on screen, F1 editing of this level.
 - Gaps of the engine: in the game's `README.md`.
+
+## 2026-12-25 — scripts in Luau, step L1: the safe machine — coder agent
+- Done: `crates/script` (`docs/PLAN_SCRIPTING.md`): a machine that runs Luau files with limits of memory (64 MB) and time (1 s in a step, 5 s while loading), without files, system, clock and random numbers; math from `libm`; lending the engine's context for a step; errors as one line with file, line and calls. The example `run_script` runs a file given by its path on a level without a window, with five samples; `cost` measures. `engine` is unchanged.
+- Delegated: the whole step, to a coder agent (Opus).
+- Time spent: about 1.5 h wall-clock, much of it builds, some of them beside another agent's.
+- Blockers: none; both stop conditions are kept.
+- Crates used: `mlua` 0.12.3 (`luau`) and `libm` as a direct dependency, approved by the owner; decision log. First C++ of the project.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none (`forbid(unsafe_code)` in the crate); `mlua` has much.
+- Panics, crashes, failures (metric 8): two overflows of the stack, found by the new tests and fixed: Luau's compiler on deeply nested text (it now has a thread with its own stack), and deep recursion of a script in debug builds (Luau's C++ is now optimized in the dev profile).
+- AI-agent mistakes (metric 9): two imports of `mlua` from the wrong module; the plan's `set_disabled_builtins`, taken over unchecked, was wrong for a script with a global `sin` (found by a test); a test that replaced the `x` in `exp`; the first baseline of the build time was taken beside other work and was useless.
+- Metrics recorded (reference PC, no other compiler running): clean release build 433 s with the crate, 358 s without, so 76 s more; the added crates alone 65 s; a program with scripts is 1.7 MB larger (10.17 against 8.43 MB); an empty call 0.16 us, `game.pose` 1.2 us with two tables and 0.32 us with a vector, lending 0.7 us, 100 ticks with two calls each 0.23 ms, a new machine 0.46 ms. The build times are one run each.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace (774 passed, 1 ignored), the tests of the crate in a debug build too, recorded hashes untouched; a script that moves the wall of the example `gate` gives the hashes of the same game in Rust in every step; `--frames 120` of `slice --car`, `wreck-minute` and `arngine` exit 0. Not verified: Linux, CI (it needs a push; its jobs will compile the C++ too), the build with a static C runtime of `package.ps1`.
+- Open: a plain search for a very long text (`string.find`, `string.split`) cannot be stopped in time; what else later steps have to decide is in section 8 of the plan.
