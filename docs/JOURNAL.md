@@ -1725,3 +1725,12 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - Licences: 7 linked crates are not under a permissive licence alone: `symphonia` (5 crates) and `triple_buffer` are MPL-2.0 (used unmodified, the notices say where the source is), and the built-in UI fonts are also under OFL-1.1 and the Ubuntu font licence. 16 crates ship no licence file and are given a standard text.
 - Open: the reference sheets that the sedan and the crossover were modelled from are outside the repository, and their origin is not recorded.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace, `tools/package.ps1 -Zip`. Not verified: no window was opened; the zip was not tried on another computer.
+
+### 2026-12-25 - statistics overlay on F3 - coder agent
+- Done: F3 shows frame rate, average and worst frame time (over half a second), triangles and draw calls, adapter, backend, resolution and present mode in every program on the engine's window, with and without the editor. The adapter and backend are also logged at startup. A game switches it off with `Program::stats_overlay(false)`, a program with `App::stats_overlay`.
+- Delegated: the whole step, to a coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new (`egui`, `egui-wgpu`).
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- Choices: `Gpu::present` paints it with an egui context of its own, so renderers without a UI have it too; a renderer reports its counts with `Gpu::count_drawn`. The text is laid out about twice a second. It stands in the top right of what the editor's panels leave free.

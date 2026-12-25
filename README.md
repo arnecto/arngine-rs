@@ -88,6 +88,8 @@ This builds `arngine`, `slice` and `wreck-minute` with a static C runtime (into 
 
 The editor keys are listed in `--help`.
 
+In every program on the engine's window, F3 shows statistics in a corner: frame rate and frame times, triangles and draw calls, graphics adapter and backend, resolution and vsync.
+
 ## Adding a car
 
 The cars are listed in `assets/car_list.json`. Add an entry with a `name` (a-z, 0-9, `-`, `_`; level files and `--car-type` use it), a `label`, a `model` file of `assets/models/`, a `data` file of `assets/cars/` and a `shape`, one of the built-in shape sets `sedan` and `crossover`:

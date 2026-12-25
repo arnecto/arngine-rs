@@ -14,6 +14,7 @@ use super::theme::{self, ROW_HEIGHT};
 use super::widgets::IconButton;
 use super::{Actions, EditorUi, Model, Tab, inspector, outliner, settings, status, toolbar};
 use crate::editor::{EditScene, Spawn};
+use crate::ui_layer;
 
 /// Distance of the cards from the edges of the window, in points.
 const MARGIN: f32 = 12.0;
@@ -72,6 +73,11 @@ pub(super) fn show<S: EditScene>(
             });
         });
     });
+    let between = Rect::from_min_max(
+        pos2(left + LEFT_WIDTH, screen.top()),
+        pos2(right, screen.bottom()),
+    );
+    ui_layer::set_free_area(context, between);
     let below = file.bottom() + GAP;
     card(context, OUTLINER, pos2(left, below), LEFT_WIDTH, |ui| {
         ui.set_max_height(bottom - below - 2.0);

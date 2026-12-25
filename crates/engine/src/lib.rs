@@ -54,6 +54,7 @@ mod scene;
 mod shader;
 mod shadow;
 mod stats;
+mod stats_overlay;
 mod sun;
 mod texture;
 mod time;

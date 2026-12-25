@@ -99,6 +99,11 @@ pub trait App {
     /// The event loop is about to end.
     fn closing(&mut self) {}
 
+    /// Whether F3 shows the engine's statistics overlay. Without it F3 is the program's.
+    fn stats_overlay(&self) -> bool {
+        true
+    }
+
     /// Whether the UI may take keys. The pointer it takes is always its own.
     fn ui_takes_keys(&self) -> bool {
         false

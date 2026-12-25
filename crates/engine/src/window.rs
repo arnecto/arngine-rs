@@ -205,6 +205,12 @@ impl Runner {
         {
             self.show_status(&status);
         }
+        if let Some(window) = &self.window
+            && let Some(gpu) = self.app.gpu_mut()
+        {
+            let area = self.ui.as_ref().and_then(UiLayer::free_area);
+            gpu.place_stats_overlay(window.scale_factor() as f32, area);
+        }
         self.app.render(self.ui.as_mut());
         self.app.after_render(seconds, self.mouse.cursor());
         if self.app.wants_exit() {
@@ -364,6 +370,24 @@ impl ApplicationHandler for Runner {
             } if !consumed => {
                 if !self.app.escape(repeat) {
                     event_loop.exit();
+                }
+            }
+            // The engine's own key, in every mode and even while the UI takes keys.
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(KeyCode::F3),
+                        state,
+                        repeat,
+                        ..
+                    },
+                ..
+            } if self.app.stats_overlay() => {
+                if state == ElementState::Pressed
+                    && !repeat
+                    && let Some(gpu) = self.app.gpu_mut()
+                {
+                    gpu.toggle_stats_overlay();
                 }
             }
             WindowEvent::KeyboardInput {

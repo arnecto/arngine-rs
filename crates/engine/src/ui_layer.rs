@@ -6,6 +6,16 @@ use winit::window::Window;
 
 use crate::gpu::Gpu;
 
+/// Where a UI whose panels float says which part of the window they leave free.
+const FREE_AREA: &str = "ui free area";
+
+/// Says that `area`, in points, is free of panels. For a UI that does not take its room
+/// from the root `egui::Ui`.
+#[cfg(feature = "editor")]
+pub(crate) fn set_free_area(context: &egui::Context, area: egui::Rect) {
+    context.data_mut(|data| data.insert_temp(egui::Id::unique(FREE_AREA), area));
+}
+
 pub struct UiLayer {
     context: egui::Context,
     state: egui_winit::State,
@@ -13,6 +23,8 @@ pub struct UiLayer {
     /// Triangles of the last pass, to be painted over the frame.
     primitives: Vec<egui::ClippedPrimitive>,
     pixels_per_point: f32,
+    /// The part of the window that the last pass left free of panels, in points.
+    free: Option<egui::Rect>,
     /// Textures the last pass gave up; freed once its frame is behind us.
     to_free: Vec<egui::TextureId>,
 }
@@ -41,6 +53,7 @@ impl UiLayer {
             renderer,
             primitives: Vec::new(),
             pixels_per_point: 1.0,
+            free: None,
             to_free: Vec::new(),
         }
     }
@@ -57,7 +70,17 @@ impl UiLayer {
             self.renderer.free_texture(&id);
         }
         let input = self.state.take_egui_input(window);
-        let mut output = self.context.run_ui(input, |ui| build(ui));
+        let told = egui::Id::unique(FREE_AREA);
+        self.context
+            .data_mut(|data| data.remove::<egui::Rect>(told));
+        let mut free = None;
+        let mut output = self.context.run_ui(input, |ui| {
+            build(ui);
+            // What panels along the edges leave, unless the UI said otherwise.
+            let told = ui.data(|data| data.get_temp::<egui::Rect>(told));
+            free = Some(told.unwrap_or_else(|| ui.available_rect_before_wrap()));
+        });
+        self.free = free;
         self.state
             .handle_platform_output(window, output.platform_output);
         for (id, deltas) in &output.textures_delta.set {
@@ -73,6 +96,17 @@ impl UiLayer {
         self.primitives = self
             .context
             .tessellate(output.shapes, output.pixels_per_point);
+    }
+
+    /// The part of the window that the panels of the last pass leave free, in pixels.
+    pub(crate) fn free_area(&self) -> Option<egui::Rect> {
+        let scale = self.pixels_per_point;
+        self.free.map(|area| {
+            egui::Rect::from_min_max(
+                (area.min.to_vec2() * scale).to_pos2(),
+                (area.max.to_vec2() * scale).to_pos2(),
+            )
+        })
     }
 
     /// Records a pass that draws the UI over `view`, a frame of `size` pixels. The

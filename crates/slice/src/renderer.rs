@@ -10,6 +10,7 @@ use engine::module::gpu::{self, CLEAR_COLOR, DEPTH_FORMAT, Gpu, RenderOptions};
 use engine::module::log;
 use engine::module::shader::ShaderSource;
 use engine::module::shadow;
+use engine::module::stats::DrawCount;
 use engine::module::texture::{self, ImageRgba8};
 use glam::{Vec3, camera};
 use winit::window::Window;
@@ -438,6 +439,7 @@ impl Renderer {
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut drawn = DrawCount::default();
         if self.shadows_enabled
             && let (Some(pipelines), Some(mesh)) = (&self.pipelines, &self.mesh)
         {
@@ -463,6 +465,7 @@ impl Renderer {
             pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             // One draw call for all entities, as in the main pass.
             pass.draw_indexed(0..mesh.index_count, 0, 0..instance_count);
+            drawn.draw(mesh.index_count / 3, instance_count);
         }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -497,9 +500,11 @@ impl Renderer {
                 pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 // One draw call for all entities (spec 3.2).
                 pass.draw_indexed(0..mesh.index_count, 0, 0..instance_count);
+                drawn.draw(mesh.index_count / 3, instance_count);
             }
         }
         self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.count_drawn(drawn);
         self.gpu.present(frame);
     }
 }

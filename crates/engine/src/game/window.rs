@@ -40,6 +40,8 @@ pub(super) struct GameApp<G> {
     edited: bool,
     /// Whether the loops were silent in the last frame: in the editor and while paused.
     quiet: bool,
+    /// `Program::stats_overlay`.
+    pub(super) stats_overlay: bool,
 }
 
 impl<G: Game> GameApp<G> {
@@ -50,6 +52,7 @@ impl<G: Game> GameApp<G> {
             down: 0,
             edited: false,
             quiet: false,
+            stats_overlay: true,
         }
     }
 
@@ -198,6 +201,10 @@ impl<G: Game> App for GameApp<G> {
 
     fn closing(&mut self) {
         self.run.state.save.write_or_report();
+    }
+
+    fn stats_overlay(&self) -> bool {
+        self.stats_overlay
     }
 
     fn ui_takes_keys(&self) -> bool {

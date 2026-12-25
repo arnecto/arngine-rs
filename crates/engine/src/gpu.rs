@@ -13,6 +13,8 @@ use winit::window::Window;
 use crate::log;
 use crate::shader::ShaderSource;
 use crate::shadow::DEFAULT_SHADOW_MAP_SIZE;
+use crate::stats::DrawCount;
+use crate::stats_overlay::{self, StatsOverlay};
 
 /// Background clear colour from the spec: dark grey (0.05, 0.05, 0.08).
 pub const CLEAR_COLOR: wgpu::Color = wgpu::Color {
@@ -66,6 +68,9 @@ pub struct Gpu {
     /// The next presented frame is to be read back (`request_capture`).
     capture_requested: bool,
     captured: Option<Result<Picture, CaptureError>>,
+    adapter: wgpu::AdapterInfo,
+    /// What F3 shows; painted by `present`.
+    overlay: StatsOverlay,
 }
 
 /// A frame read back from the GPU: three bytes a pixel (red, green, blue, as stored in
@@ -143,6 +148,15 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("no suitable GPU adapter: {e}"))?;
+        let info = adapter.get_info();
+        log::info(
+            "renderer",
+            format_args!(
+                "adapter {}, backend {}",
+                info.name,
+                stats_overlay::backend_name(info.backend)
+            ),
+        );
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
                 .map_err(|e| format!("failed to create device: {e}"))?;
@@ -168,6 +182,8 @@ impl Gpu {
             presented: 0,
             capture_requested: false,
             captured: None,
+            adapter: info,
+            overlay: StatsOverlay::default(),
         })
     }
 
@@ -243,7 +259,30 @@ impl Gpu {
         self.presented
     }
 
+    /// Tells the statistics overlay what the frame about to be presented draws (without
+    /// UI). A renderer that does not call this shows no counts.
+    pub fn count_drawn(&mut self, drawn: DrawCount) {
+        self.overlay.count(drawn);
+    }
+
+    pub(crate) fn toggle_stats_overlay(&mut self) {
+        self.overlay.toggle();
+    }
+
+    /// The display scale, and the part of the window in pixels that panels leave free.
+    pub(crate) fn place_stats_overlay(&mut self, scale: f32, area: Option<egui::Rect>) {
+        self.overlay.place(scale, area);
+    }
+
     pub fn present(&mut self, frame: Frame) {
+        let surface = stats_overlay::Surface {
+            adapter: &self.adapter.name,
+            backend: self.adapter.backend,
+            size: (self.config.width, self.config.height),
+            present_mode: self.config.present_mode,
+        };
+        self.overlay
+            .paint(&self.device, &self.queue, &frame.texture.texture, surface);
         if std::mem::take(&mut self.capture_requested) {
             self.captured = Some(self.read_back(&frame.texture.texture));
         }

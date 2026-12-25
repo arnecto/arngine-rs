@@ -533,6 +533,7 @@ impl SceneRenderer {
         self.gpu.queue.submit(buffers.into_iter().chain([commands]));
         let submit = start.elapsed();
         let start = Instant::now();
+        self.gpu.count_drawn(drawn);
         self.gpu.present(frame);
         FrameCost {
             acquire,

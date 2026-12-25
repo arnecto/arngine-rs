@@ -29,6 +29,8 @@ pub struct Program {
     saves: Option<PathBuf>,
     actions: Actions,
     effects: bool,
+    /// Whether F3 shows the statistics overlay.
+    stats_overlay: bool,
     /// Those switched off.
     effects_off: Vec<BuiltinEffect>,
     /// For checks: see `frames` and `screenshot`.
@@ -50,6 +52,7 @@ impl Program {
             saves: None,
             actions: Actions::default(),
             effects: true,
+            stats_overlay: true,
             effects_off: Vec::new(),
             frames: None,
             screenshot: None,
@@ -126,6 +129,13 @@ impl Program {
         if !on {
             self.effects_off.push(effect);
         }
+        self
+    }
+
+    /// Whether F3 shows the engine's statistics over the picture (frame rate, triangles,
+    /// graphics adapter). It does without this; a released game can switch it off.
+    pub fn stats_overlay(mut self, on: bool) -> Self {
+        self.stats_overlay = on;
         self
     }
 
@@ -225,6 +235,7 @@ pub fn into_app(program: Program, game: impl Game) -> Result<(WindowConfig, Box<
     let title = program.title.clone();
     let frame_limit = program.frames;
     let screenshot = program.screenshot.clone();
+    let stats_overlay = program.stats_overlay;
     let (folders, run) = program.open(game, true)?;
     let config = WindowConfig {
         title,
@@ -236,5 +247,7 @@ pub fn into_app(program: Program, game: impl Game) -> Result<(WindowConfig, Box<
         measure: frame_limit.is_some(),
         screenshot: screenshot.map(|(path, tick)| Screenshot { path, tick }),
     };
-    Ok((config, Box::new(GameApp::new(run))))
+    let mut app = GameApp::new(run);
+    app.stats_overlay = stats_overlay;
+    Ok((config, Box::new(app)))
 }
