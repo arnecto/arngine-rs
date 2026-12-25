@@ -1828,3 +1828,14 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - AI-agent mistakes (metric 9), all found in pictures: tubes that turn back into themselves were twisted at the ends; a pin and a sling loop of the rifle hung in the air; a Velcro panel was painted where the magazines hide it; the first rifle had 5,718 triangles, over the limit.
 - Limits of the engine met: of a material it reads only the base colour and its texture (no normal map, roughness, metal or glow), so folds and the shine of glass are painted; no skeleton or animation.
 - Verification: both files are byte for byte the same in two runs on this computer; one mesh, one primitive, one material and no required extension in each. Not verified: the models in the engine (stage 3), another computer or version of Blender (5.3.1 was used).
+
+## 2026-12-25 - soldier and rifle in the engine, stage 3 - main session
+- Done: both models stand in a level of `arngine` (soldier, rifle, and `crate.glb` as a table) and look as in Blender: right size, upright, textures and shadows in place. Nothing had to be changed in the models or in the engine. The level is `levels/soldier.json` of this worktree, a folder that git ignores.
+- Triangles by the engine's own statistics (F3), which count the picture and two shadow passes: 42,691 with the soldier alone = 3 x 14,226 + 13 of the scene; 14,899 with the rifle and the crate = 3 x 4,950 + 49. Both together: 57,577 a frame.
+- 60 frames a second with vsync on Intel UHD Graphics at 1600 x 900; the time without vsync was not measured.
+- Not delegated: no engine code.
+- Time spent: about 20 minutes, of which the first release build of this worktree took 8 min 41 s.
+- Blockers, crates, borrow-checker redesigns, `unsafe`, panics: none.
+- AI-agent mistakes (metric 9): the first search of the session went through the build folders of all worktrees and had to be stopped.
+- Surprises: `arngine` has no option for a picture of a level from a chosen camera, so the window was captured and the wheel turned by window messages from outside.
+- Open: `cargo test` was not run (no Rust code changed). A skeleton and animations need engine work first: the loader reads no skins.
