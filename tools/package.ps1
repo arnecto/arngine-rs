@@ -36,8 +36,12 @@ if ((Test-Path $dest) -and -not (Test-Path $manifest)) {
 # keep the folders of this computer out of the programs. A target folder of its own keeps the
 # normal build cache. The flags are separated by 0x1f, as the paths may contain spaces.
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+# The toolchain's folder shows in the paths of the standard library where its sources are installed.
+$sysroot = & rustc --print sysroot
+if ($LASTEXITCODE -ne 0) { throw "rustc failed with exit code $LASTEXITCODE" }
 $rustflags = @('-C', 'target-feature=+crt-static', '-C', 'link-arg=/PDBALTPATH:%_PDB%',
-    "--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$root=arngine-rs")
+    "--remap-path-prefix=$cargoHome=cargo", "--remap-path-prefix=$root=arngine-rs",
+    "--remap-path-prefix=$sysroot=rust")
 $flags = $env:CARGO_ENCODED_RUSTFLAGS
 $env:CARGO_ENCODED_RUSTFLAGS = $rustflags -join [char]0x1f
 try {
