@@ -1713,3 +1713,15 @@ Main session afterwards: fmt, clippy, 321 + 15 tests, four car hashes unchanged;
 - AI-agent mistakes (metric 9): a project without an `assets` folder logged an error for the watcher, seen only in a run of the window and fixed.
 - Choices: an empty scene takes only shaders (and the car module's data) from the program's assets; built-in effects and obstacle meshes are code. The dialog runs on its own thread, as it has a message loop of its own, so it is not modal to the window. A project opens in a new process. Unknown fields of `project.json` are kept.
 - Verification (Windows): fmt, clippy `-D warnings` with and without default features and release tests of the workspace; `arngine --frames 120` with and without `--project`; in a window, with posted messages: new project, save (sets the start level), open another, refusal of a folder that is no project. Not verified: Cancel in the dialog, a real mouse, the portable build with `rfd`, Linux, macOS.
+
+### 2026-12-25 - release 0.1.0 prepared - coder agent
+- Done: version 0.1.0 and `MIT OR Apache-2.0` for the workspace, `LICENSE-MIT`, `LICENSE-APACHE`, `tools/third-party-licenses.ps1`, `tools/package.ps1 -Zip` with the licences, notices and a `README.txt`, `docs/RELEASE_NOTES_0.1.0.md`. The package build now remaps the source folders, so that the programs carry no paths of the build computer. Nothing was published.
+- Delegated: the whole step, to a coder agent.
+- Time spent: not timed.
+- Blockers: none.
+- Crates used: nothing new; only the versions of the workspace packages changed in `Cargo.lock`.
+- Borrow-checker redesigns (metric 7): none. `unsafe` added: none. Panics, crashes, failures: none.
+- AI-agent mistakes (metric 9): the notices script first ran `cargo` with `--locked` before `Cargo.lock` had the new versions.
+- Licences: 7 linked crates are not under a permissive licence alone: `symphonia` (5 crates) and `triple_buffer` are MPL-2.0 (used unmodified, the notices say where the source is), and the built-in UI fonts are also under OFL-1.1 and the Ubuntu font licence. 16 crates ship no licence file and are given a standard text.
+- Open: the reference sheets that the sedan and the crossover were modelled from are outside the repository, and their origin is not recorded.
+- Verification (Windows): fmt, clippy `-D warnings` with and without default features, release tests of the workspace, `tools/package.ps1 -Zip`. Not verified: no window was opened; the zip was not tried on another computer.

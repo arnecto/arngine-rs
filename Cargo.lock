@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "arngine"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "engine",
  "rfd",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "cars"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "engine"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2783,7 +2783,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slice"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cars",
@@ -3982,7 +3982,7 @@ dependencies = [
 
 [[package]]
 name = "wreck-minute"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "cars",
  "engine",

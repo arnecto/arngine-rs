@@ -4,7 +4,8 @@ members = ["crates/engine", "crates/cars", "crates/slice", "crates/arngine", "ex
 
 [workspace.package]
 edition = "2024"
-version = "0.0.0"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
 publish = false
 
 # Crates that several members use: one definition, so versions and features cannot drift. The

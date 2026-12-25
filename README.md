@@ -74,7 +74,7 @@ In `arngine`, `Project > New project...` asks for an empty folder and makes thes
 powershell -ExecutionPolicy Bypass -File tools/package.ps1
 ```
 
-This builds `arngine`, `slice` and `wreck-minute` with a static C runtime (into `target/package`) and puts them with the files they load into `dist/arngine`. Copy that folder to another Windows computer and run `arngine.exe`; it needs a GPU supported by wgpu and nothing else installed. Running the script again updates the folder: it keeps the levels that you changed there and leaves alone every file that it did not make.
+This builds `arngine`, `slice` and `wreck-minute` with a static C runtime (into `target/package`) and puts them with the files they load into `dist/arngine`. Copy that folder to another Windows computer and run `arngine.exe`; it needs a GPU supported by wgpu and nothing else installed. Running the script again updates the folder: it keeps the levels that you changed there and leaves alone every file that it did not make. The folder also holds the licences, the third-party notices and a `README.txt`. With `-Zip` the script also writes `dist/arngine-<version>-windows-x64.zip` from the build and the committed files.
 
 ## Controls in the car scene
 
@@ -133,3 +133,9 @@ cargo clippy --all-targets -- -D warnings
 cargo clippy --all-targets --no-default-features -- -D warnings
 cargo test --release
 ```
+
+## Licence
+
+Copyright 2026 arnecto. Licensed under either the [MIT licence](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option.
+
+The dependencies have their own licences; `tools/third-party-licenses.ps1` lists those of the Windows programs, and the portable build carries the list. Sounds and models are described in `assets/sounds/SOURCES.md` and `assets/models/SOURCES.md`.
