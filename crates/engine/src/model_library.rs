@@ -219,6 +219,8 @@ fn bake(model: Model) -> Result<Geometry, String> {
         let Some(mesh) = node.mesh.and_then(|mesh| model.meshes.get(mesh)) else {
             continue;
         };
+        // A skinned mesh is drawn as it was modelled.
+        let placed = node.mesh_placement(placed);
         if node.only_collides()
             && let Some(collision) = &mut collision
         {

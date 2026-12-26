@@ -6,10 +6,10 @@ use glam::{Mat4, Vec3};
 use super::*;
 
 /// A folder of its own for one test, removed at the end.
-struct Folder(PathBuf);
+pub(super) struct Folder(pub(super) PathBuf);
 
 impl Folder {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "arngine-model-test-{}-{}",
@@ -20,7 +20,7 @@ impl Folder {
         Self(dir)
     }
 
-    fn write(&self, name: &str, data: &[u8]) -> PathBuf {
+    pub(super) fn write(&self, name: &str, data: &[u8]) -> PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, data).expect("write");
         path
@@ -82,7 +82,7 @@ fn assert_error(from: &str, to: &str, part: &str) {
     assert!(message.contains(part), "{to}: {message}");
 }
 
-fn shipped(path: &str) -> PathBuf {
+pub(super) fn shipped(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../assets")
         .join(path)
