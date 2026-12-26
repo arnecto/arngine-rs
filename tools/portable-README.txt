@@ -1,4 +1,4 @@
-arngine 0.1.2 - Windows x64
+arngine 0.2.0 - Windows x64
 
 A game engine written in Rust, with a car-crash prototype on top of it. It is in early
 development.
@@ -8,6 +8,10 @@ HOW TO RUN
   Nothing needs to be installed; you need a GPU supported by wgpu.
 
   arngine.exe              the editor, on an empty level
+  arngine.exe --project examples\goal
+                           the editor on the sample game written in Luau; press Play
+  arngine.exe --play examples\goal
+                           play the sample game
   slice.exe --car          the car game
   wreck-minute.exe         knock down every crate with the car in 30 seconds
   slice.exe                the engine demo (10,000 entities)
@@ -39,7 +43,8 @@ WHAT THE ENGINE CAN DO
 MAKING A GAME
   Levels are built in the editor. The rules of a game are a script in Luau, a kind of Lua: the
   file scripts/main.luau of a project. Open the project in the editor and press Play. What a
-  script can do is in docs/SCRIPT_API.md of the source code. Games in Rust are built with the
+  script can do is in docs\SCRIPT_API.md. Start from examples\goal and its README.md.
+  Games in Rust are built with the
   source code; this folder cannot compile them.
 
 LICENCE

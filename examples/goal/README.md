@@ -4,7 +4,8 @@ Drive the orange crate and push the three wooden ones into the green light betwe
 pillars, before the time is up. The whole game is one script, `scripts/main.luau`; no Rust is
 needed to change it.
 
-From the folder of the repository:
+In a release folder: `.\arngine.exe --play examples\goal` to play, `.\arngine.exe --project
+examples\goal` to edit. From the folder of the repository:
 
 ```powershell
 cargo run --release -p arngine -- --play examples/goal

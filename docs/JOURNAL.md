@@ -1951,3 +1951,7 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - AI-agent mistakes (metric 9): the entry above says that the model loader takes the first mesh of a file only. That is `assets::load_gltf` of the sphere demo. Models of a level are read whole (`model::load`), so by the code `rifle_parts.glb` shows both parts, joined and unable to move apart.
 - Not verified: nothing was compiled, run or measured; the rigged files were still not opened in the engine.
 - The owner accepted the plan with every recommendation the same day: 10 visible characters on the GT 640, third person first, start after walking. Not delegated.
+
+## 2026-12-26 - Release 0.2.0 prepared
+
+- Done in the main session: version 0.2.0, release notes, the sample "Goal" and `docs/SCRIPT_API.md` added to the package. Publishing waits for the owner.
