@@ -101,6 +101,8 @@ pub struct ScriptGame {
     stopped: Option<String>,
     /// Its `start` was done in this level. If not, a new file cannot go on where it is.
     begun: bool,
+    /// The script had taken the mouse when it stopped; it gets it back when it goes on.
+    had_mouse: bool,
     /// The next start of the level comes while the game is paused, and it stays so.
     stay_paused: bool,
     pace: Pace,
@@ -146,6 +148,7 @@ impl ScriptGame {
             loaded: None,
             stopped: None,
             begun: false,
+            had_mouse: false,
             stay_paused: false,
             pace: Pace::default(),
             events: Vec::new(),
@@ -283,6 +286,9 @@ impl ScriptGame {
         if let Err(error) = result.and_then(|called| called) {
             self.keep_timer_events();
             self.stop(error.to_string());
+            // Nobody listens to it now, and whoever repairs the script needs it.
+            self.had_mouse = cx.mouse_captured();
+            cx.capture_mouse(false);
         } else if let Some(mean) = slow {
             let (name, mean) = (self.files.main(), mean.as_secs_f32() * 1000.0);
             let limit = SLOW.as_millis();
@@ -466,6 +472,7 @@ impl Game for ScriptGame {
         self.loaded = None;
         self.stopped = None;
         self.begun = false;
+        self.had_mouse = false;
         self.pace = Pace::default();
         self.events.clear();
         self.timers.clear();
@@ -506,6 +513,9 @@ impl Game for ScriptGame {
         self.files = files;
         self.refused = None;
         if self.hand_over(machine, script) {
+            if std::mem::take(&mut self.had_mouse) {
+                cx.capture_mouse(true);
+            }
             log::info(SOURCE, format_args!("{name} was taken over"));
         } else {
             log::info(

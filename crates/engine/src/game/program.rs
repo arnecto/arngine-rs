@@ -128,8 +128,9 @@ impl Program {
     }
 
     /// An action of the game and the keys that hold it: `A` to `Z`, `0` to `9`, `Up`,
-    /// `Down`, `Left`, `Right`, `Space`, `Enter`, `Tab`, `Backspace`, `Shift` and `Ctrl`.
-    /// Letters mean the place on a US keyboard. An action without keys is for a button of
+    /// `Down`, `Left`, `Right`, `Space`, `Enter`, `Tab`, `Backspace`, `Shift` and `Ctrl`, and
+    /// the mouse buttons `MouseLeft`, `MouseRight` and `MouseMiddle`. Letters mean the place on
+    /// a US keyboard. An action without keys is for a button of
     /// the game's UI. There can be 32 actions. A mistake here is reported by `run`.
     pub fn action(mut self, name: &str, keys: &[&str]) -> Self {
         let added = self.actions.add(name, keys);

@@ -25,6 +25,7 @@ mod calls;
 mod effects;
 #[cfg(feature = "editor")]
 mod host;
+mod mouse;
 mod objects;
 mod screens;
 

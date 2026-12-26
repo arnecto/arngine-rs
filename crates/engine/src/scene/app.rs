@@ -19,7 +19,7 @@ use crate::assets::Folders;
 use crate::base::Pose;
 use crate::effects::{BuiltinEffect, Effects, Impact};
 use crate::fly_camera::{self, FlyInput};
-use crate::game::ModuleEvent;
+use crate::game::{Camera as GameCamera, ModuleEvent};
 use crate::gpu::{Gpu, RenderOptions};
 use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
 use crate::input::{Binding, Input, KeyCode};
@@ -32,7 +32,7 @@ use crate::render::{self, RenderLayer, SceneRenderer, SceneView, Stage as DrawSt
 use crate::stats::DrawCount;
 use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
-use crate::view_camera::ViewCamera;
+use crate::view_camera::{Placed, ViewCamera};
 use crate::world::{ObjectId, World};
 
 #[cfg(feature = "editor")]
@@ -72,6 +72,10 @@ type OnUpdate = Box<dyn FnMut() -> Result<AfterUpdate, String>>;
 /// A program's `on_level_saved`.
 #[cfg(feature = "editor")]
 type OnSaved = Box<dyn FnMut(&str) -> Result<(), String>>;
+
+/// The sharp shadows are around a point so far before a camera that follows nothing, in
+/// metres: they then reach from its feet to twice as far.
+const FOCUS_AHEAD: f32 = 4.0;
 
 /// Fills the unused places of the array of layers.
 struct NoLayer;
@@ -575,6 +579,13 @@ impl SceneApp {
         self.camera.set_follow(id);
     }
 
+    /// Where a game has put the camera; `None` lets it follow.
+    pub(crate) fn place_camera(&mut self, camera: Option<GameCamera>) {
+        self.camera.place(
+            camera.map(|camera| Placed::new(camera.eye, camera.target, camera.fov.to_radians())),
+        );
+    }
+
     /// Eye and target of the last drawn frame.
     pub(crate) fn view(&self) -> Option<(Vec3, Vec3)> {
         self.camera.last_view()
@@ -827,12 +838,18 @@ impl App for SceneApp {
         );
         let time = self.scene.world().time();
         let (eye, target) = self.camera.update(subject.map(|(id, _)| id), pose, time);
+        // A camera that was put somewhere with nothing followed is about what is before it.
+        let follows = self.camera.follow().and_then(|id| self.scene.pose(id));
+        let focus = match self.camera.placed() {
+            Some(placed) if follows.is_none() => placed.eye + placed.ahead * FOCUS_AHEAD,
+            _ => pose.position,
+        };
         renderer.sun = self.sun;
         let info = LayerFrame {
             gpu: renderer.gpu(),
             followed: subject.map(|(id, _)| id),
             highlight,
-            focus: pose.position,
+            focus,
         };
         for module in &mut self.scene.modules.0 {
             if !module.prepare(&self.scene.world, &info) {
@@ -842,7 +859,8 @@ impl App for SceneApp {
         let view = SceneView {
             eye,
             target,
-            focus: pose.position,
+            fov_y: self.camera.fov_y(),
+            focus,
             props: self.scene.world.props(),
             highlight,
         };

@@ -295,6 +295,46 @@ fn stop_brings_the_level_back_as_it_was_with_its_history_and_what_was_not_saved(
     assert_eq!(window.captured(), saved);
 }
 
+/// The game looks through eyes of its own and takes the mouse; the editor gets both back.
+#[test]
+fn stop_gives_back_the_mouse_and_the_camera() {
+    let mut window = Window::acting(|cx, step| {
+        if step == 0 {
+            cx.capture_mouse(true);
+            let camera = crate::Camera::at(Vec3::Y, Vec3::X);
+            cx.set_camera(camera).expect("a camera");
+        }
+        if step == 5 {
+            cx.quit();
+        }
+    });
+    let shown = |window: &Window| {
+        let state = &window.app.run.state;
+        (window.app.captures_mouse(), state.camera.is_some())
+    };
+    assert_eq!(shown(&window), (false, false));
+    for stops_itself in [false, true] {
+        window.switch();
+        window.frames(1);
+        assert_eq!(shown(&window), (true, true));
+        // Paused, the button Stop can be clicked.
+        assert!(window.app.escape(false));
+        assert!(!window.app.captures_mouse());
+        assert!(window.app.escape(false));
+        assert!(window.app.captures_mouse());
+        if stops_itself {
+            window.frames(10);
+        } else {
+            window.switch();
+        }
+        assert!(window.scene().editing());
+        assert_eq!(shown(&window), (false, false));
+        // Leaving the window while editing pauses nothing.
+        window.app.mouse_lost();
+        assert!(!window.app.run.state.paused);
+    }
+}
+
 fn push(cx: &mut Tick, step: u32) {
     let crate_ = cx.object("model 1").expect("a movable crate");
     if step % 7 == 0 && cx.down(PlayerId::FIRST, "go") {

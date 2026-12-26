@@ -1,0 +1,110 @@
+//! The sample project `examples/first-person`, played without a window and in the editor.
+
+use engine::module::input::{KeyCode, MouseButton};
+use engine::{Headless, PlayerId};
+use script::ScriptGame;
+
+use super::tests::{Copy, Editing, assets, sample_of, shown};
+use super::{game, program};
+
+const ME: PlayerId = PlayerId::FIRST;
+
+fn play() -> Headless<ScriptGame> {
+    let project = sample_of("first-person");
+    let program = program(&project).assets(assets());
+    program.headless(game(&project)).expect("it loads")
+}
+
+/// Looks around, moves, pushes and makes a crate; the hash after each step.
+fn round(game: &mut Headless<ScriptGame>) -> Vec<u64> {
+    let press = |game: &mut Headless<ScriptGame>, action| {
+        assert!(game.hold(ME, action, true), "{action}");
+        game.steps(1);
+        game.hold(ME, action, false);
+        game.state_hash()
+    };
+    let mut hashes = Vec::new();
+    for turn in 0..60 {
+        game.look(ME, 0.3 - turn as f32 * 0.01, 0.05);
+        game.hold(ME, "forward", turn % 3 != 0);
+        game.steps(1);
+        hashes.push(game.state_hash());
+        if turn % 15 == 7 {
+            hashes.push(press(game, "push"));
+        }
+    }
+    game.hold(ME, "forward", false);
+    hashes.push(press(game, "crate"));
+    game.steps(60);
+    hashes.push(game.state_hash());
+    hashes
+}
+
+#[test]
+fn what_is_aimed_at_is_pushed_and_the_same_mouse_gives_the_same_run() {
+    let mut first = play();
+    assert_eq!(first.game().stopped(), None);
+    first.steps(1);
+    // Straight ahead is the crate in the middle.
+    let aimed = |game: &Headless<ScriptGame>| {
+        let last = shown(game).last().map(|text| text.to_string());
+        last.expect("something is shown")
+    };
+    assert_eq!(aimed(&first), "model 5, 13.5 m");
+    let hashes = round(&mut first);
+    assert_eq!(first.game().stopped(), None);
+    // The other two went between the crates and met the wall, which nobody pushes.
+    assert!(shown(&first).contains(&"Pushed: 2"), "{:?}", shown(&first));
+    let mut second = play();
+    second.steps(1);
+    assert_eq!(round(&mut second), hashes);
+    assert_eq!(shown(&first), shown(&second));
+
+    // Down at one's own feet, and up at the sky.
+    first.look(ME, 0.0, -300.0);
+    first.steps(1);
+    assert!(
+        aimed(&first).starts_with("the ground, 1.7 m"),
+        "{}",
+        aimed(&first)
+    );
+    first.look(ME, 0.0, 300.0);
+    first.steps(1);
+    assert!(shown(&first).last().expect("a text").starts_with("Pushed"));
+
+    // A restart is a first run.
+    first.hold(ME, "restart", true);
+    first.steps(1);
+    first.hold(ME, "restart", false);
+    first.steps(1);
+    assert_eq!(round(&mut first), hashes);
+}
+
+#[test]
+fn the_editor_has_its_mouse_back_after_stop_and_after_a_mistake() {
+    let copy = Copy::of("first-person", "mouse");
+    let mut editing = Editing::new(&copy);
+    let before = editing.saved();
+    assert!(!editing.app.captures_mouse());
+    editing.tap(KeyCode::F1);
+    assert!(editing.app.captures_mouse(), "{}", editing.title());
+    editing.app.mouse_moved(100.0, 30.0);
+    editing.app.button(MouseButton::Left, true);
+    editing.frames(30);
+    editing.tap(KeyCode::F1);
+    assert!(!editing.app.captures_mouse());
+    assert!(editing.saved() == before, "the sample changed its level");
+
+    // A script that stops with an error does not keep the mouse.
+    copy.script(
+        "local Main = {}
+        function Main:start() game.capture_mouse(true) end
+        function Main:tick() if game.time() > 0.1 then missing() end end
+        return Main",
+    );
+    editing.tap(KeyCode::F1);
+    assert!(editing.app.captures_mouse());
+    editing.frames(20);
+    assert!(editing.title().starts_with("PLAY"), "{}", editing.title());
+    assert!(!editing.app.captures_mouse());
+}

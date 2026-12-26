@@ -1,6 +1,6 @@
 # Plan: games in Lua
 
-Status: accepted by the owner with every recommendation of section 7 (2026-12-25). **L1 is done** (`crates/script`); section 8 has its numbers and what this plan had wrong. **L2 is done** (`engine::calls`, `docs/SCRIPT_API.md`; section 9). **L3 is done** (`script::ScriptGame`, `arngine --play`, `examples/goal`; section 10). **L4 is done** (saved scripts are taken over while the game runs, `require`; section 11). **L5 is done** (Play and Stop in the editor of `arngine`, the licence script; section 12). The next is camera and mouse for games (decision 7), then L6.
+Status: accepted by the owner with every recommendation of section 7 (2026-12-25). **L1 is done** (`crates/script`); section 8 has its numbers and what this plan had wrong. **L2 is done** (`engine::calls`, `docs/SCRIPT_API.md`; section 9). **L3 is done** (`script::ScriptGame`, `arngine --play`, `examples/goal`; section 10). **L4 is done** (saved scripts are taken over while the game runs, `require`; section 11). **L5 is done** (Play and Stop in the editor of `arngine`, the licence script; section 12). **Camera and mouse for games are done** (decision 7, 2026-12-26: `look`, `capture_mouse`, `set_camera`, `direction`, `show_crosshair`, mouse buttons as keys of actions; `examples/first-person`). The next is L6.
 
 Decided before this plan: a game is written in Rust, in Lua, or in both together. Someone without Rust makes one with the ready `arngine.exe`: new project, write a script, Play; saving a script reloads it. A broken script never ends the program, its error goes to the console. Cars stay an optional module and `crates/engine` car-free.
 
@@ -188,7 +188,7 @@ One step has 16.7 ms, most of it for physics and drawing. **Goal, not a measurem
 
 ### 3.12 What Lua will not have at first
 
-What Rust games lack too: control of the camera beyond `follow`, mouse, gamepad, pictures in the UI, breakable objects. Lua gets each when the engine does. **Without camera and mouse (G5 of `PLAN_ENGINE_GAPS.md`) Lua games are limited to following an object, pushing things, zones, and cars after L9.** See decision 7.
+(Camera and mouse are there since 2026-12-26.) What Rust games lack too: control of the camera beyond `follow`, mouse, gamepad, pictures in the UI, breakable objects. Lua gets each when the engine does. **Without camera and mouse (G5 of `PLAN_ENGINE_GAPS.md`) Lua games are limited to following an object, pushing things, zones, and cars after L9.** See decision 7.
 
 ## 4. Steps
 

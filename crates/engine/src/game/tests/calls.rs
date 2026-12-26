@@ -133,6 +133,16 @@ impl Caller {
         assert_eq!(self.call(cx, "apply_impulse_at", &push), YES);
         assert_eq!(several(self.call(cx, "velocity", one)).len(), 2);
         self.call(cx, "follow", one);
+        let ahead = self.call(cx, "direction", &[number(-90.0), number(0.0)]);
+        let CallValue::Vector(ahead) = ahead else {
+            panic!("a vector");
+        };
+        assert!(ahead.distance(Vec3::Z) < 1e-5, "{ahead}");
+        let view = [vector(0.0, 2.0, 0.0), vector(5.0, 0.0, 0.0), number(75.0)];
+        self.call(cx, "set_camera", &view[..2]);
+        self.call(cx, "set_camera", &view);
+        let camera = cx.state.camera.expect("it was set");
+        assert_eq!((camera.eye, camera.fov), (Vec3::Y * 2.0, 75.0));
         assert_eq!(self.call(cx, "remove", one), YES);
         assert_eq!(self.call(cx, "remove", one), NO);
         assert_eq!(self.call(cx, "place", &moved[..2]), NO);
@@ -143,6 +153,13 @@ impl Caller {
             self.call(cx, "axis", &[text("go"), text("jump")]),
             number(0.0)
         );
+        let still = [number(0.0), number(0.0)];
+        assert_eq!(several(self.call(cx, "look", &[])), still);
+        assert_eq!(several(self.call(cx, "look", &[number(4.0)])), still);
+        assert_eq!(self.call(cx, "mouse_captured", &[]), NO);
+        self.call(cx, "capture_mouse", &[YES]);
+        assert_eq!(self.call(cx, "mouse_captured", &[]), YES);
+        self.call(cx, "show_crosshair", &[YES]);
         assert_eq!(self.call(cx, "time", &[]), number(0.0));
         let timer = self.call(cx, "start_timer", &[number(2.0), text("over")]);
         let one = std::slice::from_ref(&timer);
@@ -318,6 +335,16 @@ impl Game for Wrong {
                 "pressed",
                 vec![text("go"), number(0.0)],
                 "game.pressed: `player` must be 1, 2, 3 or 4",
+            ),
+            (
+                "set_camera",
+                vec![vector(1.0, 0.0, 0.0), vector(1.0, 0.0, 0.0)],
+                "game.set_camera: the camera must look at another place than its own",
+            ),
+            (
+                "set_camera",
+                vec![vector(1.0, 0.0, 0.0), vector(0.0, 0.0, 0.0), number(179.0)],
+                "game.set_camera: the field of view must be from 5 to 120 degrees",
             ),
             ("text", vec![text("x")], "ui.text: is for `ui` only"),
         ] {

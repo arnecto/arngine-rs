@@ -7,6 +7,7 @@ use glam::Vec3;
 
 use super::Error;
 use super::actions::PlayerId;
+use super::camera::Camera;
 use super::context::Tick;
 use super::event::TimerId;
 use super::objects::ModelSpawn;
@@ -731,6 +732,43 @@ pub static TOPICS: &[Topic] = &[
                 "-1 while the action `negative` is held, 1 for `positive`, 0 for both or \
                  neither.",
             ),
+            row(
+                "look",
+                &[PLAYER],
+                &[Kind::Number, Kind::Number],
+                Run::Ask(|cx, a| {
+                    let turn = cx.look(player(a, 0)?);
+                    Ok(CallValue::Several(vec![
+                        CallValue::Number(turn.x.into()),
+                        CallValue::Number(turn.y.into()),
+                    ]))
+                }),
+                "How far a player turned the view with the mouse since the last step, in \
+                 degrees: to the right, and up. It counts only while the game has the mouse \
+                 (`capture_mouse`). For a mouse that turns faster or slower, multiply it.",
+            ),
+            row(
+                "capture_mouse",
+                &[need("captured", Kind::Bool)],
+                &[],
+                Run::Do(|cx, a| {
+                    cx.capture_mouse(flag(a, 0)?);
+                    nothing()
+                }),
+                "Takes the mouse for the game, or with false gives it back: the cursor is \
+                 hidden and its movement is `look`. The player has it back at once in the pause \
+                 (Esc), in the editor and in another window, which pauses the game; it is taken \
+                 again when the game goes on. A start of the level gives it back, so `start` is \
+                 a place for this.",
+            ),
+            row(
+                "mouse_captured",
+                &[],
+                &[Kind::Bool],
+                Run::Ask(|cx, _| yes(cx.mouse_captured())),
+                "Whether the game has taken the mouse with `capture_mouse`, also while it is \
+                 paused.",
+            ),
         ],
     },
     Topic {
@@ -869,8 +907,40 @@ pub static TOPICS: &[Topic] = &[
         ],
     },
     Topic {
-        title: "Camera, sound and effects",
+        title: "Camera",
         calls: &[
+            row(
+                "set_camera",
+                &[
+                    need("eye", Kind::Vector),
+                    need("target", Kind::Vector),
+                    may("fov", Kind::Number, "60"),
+                ],
+                &[],
+                Run::Do(|cx, a| {
+                    let camera = Camera::at(vector(a, 0)?, vector(a, 1)?);
+                    done(cx.set_camera(camera.fov(number_or(a, 2, camera.fov)?)))
+                }),
+                "Puts the camera at `eye`, looking at `target`, where it stays until it is put \
+                 elsewhere, `follow` is called or the level starts again. For a view through \
+                 somebody's eyes call it in every step, with `eye + game.direction(yaw, pitch)` \
+                 as the target. `fov` is how much is seen from the bottom to the top of the \
+                 picture, from 5 to 120 degrees. It changes only what is seen.",
+            ),
+            row(
+                "direction",
+                &[need("yaw", Kind::Number), need("pitch", Kind::Number)],
+                &[Kind::Vector],
+                Run::Ask(|cx, a| {
+                    Ok(CallValue::Vector(
+                        cx.direction(number(a, 0)?, number(a, 1)?),
+                    ))
+                }),
+                "The way one looks with these angles in degrees, of length 1: for `set_camera`, \
+                 `ray` and a push. They are the first two of the rotation that `pose` gives: \
+                 with `yaw` 0 one looks along +x, and a larger one turns to the left; a larger \
+                 `pitch` looks up, to 89 at most.",
+            ),
             row(
                 "follow",
                 &[need("object", OBJECT)],
@@ -881,6 +951,23 @@ pub static TOPICS: &[Topic] = &[
                 }),
                 "Lets the camera follow an object from behind.",
             ),
+            row(
+                "show_crosshair",
+                &[need("on", Kind::Bool)],
+                &[],
+                Run::Do(|cx, a| {
+                    cx.show_crosshair(flag(a, 0)?);
+                    nothing()
+                }),
+                "Shows a small cross in the middle of the picture, which is where the camera \
+                 looks, or with false hides it. It is hidden while the game is paused and after \
+                 a start of the level.",
+            ),
+        ],
+    },
+    Topic {
+        title: "Sound and effects",
+        calls: &[
             slow(row(
                 "sound",
                 &[need("file", Kind::Text)],

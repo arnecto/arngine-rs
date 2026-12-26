@@ -45,6 +45,7 @@ mod model_collider;
 mod model_library;
 mod model_object;
 pub mod module;
+mod mouse_capture;
 mod net;
 mod object;
 mod obstacle;
@@ -80,9 +81,9 @@ pub use effects::{
 /// What a script can call, as plain data: for the crate that binds a scripting language.
 pub use game::calls;
 pub use game::{
-    Error, Event, Game, Headless, ModelSpawn, ModuleEvent, Panel, Place, PlayerId, Program, RayHit,
-    SaveValue, Setup, Tick, TimerId, Ui, Velocity,
+    Camera, Error, Event, Game, Headless, ModelSpawn, ModuleEvent, Panel, Place, PlayerId, Program,
+    RayHit, SaveValue, Setup, Tick, TimerId, Ui, Velocity,
 };
-pub use glam::{Quat, Vec3};
+pub use glam::{Quat, Vec2, Vec3};
 pub use model_collider::ColliderKind;
 pub use world::ObjectId;

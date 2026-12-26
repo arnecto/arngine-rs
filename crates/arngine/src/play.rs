@@ -13,6 +13,8 @@ use script::ScriptGame;
 use crate::project::{Project, SCRIPTS};
 
 #[cfg(test)]
+mod first_person;
+#[cfg(test)]
 mod goal;
 #[cfg(test)]
 mod tests;

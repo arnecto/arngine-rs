@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{
+    DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -20,6 +22,7 @@ use crate::gpu::{CaptureError, Gpu, RenderOptions};
 use crate::hot_reload::{AssetWatcher, ReadyChanges, WatchList};
 use crate::input::Input;
 use crate::log;
+use crate::mouse_capture::MouseCapture;
 use crate::orbit_camera::MouseDrag;
 use crate::time::Accumulator;
 use crate::ui_layer::UiLayer;
@@ -79,6 +82,10 @@ struct Runner {
     input: Input,
     /// Mouse buttons and cursor for turning a camera.
     mouse: MouseDrag,
+    /// The mouse while the program has it for itself.
+    capture_of_mouse: MouseCapture,
+    /// Whether the window has the input.
+    focused: bool,
     /// The program's UI, if it has one.
     ui: Option<UiLayer>,
     /// `Some` for a `--screenshot` run.
@@ -178,6 +185,34 @@ impl Runner {
         }
     }
 
+    /// Takes the mouse for the program or gives it back, as the program wants it now.
+    fn mind_the_mouse(&mut self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        // Whoever measures or takes a picture keeps the mouse.
+        let check = self.config.frame_limit.is_some() || self.capture.is_some();
+        let wanted = self.focused && !check && self.app.captures_mouse();
+        if !self.capture_of_mouse.set(wanted, &**window) {
+            return;
+        }
+        // Drags end, and what was under the cursor is no longer.
+        self.mouse = MouseDrag::default();
+        if wanted {
+            self.app.left_button(false, None, &mut self.input);
+            if let Some(ui) = &mut self.ui {
+                ui.pointer_gone(window);
+            }
+        }
+    }
+
+    /// The window has moved: a captured mouse goes with it.
+    fn hold_the_mouse_here(&self) {
+        if let Some(window) = &self.window {
+            self.capture_of_mouse.renew(&**window);
+        }
+    }
+
     /// Advances the simulation by the wall-clock time since the last frame, renders,
     /// and records the frame time. Wall-clock time only feeds the accumulator; the
     /// simulation itself sees only fixed steps.
@@ -202,6 +237,7 @@ impl Runner {
         }
         self.input.advance(seconds);
         self.app.update(&self.input, seconds);
+        self.mind_the_mouse();
         if let (Some(layer), Some(window)) = (&mut self.ui, &self.window)
             && self.app.build_ui(layer, window, seconds)
             && let Some(status) = self.app.status()
@@ -322,6 +358,7 @@ impl ApplicationHandler for Runner {
                         {
                             self.ui = Some(UiLayer::new(&window, gpu, theme));
                         }
+                        self.focused = window.has_focus();
                         self.window = Some(window);
                         if let Some(status) = self.app.status() {
                             self.show_status(&status);
@@ -341,6 +378,7 @@ impl ApplicationHandler for Runner {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let captured = self.capture_of_mouse.held();
         // What egui takes for itself must not reach the program. Releases always do, so that
         // no key or button stays held. Keys are egui's only while the program says so; the
         // pointer can always be.
@@ -351,7 +389,8 @@ impl ApplicationHandler for Runner {
                 | WindowEvent::CursorMoved { .. }
         );
         let consumed = match (&mut self.ui, &self.window) {
-            (Some(ui), Some(window)) => ui.on_event(window, &event),
+            // A captured mouse points at nothing.
+            (Some(ui), Some(window)) if !(pointer && captured) => ui.on_event(window, &event),
             _ => false,
         } && (pointer || self.app.ui_takes_keys());
         // A `--screenshot` run takes no input.
@@ -374,6 +413,7 @@ impl ApplicationHandler for Runner {
                 if !self.app.escape(repeat) {
                     event_loop.exit();
                 }
+                self.mind_the_mouse();
             }
             // The engine's own key, in every mode and even while the UI takes keys.
             WindowEvent::KeyboardInput {
@@ -427,7 +467,10 @@ impl ApplicationHandler for Runner {
                 if pressed && consumed {
                     return;
                 }
+                self.input.set_button(button, pressed);
+                self.app.button(button, pressed);
                 match button {
+                    _ if captured => {}
                     MouseButton::Left => {
                         let grabbed =
                             self.app
@@ -438,7 +481,6 @@ impl ApplicationHandler for Runner {
                         }
                     }
                     MouseButton::Right => {
-                        self.input.set_looking(pressed);
                         if let Some(cursor) = self.mouse.set_right(pressed) {
                             self.app.right_click(cursor);
                             if let Some(status) = self.app.status() {
@@ -449,6 +491,8 @@ impl ApplicationHandler for Runner {
                     _ => {}
                 }
             }
+            // The movement of a captured one comes from the device.
+            WindowEvent::CursorMoved { .. } | WindowEvent::MouseWheel { .. } if captured => {}
             WindowEvent::CursorMoved { position, .. } => {
                 // The position is recorded even while a widget is being dragged.
                 let moved = self.mouse.cursor_moved(position.x, position.y);
@@ -468,17 +512,43 @@ impl ApplicationHandler for Runner {
             }
             // Releases may never arrive once another window has the input.
             WindowEvent::Focused(false) => {
+                self.focused = false;
                 self.input.clear();
                 self.mouse = MouseDrag::default();
                 self.app.left_button(false, None, &mut self.input);
+                if captured {
+                    self.app.mouse_lost();
+                }
+                self.mind_the_mouse();
             }
-            WindowEvent::Resized(size) => self.app.resize(size.width, size.height),
+            WindowEvent::Focused(true) => self.focused = true,
+            WindowEvent::Moved(_) => self.hold_the_mouse_here(),
+            WindowEvent::Resized(size) => {
+                self.app.resize(size.width, size.height);
+                self.hold_the_mouse_here();
+            }
             WindowEvent::RedrawRequested => self.frame(event_loop),
             _ => {}
         }
     }
 
+    fn device_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        _device_id: DeviceId,
+        event: DeviceEvent,
+    ) {
+        if let DeviceEvent::MouseMotion { delta: (x, y) } = event
+            && self.capture_of_mouse.held()
+        {
+            self.app.mouse_moved(x, y);
+        }
+    }
+
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            self.capture_of_mouse.set(false, &**window);
+        }
         self.app.closing();
     }
 
@@ -573,6 +643,8 @@ pub fn run(config: WindowConfig, app: Box<dyn App>) -> Result<RunReport, String>
         content_watcher,
         input,
         mouse: MouseDrag::default(),
+        capture_of_mouse: MouseCapture::default(),
+        focused: false,
         ui: None,
         capture,
     };

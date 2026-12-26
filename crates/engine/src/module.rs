@@ -36,7 +36,7 @@ pub mod hot_reload {
 }
 
 pub mod input {
-    pub use crate::input::{Binding, Input, KeyCode};
+    pub use crate::input::{Binding, Input, KeyCode, MouseButton};
 }
 
 pub mod log {

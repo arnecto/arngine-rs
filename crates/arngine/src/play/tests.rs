@@ -1,4 +1,5 @@
-//! The sample project `examples/goal`, played without a window.
+//! The sample project `examples/goal`, played without a window, and what the tests of the
+//! other samples need, too.
 
 use std::path::{Path, PathBuf};
 
@@ -21,11 +22,15 @@ const LONGEST: usize = 62 * 60;
 type Held = [bool; 4];
 
 fn sample() -> Project {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    Project::open(&root.join("examples/goal")).expect("the sample")
+    sample_of("goal")
 }
 
-fn assets() -> PathBuf {
+pub(super) fn sample_of(name: &str) -> Project {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    Project::open(&root.join("examples").join(name)).expect("the sample")
+}
+
+pub(super) fn assets() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
 }
 
@@ -43,7 +48,7 @@ fn step<G: Game>(game: &mut Headless<G>, held: Held) -> u64 {
     game.state_hash()
 }
 
-fn shown(game: &Headless<ScriptGame>) -> Vec<&str> {
+pub(super) fn shown(game: &Headless<ScriptGame>) -> Vec<&str> {
     let items = game.game().panels().iter().flat_map(|(_, items)| items);
     items
         .filter_map(|item| match item {
@@ -150,17 +155,28 @@ fn a_key_that_does_not_exist_is_an_error_before_the_window() {
 }
 
 /// A copy of the sample that is gone after the test.
-struct Copy(PathBuf);
+pub(super) struct Copy(PathBuf);
 
 impl Copy {
     fn new(test: &str) -> Self {
+        Self::of("goal", test)
+    }
+
+    pub(super) fn of(project: &str, test: &str) -> Self {
         let name = format!("arngine-play-{}-{test}", std::process::id());
         let dir = std::env::temp_dir().join(&name);
-        let from = sample();
-        for folder in ["levels", "scripts"] {
+        let from = sample_of(project);
+        for folder in ["levels", "scripts", "assets/models"] {
             std::fs::create_dir_all(dir.join(folder)).expect("a folder");
         }
-        for file in ["project.json", "levels/goal.json", "scripts/main.luau"] {
+        let level = from.start_level.as_ref().expect("a level");
+        let level = format!("levels/{level}.json");
+        for file in [
+            "project.json",
+            &level,
+            "scripts/main.luau",
+            "assets/models/crate.glb",
+        ] {
             std::fs::copy(from.dir.join(file), dir.join(file)).expect(file);
         }
         // Its progress is not that of the sample.
@@ -171,7 +187,7 @@ impl Copy {
         Self(dir)
     }
 
-    fn script(&self, text: &str) {
+    pub(super) fn script(&self, text: &str) {
         std::fs::write(self.0.join("scripts/main.luau"), text).expect("written");
     }
 
@@ -190,14 +206,14 @@ impl Drop for Copy {
 }
 
 /// The program's editor on a project, without a window.
-struct Editing {
-    app: Box<dyn App>,
+pub(super) struct Editing {
+    pub(super) app: Box<dyn App>,
     input: Input,
     level: PathBuf,
 }
 
 impl Editing {
-    fn new(copy: &Copy) -> Self {
+    pub(super) fn new(copy: &Copy) -> Self {
         let project = Project::open(&copy.0).expect("it opens");
         let folders = project.folders(Folders {
             assets: Some(assets()),
@@ -214,7 +230,7 @@ impl Editing {
         }
     }
 
-    fn tap(&mut self, key: KeyCode) {
+    pub(super) fn tap(&mut self, key: KeyCode) {
         for pressed in [true, false] {
             let press = KeyPress {
                 key,
@@ -226,19 +242,19 @@ impl Editing {
         self.frames(1);
     }
 
-    fn frames(&mut self, count: u32) {
+    pub(super) fn frames(&mut self, count: u32) {
         for _ in 0..count {
             self.app.step(&self.input);
             self.app.update(&self.input, 1.0 / 60.0);
         }
     }
 
-    fn title(&self) -> String {
+    pub(super) fn title(&self) -> String {
         self.app.status().expect("a title")
     }
 
     /// What Ctrl+S writes.
-    fn saved(&mut self) -> Vec<u8> {
+    pub(super) fn saved(&mut self) -> Vec<u8> {
         let _ = std::fs::remove_file(&self.level);
         self.input.set(KeyCode::ControlLeft, true);
         self.tap(KeyCode::KeyS);

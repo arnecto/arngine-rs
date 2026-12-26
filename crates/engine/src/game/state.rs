@@ -8,6 +8,7 @@ use glam::Vec3;
 
 use super::Error;
 use super::actions::{Actions, Held, PlayerId, Players};
+use super::camera::Camera;
 use super::event::{Event, TimerId};
 use super::save::Save;
 use crate::assets::Folders;
@@ -30,6 +31,11 @@ pub(super) struct State {
     pub(super) contacts: Contacts,
     /// What the camera follows; `None` leaves it to the module.
     pub(super) followed: Option<ObjectId>,
+    /// Where the game has put the camera, which then follows nothing.
+    pub(super) camera: Option<Camera>,
+    /// The game wants the mouse for itself, while it is played and not paused.
+    pub(super) captures_mouse: bool,
+    pub(super) crosshair: bool,
     pub(super) audio: Audio,
     /// The sounds that have been read, by their file, over all levels.
     pub(super) sound_files: BTreeMap<String, SoundId>,
@@ -64,6 +70,9 @@ impl State {
             presence: Presence::default(),
             contacts: Contacts::default(),
             followed: None,
+            camera: None,
+            captures_mouse: false,
+            crosshair: false,
             audio,
             sound_files: BTreeMap::new(),
             random: XorShift64Star::new(RANDOM_SEED),
@@ -85,6 +94,9 @@ impl State {
         self.presence.inside.clear();
         self.contacts.clear();
         self.followed = None;
+        self.camera = None;
+        self.captures_mouse = false;
+        self.crosshair = false;
         self.paused = false;
         self.request = None;
         self.audio.stop_one_shots();

@@ -105,6 +105,8 @@ A project with `scripts/main.luau` is a game that needs no Rust. `examples/goal`
 cargo run --release -p arngine -- --play examples/goal
 ```
 
+`examples/first-person` is another, seen through somebody's eyes: the mouse looks around and W A S D move. Esc pauses and gives the mouse back.
+
 The script is Luau, a dialect of Lua. `docs/SCRIPT_API.md` says what it can do, and `"actions": {"jump": ["Space"]}` in `project.json` names its keys. A script that is saved while the game runs is taken over at once, and what it keeps in `self.state` goes on. A mistake is told with the file and the line, in the console and in the window, which stays open; a file that does not load leaves the script from before running.
 
 In the editor, `cargo run --release -p arngine -- --project <folder>` opens a project, and its **Play** button (or F1) runs the script on the level as it is on the screen, saved or not. **Stop** (or F1 again) brings the level back as it was, with its undo history and its unsaved changes. A script that is saved while nothing is played is checked at once, and a mistake is told in the status bar.

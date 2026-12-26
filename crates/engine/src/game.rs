@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 mod actions;
 pub mod calls;
+mod camera;
 mod context;
 mod event;
 mod headless;
@@ -28,6 +29,7 @@ mod ui;
 mod window;
 
 pub use actions::PlayerId;
+pub use camera::Camera;
 pub use context::{Setup, Tick};
 pub use event::{Event, ModuleEvent, TimerId};
 pub use headless::Headless;

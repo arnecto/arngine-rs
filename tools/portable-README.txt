@@ -12,6 +12,9 @@ HOW TO RUN
                            the editor on the sample game written in Luau; press Play
   arngine.exe --play examples\goal
                            play the sample game
+  arngine.exe --play examples\first-person
+                           look around with the mouse, move and push crates; Esc pauses and
+                           gives the mouse back
   slice.exe --car          the car game
   wreck-minute.exe         knock down every crate with the car in 30 seconds
   slice.exe                the engine demo (10,000 entities)

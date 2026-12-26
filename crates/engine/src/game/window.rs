@@ -4,6 +4,9 @@
 //! Esc pauses the game and lets it go on; the game shows its pause menu, or else the
 //! engine's.
 //!
+//! A game that wants the mouse (`Tick::capture_mouse`) has it only while it is played and not
+//! paused. What the mouse did since the last step is part of the input of the next one.
+//!
 //! With the feature `editor`, F1 opens the editor of the module, which pauses the game. In
 //! it all keys are the editor's. When it has put the level back or changed it, the game starts
 //! anew. The other way round, a program that is an editor plays a game when it is asked to:
@@ -17,14 +20,14 @@ use std::time::Instant;
 use winit::window::Window;
 
 use super::Game;
-use super::actions::Players;
+use super::actions::{Moved, Players};
 use super::run::Run;
 use super::state::{Request, State};
 use super::ui::{Choice, Ui};
 use crate::app::{App, KeyPress};
 use crate::gpu::{Gpu, RenderOptions};
 use crate::hot_reload::{FileSet, FolderWatcher, ReadyChanges, WatchList};
-use crate::input::{Binding, Input, KeyCode};
+use crate::input::{Binding, Input, KeyCode, MouseButton};
 use crate::scene::SceneApp;
 use crate::ui_layer::UiLayer;
 
@@ -50,6 +53,8 @@ pub(super) struct GameApp<G> {
     begun: u32,
     /// Those that were down in the last step.
     down: u32,
+    /// The movement of the captured mouse since the last step.
+    moved: Moved,
     /// Whether the editor was open in the last frame.
     edited: bool,
     /// Whether the loops were silent in the last frame: in the editor and while paused.
@@ -72,6 +77,7 @@ impl<G: Game> GameApp<G> {
             run,
             begun: 0,
             down: 0,
+            moved: Moved::default(),
             edited: false,
             quiet: false,
             stats_overlay: true,
@@ -149,6 +155,7 @@ impl<G: Game> GameApp<G> {
     #[cfg(feature = "editor")]
     pub(super) fn forget_input(&mut self) {
         (self.begun, self.down) = (0, 0);
+        self.moved = Moved::default();
     }
 
     /// Counts `actions` as begun, for the next step.
@@ -175,6 +182,11 @@ impl<G: Game> GameApp<G> {
         players[0].pressed = begun & !self.down;
         players[0].down = held | begun;
         self.down = held;
+        // In the pause the mouse is the player's own.
+        let look = self.moved.take();
+        if !self.run.state.paused {
+            players[0].look = look;
+        }
         players
     }
 }
@@ -207,6 +219,9 @@ fn show_below<G: Game>(
 }
 
 fn show_in<G: Game>(game: &G, mut ui: Ui) -> Option<Choice> {
+    if ui.wants_crosshair() {
+        ui.crosshair();
+    }
     game.ui(&mut ui);
     if ui.paused() && !game.pause_menu(&mut ui) {
         return ui.default_menu();
@@ -267,6 +282,7 @@ impl<G: Game> App for GameApp<G> {
         if editing != self.edited {
             self.edited = editing;
             self.begun = 0;
+            self.moved = Moved::default();
         }
         let quiet = editing || self.run.state.paused;
         if quiet != self.quiet {
@@ -367,6 +383,7 @@ impl<G: Game> App for GameApp<G> {
     fn render(&mut self, ui: Option<&mut UiLayer>) {
         let followed = self.run.state.followed;
         self.run.app.follow(followed);
+        self.run.app.place_camera(self.run.state.camera);
         self.run.app.render(ui);
     }
 
@@ -416,6 +433,28 @@ impl<G: Game> App for GameApp<G> {
             self.begin(self.run.state.actions.of_key(key));
         }
         None
+    }
+
+    fn button(&mut self, button: MouseButton, pressed: bool) {
+        if pressed && self.playing() {
+            self.begin(self.run.state.actions.of_button(button));
+        }
+    }
+
+    fn captures_mouse(&self) -> bool {
+        let state = &self.run.state;
+        state.captures_mouse && self.playing() && !state.paused && !state.quit
+    }
+
+    fn mouse_moved(&mut self, x: f64, y: f64) {
+        self.moved.add(x, y);
+    }
+
+    fn mouse_lost(&mut self) {
+        // Else the game would go on without anybody at the mouse.
+        if self.playing() {
+            self.run.state.set_paused(true);
+        }
     }
 
     fn right_click(&mut self, cursor: (f64, f64)) {

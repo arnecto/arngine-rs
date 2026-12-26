@@ -1,9 +1,10 @@
 //! What a game is given to ask and to command with.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use super::Error;
 use super::actions::PlayerId;
+use super::camera::{self, Camera};
 use super::event::TimerId;
 use super::module::{Context, ContextMut};
 use super::objects::ModelSpawn;
@@ -340,6 +341,26 @@ impl Tick<'_> {
         f32::from(down(positive) - down(negative))
     }
 
+    /// How far a player turned the view with the mouse since the last step, in degrees: `x` to
+    /// the right, `y` up. It counts only while the game has the mouse (`capture_mouse`). For a
+    /// mouse that turns faster or slower, multiply it.
+    pub fn look(&self, player: PlayerId) -> Vec2 {
+        self.state.held(player).turn()
+    }
+
+    /// Takes the mouse for the game, or gives it back: the cursor is hidden, stays in the
+    /// window, and its movement is `look`. The player has it back at once in the pause (Esc), in
+    /// the editor and in another window, which pauses the game; it is taken again when the game
+    /// goes on. A start of the level gives it back, so `Game::start` is a place for this.
+    pub fn capture_mouse(&mut self, captured: bool) {
+        self.state.captures_mouse = captured;
+    }
+
+    /// Whether the game has taken the mouse with `capture_mouse`, also while it is paused.
+    pub fn mouse_captured(&self) -> bool {
+        self.state.captures_mouse
+    }
+
     /// Starts a timer of so many seconds of the simulation; `Event::TimerDone` tells when
     /// they are over.
     pub fn start_timer(&mut self, seconds: f32) -> TimerId {
@@ -399,6 +420,33 @@ impl Tick<'_> {
     /// Lets the camera follow an object from behind.
     pub fn follow(&mut self, object: ObjectId) {
         self.state.followed = Some(object);
+        self.state.camera = None;
+    }
+
+    /// Puts the camera somewhere, where it stays until it is put elsewhere, `follow` is called
+    /// or the level starts again. For a view through somebody's eyes this is called in every
+    /// step. It only looks and changes no run. An object that was followed before remains the
+    /// one with the sharpest shadow.
+    ///
+    /// An error for places that are no numbers or are the same, and for a field of view that is
+    /// not from 5 to 120 degrees.
+    pub fn set_camera(&mut self, camera: Camera) -> Result<(), Error> {
+        camera.check()?;
+        self.state.camera = Some(camera);
+        Ok(())
+    }
+
+    /// The way one looks with these angles in degrees, of length 1, for `set_camera`, `ray` and
+    /// a push. They are the first two of a rotation in the editor: with `yaw` 0 one looks along
+    /// +x, and a larger one turns to the left; a larger `pitch` looks up, to 89 at most.
+    pub fn direction(&self, yaw: f32, pitch: f32) -> Vec3 {
+        camera::direction(yaw, pitch)
+    }
+
+    /// Shows a small cross in the middle of the picture, which is where the camera looks, or
+    /// hides it. It is hidden while the game is paused and after a start of the level.
+    pub fn show_crosshair(&mut self, on: bool) {
+        self.state.crosshair = on;
     }
 
     /// The sound of a file of the folder `sounds` in the assets, for example `horn.wav`.

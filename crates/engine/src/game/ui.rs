@@ -3,8 +3,8 @@
 //! needs more.
 
 use egui::{
-    Align2, Area, Button, Color32, CornerRadius, Frame, Id, Margin, Order, RichText, Sense, Stroke,
-    TextWrapMode, vec2,
+    Align2, Area, Button, Color32, CornerRadius, Frame, Id, LayerId, Margin, Order, RichText,
+    Sense, Stroke, TextWrapMode, vec2,
 };
 
 use super::context::{queries, saved_queries};
@@ -24,6 +24,9 @@ const TEXT_SIZE: f32 = 18.0;
 const TITLE_SIZE: f32 = 30.0;
 const BAR_SIZE: egui::Vec2 = vec2(180.0, 10.0);
 const RADIUS: u8 = 6;
+/// The lines of the crosshair begin and end so far from the middle.
+const CROSS_GAP: f32 = 4.0;
+const CROSS_REACH: f32 = 11.0;
 
 const TEXT: Color32 = Color32::from_rgb(0xf0, 0xf1, 0xf3);
 /// Premultiplied alpha.
@@ -121,6 +124,27 @@ impl Ui<'_> {
     /// Whether the game is paused.
     pub fn paused(&self) -> bool {
         self.state.paused
+    }
+
+    pub(super) fn wants_crosshair(&self) -> bool {
+        self.state.crosshair && !self.state.paused
+    }
+
+    /// A small cross in the middle, of light lines with dark edges, so that it is seen before
+    /// anything (`Tick::show_crosshair`).
+    pub(super) fn crosshair(&mut self) {
+        let context = self.root.ctx();
+        let layer = LayerId::new(Order::Background, Id::unique("game crosshair"));
+        let painter = context.layer_painter(layer);
+        let centre = context.content_rect().center();
+        for (width, colour) in [(4.0, PANEL), (2.0, TEXT)] {
+            for way in [vec2(1.0, 0.0), vec2(0.0, 1.0)] {
+                for side in [-way, way] {
+                    let line = [centre + side * CROSS_GAP, centre + side * CROSS_REACH];
+                    painter.line_segment(line, Stroke::new(width, colour));
+                }
+            }
+        }
     }
 
     /// The pause menu of a game that draws none.

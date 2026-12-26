@@ -83,7 +83,7 @@ fn the_scene_shader_does_not_name_cars() {
 
 /// What the game API must not show: the libraries below the engine and the engine's own
 /// types that carry theirs.
-const NOT_FOR_GAMES: [&str; 17] = [
+const NOT_FOR_GAMES: [&str; 18] = [
     "egui",
     "Scene",
     "SceneApp",
@@ -93,6 +93,7 @@ const NOT_FOR_GAMES: [&str; 17] = [
     "winit",
     "rapier3d",
     "KeyCode",
+    "MouseButton",
     "Input",
     "Window",
     "WindowConfig",
@@ -141,6 +142,7 @@ fn the_game_api_shows_no_type_of_a_library() {
     for file in [
         "actions",
         "calls",
+        "camera",
         "context",
         "event",
         "headless",
