@@ -37,8 +37,10 @@ WHAT THE ENGINE CAN DO
   - Sound, and hot reload of shaders, car data and other files.
 
 MAKING A GAME
-  Levels are built in the editor. Game logic is written in Rust only and built with the source
-  code; there is no scripting, and this folder cannot compile a game.
+  Levels are built in the editor. The rules of a game are a script in Luau, a kind of Lua: the
+  file scripts/main.luau of a project. Open the project in the editor and press Play. What a
+  script can do is in docs/SCRIPT_API.md of the source code. Games in Rust are built with the
+  source code; this folder cannot compile them.
 
 LICENCE
   MIT OR Apache-2.0, at your choice: see LICENSE-MIT and LICENSE-APACHE. Copyright 2026 arnecto.

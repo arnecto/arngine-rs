@@ -19,6 +19,8 @@ use crate::game::{Context, ContextMut, ModuleEvent};
 use crate::hash::Fnv1a64;
 use crate::hierarchy::{Parents, zone_key};
 use crate::hot_reload::FileSet;
+#[cfg(feature = "editor")]
+use crate::level::Passive;
 use crate::level::{Level, LevelObject};
 use crate::model_library::ModelLibrary;
 use crate::model_object;
@@ -37,6 +39,8 @@ mod runtime;
 
 #[cfg(feature = "editor")]
 pub use app::AfterUpdate;
+#[cfg(feature = "editor")]
+pub(crate) use app::LevelMark;
 pub use app::SceneApp;
 use modules::Modules;
 pub use modules::{FrameEnd, KeyAction, KeyContext, LayerFrame, MAX_MODULES, SceneModule};
@@ -276,6 +280,17 @@ impl Scene {
         self.layout = self.start.clone();
         self.world.passive = Default::default();
         self.edits += 1;
+        self.reset();
+    }
+
+    /// Brings back a layout and what no step touches, as they were, in a new world. The ids
+    /// are those that they had.
+    #[cfg(feature = "editor")]
+    fn put_back(&mut self, layout: Layout, passive: Passive) {
+        self.layout = layout;
+        self.world.passive = passive;
+        self.edits += 1;
+        self.effects.forget_game();
         self.reset();
     }
 

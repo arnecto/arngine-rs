@@ -1,6 +1,6 @@
 //! The standalone engine program: the engine's window, opened in the editor, on an empty
-//! level or on a project. With `--play` it is the game of a project instead: its first level
-//! with the rules of its script (`crates/script`).
+//! level or on a project, whose game the Play button plays. With `--play` it is that game alone:
+//! the first level of the project with the rules of its script (`crates/script`).
 
 mod examples;
 mod map_file;
@@ -11,6 +11,7 @@ mod project_menu;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use engine::module::app::App;
 use engine::module::assets::Folders;
 use engine::module::gpu::RenderOptions;
 use engine::module::scene::SceneApp;
@@ -24,7 +25,7 @@ const LEVELS_DIR: &str = "levels";
 
 const USAGE: &str = "\
 usage: arngine [options]
-  --project <dir>  open the project in this folder
+  --project <dir>  open the project in this folder; Play runs its scripts/main.luau
   --play <dir>     play the project in this folder: its level and scripts/main.luau
   --frames <n>     draw n frames and exit (smoke test)
   --help           print this message
@@ -102,6 +103,7 @@ fn run(args: &Args) -> Result<(), String> {
         folders = project.folders(folders);
     }
     let mut app = SceneApp::new(&folders);
+    let project_dir = project.as_ref().map(|project| project.dir.clone());
     if let Some(project) = project {
         if let Some(level) = project.start_file() {
             app.open_level(&level);
@@ -114,6 +116,10 @@ fn run(args: &Args) -> Result<(), String> {
     app.start_editing();
     project_menu::add_menu(&mut app, folders.content_assets().cloned());
     examples::add_menu(&mut app);
+    let app: Box<dyn App> = match project_dir {
+        Some(dir) => play::editor(app, dir, folders.assets.clone()),
+        None => Box::new(app),
+    };
     let config = WindowConfig {
         title,
         width: 1280,
@@ -129,7 +135,7 @@ fn run(args: &Args) -> Result<(), String> {
         measure: false,
         screenshot: None,
     };
-    window::run(config, Box::new(app)).map(drop)
+    window::run(config, app).map(drop)
 }
 
 fn main() -> ExitCode {

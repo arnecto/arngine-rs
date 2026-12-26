@@ -3,11 +3,16 @@
 use std::path::{Path, PathBuf};
 
 use engine::calls::Shown;
+use engine::module::app::{App, KeyPress};
+use engine::module::assets::Folders;
+use engine::module::game::EditorGame;
+use engine::module::input::{Input, KeyCode};
+use engine::module::scene::SceneApp;
 use engine::{Game, Headless, PlayerId};
 use script::ScriptGame;
 
 use super::goal::{Goal, KEYS};
-use super::{game, program};
+use super::{Player, editor, game, program};
 use crate::project::Project;
 
 /// The time of the game and a little more.
@@ -142,4 +147,170 @@ fn a_key_that_does_not_exist_is_an_error_before_the_window() {
     let error = program(&project).headless(game(&project)).err();
     let error = error.expect("no such key").to_string();
     assert!(error.contains("jump") && error.contains("Spcae"), "{error}");
+}
+
+/// A copy of the sample that is gone after the test.
+struct Copy(PathBuf);
+
+impl Copy {
+    fn new(test: &str) -> Self {
+        let name = format!("arngine-play-{}-{test}", std::process::id());
+        let dir = std::env::temp_dir().join(&name);
+        let from = sample();
+        for folder in ["levels", "scripts"] {
+            std::fs::create_dir_all(dir.join(folder)).expect("a folder");
+        }
+        for file in ["project.json", "levels/goal.json", "scripts/main.luau"] {
+            std::fs::copy(from.dir.join(file), dir.join(file)).expect(file);
+        }
+        // Its progress is not that of the sample.
+        let json = std::fs::read_to_string(dir.join("project.json")).expect("read");
+        let named = json.replace(&format!("\"{}\"", from.name), &format!("\"{name}\""));
+        assert_ne!(named, json);
+        std::fs::write(dir.join("project.json"), named).expect("written");
+        Self(dir)
+    }
+
+    fn script(&self, text: &str) {
+        std::fs::write(self.0.join("scripts/main.luau"), text).expect("written");
+    }
+
+    fn player(&self) -> Player {
+        Player {
+            dir: self.0.clone(),
+            assets: Some(assets()),
+        }
+    }
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The program's editor on a project, without a window.
+struct Editing {
+    app: Box<dyn App>,
+    input: Input,
+    level: PathBuf,
+}
+
+impl Editing {
+    fn new(copy: &Copy) -> Self {
+        let project = Project::open(&copy.0).expect("it opens");
+        let folders = project.folders(Folders {
+            assets: Some(assets()),
+            ..Folders::default()
+        });
+        let mut app = SceneApp::new(&folders);
+        let level = project.start_file().expect("a level");
+        app.open_level(&level);
+        app.start_editing();
+        Self {
+            app: editor(app, copy.0.clone(), folders.assets),
+            input: Input::default(),
+            level,
+        }
+    }
+
+    fn tap(&mut self, key: KeyCode) {
+        for pressed in [true, false] {
+            let press = KeyPress {
+                key,
+                pressed,
+                repeat: false,
+            };
+            self.app.key(press, &mut self.input);
+        }
+        self.frames(1);
+    }
+
+    fn frames(&mut self, count: u32) {
+        for _ in 0..count {
+            self.app.step(&self.input);
+            self.app.update(&self.input, 1.0 / 60.0);
+        }
+    }
+
+    fn title(&self) -> String {
+        self.app.status().expect("a title")
+    }
+
+    /// What Ctrl+S writes.
+    fn saved(&mut self) -> Vec<u8> {
+        let _ = std::fs::remove_file(&self.level);
+        self.input.set(KeyCode::ControlLeft, true);
+        self.tap(KeyCode::KeyS);
+        self.input.set(KeyCode::ControlLeft, false);
+        std::fs::read(&self.level).expect("it was saved")
+    }
+}
+
+/// The script that the editor plays changes the level, moves on and ends; each Play reads it
+/// anew.
+#[test]
+fn play_in_the_editor_runs_the_script_and_stop_gives_the_level_back() {
+    let copy = Copy::new("stop");
+    let mut editing = Editing::new(&copy);
+    let before = editing.saved();
+    editing.tap(KeyCode::F1);
+    assert!(editing.title().starts_with("PLAY"), "{}", editing.title());
+    editing.frames(30);
+    editing.tap(KeyCode::F1);
+    assert!(editing.title().starts_with("EDIT"), "{}", editing.title());
+    assert!(editing.saved() == before, "the sample changed its level");
+
+    // Ends by itself only if it has found and removed a crate.
+    copy.script(
+        "local Main = {}
+        function Main:start() self.state.steps = 0 end
+        function Main:tick()
+            self.state.steps += 1
+            local crate = game.object('model 1')
+            if self.state.steps == 1 and crate then game.remove(crate) end
+            if self.state.steps == 3 and not game.object('model 1') then game.quit() end
+        end
+        return Main",
+    );
+    for _ in 0..2 {
+        editing.tap(KeyCode::Enter);
+        assert!(editing.title().starts_with("PLAY"), "{}", editing.title());
+        editing.frames(5);
+        assert!(editing.title().starts_with("EDIT"), "{}", editing.title());
+        assert!(!editing.app.wants_exit());
+    }
+    assert!(editing.saved() == before, "the script changed the level");
+}
+
+#[test]
+fn a_saved_script_is_looked_at_while_the_editor_is_open() {
+    let copy = Copy::new("saved");
+    let mut player = copy.player();
+    let said = player.saved().expect("there is a script");
+    assert!(said.expect("it loads").contains("Play"));
+    copy.script("local Main = {\nreturn Main");
+    let why = player.saved().expect("there is a script").expect_err("no");
+    assert!(why.to_string().contains("main.luau"), "{why}");
+    // Its errors are shown in the game too, so it is played.
+    assert!(player.play().expect("it is played").is_some());
+
+    // The keys are read anew.
+    let path = copy.0.join("project.json");
+    let json = std::fs::read_to_string(&path).expect("read");
+    std::fs::write(&path, "{").expect("written");
+    assert!(player.play().is_err());
+    std::fs::write(&path, json).expect("written");
+
+    let scripts = copy.0.join("scripts");
+    std::fs::rename(scripts.join("main.luau"), scripts.join("main.lua")).expect("renamed");
+    for why in [
+        player.play().err().expect("the name is wrong"),
+        player.saved().expect("a script").expect_err("a wrong name"),
+    ] {
+        assert!(why.to_string().contains("main.lua"), "{why}");
+    }
+    std::fs::remove_file(scripts.join("main.lua")).expect("removed");
+    assert!(player.play().expect("no rules are fine").is_none());
+    assert!(player.saved().is_none());
 }

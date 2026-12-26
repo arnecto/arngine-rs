@@ -16,7 +16,7 @@ const CRATE: &str = "models/crate.glb";
 
 /// Writes a level with a wall, a movable crate on the ground at x = 0, a still crate at
 /// x = 6 and a zone at x = -6; returns its folder.
-fn folder() -> PathBuf {
+pub(super) fn folder() -> PathBuf {
     static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     let make = || {
         let folder =

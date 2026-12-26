@@ -1,6 +1,6 @@
 # Plan: games in Lua
 
-Status: accepted by the owner with every recommendation of section 7 (2026-12-25). **L1 is done** (`crates/script`); section 8 has its numbers and what this plan had wrong. **L2 is done** (`engine::calls`, `docs/SCRIPT_API.md`; section 9). **L3 is done** (`script::ScriptGame`, `arngine --play`, `examples/goal`; section 10). **L4 is done** (saved scripts are taken over while the game runs, `require`; section 11). L5 is next.
+Status: accepted by the owner with every recommendation of section 7 (2026-12-25). **L1 is done** (`crates/script`); section 8 has its numbers and what this plan had wrong. **L2 is done** (`engine::calls`, `docs/SCRIPT_API.md`; section 9). **L3 is done** (`script::ScriptGame`, `arngine --play`, `examples/goal`; section 10). **L4 is done** (saved scripts are taken over while the game runs, `require`; section 11). **L5 is done** (Play and Stop in the editor of `arngine`, the licence script; section 12). The next is camera and mouse for games (decision 7), then L6.
 
 Decided before this plan: a game is written in Rust, in Lua, or in both together. Someone without Rust makes one with the ready `arngine.exe`: new project, write a script, Play; saving a script reloads it. A broken script never ends the program, its error goes to the console. Cars stay an optional module and `crates/engine` car-free.
 
@@ -360,3 +360,36 @@ In the engine, for games in Rust too: `Program::watch(folder)` and `Game::files_
 - `project.json` (keys, first level) is still read only at the start.
 - For L7: `Machine::load_with` shares the required files among the scripts of one machine, and `carry` copies one script's state at a time; tables that two scripts share would become two.
 - Recorded and network runs do not exist for scripts yet. They must not call `Program::watch`.
+
+## 12. Result of L5 (2026-12-26)
+
+`game/host.rs` in the engine: `module::game::in_editor` makes an editor that plays a game, `EditorGame` gives it the game. `crates/arngine/src/play.rs` gives it the script of the project. The engine knows no Lua, and a game in Rust can be given in the same way.
+
+**How it works.** Play keeps the layout, the zones, the sun, the camera and the state of the file beside the scene, and begins a new game on the level that is there. Stop drops the game, puts all that back with the same ids and makes a new world of it. The editor with its selection and history is not touched in between, so undo goes on where it was.
+
+**Options that were weighed:** a second program for each Play (two windows, and an unsaved level would have to go through a file); a hook for a game inside the editor's scene (the pause, input, panels and saved progress of `GameApp` a second time). Chosen: `GameApp` holds the editor, as it did behind F1 already.
+
+| What | How it is now |
+|---|---|
+| Play, Enter, E and F1 in the editor of a project with `scripts/main.luau` | begin the game, always anew; `project.json` is read again, so changed keys count |
+| The Stop button, F1, "Quit" in the pause menu, `game.quit()` | stop the game; the program stays open |
+| A project without scripts, and `arngine` without a project | as before: the level runs without rules, E comes back |
+| `scripts` without `main.luau` | an error in the status bar; Play does not begin |
+| A mistake in the script | the game begins and shows it in its panel, as `--play` does |
+| A script that is saved while the editor is open | loaded once to look for mistakes; the status bar tells the result. During Play it is taken over (section 11) |
+| F1 in `--play` and in games in Rust | begins the game anew if the level was changed, and goes on where it was if not. A saved script is taken over while the editor is open, and the status bar shows what the script says about it |
+
+**Where it differs from the plan or adds to it:**
+
+- Play begins the level on the screen, not `start_level`.
+- The progress that a script saves with `game.save` is kept after Stop, in the same place as that of `--play`.
+- A game with modules (cars) cannot be played this way yet; it is an error that says so. L9 needs it.
+
+**Licences.** The script takes build dependencies too and marks them: 13 more, among them `luau0-src` with the notices of Roblox and Lua.org. It stops if those are missing while `mlua-sys` is in the list. Before this step it did not run at all, because `mlua-sys` has no licence file; now it takes that of `mlua`, from the same repository.
+
+**The packaged build** (`tools/package.ps1`, static C runtime) compiles with Luau, plays `examples/goal` and asks for no runtime DLL of Visual C++. That was open in section 6.
+
+**For later steps:**
+
+- L7: a zone or an object that gets a script of its own has to be in what Stop brings back (`scene/app/play.rs`).
+- The editor does not warn about unsaved changes when its window is closed, during Play or not. That was so before.

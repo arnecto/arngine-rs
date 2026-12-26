@@ -37,8 +37,8 @@ keeps in `self.state` goes on in the new one. The clock was started with the old
 that number alone waits for R.
 
 The texts are in the same file, in `Main:win`, `Main:timer` and `Main:ui`: change
-`Crates left:`, for example. It works while the game is paused, too. While the editor (F1) is
-open a saved file waits until you close it. The keys are in `project.json`, which is read when
+`Crates left:`, for example. It works while the game is paused or the editor (F1) is open, too;
+the editor shows a mistake in its status bar. The keys are in `project.json`, which is read when
 the game starts. All that a script can do is in `docs/SCRIPT_API.md`.
 
 ## When something is wrong
@@ -61,6 +61,15 @@ If nothing helps, `git checkout examples/goal` brings back the files as they wer
 
 ## Move the crates
 
-In the game press F1, drag a crate or the zone `goal`, press Ctrl+S to save the level, press
-F1 again, then R. The script counts whatever wooden crates there are; `model 1` is the orange
-one.
+In the game press F1, drag a crate or the zone `goal`, and press F1 again: the game begins anew
+with the level as it is now. Ctrl+S in the editor saves the level. The script counts whatever
+wooden crates there are; `model 1` is the orange one.
+
+Or build and try in turn, in the editor of the project:
+
+```powershell
+cargo run --release -p arngine -- --project examples/goal
+```
+
+**Play** (or F1) begins the game on the level that you see, saved or not. **Stop** at the top (or
+F1) brings back the level as it was before Play, whatever the game did to it.

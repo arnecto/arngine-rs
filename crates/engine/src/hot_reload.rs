@@ -380,8 +380,12 @@ impl FolderWatcher {
                     self.changes.record(&self.folder, &event, at);
                     matches!(event.kind, EventKind::Remove(_)) && event.paths.contains(&self.folder)
                 }
-                // It ends the watch. Windows tells so of a folder that is being removed, too.
-                Err(_) => true,
+                // It ends the watch. Windows tells so of a folder that is being removed, too, and
+                // then nothing else may come.
+                Err(_) => {
+                    self.changes.record_unknown(at);
+                    true
+                }
             };
             if lost {
                 // It fails if the watch has gone with the folder, which is as good.
@@ -747,9 +751,32 @@ mod tests {
         assert_eq!(watcher.poll(Instant::now()), None);
         watcher.events = system;
         assert!(wait(&mut watcher).is_empty());
+        while watcher.looks_at.is_some() {
+            watcher.poll(Instant::now());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // What was missed in between is not known either.
+        assert!(wait(&mut watcher).is_empty());
         std::fs::write(folder.join("a"), "a").expect("written");
         while !wait(&mut watcher).contains(&PathBuf::from("a")) {}
         std::fs::remove_dir_all(&folder).expect("removed");
+    }
+
+    #[test]
+    fn a_folder_whose_watch_ends_with_an_error_is_told_as_gone() {
+        let name = format!("arngine-watch-gone-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let mut watcher = FolderWatcher::start(&folder).expect("it starts");
+        // Only the error comes, as when the folder goes in the middle of the system's answer.
+        let (sender, events) = mpsc::channel();
+        watcher.events = events;
+        std::fs::remove_dir_all(&folder).expect("removed");
+        let (t0, error) = (Instant::now(), notify::Error::generic("denied"));
+        sender.send((t0, Err(error))).expect("it is heard");
+        assert_eq!(watcher.poll(t0), None);
+        assert_eq!(watcher.poll(t0 + DEBOUNCE), Some(Vec::new()));
+        assert_eq!(watcher.poll(t0 + 9 * LOOK_AGAIN), None);
     }
 
     #[test]

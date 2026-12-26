@@ -542,3 +542,18 @@ fn each_error_is_one_line_of_the_console() {
     several(&mut game);
     game.steps(130);
 }
+
+#[test]
+fn a_script_is_checked_without_a_game() {
+    let scripts = Scripts::new("check");
+    let why = ScriptGame::check(&scripts.0).expect_err("nothing is there");
+    assert!(why.contains("main.luau"), "{why}");
+    scripts.write("rules.luau", "return { points = 3 }");
+    let required = "local rules = require('rules')\n";
+    let good = "local Main = {}\nfunction Main:start() end\nreturn Main";
+    scripts.write("main.luau", &format!("{required}{good}"));
+    assert_eq!(ScriptGame::check(&scripts.0), Ok(()));
+    scripts.write("rules.luau", "return { points = }");
+    let why = ScriptGame::check(&scripts.0).expect_err("it does not load");
+    assert!(why.contains("rules.luau"), "{why}");
+}

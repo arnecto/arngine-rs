@@ -23,6 +23,8 @@ use crate::world::{ObjectId, System, World};
 
 mod calls;
 mod effects;
+#[cfg(feature = "editor")]
+mod host;
 mod objects;
 mod screens;
 
@@ -184,6 +186,7 @@ impl Notes {
 impl Game for Notes {
     fn files_changed(&mut self, _cx: &mut Tick, files: &[PathBuf]) {
         self.changed.push(files.to_vec());
+        crate::log::error("notes", format_args!("heard of {files:?}"));
     }
 
     fn load(&mut self, cx: &mut Setup) -> Result<(), Error> {
@@ -472,7 +475,7 @@ fn f1_edits_without_steps_and_the_game_starts_anew_when_the_level_was_put_back()
     );
 }
 
-/// Also in the pause; in the editor they wait.
+/// Also in the pause and while the editor is open.
 #[test]
 fn a_game_hears_of_the_files_that_it_watches() {
     let name = format!("arngine-game-files-{}", std::process::id());
@@ -504,14 +507,16 @@ fn a_game_hears_of_the_files_that_it_watches() {
     {
         desk.tap(KeyCode::F1);
         std::fs::write(folder.join("c.txt"), "c").expect("written");
-        for _ in 0..50 {
-            std::thread::sleep(Duration::from_millis(10));
-            desk.step();
-        }
-        let heard = desk.game().changed.concat();
-        assert!(!heard.contains(&PathBuf::from("c.txt")));
-        desk.tap(KeyCode::F1);
         hears(&mut desk, "c.txt");
+        assert!(desk.app.run.app.editing());
+        // What the game says about it is shown in the editor.
+        let (message, _) = desk.app.run.app.file_panel();
+        let message = message.expect("a message");
+        assert!(
+            message.error && message.text.starts_with("heard of"),
+            "{message:?}"
+        );
+        desk.tap(KeyCode::F1);
     }
     std::fs::remove_dir_all(&folder).expect("removed");
 }

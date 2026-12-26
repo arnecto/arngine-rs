@@ -435,9 +435,23 @@ struct Grab {
     press: (f64, f64),
 }
 
+/// How edit mode was to be left, for a program that decides itself what runs then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Leaving {
+    /// E: goes on from where everything is.
+    Resume,
+    /// Enter or Play.
+    Start,
+}
+
 /// The editor's state. It is inactive while the simulation runs.
 pub struct Editor<S: EditScene> {
     active: bool,
+    /// Whether edit mode is not left but only asked to be (`take_leaving`).
+    pub(crate) asks: bool,
+    leaving: Option<Leaving>,
+    /// The key that comes back to edit mode, for the hints.
+    pub(crate) back: &'static str,
     /// What is selected, in the order of choosing; the fields and the gizmo show the last.
     selected: Vec<ObjectId>,
     /// Where a Shift range starts.
@@ -463,6 +477,9 @@ impl<S: EditScene> Default for Editor<S> {
     fn default() -> Self {
         Self {
             active: false,
+            asks: false,
+            leaving: None,
+            back: "E",
             selected: Vec::new(),
             anchor: None,
             marquee: None,
@@ -506,8 +523,33 @@ impl<S: EditScene> Editor<S> {
 
     /// Enters or leaves edit mode. Nothing in the scene changes.
     pub fn toggle(&mut self) {
-        self.active = !self.active;
         self.end_step();
+        if self.active && self.asks {
+            self.leaving = Some(Leaving::Resume);
+            return;
+        }
+        self.active = !self.active;
+    }
+
+    /// How edit mode was asked to be left since the last call, once (`asks`).
+    pub(crate) fn take_leaving(&mut self) -> Option<Leaving> {
+        self.leaving.take()
+    }
+
+    /// An editor of the same program with nothing done in it, as for another scene.
+    pub(crate) fn afresh(&self) -> Self {
+        Self {
+            asks: self.asks,
+            back: self.back,
+            ..Self::default()
+        }
+    }
+
+    /// Edit mode begins or ends, whatever `asks` says. The selection and the history stay.
+    pub(crate) fn set_active(&mut self, active: bool) {
+        self.end_step();
+        self.leaving = None;
+        self.active = active;
     }
 
     /// Selects an object, or nothing; a drag in progress ends.
@@ -978,12 +1020,17 @@ impl<S: EditScene> Editor<S> {
     /// edited layout and runs that again. Either way the scene is set in motion.
     pub fn start(&mut self, scene: &mut S) {
         self.end_step();
+        if self.active && self.asks {
+            self.leaving = Some(Leaving::Start);
+            return;
+        }
         if self.active {
             self.toggle();
         } else {
             scene.reset();
         }
         scene.begin();
+        log::info("editor", self.status(scene));
     }
 
     /// Backspace: the default scene, with nothing selected. Can be undone.
@@ -1004,11 +1051,16 @@ impl<S: EditScene> Editor<S> {
         }
         let selected = self.selected().and_then(|id| view(scene, id));
         let name = selected.map_or(Name::Own("nothing"), |object| object.name);
+        let keys = if self.asks {
+            "Enter or F1 play"
+        } else {
+            "E resume, Enter start"
+        };
         let several = self.selection().len();
         if several > 1 {
-            return format!("EDIT (E resume, Enter start) | selected: {several} objects{more}");
+            return format!("EDIT ({keys}) | selected: {several} objects{more}");
         }
-        format!("EDIT (E resume, Enter start) | selected: {name}{more}")
+        format!("EDIT ({keys}) | selected: {name}{more}")
     }
 }
 

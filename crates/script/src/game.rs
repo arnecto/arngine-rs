@@ -121,6 +121,15 @@ impl ScriptGame {
         Self::of(Files::of_folder(folder))
     }
 
+    /// What is wrong with `main.luau` in `folder`, or with what it requires, if it does not
+    /// load. A mistake that shows only when a line runs is not found. For whoever wants to
+    /// know without playing.
+    pub fn check(folder: &Path) -> Result<(), String> {
+        let mut game = Self::open(folder);
+        let mut files = std::mem::take(&mut game.files);
+        game.machine(&mut files).map(drop)
+    }
+
     /// The game of a script that is not in a file; `name` is for its errors.
     pub fn with_text(name: &str, text: &str) -> Self {
         Self::of(Files::of_text(name, text))

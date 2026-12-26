@@ -48,8 +48,8 @@ All levels are open from the start.
 ## Editing a level
 
 The levels are in `examples/obstacle-course/levels`: `obstacle-course.json`, `zigzag.json` and
-`spiral.json`. Open one in the game, press F1, edit, save with Ctrl+S, press F1 to go back and
-R to start the edited level. The crates are movable models; walls, pillars, barriers and the
+`spiral.json`. Open one in the game, press F1, edit, save with Ctrl+S, press F1 to go back:
+the edited level starts. The crates are movable models; walls, pillars, barriers and the
 ramp are obstacles (a level holds at most 32; these have 29, 24 and 28). Do not load another
 level with the editor's file panel: the game would keep the times under the level it had open.
 

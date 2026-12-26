@@ -112,6 +112,12 @@ pub(super) enum Choice {
 }
 
 impl Ui<'_> {
+    /// Leaves `height` points free in the middle of the top, for what is not the game's.
+    #[cfg(feature = "editor")]
+    pub(super) fn leave_top(&mut self, height: f32) {
+        self.taken[Place::Top as usize].0 = height;
+    }
+
     /// Whether the game is paused.
     pub fn paused(&self) -> bool {
         self.state.paused

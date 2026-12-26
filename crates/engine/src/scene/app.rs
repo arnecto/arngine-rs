@@ -43,6 +43,11 @@ use crate::{
     level::message::Message,
 };
 
+#[cfg(feature = "editor")]
+mod play;
+#[cfg(feature = "editor")]
+pub(crate) use play::LevelMark;
+
 /// What a program does when an entry of one of its menus is chosen.
 #[cfg(feature = "editor")]
 type Chosen = Box<dyn FnMut(usize) -> Result<(), String>>;
@@ -116,6 +121,9 @@ pub struct SceneApp {
     /// `EditorUi::asset_revision` when the model files were last looked at.
     #[cfg(feature = "editor")]
     asset_revision: u64,
+    /// What the editor was at when a game began to play its level (`play`).
+    #[cfg(feature = "editor")]
+    desk: Option<Box<play::Desk>>,
 }
 
 impl SceneApp {
@@ -146,8 +154,12 @@ impl SceneApp {
         self.sun = level.sun;
         #[cfg(feature = "editor")]
         {
-            self.editor = Editor::default();
-            self.files = LevelFiles::new(self.levels.clone(), Some(path), &self.scene, level.sun);
+            // A level that a game in the editor changes to is not the one that is edited.
+            if self.desk.is_none() {
+                self.editor = self.editor.afresh();
+                self.files =
+                    LevelFiles::new(self.levels.clone(), Some(path), &self.scene, level.sun);
+            }
         }
         #[cfg(not(feature = "editor"))]
         let _ = path;
@@ -222,6 +234,10 @@ impl SceneApp {
     /// Tells the program of a saved level, then does what it wants of this frame.
     #[cfg(feature = "editor")]
     fn run_program(&mut self) {
+        // What it asks for is about the level in the editor, so it waits until a game is over.
+        if self.desk.is_some() {
+            return;
+        }
         self.tell_saved();
         let Some(update) = &mut self.on_update else {
             return;
@@ -273,6 +289,16 @@ impl SceneApp {
         (self.files.message().cloned(), self.files.name.clone())
     }
 
+    #[cfg(all(test, feature = "editor"))]
+    pub(crate) fn sun(&self) -> Sun {
+        self.sun
+    }
+
+    #[cfg(all(test, feature = "editor"))]
+    pub(crate) fn unsaved(&self) -> bool {
+        self.files.unsaved(&self.scene, self.sun)
+    }
+
     fn of(mut scene: Scene, folders: &Folders) -> Self {
         scene.set_assets(folders.content_assets().cloned());
         let sun = Sun::default();
@@ -308,6 +334,8 @@ impl SceneApp {
             levels: folders.scenes.clone(),
             #[cfg(feature = "editor")]
             asset_revision: 0,
+            #[cfg(feature = "editor")]
+            desk: None,
         }
     }
 

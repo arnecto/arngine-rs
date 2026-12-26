@@ -14,6 +14,8 @@ pub mod calls;
 mod context;
 mod event;
 mod headless;
+#[cfg(feature = "editor")]
+mod host;
 mod module;
 mod objects;
 mod program;
@@ -29,6 +31,8 @@ pub use actions::PlayerId;
 pub use context::{Setup, Tick};
 pub use event::{Event, ModuleEvent, TimerId};
 pub use headless::Headless;
+#[cfg(feature = "editor")]
+pub use host::{EditorGame, in_editor};
 pub use module::{Context, ContextMut, Module};
 pub use objects::{ModelSpawn, RayHit, Velocity};
 pub use program::Program;
@@ -49,8 +53,8 @@ pub trait Game: 'static {
         Ok(())
     }
 
-    /// The level stands at its beginning: after `load`, and again each time it was put back
-    /// (as the editor does). What belongs to one try starts here: the ids of the objects,
+    /// The level stands at its beginning: after `load`, and again each time it was put back,
+    /// also when the editor has changed it. What belongs to one try starts here: the ids of the objects,
     /// which another level has not, the timers, of which none are left, and the score.
     fn start(&mut self, _cx: &mut Tick) {}
 
@@ -68,8 +72,8 @@ pub trait Game: 'static {
     fn paused_tick(&mut self, _cx: &mut Tick) {}
 
     /// Files of the folder that the program watches (`Program::watch`) were saved, added or
-    /// removed; also while the game is paused. It comes between two steps, once the files are
-    /// quiet. The paths are relative to that folder; none at all means that any of its files
+    /// removed; also while the game is paused or its level is in the editor. It comes between
+    /// two steps, once the files are quiet. The paths are relative to that folder; none at all means that any of its files
     /// may have changed. A run that has to be the same as another watches nothing.
     fn files_changed(&mut self, _cx: &mut Tick, _files: &[PathBuf]) {}
 

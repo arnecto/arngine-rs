@@ -44,6 +44,44 @@ impl<G: Game> Run<G> {
         Ok(run)
     }
 
+    /// A game that is not there yet, on a scene that is.
+    #[cfg(feature = "editor")]
+    pub(super) fn idle(game: G, app: SceneApp, state: State) -> Self {
+        Self {
+            game,
+            restarts: app.restarts(),
+            app,
+            state,
+            events: Vec::new(),
+            movers: Vec::new(),
+        }
+    }
+
+    /// Puts another game in place of the one that there is.
+    #[cfg(feature = "editor")]
+    pub(super) fn replace(&mut self, game: G, state: State) {
+        (self.game, self.state) = (game, state);
+        self.events.clear();
+    }
+
+    /// Loads and starts the game on the level that there is.
+    #[cfg(feature = "editor")]
+    pub(super) fn begin(&mut self) -> Result<(), Error> {
+        self.game.load(&mut Setup {
+            app: &mut self.app,
+            state: &mut self.state,
+        })?;
+        self.start();
+        Ok(())
+    }
+
+    /// Puts the level back to its beginning, and the game too.
+    pub(super) fn restart(&mut self) {
+        self.state.save.write_or_report();
+        self.app.restart();
+        self.start();
+    }
+
     fn start(&mut self) {
         self.restarts = self.app.restarts();
         self.events.clear();
@@ -97,17 +135,17 @@ impl<G: Game> Run<G> {
         let Some(request) = self.state.request.take() else {
             return false;
         };
-        self.state.save.write_or_report();
         match request {
-            Request::Restart => self.app.restart(),
+            Request::Restart => self.restart(),
             Request::Level(path) => {
+                self.state.save.write_or_report();
                 if let Err(error) = self.app.load(&path) {
                     log::error("level", format_args!("level {}: {error}", path.display()));
                     return false;
                 }
+                self.start();
             }
         }
-        self.start();
         true
     }
 

@@ -403,9 +403,22 @@ impl Effects {
         self.impacts.clear();
     }
 
+    /// Forgets what a game has switched and named: the game is over.
+    #[cfg(feature = "editor")]
+    pub(crate) fn forget_game(&mut self) {
+        self.code.clear();
+        (self.all, self.on) = (true, [true; 3]);
+    }
+
     /// Reads the effect files of `assets` as they are now (`library`).
     pub(crate) fn load(&mut self, assets: Option<&Path>) {
         self.library.load(assets);
+    }
+
+    /// Whether everything that the engine emits by itself is on.
+    #[cfg(all(test, feature = "editor"))]
+    pub(crate) fn emits_by_itself(&self) -> bool {
+        self.all && self.on == [true; 3]
     }
 
     fn emitting(&self) -> bool {

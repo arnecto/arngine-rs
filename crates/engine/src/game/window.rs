@@ -5,7 +5,9 @@
 //! engine's.
 //!
 //! With the feature `editor`, F1 opens the editor of the module, which pauses the game. In
-//! it all keys are the editor's. When it has put the level back, the game starts anew.
+//! it all keys are the editor's. When it has put the level back or changed it, the game starts
+//! anew. The other way round, a program that is an editor plays a game when it is asked to:
+//! `host`.
 
 use std::any::Any;
 use std::path::PathBuf;
@@ -26,10 +28,21 @@ use crate::input::{Binding, Input, KeyCode};
 use crate::scene::SceneApp;
 use crate::ui_layer::UiLayer;
 
+#[cfg(feature = "editor")]
+use super::host::Host;
+#[cfg(feature = "editor")]
+use crate::{
+    editor_ui::stop_chip,
+    log::{self, LOG, Level},
+    scene::LevelMark,
+};
+
 /// What opens the editor: the module knows it as E.
 const EDITOR_KEY: KeyCode = KeyCode::F1;
 /// In the title while the game is played.
 const PLAYING: &str = "playing (F1 edits)";
+#[cfg(feature = "editor")]
+const PLAYING_IN_EDITOR: &str = "PLAY (F1 stops)";
 
 pub(super) struct GameApp<G> {
     pub(super) run: Run<G>,
@@ -45,6 +58,12 @@ pub(super) struct GameApp<G> {
     pub(super) stats_overlay: bool,
     /// Of `Program::watch`.
     pub(super) watcher: Option<FolderWatcher>,
+    /// The level as the open editor found it.
+    #[cfg(feature = "editor")]
+    found: Option<LevelMark>,
+    /// The program is an editor, and the game is there only while it is played.
+    #[cfg(feature = "editor")]
+    pub(super) host: Option<Host<G>>,
 }
 
 impl<G: Game> GameApp<G> {
@@ -57,11 +76,79 @@ impl<G: Game> GameApp<G> {
             quiet: false,
             stats_overlay: true,
             watcher: None,
+            #[cfg(feature = "editor")]
+            found: None,
+            #[cfg(feature = "editor")]
+            host: None,
         }
     }
 
     fn editing(&self) -> bool {
         self.run.app.editing()
+    }
+
+    /// Whether the game has the window; else it is the editor's.
+    pub(super) fn playing(&self) -> bool {
+        #[cfg(feature = "editor")]
+        if let Some(host) = &self.host {
+            return host.playing;
+        }
+        !self.editing()
+    }
+
+    /// Begins the game anew if the editor, now closed, has changed the level.
+    #[cfg(feature = "editor")]
+    fn mind_the_editor(&mut self) {
+        if self.host.is_some() {
+            return;
+        }
+        if self.editing() {
+            if self.found.is_none() {
+                self.found = Some(self.run.app.level_mark());
+            }
+        } else if let Some(found) = self.found.take()
+            && found != self.run.app.level_mark()
+        {
+            self.run.restart();
+        }
+    }
+
+    /// Tells the game of saved files, or the editor's program if no game is played.
+    fn hear_of_files(&mut self) {
+        let watcher = self.watcher.as_mut();
+        let Some(files) = watcher.and_then(|watcher| watcher.poll(Instant::now())) else {
+            return;
+        };
+        #[cfg(feature = "editor")]
+        if !self.playing() {
+            if let Some(host) = &mut self.host {
+                match host.source.saved() {
+                    Some(Ok(text)) => self.run.app.tell(text),
+                    Some(Err(why)) => self.run.app.fail(why.to_string()),
+                    None => {}
+                }
+                return;
+            }
+            // The game's own panels are not seen, so what it logs is shown in the editor.
+            let before = log::lock(&LOG).newest();
+            self.run.files_changed(&files);
+            let told = {
+                let log = log::lock(&LOG);
+                let line = log.worst_since(before);
+                line.map(|line| (line.text.clone(), line.level == Level::Error))
+            };
+            if let Some((text, error)) = told {
+                self.run.app.show_message(text, error);
+            }
+            return;
+        }
+        self.run.files_changed(&files);
+    }
+
+    /// The input of the next step begins with nothing.
+    #[cfg(feature = "editor")]
+    pub(super) fn forget_input(&mut self) {
+        (self.begun, self.down) = (0, 0);
     }
 
     /// Counts `actions` as begun, for the next step.
@@ -101,9 +188,27 @@ pub(super) fn show<G: Game>(
     root: &mut egui::Ui,
     clicked: &mut u32,
 ) -> Option<Choice> {
+    show_in(game, Ui::new(app, state, root, clicked))
+}
+
+/// `show` with `height` points in the middle of the top left free.
+#[cfg(feature = "editor")]
+fn show_below<G: Game>(
+    game: &G,
+    app: &SceneApp,
+    state: &State,
+    root: &mut egui::Ui,
+    clicked: &mut u32,
+    height: f32,
+) -> Option<Choice> {
     let mut ui = Ui::new(app, state, root, clicked);
+    ui.leave_top(height);
+    show_in(game, ui)
+}
+
+fn show_in<G: Game>(game: &G, mut ui: Ui) -> Option<Choice> {
     game.ui(&mut ui);
-    if state.paused && !game.pause_menu(&mut ui) {
+    if ui.paused() && !game.pause_menu(&mut ui) {
         return ui.default_menu();
     }
     None
@@ -139,12 +244,12 @@ impl<G: Game> App for GameApp<G> {
     }
 
     fn step(&mut self, input: &Input) {
-        if self.editing() {
-            return;
-        }
-        let watcher = self.watcher.as_mut();
-        if let Some(files) = watcher.and_then(|watcher| watcher.poll(Instant::now())) {
-            self.run.files_changed(&files);
+        #[cfg(feature = "editor")]
+        self.mind_the_editor();
+        self.hear_of_files();
+        if !self.playing() {
+            // Nothing in edit mode; a level without a game runs.
+            return self.run.app.step(input);
         }
         let held = self.run.state.actions.held(input);
         let players = self.players(held);
@@ -153,7 +258,12 @@ impl<G: Game> App for GameApp<G> {
 
     fn update(&mut self, input: &Input, seconds: f32) {
         self.run.app.update(input, seconds);
-        let editing = self.editing();
+        #[cfg(feature = "editor")]
+        {
+            self.mind_the_editor();
+            self.play_or_stop();
+        }
+        let editing = !self.playing();
         if editing != self.edited {
             self.edited = editing;
             self.begun = 0;
@@ -171,9 +281,15 @@ impl<G: Game> App for GameApp<G> {
     }
 
     fn build_ui(&mut self, layer: &mut UiLayer, window: &Window, seconds: f32) -> bool {
-        if self.editing() {
-            return self.run.app.build_ui(layer, window, seconds);
+        #[cfg(feature = "editor")]
+        let changed = self.mode_changed();
+        #[cfg(not(feature = "editor"))]
+        let changed = false;
+        if !self.playing() {
+            return self.run.app.build_ui(layer, window, seconds) || changed;
         }
+        #[cfg(feature = "editor")]
+        let hosted = self.host.is_some();
         let Run {
             game, app, state, ..
         } = &self.run;
@@ -183,17 +299,29 @@ impl<G: Game> App for GameApp<G> {
         };
         let mut choice = None;
         layer.run(window, gpu, |root| {
+            #[cfg(feature = "editor")]
+            if hosted {
+                let chip = stop_chip(root, "Stop (F1)");
+                let told = show_below(game, app, state, root, begun, chip.height);
+                // The same as leaving the game by its menu.
+                choice = if chip.clicked {
+                    Some(Choice::Quit)
+                } else {
+                    told
+                };
+                return;
+            }
             choice = show(game, app, state, root, begun);
         });
         if let Some(choice) = choice {
             self.choose(choice);
         }
-        false
+        changed
     }
 
     fn escape(&mut self, repeat: bool) -> bool {
         // In the editor it closes the window, as in other programs, unless the editor uses it.
-        if self.editing() {
+        if !self.playing() {
             return self.run.app.escape(repeat);
         }
         if !repeat {
@@ -204,11 +332,17 @@ impl<G: Game> App for GameApp<G> {
     }
 
     fn wants_exit(&self) -> bool {
+        // A game that ends in the editor only goes back to it (`play_or_stop`).
+        #[cfg(feature = "editor")]
+        if self.host.is_some() {
+            return self.run.app.wants_exit();
+        }
         self.run.state.quit
     }
 
     fn closing(&mut self) {
         self.run.state.save.write_or_report();
+        self.run.app.closing();
     }
 
     fn stats_overlay(&self) -> bool {
@@ -220,11 +354,14 @@ impl<G: Game> App for GameApp<G> {
     }
 
     fn status(&self) -> Option<String> {
-        if self.editing() {
-            self.run.app.status()
-        } else {
-            cfg!(feature = "editor").then(|| PLAYING.to_string())
+        if !self.playing() {
+            return self.run.app.status();
         }
+        #[cfg(feature = "editor")]
+        if self.host.is_some() {
+            return Some(PLAYING_IN_EDITOR.to_string());
+        }
+        cfg!(feature = "editor").then(|| PLAYING.to_string())
     }
 
     fn render(&mut self, ui: Option<&mut UiLayer>) {
@@ -245,7 +382,7 @@ impl<G: Game> App for GameApp<G> {
     }
 
     fn holds_key(&self, press: KeyPress, input: &Input) -> bool {
-        !self.editing() || self.run.app.holds_key(press, input)
+        self.playing() || self.run.app.holds_key(press, input)
     }
 
     fn key(&mut self, press: KeyPress, input: &mut Input) -> Option<String> {
@@ -254,15 +391,24 @@ impl<G: Game> App for GameApp<G> {
             pressed,
             repeat,
         } = press;
+        #[cfg(feature = "editor")]
+        if key == EDITOR_KEY && self.host.is_some() && (self.playing() || self.editing()) {
+            if pressed && !repeat {
+                self.switch();
+            }
+            return self.status();
+        }
         if cfg!(feature = "editor") && key == EDITOR_KEY {
             let toggle = KeyPress {
                 key: KeyCode::KeyE,
                 ..press
             };
             self.run.app.key(toggle, input);
+            #[cfg(feature = "editor")]
+            self.mind_the_editor();
             return self.status();
         }
-        if self.editing() {
+        if !self.playing() {
             self.run.app.key(press, input);
             return self.status();
         }

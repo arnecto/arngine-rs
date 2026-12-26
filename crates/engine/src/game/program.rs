@@ -7,18 +7,17 @@ use super::headless::Headless;
 use super::module::Module;
 use super::run::Run;
 use super::save::Save;
-use super::state::{Presence, RANDOM_SEED, State, Timers};
+use super::state::State;
 use super::window::GameApp;
 use super::{Error, Game};
 use crate::app::App;
 use crate::assets::{self, Folders};
-use crate::audio::{Audio, SOUNDS_DIR};
+use crate::audio::Audio;
 use crate::effects::BuiltinEffect;
 use crate::gpu::RenderOptions;
 use crate::hot_reload::FolderWatcher;
 use crate::log;
-use crate::random::XorShift64Star;
-use crate::scene::{Contacts, SceneApp};
+use crate::scene::SceneApp;
 use crate::window::{self, Screenshot, WindowConfig};
 
 /// A game's program: its title, the modules it is played on if it has any, its folders and
@@ -122,8 +121,7 @@ impl Program {
 
     /// A folder of the game's own files, such as rules or numbers, that is watched with all
     /// its folders while the game runs in a window: `Game::files_changed` tells what was
-    /// saved. It may be made later. While the editor is open a change waits. Assets need
-    /// none of this.
+    /// saved. It may be made later. Assets need none of this.
     pub fn watch(mut self, folder: impl Into<PathBuf>) -> Self {
         self.watched = Some(folder.into());
         self
@@ -197,24 +195,50 @@ impl Program {
         })
     }
 
-    fn open<G: Game>(self, game: G, heard: bool) -> Result<(Folders, Run<G>), Error> {
-        if let Some(error) = self.error {
-            return Err(Error::new(error));
-        }
-        let mut folders = match self.assets {
-            Some(assets) => Folders::beside(assets),
+    fn folders(&self) -> Folders {
+        let mut folders = match &self.assets {
+            Some(assets) => Folders::beside(assets.clone()),
             None => Folders::find(),
         };
-        folders.content = self.content;
+        folders.content.clone_from(&self.content);
         if self.levels.is_some() {
-            folders.scenes = self.levels;
+            folders.scenes.clone_from(&self.levels);
         }
+        folders
+    }
+
+    fn open<G: Game>(mut self, game: G, heard: bool) -> Result<(Folders, Run<G>), Error> {
+        if let Some(error) = self.error.take() {
+            return Err(Error::new(error));
+        }
+        let mut folders = self.folders();
         if !heard {
             // Without a window nothing of the editor is remembered.
             folders.editor_settings = None;
         }
-        let modules = self.modules.into_iter().map(|module| module.open(&folders));
+        let modules = std::mem::take(&mut self.modules);
+        let modules = modules.into_iter().map(|module| module.open(&folders));
         let mut app = SceneApp::with_modules(&folders, modules.collect::<Result<_, _>>()?)?;
+        let state = self.state(&folders, &mut app, heard);
+        Ok((folders, Run::new(game, app, state)?))
+    }
+
+    /// The rest of the program for a game that is played on the scene in the editor.
+    #[cfg(feature = "editor")]
+    pub(super) fn state_in(mut self, app: &mut SceneApp, heard: bool) -> Result<State, Error> {
+        if let Some(error) = self.error.take() {
+            return Err(Error::new(error));
+        }
+        if !self.modules.is_empty() {
+            let why = "a game in the editor is played on the editor's scene and brings no modules";
+            return Err(why.into());
+        }
+        let folders = self.folders();
+        Ok(self.state(&folders, app, heard))
+    }
+
+    /// What the game begins with, and the switches of the effects in `app`.
+    fn state(self, folders: &Folders, app: &mut SceneApp, heard: bool) -> State {
         app.set_effects(self.effects);
         for effect in self.effects_off {
             app.set_effect(effect, false);
@@ -230,29 +254,12 @@ impl Program {
                 None => log::error("save", told.strip_prefix("error: ").unwrap_or(&told)),
             }
         }
-        let state = State {
-            actions: self.actions,
-            players: Players::default(),
-            steps: 0,
-            timers: Timers::default(),
-            presence: Presence::default(),
-            contacts: Contacts::default(),
-            followed: None,
-            audio: if heard && folders.assets.is_some() {
-                Audio::new()
-            } else {
-                Audio::silent()
-            },
-            levels: folders.scenes.clone(),
-            sounds: folders.content_assets().map(|dir| dir.join(SOUNDS_DIR)),
-            sound_files: Default::default(),
-            random: XorShift64Star::new(RANDOM_SEED),
-            paused: false,
-            quit: false,
-            request: None,
-            save,
+        let audio = if heard && folders.assets.is_some() {
+            Audio::new()
+        } else {
+            Audio::silent()
         };
-        Ok((folders, Run::new(game, app, state)?))
+        State::new(self.actions, folders, audio, save)
     }
 }
 
@@ -284,6 +291,8 @@ pub fn into_app(program: Program, game: impl Game) -> Result<(WindowConfig, Box<
         screenshot: screenshot.map(|(path, tick)| Screenshot { path, tick }),
     };
     let mut app = GameApp::new(run);
+    #[cfg(feature = "editor")]
+    app.run.app.set_way_back("F1");
     app.stats_overlay = stats_overlay;
     app.watcher = watcher;
     Ok((config, Box::new(app)))
