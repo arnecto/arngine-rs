@@ -106,8 +106,8 @@ pub struct ScriptGame {
     /// The next start of the level comes while the game is paused, and it stays so.
     stay_paused: bool,
     pace: Pace,
-    /// Those of the step, until its `tick`; while the script is stopped only those of timers,
-    /// which it hears of when it goes on.
+    /// Those of the step, until its `tick`; while the script is stopped only those of timers
+    /// and clips, which it hears of when it goes on.
     events: Vec<Event>,
     timers: Timers,
     panels: Panels,
@@ -241,7 +241,7 @@ impl ScriptGame {
     fn run(&mut self, cx: &mut Tick, moment: &str) {
         let Some((machine, script)) = self.loaded.as_mut().filter(|_| self.stopped.is_none())
         else {
-            self.keep_timer_events();
+            self.keep_own_events();
             return;
         };
         self.panels.clear();
@@ -284,7 +284,7 @@ impl ScriptGame {
         // The one that failed is over, too.
         self.events.drain(..told_of.get());
         if let Err(error) = result.and_then(|called| called) {
-            self.keep_timer_events();
+            self.keep_own_events();
             self.stop(error.to_string());
             // Nobody listens to it now, and whoever repairs the script needs it.
             self.had_mouse = cx.mouse_captured();
@@ -300,11 +300,12 @@ impl ScriptGame {
         }
     }
 
-    /// A timer is the script's own and may be what keeps it going, so its end is not lost
-    /// while the script is stopped. All else that happens then is.
-    fn keep_timer_events(&mut self) {
-        let of_timer = |event: &Event| matches!(event, Event::TimerDone(_));
-        self.events.retain(of_timer);
+    /// A timer and a clip that plays once are the script's own and may be what keeps it going,
+    /// so their end is not lost while the script is stopped. All else that happens then is.
+    fn keep_own_events(&mut self) {
+        let own =
+            |event: &Event| matches!(event, Event::TimerDone(_) | Event::AnimationDone { .. });
+        self.events.retain(own);
     }
 
     /// Saved files that do not load. There is one line for them, however often the script that

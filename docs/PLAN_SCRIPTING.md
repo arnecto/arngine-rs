@@ -342,7 +342,7 @@ In the engine, for games in Rust too: `Program::watch(folder)` and `Game::files_
 **Where it differs from 3.8 or adds to it:**
 
 - "The first run of the new file" is the loading. A mistake that shows only later, such as a wrong name in `tick`, stops the script; the next save repairs it, and the state is kept. So a stopped script's machine is kept until then.
-- Timers that end while the script is stopped are told to it when it goes on, or a chain of timers would be cut for ever. All other events of that time are lost.
+- Timers that end while the script is stopped, and since 2026-12-26 clips that play once (`animation_done`), are told to it when it goes on, or a chain of timers would be cut for ever. All other events of that time are lost.
 - If the state does not fit into the new machine (the memory is full, or over 100,000 tables), the level begins again. Otherwise a script stopped for its memory could never be repaired without a restart.
 - The new file's own `Main.state = {...}` fills what the old state does not have. A value that the script had set to `nil` comes back that way.
 - A table keeps its contents without its metatable; tables in two places stay one table. Keys that are tables or functions are dropped. What is dropped is told by name in one warning.

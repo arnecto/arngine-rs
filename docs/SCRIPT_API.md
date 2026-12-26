@@ -35,8 +35,9 @@ return Main
 - The keys of an action such as `jump` are in `project.json`: `"actions": {"jump": ["Space"]}`. The keys are `A` to `Z`, `0` to `9`, `Up`, `Down`, `Left`, `Right`, `Space`, `Enter`, `Tab`, `Backspace`, `Shift` and `Ctrl`, and the mouse buttons `MouseLeft`, `MouseRight` and `MouseMiddle`. An action with an empty list is for a button.
 - For a view through somebody's eyes, `start` calls `game.capture_mouse(true)`, and `tick` turns the view by `game.look()` and calls `game.set_camera`. Esc always gives the mouse back. `examples/first-person` is a small game of this sort.
 - For somebody who walks, `start` calls `game.spawn_character(position)`, and `tick` says with `game.walk(character, velocity)` where to go. Floors, walls, steps, slopes and falling are the engine's.
+- A model with bones plays the clips of its file: `game.play_animation(character, "walk")`. One whole soldier who walks, reloads and shoots is `crates/script/examples/scripts/soldier.luau`.
 - `print(...)` writes a line to the console.
-- An error stops the script until its file is saved again or the level restarts; the console has the file, the line and the reason. The game itself goes on. Of what happens meanwhile the script hears only that its timers are done.
+- An error stops the script until its file is saved again or the level restarts; the console has the file, the line and the reason. The game itself goes on. Of what happens meanwhile the script hears only that its timers and its clips are done.
 - All scripts together have 64 MB of memory, and one second for a step. The console warns, once in a level, if they take more than 4 ms of each step.
 
 ## How to read it
@@ -124,6 +125,14 @@ function Main:timer(name: text?, timer: timer)
 ```
 
 The time of a timer is over. `name` is what `game.start_timer` was given.
+
+### `animation_done`
+
+```
+function Main:animation_done(object: object, layer: text)
+```
+
+A clip that plays once came to its end (`game.play_animation`, `game.add_animation`). `layer` is `lower`, where the character stays in the last pose, `upper` or `added`. A clip that another one replaced or that was stopped tells nothing.
 
 ### `tick`
 
@@ -377,6 +386,94 @@ game.on_ground(character: object) -> boolean
 ```
 
 Question. Whether a character stood on something after the last step.
+
+## Animations and things in the hand
+
+### `game.play_animation`
+
+```
+game.play_animation(object: object, clip: text, looped?: boolean, speed?: number, fade?: number, from_bone?: text, blend?: text, weight?: number)
+```
+
+Command. Plays a clip of its file on a model with bones, from the pose that it has now and in place: where the character goes is a matter of `walk` or `place`. A loop that plays already goes on and only gets the new speed and weight, so this can be called in every step; any other clip begins anew. With `looped` false it plays once, and `animation_done` tells when it is over. With `from_bone` it plays in the layer "upper" and moves only this bone and what hangs on it, over what the rest of the body does: "spine" for a `reload` while walking. `blend` is a second loop that is mixed in, and `weight` how much of it, from 0 to 1: `game.play_animation(me, "walk", true, 1, nil, nil, "run", 0.5)`. Both keep the same share of their rounds. An error for a model without bones, a clip or bone that the file does not have (it names those that there are), and a number outside its limits.
+
+Left out:
+
+- `looped`: true
+- `speed`: 1; from -4 to 4, below 0 backwards
+- `fade`: 0.15 seconds
+- `from_bone`: the whole body, in the layer "lower"
+- `blend`: only `clip` plays
+- `weight`: it goes with `blend`, and only with it
+
+### `game.add_animation`
+
+```
+game.add_animation(object: object, clip: text, looped?: boolean, speed?: number, fade?: number, from_bone?: text, weight?: number)
+```
+
+Command. Adds the movement of a clip, in the layer "added", to whatever the character plays, for example the recoil of `shoot` while it walks. There is one such clip at a time, and a new one takes its place. If it is not looped it ends by itself, and `animation_done` tells when. Errors as for `play_animation`.
+
+Left out:
+
+- `looped`: false
+- `speed`: 1; from -4 to 4, below 0 backwards
+- `fade`: 0.05 seconds
+- `from_bone`: the whole body
+- `weight`: 1, all of it; from 0
+
+### `game.stop_animation`
+
+```
+game.stop_animation(object: object, layer?: text, fade?: number) -> boolean
+```
+
+Command. Ends what a layer of a character plays; there is no `animation_done` for it. Without the upper layer the body does what the lower one does, and without that it stands as it was modelled. False if the layer plays nothing, and for a fade below 0.
+
+Left out:
+
+- `layer`: "lower"; or "upper" or "added"
+- `fade`: 0.15 seconds
+
+### `game.animation`
+
+```
+game.animation(object: object, layer?: text) -> text?, number?, number?
+```
+
+Question. The clip that a layer of a character plays, or whose last pose it holds, where in the clip it is and how long the clip is, in seconds at a speed of 1. Of two loops that are mixed it is the first. Nothing for a layer that plays nothing, also while it fades out.
+
+Left out:
+
+- `layer`: "lower"; or "upper" or "added"
+
+### `game.bone_pose`
+
+```
+game.bone_pose(object: object, bone: text) -> vector?, vector?
+```
+
+Question. Where a bone of a character is in the world now, and how it is turned, as `pose` tells it: for a flash at the muzzle or a thing that falls from the hand. Let shots begin at the camera or the body and not here, so that no animation changes who is hit. Nothing for a model without bones and a bone that its file does not have.
+
+### `game.attach`
+
+```
+game.attach(object: object, bone: text, model: text, part?: text)
+```
+
+Command. Shows a model at a bone of a character, for example a rifle in its hand, until `detach`: a file as for `spawn`, or only its node `part`. It takes the place of what was at that bone, and the same call again changes nothing. It is only seen: no object, and nothing hits it. To drop it, detach it and `spawn` a movable model at `bone_pose`. An error for a model without bones, a bone, file or part that there is not (it names the bones and parts that there are), and for a ninth thing on one character.
+
+Left out:
+
+- `part`: the whole file
+
+### `game.detach`
+
+```
+game.detach(object: object, bone: text) -> boolean
+```
+
+Command. Takes away what `attach` has put at a bone. False if there was nothing.
 
 ## Input
 
@@ -723,11 +820,4 @@ For `ui`. A button in a panel. A click on it is `game.pressed(action)` in the ne
 - `find_effect`: it gives an effect built in code.
 - `emit_effect`: it takes an effect built in code; see `emit`.
 - `start_emitter_of`: it takes an effect built in code; see `start_emitter`.
-- `play_animation`: its row comes with step A5 of `docs/PLAN_ANIMATION.md`.
-- `add_animation`: as `play_animation`.
-- `stop_animation`: as `play_animation`.
-- `animation`: as `play_animation`.
-- `bone_pose`: as `play_animation`.
-- `attach`: as `play_animation`.
-- `detach`: as `play_animation`.
 - `raw_ui`: egui itself, which is no part of the game API.

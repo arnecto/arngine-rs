@@ -24,6 +24,18 @@ cargo run --release -p arngine -- --play examples/shooter
 A shot in the head fells a raider at once, three in the body, an arm or a leg do it too. The walls
 stop your shots and theirs.
 
+## What you see
+
+- The raiders stand, walk or run by how fast they really go, so that their feet do not slide. One
+  who sees you aims from the spine up, also while he walks, and kicks back with each shot.
+- One who is shot down falls, and his rifle comes to lie beside him. You and your shots go
+  through him, and after a while he is gone.
+- You see the arms and the rifle of the soldier, with his recoil and his reload: the magazine
+  comes out and a new one goes in.
+
+All of this is in `scripts/main.luau`: `animate` picks the clips of a raider, `fall` lets him fall,
+and `view` puts the soldier where his rifle is right for your eyes.
+
 ## Change it
 
 1. Start the game, and go to a text editor with Alt+Tab. The game waits in its pause.
@@ -44,8 +56,13 @@ Numbers that begin something, such as `HEALTH`, count from the next start on.
 
 ## What it does not do
 
-- The raiders glide: the engine plays no animations yet. A raider who falls is swapped for a loose
-  figure that tips over.
+- There is no clip for a blow with the rifle or for steps to the side: a raider who strikes you
+  only makes the sound, and one who goes sideways while he looks at you slides a little.
+- One who falls next to a wall can fall partly into it.
+- Where a shot hits a raider is a matter of fixed boxes, which do not move with his clips: just
+  beside his hips a shot can count although you see nothing there.
+- What you see of yourself is turned as a whole with your view, so its shadow is not that of
+  somebody who stands.
 - They find no real way around the buildings. One who is stopped tries a side; one who has not
   seen you for 25 seconds starts again at another place.
 - The rifle goes into a wall that you stand right in front of.

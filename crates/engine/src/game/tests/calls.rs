@@ -163,6 +163,8 @@ impl Caller {
         assert_eq!(self.call(cx, "remove", &one), YES);
         assert_eq!(self.call(cx, "walk", &there), NO);
 
+        self.animations(cx);
+
         assert_eq!(self.call(cx, "down", &[text("go")]), NO);
         assert_eq!(self.call(cx, "pressed", &[text("jump"), number(2.0)]), NO);
         assert_eq!(
@@ -220,6 +222,49 @@ impl Caller {
 
         assert_eq!(self.call(cx, "paused", &[]), NO);
         self.panels = self.build_panels();
+    }
+
+    fn animations(&self, cx: &mut Tick) {
+        let file = text("models/soldier_rigged.glb");
+        let me = self.call(cx, "spawn", &[file, vector(-9.0, 0.0, 9.0)]);
+        let with = |args: &[CallValue]| [std::slice::from_ref(&me), args].concat();
+        let none = CallValue::Nothing;
+        assert_eq!(self.call(cx, "animation", &with(&[])), none);
+        self.call(cx, "play_animation", &with(&[text("walk")]));
+        let reload = [text("reload"), NO, number(2.0), number(0.0), text("spine")];
+        self.call(cx, "play_animation", &with(&reload));
+        self.call(cx, "add_animation", &with(&[text("shoot")]));
+        for (layer, clip, length) in [
+            ("lower", "walk", 1.0),
+            ("upper", "reload", 3.0),
+            ("added", "shoot", 1.0 / 3.0),
+        ] {
+            let now = several(self.call(cx, "animation", &with(&[text(layer)])));
+            assert_eq!(now[..2], [text(clip), number(0.0)]);
+            let CallValue::Number(found) = now[2] else {
+                panic!("a number");
+            };
+            assert!((found - length).abs() < 1e-5, "{clip}: {found}");
+        }
+        let hand = several(self.call(cx, "bone_pose", &with(&[text("weapon")])));
+        assert!(matches!(
+            hand[..],
+            [CallValue::Vector(_), CallValue::Vector(_)]
+        ));
+        assert_eq!(self.call(cx, "bone_pose", &with(&[text("tail")])), none);
+        assert_eq!(self.call(cx, "stop_animation", &with(&[])), YES);
+        assert_eq!(self.call(cx, "stop_animation", &with(&[])), NO);
+        let fade = [text("upper"), number(-1.0)];
+        assert_eq!(self.call(cx, "stop_animation", &with(&fade)), NO);
+        let rifle = [
+            text("weapon"),
+            text("models/rifle_parts.glb"),
+            text("rifle"),
+        ];
+        self.call(cx, "attach", &with(&rifle));
+        assert_eq!(self.call(cx, "detach", &with(&rifle[..1])), YES);
+        assert_eq!(self.call(cx, "detach", &with(&rifle[..1])), NO);
+        assert_eq!(self.call(cx, "remove", &with(&[])), YES);
     }
 
     /// What `ui` of a script would have left.
