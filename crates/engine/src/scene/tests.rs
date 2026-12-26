@@ -316,6 +316,7 @@ fn crate_model() -> ModelRef {
         path: "models/crate.glb".into(),
         // The origin is not in the middle: it is half a metre above the bottom.
         bounds: [Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, 1.5, 0.5)],
+        animation: None,
     }
 }
 

@@ -5,7 +5,7 @@ use glam::Vec3;
 
 use super::{Layout, Scene, SceneObject};
 use crate::base::Pose;
-use crate::editor::{EditScene, Name, ObjectView, Spawn};
+use crate::editor::{Clips, EditScene, Name, ObjectView, Spawn};
 use crate::level::LevelObject;
 use crate::model_object;
 use crate::object::{Catalog, ModelRef, Value};
@@ -68,6 +68,14 @@ impl EditScene for Scene {
         self.set_value(id, property, value);
     }
 
+    fn clips(&mut self, id: ObjectId) -> Option<Clips> {
+        self.clips(id)
+    }
+
+    fn set_animation(&mut self, id: ObjectId, clip: Option<&str>) {
+        self.set_animation(id, clip);
+    }
+
     fn place(&mut self, id: ObjectId, pose: Pose) {
         self.place(id, pose);
     }
@@ -126,7 +134,10 @@ impl EditScene for Scene {
         self.reset();
     }
 
+    /// The clips of the level begin again, too.
     fn begin(&mut self) {
+        // What a game played is gone already: the editor has put the level back.
+        self.start_level_clips();
         self.begin();
     }
 
@@ -214,6 +225,7 @@ mod tests {
         let model = ModelRef {
             path: "models/crate.glb".into(),
             bounds: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+            animation: None,
         };
         assert!(editor.add_model(&mut scene, model, Vec3::new(2.0, 0.0, 1.0)));
         let id = editor.selected().expect("the new one is selected");
@@ -264,6 +276,7 @@ mod tests {
         let model = ModelRef {
             path: "models/crate.glb".into(),
             bounds: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+            animation: None,
         };
         assert!(editor.add_model(&mut scene, model, Vec3::new(8.0, 0.0, 0.0)));
         let id = editor.selected().expect("the model");

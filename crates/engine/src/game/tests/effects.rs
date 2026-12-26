@@ -23,6 +23,7 @@ impl Levels {
         let model = ModelRef {
             path: "models/crate.glb".into(),
             bounds: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+            animation: None,
         };
         let id = scene.add_model(model, Vec3::ZERO).expect("there is room");
         scene.set_value(id, MOTION, Value::Choice(1));

@@ -39,8 +39,11 @@ pub(super) fn folder() -> PathBuf {
                 kind: catalog.kind(model_object::KIND_NAME).expect("a kind"),
                 number,
                 pose: pose(x, 0.5),
-                values: crate::object::Values::new(values)
-                    .with_model(Some(ModelRef { path, bounds })),
+                values: crate::object::Values::new(values).with_model(Some(ModelRef {
+                    path,
+                    bounds,
+                    animation: None,
+                })),
             }
         };
         let kind = catalog.kind("wall").expect("a kind");

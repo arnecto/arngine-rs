@@ -20,6 +20,12 @@ pub(crate) const SCALE: &str = "scale";
 pub(crate) const COLLIDER: &str = "collider";
 /// Whether an object stands still or is moved by forces.
 pub(crate) const MOTION: &str = "motion";
+/// The clip that the level loops on the model (`ModelRef::animation`). Not one of
+/// `SECTIONS`: its choices are those of the file, and without one nothing is written.
+pub(crate) const ANIMATION: &str = "animation";
+/// The title of the section of the inspector, which also shows the clip.
+pub(crate) const TITLE: &str = "Model";
+const MAX_CLIP_CHARS: usize = 200;
 /// The most model objects a level can hold.
 pub(crate) const MAX_MODELS: usize = 500;
 const MAX_PATH_CHARS: usize = 200;
@@ -67,7 +73,7 @@ const MOTIONS: &[Choice] = &[
 ];
 
 const SECTIONS: &[Section] = &[Section {
-    title: "Model",
+    title: TITLE,
     properties: &[
         Property {
             name: SCALE,
@@ -175,9 +181,23 @@ pub(crate) fn check_path(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Whether a level can name a clip so.
+pub(crate) fn is_clip_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= MAX_CLIP_CHARS
+        && !name.chars().any(char::is_control)
+}
+
 /// Why `model` cannot be that of an object.
 pub(crate) fn check(model: &ModelRef) -> Result<(), String> {
     check_path(&model.path)?;
+    if model
+        .animation
+        .as_deref()
+        .is_some_and(|clip| !is_clip_name(clip))
+    {
+        return Err("the name of the animation must be a line of 1 to 200 characters".to_string());
+    }
     let [min, max] = model.bounds;
     let within = |v: Vec3| v.is_finite() && v.abs().max_element() <= MAX_EXTENT;
     if !(within(min) && within(max) && min.cmple(max).all()) {
@@ -196,6 +216,7 @@ mod tests {
         ModelRef {
             path: path.into(),
             bounds: [Vec3::splat(-1.0), Vec3::splat(max)],
+            animation: None,
         }
     }
 

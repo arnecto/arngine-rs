@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::f32::consts::PI;
 use std::fmt;
+use std::sync::Arc;
 
 use glam::{Quat, Vec3};
 
@@ -135,6 +136,15 @@ pub trait EditScene {
     /// it stands is moved within the limits of `placement`.
     fn set_value(&mut self, id: ObjectId, property: &str, value: Value);
 
+    /// The clips that the level can loop on an object (`set_animation`); `None` for an
+    /// object that has none to choose.
+    fn clips(&mut self, _id: ObjectId) -> Option<Clips> {
+        None
+    }
+
+    /// Gives an object the clip that the level loops on it, or none.
+    fn set_animation(&mut self, _id: ObjectId, _clip: Option<&str>) {}
+
     /// Moves an object, which then rests.
     fn place(&mut self, id: ObjectId, pose: Pose);
 
@@ -190,6 +200,15 @@ pub trait EditScene {
 
     /// What the scene adds to the status line, starting with a separator.
     fn status(&self, editing: bool, selected: Option<ObjectId>) -> String;
+}
+
+/// See `EditScene::clips`.
+#[derive(Debug)]
+pub struct Clips {
+    /// What the object has now, which the file may no longer have.
+    pub current: Option<Arc<str>>,
+    /// Those of its file.
+    pub names: Vec<String>,
 }
 
 /// The object or zone `id`.
@@ -859,6 +878,17 @@ impl<S: EditScene> Editor<S> {
         }
         self.end_step();
         self.set_value(scene, id, property, value);
+        self.commit();
+    }
+
+    /// Gives an object the clip that the level loops on it, or none, as an undo step of its
+    /// own, only in edit mode.
+    pub fn choose_animation(&mut self, scene: &mut S, id: ObjectId, clip: Option<&str>) {
+        if !self.active {
+            return;
+        }
+        self.end_step();
+        self.edit(scene, |_, scene| scene.set_animation(id, clip));
         self.commit();
     }
 

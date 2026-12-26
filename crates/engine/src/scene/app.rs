@@ -709,8 +709,12 @@ impl App for SceneApp {
         #[cfg(feature = "editor")]
         self.run_program();
         // The editor shows and changes the level as loaded, without what a game did to it.
+        #[cfg(feature = "editor")]
         if self.editing() {
             self.scene.drop_runtime();
+            self.scene.step_preview(seconds);
+        } else {
+            self.scene.end_preview();
         }
         #[cfg_attr(not(feature = "editor"), expect(unused_mut))]
         let mut fly = FlyInput::held(input);
@@ -780,7 +784,7 @@ impl App for SceneApp {
         // A model file that changed is read again when it is next drawn.
         let revision = panels.asset_revision();
         if std::mem::replace(asset_revision, revision) != revision {
-            scene.library.forget_changed();
+            scene.reread_models();
         }
         self.drop_model(&picture);
         if let Some(path) = self.panels.take_map() {
@@ -868,6 +872,14 @@ impl App for SceneApp {
         // The engine's models and particles, then the modules.
         let mut layers: [&dyn RenderLayer; MAX_MODULES + 2] = [&NoLayer; MAX_MODULES + 2];
         let mut count = 0;
+        #[cfg(feature = "editor")]
+        let animations = if editing {
+            &self.scene.preview.animations
+        } else {
+            &self.scene.runtime.animations
+        };
+        #[cfg(not(feature = "editor"))]
+        let animations = &self.scene.runtime.animations;
         if let Some(models) = &mut self.models {
             models.prepare(
                 renderer,
@@ -875,7 +887,7 @@ impl App for SceneApp {
                 self.scene.runtime.models(&self.scene.layout),
                 &self.scene.world,
                 highlight,
-                &self.scene.runtime.animations,
+                animations,
                 &self.scene.runtime.attachments,
             );
             layers[count] = &**models;

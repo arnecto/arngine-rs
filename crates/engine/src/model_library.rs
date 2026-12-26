@@ -233,7 +233,11 @@ impl ModelLibrary {
             Ok(geometry) => geometry.bounds,
             Err(error) => return Err(error.clone()),
         };
-        let model = ModelRef { path, bounds };
+        let model = ModelRef {
+            path,
+            bounds,
+            animation: None,
+        };
         model_object::check(&model)?;
         Ok(model)
     }
@@ -247,17 +251,24 @@ impl ModelLibrary {
             .map_err(Clone::clone)
     }
 
-    /// Forgets the files that have changed, appeared or gone, so that they are read again.
+    /// Forgets the files that have changed, appeared or gone, so that they are read again;
+    /// their paths.
     #[cfg_attr(
         not(feature = "editor"),
         allow(dead_code, reason = "only the editor places, and tests")
     )]
-    pub(crate) fn forget_changed(&mut self) {
+    pub(crate) fn forget_changed(&mut self) -> Vec<Arc<str>> {
         let assets = self.assets.as_deref();
+        let mut changed = Vec::new();
         self.loaded.retain(|loaded| {
             let file = assets.map(|assets| assets.join(&*loaded.path));
-            file.as_deref().and_then(stamp) == loaded.stamp
+            let same = file.as_deref().and_then(stamp) == loaded.stamp;
+            if !same {
+                changed.push(loaded.path.clone());
+            }
+            same
         });
+        changed
     }
 
     fn file(&self, path: &str) -> Option<PathBuf> {

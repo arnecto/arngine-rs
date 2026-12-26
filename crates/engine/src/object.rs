@@ -316,6 +316,9 @@ pub struct ModelRef {
     /// Minimum and maximum corner of the model at the size of the file, as it was when the
     /// object was placed.
     pub bounds: [Vec3; 2],
+    /// The clip that the level loops on the model from its beginning; a level file keeps it
+    /// as the property `animation`.
+    pub animation: Option<Arc<str>>,
 }
 
 /// The values of an object's properties, by name, and the model that it shows, if any.
@@ -335,6 +338,13 @@ impl Values {
 
     pub fn model(&self) -> Option<&ModelRef> {
         self.1.as_ref()
+    }
+
+    /// Changes the clip of the model; nothing without a model.
+    pub(crate) fn set_animation(&mut self, clip: Option<Arc<str>>) {
+        if let Some(model) = &mut self.1 {
+            model.animation = clip;
+        }
     }
 
     pub fn get(&self, name: &str) -> Option<Value> {

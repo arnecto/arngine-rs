@@ -241,6 +241,7 @@ mod tests {
         let model = ModelRef {
             path: path.into(),
             bounds: [Vec3::splat(-0.5), Vec3::splat(0.5)],
+            animation: None,
         };
         Values::new(vec![
             (model_object::SCALE, Value::Integer(scale)),

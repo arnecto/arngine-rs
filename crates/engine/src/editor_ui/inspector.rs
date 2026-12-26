@@ -3,7 +3,7 @@
 
 use std::ops::RangeInclusive;
 
-use egui::{Align, DragValue, Layout, Sense, Slider, TextEdit, TextStyle, Ui, vec2};
+use egui::{Align, ComboBox, DragValue, Layout, Sense, Slider, TextEdit, TextStyle, Ui, vec2};
 use glam::Vec3;
 
 use super::icons::{self, Icon};
@@ -13,6 +13,7 @@ use super::{Actions, DataReport};
 use crate::base::Pose;
 use crate::editor::{self, EditScene, Editor, ObjectView};
 use crate::environment::{self, Colour, FOG_END, FOG_MIN_DEPTH, FOG_START, STRENGTH};
+use crate::model_object;
 use crate::object::{Property, PropertyKind, Turns, Value};
 use crate::placement;
 use crate::sun::{self, Sun};
@@ -83,9 +84,48 @@ pub(super) fn show<S: EditScene>(
                 for property in section.properties {
                     property_field(ui, editor, scene, id, property);
                 }
+                if section.title == model_object::TITLE {
+                    animation_field(ui, editor, scene, id);
+                }
             });
         }
     });
+}
+
+/// The clip that the level loops on a model, chosen from those of its file; nothing for a
+/// model without any.
+fn animation_field<S: EditScene>(ui: &mut Ui, editor: &mut Editor<S>, scene: &mut S, id: ObjectId) {
+    let Some(clips) = scene.clips(id) else {
+        return;
+    };
+    let current = clips.current.as_deref();
+    let shown = match current {
+        None => "None".to_string(),
+        Some(clip) if clips.names.iter().any(|name| name == clip) => clip.to_string(),
+        Some(clip) => format!("{clip} (not in the file)"),
+    };
+    let mut chosen: Option<Option<&str>> = None;
+    let hint = "The clip it loops from the start of the level";
+    field(ui, "Animation", hint, |ui| {
+        ComboBox::from_id_salt("editor animation")
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(current.is_none(), "None").clicked() {
+                    chosen = Some(None);
+                }
+                for name in &clips.names {
+                    let is_current = current == Some(name);
+                    if ui.selectable_label(is_current, name).clicked() {
+                        chosen = Some(Some(name));
+                    }
+                }
+            });
+    });
+    if let Some(clip) = chosen.filter(|&clip| clip != current) {
+        editor.choose_animation(scene, id, clip);
+    }
 }
 
 /// A zone's name as it is typed, before it is given.

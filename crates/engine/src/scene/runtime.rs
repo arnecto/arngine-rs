@@ -30,8 +30,11 @@ pub(super) struct Runtime {
     spawned: Vec<SceneObject>,
     /// Objects of the layout that are out of the world.
     removed: Vec<ObjectId>,
-    /// What the characters play.
+    /// What the characters play: the clips of the level, and what a game plays.
     pub(super) animations: Animations,
+    /// A game has played or stopped a clip. The clips of the level alone are no reason to put
+    /// the level back.
+    pub(super) played: bool,
     /// What is at their bones. It only looks: it is not in the state hash.
     pub(super) attachments: Attachments,
 }
@@ -41,14 +44,16 @@ impl Runtime {
         self.spawned.clear();
         self.removed.clear();
         self.animations.clear();
+        self.played = false;
         self.attachments.clear();
     }
 
-    /// Whether the world is that of the layout, and no character plays or holds anything.
+    /// Whether the world is that of the layout, and a game has changed nothing that
+    /// characters play or hold.
     fn is_empty(&self) -> bool {
         self.spawned.is_empty()
             && self.removed.is_empty()
-            && self.animations.is_empty()
+            && !self.played
             && self.attachments.is_empty()
     }
 

@@ -88,6 +88,9 @@ pub struct Scene {
     effects: Effects,
     restarts: u64,
     edits: u64,
+    /// The clips of the level as the editor shows them.
+    #[cfg(feature = "editor")]
+    preview: animation::Preview,
 }
 
 impl Default for Scene {
@@ -117,6 +120,8 @@ impl Scene {
             effects: Effects::default(),
             restarts: 0,
             edits: 0,
+            #[cfg(feature = "editor")]
+            preview: Default::default(),
         }
     }
 
@@ -168,6 +173,8 @@ impl Scene {
     /// it they are boxes.
     pub fn set_assets(&mut self, assets: Option<PathBuf>) {
         self.effects.load(assets.as_deref());
+        #[cfg(feature = "editor")]
+        self.end_preview();
         self.library = ModelLibrary::new(assets);
         if !self.layout.models.is_empty() {
             self.build();
@@ -324,6 +331,7 @@ impl Scene {
         world.passive = std::mem::take(&mut self.world.passive);
         self.world = world;
         self.runtime.clear();
+        self.start_level_clips();
         self.moved.clear();
         self.effects.clear();
     }
@@ -474,6 +482,11 @@ impl Scene {
         ];
         if let Some(id) = there {
             let object = &mut self.layout.get_mut(id)?.object;
+            // The same file keeps its clip.
+            let mut model = model;
+            if let Some(old) = object.values.model().filter(|old| old.path == model.path) {
+                model.animation.clone_from(&old.animation);
+            }
             let mut values = object.values.clone().with_model(Some(model));
             for (name, value) in solid {
                 values.set(name, value);
@@ -555,6 +568,9 @@ impl Scene {
         let list = self.layout.list_of(kind, owner);
         list.push(object);
         keep_only_ones(list, kind);
+        if is_model(kind) {
+            self.start_level_clip(id);
+        }
         match owner {
             Some(index) => self.change_module(index),
             // Boxes of a module that stood there, or solids, have moved up.
@@ -594,6 +610,7 @@ impl Scene {
             None => {
                 if is_model(kind) {
                     self.world.remove_solid(id);
+                    self.runtime.animations.remove(id);
                 } else {
                     self.world.remove_prop(id);
                 }
@@ -733,6 +750,31 @@ impl Scene {
         insert_model(&mut self.world, &mut self.library, place, object);
         self.moved.retain(|&other| other != id);
         self.props_changed();
+        self.start_level_clip(id);
+    }
+
+    /// Gives a model of the level the clip that it loops from the beginning, or none; the
+    /// clip begins anew. Whether that changed something: not for another object or a name
+    /// that a level cannot hold. Whether the file has the clip is not asked.
+    pub fn set_animation(&mut self, id: ObjectId, clip: Option<&str>) -> bool {
+        self.drop_runtime();
+        if !clip.is_none_or(model_object::is_clip_name) {
+            return false;
+        }
+        let Some(object) = self.layout.get_mut(id) else {
+            return false;
+        };
+        let values = &mut object.object.values;
+        if values
+            .model()
+            .is_none_or(|model| model.animation.as_deref() == clip)
+        {
+            return false;
+        }
+        values.set_animation(clip.map(Into::into));
+        self.edits += 1;
+        self.start_level_clip(id);
+        true
     }
 
     /// The value of a property of an object; `None` if it has no such property.
@@ -853,6 +895,7 @@ impl Scene {
             &layout.models,
         );
         change_to(&mut self.world, &mut self.layout, layout);
+        self.start_level_clips();
         self.props_changed();
         self.moved.retain(|&id| layout.get(id).is_some());
         self.edits += 1;
@@ -980,6 +1023,8 @@ pub fn module_mut<M: SceneModule>(context: &mut impl ContextMut) -> Option<(&mut
     context.app_mut().scene_mut().module_mut()
 }
 
+#[cfg(test)]
+mod level_clip_tests;
 #[cfg(all(test, feature = "editor"))]
 mod module_tests;
 #[cfg(test)]

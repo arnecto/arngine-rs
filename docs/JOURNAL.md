@@ -2085,3 +2085,13 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - Borrow-checker redesigns (metric 7): none. `unsafe`: none. New crates: none. Panics, crashes (metric 8): none.
 - fmt, clippy `-D warnings` with and without default features, `cargo test --release --workspace --no-fail-fast`: 1011 passed, 0 failed, 1 ignored; `arngine --play examples/shooter --frames 600` exits 0.
 - Not verified: the sample played by a person (mouse, feel of recoil and reload, sound), the editor's Play, hot reload of the script in a window, Linux, the GT 640.
+
+## 2026-12-26 - animations A6, the clip of a model in the editor - delegated to a Sonnet agent
+- Done: a model of a level has the property `animation`, the clip that it loops from the beginning of the level; the inspector offers the clips of its file, the editor shows them moving, and changed model files are read again (`PLAN_ANIMATION.md`, "As built (A6)"). Tests in `scene/level_clip_tests.rs`. New crates: none. `unsafe`: none.
+- Choices: the name is kept in `ModelRef`, as it is a name in that file, and written among the properties; the preview has its own `Animations`, so looking at a level changes nothing of a run; what the level plays alone does not count as something a game did, else every edit would build the world anew.
+- Found on the way: the editor read a changed model file again only after the asset browser had been opened once, as only that starts the watching of files. It now looks by itself once a second.
+- Borrow-checker redesigns (metric 7): none. Panics, crashes (metric 8): none.
+- AI-agent mistakes (metric 9): a `cargo check` was started in one command with `tasklist`, without a condition, while other cargo processes ran, against the rule of one build at a time (the same mistake as in A2); a removed method was still used by a test; a test took Enter from the editor to begin the clips anew, which it did not, and `EditScene::begin` now does that; the first screenshots had no panels, as the temporary patch for them took the branch that leaves the UI out.
+- Looked at: the editor with a soldier who walks (two frames), and a raider whose clip is not in its file (a temporary patch of the window, removed).
+- fmt, clippy `-D warnings` with and without default features, `cargo test --release --workspace --no-fail-fast`: 1020 passed, 0 failed, 1 ignored; no recorded hash changed.
+- Not verified: the editor by a person (the list opened with the mouse, Play with a game), resize and close by hand, a build of the engine without the editor run as a program, Linux, the GT 640, and `--frames 120` of `arngine` and `slice --car` on the final code (the build for it was skipped, as a `cargo run` of another terminal was running).

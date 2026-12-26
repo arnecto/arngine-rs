@@ -420,6 +420,10 @@ impl Serialize for PropertiesOut<'_> {
                 (_, Value::Choice(_)) => {}
             }
         }
+        // The one property that is text. A level without it is written as before it was.
+        if let Some(clip) = self.values.model().and_then(|m| m.animation.as_deref()) {
+            map.serialize_entry(model_object::ANIMATION, clip)?;
+        }
         map.end()
     }
 }
@@ -677,7 +681,16 @@ fn read_zone(zone: ZoneV3) -> Zone {
 fn read_object(kind: &'static ObjectKind, object: ObjectV3) -> Result<DraftObject, LevelError> {
     let what = || format!("{} {}", kind.name, object.number);
     let mut values = Vec::with_capacity(object.properties.len());
+    let mut animation = None;
     for (name, json) in &object.properties {
+        if name == model_object::ANIMATION && kind.name == model_object::KIND_NAME {
+            let clip = json.as_str().ok_or_else(|| LevelError::Unknown {
+                what: what(),
+                detail: format!("{name} is the name of a clip"),
+            })?;
+            animation = Some(Arc::from(clip));
+            continue;
+        }
         let Some(property) = kind.property(name) else {
             return Err(LevelError::Unknown {
                 what: what(),
@@ -700,6 +713,7 @@ fn read_object(kind: &'static ObjectKind, object: ObjectV3) -> Result<DraftObjec
             path: model.path.into(),
             bounds: [model.min, model.max]
                 .map(|corner| Vec3::from_array(corner.map(|value| value.0))),
+            animation,
         }),
     })
 }

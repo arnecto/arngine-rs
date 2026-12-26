@@ -472,6 +472,13 @@ impl Animations {
         self.done.clear();
     }
 
+    /// Lets go of the characters that `keep` does not want.
+    #[cfg(feature = "editor")]
+    pub(crate) fn retain(&mut self, keep: impl Fn(ObjectId) -> bool) {
+        self.all.retain(|(id, _)| keep(*id));
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.all.is_empty()
     }

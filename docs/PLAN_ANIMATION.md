@@ -248,6 +248,15 @@ Sizes as in `PLAN_ENGINE_GAPS.md`: S under half a session, M one, L two or more.
 | A5 | **Luau**: rows, handler, `docs/SCRIPT_API.md`, an example (3.6) | S to M | low | Sonnet | A Lua game with a walking, reloading soldier; wrong names give an error with file and line; a saved script does not stop the clip |
 | A6 | **Editor**: a model object has "Animation", the clip it loops from the start; it plays in the preview; changed files are read again | M | medium: the level format gets its first text property | Sonnet | Saved and loaded; old levels stay byte for byte the same; a clip that is gone from the file is reported and the model stands still |
 
+**As built (A6, 2026-12-26):** a model object has an "Animation" field in the inspector, a list of the clips of its file and "None". `scene/animation.rs` has the level's clips and the preview.
+
+- A level file has it as the property `"animation": "walk"` of a model, the only property that is text; without a clip nothing is written, so old levels are written byte for byte as before. It is kept in `ModelRef`, so another file of the object has none (importing the same map again keeps it). An older build does not read a level that has one.
+- The clip loops on the whole body at speed 1 from the moment the level begins, without a fade. It is played and hashed as any other clip, in builds with and without the editor. A game may play over it or stop it; it begins again with the level. Spawned models have none.
+- A clip that the file does not have, or a file without bones, is one warning when the level gets the object, and the model stands still. The inspector shows the name as "not in the file". The list is there only for a file with clips, or for an object that has a name to take away.
+- While the editor is open no step runs, so the clips it shows are a preview with a time of its own, which changes nothing of the run. A new choice begins at its start; moving an object does not begin it anew. Enter from the editor begins the level's clips again; E goes on from where the run was.
+- With the editor open, the model files that were read are looked at once a second (and when the asset browser sees a change). A model with a changed file begins its level's clip anew and loses what a game had played on it. A broken file is the striped box and one line in the log. Its body stays as it was built.
+- Several selected models have no "Animation" field.
+
 Later, each only if wanted: marks in a clip (footstep, magazine out) that become events; hit boxes on bones for shots to the head or leg; feet that stand on slopes and stairs; clips shared between files of one skeleton; a falling body by physics instead of `death`; levels of detail; several skins in a file.
 
 ## 5. Risks
