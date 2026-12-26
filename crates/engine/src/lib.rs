@@ -11,6 +11,7 @@
 
 #![warn(unreachable_pub)]
 
+mod animation;
 mod app;
 #[cfg(feature = "editor")]
 mod asset_index;
@@ -81,8 +82,9 @@ pub use effects::{
 /// What a script can call, as plain data: for the crate that binds a scripting language.
 pub use game::calls;
 pub use game::{
-    Error, Event, Game, Headless, ModelSpawn, ModuleEvent, Panel, Place, PlayerId, Program, RayHit,
-    SaveValue, Setup, Tick, TimerId, Ui, Velocity,
+    AnimationAdd, AnimationBlend, AnimationLayer, AnimationPlay, AnimationState, Error, Event,
+    Game, Headless, ModelSpawn, ModuleEvent, Panel, Place, PlayerId, Program, RayHit, SaveValue,
+    Setup, Tick, TimerId, Ui, Velocity,
 };
 pub use glam::{Quat, Vec3};
 pub use model_collider::ColliderKind;

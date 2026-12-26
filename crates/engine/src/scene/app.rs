@@ -829,7 +829,7 @@ impl App for SceneApp {
                 self.scene.runtime.models(&self.scene.layout),
                 &self.scene.world,
                 highlight,
-                self.scene.runtime.shown(),
+                &self.scene.runtime.animations,
             );
             layers[count] = &**models;
             count += 1;

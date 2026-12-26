@@ -1,24 +1,15 @@
-//! The bones of a model that was read, and where a clip has them at a time: the matrices
+//! The bones of a model that was read, and where they are at a time of a clip: the matrices
 //! that the renderer bends the skinned meshes with (`render/skinning.rs`). Numbers in,
-//! numbers out: the same clip and time give the same pose, whoever asks. No GPU types.
+//! numbers out: the same clip and time give the same pose, whoever asks. Which clips play,
+//! and how they are mixed, is `animation`'s. No GPU types.
 
 use glam::{Mat4, Quat, Vec3};
 
 use crate::model::{Clip, JointTracks, Model, Track};
 
-/// Rows of a joint in the output of `Rig::pose`: the fourth of the matrix is always
+/// Rows of a joint in the output of `Rig::rows`: the fourth of the matrix is always
 /// (0, 0, 0, 1).
 pub(crate) const ROWS_PER_JOINT: usize = 3;
-
-/// What a skinned model shows: a clip of its file and the time in it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ShownPose {
-    /// See `Rig::clip`.
-    pub(crate) clip: usize,
-    /// In seconds. Before the first key of a bone it is as at that key, after the last as
-    /// at that one.
-    pub(crate) time: f32,
-}
 
 /// See the module's description.
 #[derive(Debug)]
@@ -32,6 +23,8 @@ pub(crate) struct Rig {
 
 #[derive(Debug)]
 struct Bone {
+    /// That of the joint; `None` for one without a name and for a node that is no joint.
+    name: Option<String>,
     /// Index into `Rig::bones`.
     parent: Option<usize>,
     /// The joint that it is.
@@ -42,14 +35,59 @@ struct Bone {
     parts: Parts,
 }
 
+/// Where a bone is relative to its parent.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Parts {
-    scale: Vec3,
-    rotation: Quat,
-    translation: Vec3,
+pub(crate) struct Parts {
+    pub(crate) scale: Vec3,
+    /// Of length 1.
+    pub(crate) rotation: Quat,
+    pub(crate) translation: Vec3,
+}
+
+/// Where a bone is in the frame of the model.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Placed {
+    pub(crate) matrix: Mat4,
+    /// How it is turned, without the sizes that `matrix` may have.
+    pub(crate) turn: Quat,
 }
 
 impl Parts {
+    /// What `then` does not change.
+    pub(crate) const NOTHING: Self = Self {
+        scale: Vec3::ONE,
+        rotation: Quat::IDENTITY,
+        translation: Vec3::ZERO,
+    };
+
+    /// What brings a bone from `start` to this place, for `then`. The turn is about the axes
+    /// of the bone itself.
+    pub(crate) fn since(self, start: Self) -> Self {
+        if self == start {
+            // To the last bit, which the quaternions below would miss.
+            return Self::NOTHING;
+        }
+        // A bone without size along an axis keeps that.
+        let whole = start.scale.cmpne(Vec3::ZERO);
+        Self {
+            scale: Vec3::select(whole, self.scale / start.scale, Vec3::ONE),
+            rotation: (start.rotation.conjugate() * self.rotation).normalize(),
+            translation: self.translation - start.translation,
+        }
+    }
+
+    /// This place with the change `more` on top.
+    pub(crate) fn then(self, more: Self) -> Self {
+        if more == Self::NOTHING {
+            return self;
+        }
+        Self {
+            scale: self.scale * more.scale,
+            rotation: (self.rotation * more.rotation).normalize(),
+            translation: self.translation + more.translation,
+        }
+    }
+
     fn of(rest: Mat4) -> Self {
         let (scale, rotation, translation) = rest.to_scale_rotation_translation();
         Self {
@@ -61,6 +99,16 @@ impl Parts {
                 Quat::IDENTITY
             },
             translation,
+        }
+    }
+
+    /// From this at 0 to `end` at 1. The turn goes the shorter way round and stays of length
+    /// 1; the turns of a fade are near enough to each other for this instead of `slerp`.
+    pub(crate) fn mixed(self, end: Self, share: f32) -> Self {
+        Self {
+            scale: self.scale.lerp(end.scale, share),
+            rotation: self.rotation.lerp(end.rotation, share),
+            translation: self.translation.lerp(end.translation, share),
         }
     }
 }
@@ -85,6 +133,7 @@ impl Rig {
         for (index, node) in nodes.iter().enumerate().filter(|&(index, _)| needed[index]) {
             bone_of[index] = Some(bones.len());
             bones.push(Bone {
+                name: node.name.clone().filter(|_| joint_of[index].is_some()),
                 parent: node.parent.and_then(|parent| bone_of[parent]),
                 joint: joint_of[index],
                 rest: node.transform,
@@ -102,7 +151,7 @@ impl Rig {
         self.inverse_bind.len()
     }
 
-    /// The clip called `name`, for `ShownPose`.
+    /// The number of the clip called `name`.
     pub(crate) fn clip(&self, name: &str) -> Option<usize> {
         self.clips.iter().position(|clip| clip.name == name)
     }
@@ -111,56 +160,130 @@ impl Rig {
         self.clips.iter().map(|clip| clip.name.as_str())
     }
 
+    /// The name of the clip `clip` and its length in seconds.
+    pub(crate) fn clip_facts(&self, clip: usize) -> Option<(&str, f32)> {
+        let clip = self.clips.get(clip)?;
+        Some((&clip.name, clip.length))
+    }
+
+    /// The bones are numbered from 0, a parent before its children.
+    pub(crate) fn bones(&self) -> usize {
+        self.bones.len()
+    }
+
+    /// The number of the joint called `name`.
+    pub(crate) fn bone(&self, name: &str) -> Option<usize> {
+        let is_called = |bone: &Bone| bone.name.as_deref() == Some(name);
+        self.bones.iter().position(is_called)
+    }
+
+    pub(crate) fn bone_names(&self) -> impl Iterator<Item = &str> {
+        self.bones.iter().filter_map(|bone| bone.name.as_deref())
+    }
+
+    pub(crate) fn parent(&self, bone: usize) -> Option<usize> {
+        self.bones.get(bone)?.parent
+    }
+
+    /// Whether `bone` is `top` or hangs on it.
+    pub(crate) fn is_under(&self, mut bone: usize, top: usize) -> bool {
+        // What is above a bone has a smaller number.
+        while bone > top {
+            match self.parent(bone) {
+                Some(parent) => bone = parent,
+                None => return false,
+            }
+        }
+        bone == top
+    }
+
+    /// Where the file has the bone `bone`, which there must be.
+    pub(crate) fn rest(&self, bone: usize) -> Parts {
+        self.bones[bone].parts
+    }
+
+    /// Where the clip `clip` has the bone `bone` at `time`, in seconds. Before the first key
+    /// it is as at that key, after the last as at that one; what the clip does not move, and
+    /// all without such a clip, is as in the file. The bone must be there.
+    pub(crate) fn at(&self, bone: usize, clip: usize, time: f32) -> Parts {
+        let bone = &self.bones[bone];
+        let joints = self.clips.get(clip).map(|clip| &clip.joints);
+        let tracks = joints.zip(bone.joint).and_then(|(all, i)| all.get(i));
+        let Some(JointTracks {
+            translation,
+            rotation,
+            scale,
+        }) = tracks
+        else {
+            return bone.parts;
+        };
+        let rest = bone.parts;
+        Parts {
+            scale: sampled(scale.as_ref(), time, Vec3::lerp).unwrap_or(rest.scale),
+            // The shorter way round and normalized. Keys are close, so no `slerp`.
+            rotation: sampled(rotation.as_ref(), time, Quat::lerp).unwrap_or(rest.rotation),
+            translation: sampled(translation.as_ref(), time, Vec3::lerp)
+                .unwrap_or(rest.translation),
+        }
+    }
+
+    /// How the clip `clip` has the bone `bone` turned at `time` in the frame of the model,
+    /// all bones above it moved by the clip, too.
+    pub(crate) fn turn_at(&self, bone: usize, clip: usize, time: f32) -> Quat {
+        let mut turn = Quat::IDENTITY;
+        let mut next = Some(bone);
+        while let Some(bone) = next {
+            turn = self.at(bone, clip, time).rotation * turn;
+            next = self.parent(bone);
+        }
+        turn
+    }
+
+    /// Fills `placed` with the first `count` bones. `local` says where a bone is relative to
+    /// its parent, and is told how that is turned in the frame of the model; `None` leaves
+    /// the bone as the file has it. Nothing is allocated once `placed` is large enough.
+    pub(crate) fn place(
+        &self,
+        count: usize,
+        placed: &mut Vec<Placed>,
+        local: impl Fn(usize, Quat) -> Option<Parts>,
+    ) {
+        placed.clear();
+        for (index, bone) in self.bones.iter().take(count).enumerate() {
+            let above = bone.parent.map(|parent| placed[parent]);
+            let turn = above.map_or(Quat::IDENTITY, |above| above.turn);
+            let moved = bone.joint.and_then(|_| local(index, turn));
+            let matrix = moved.map_or(bone.rest, |parts| {
+                let Parts {
+                    scale,
+                    rotation,
+                    translation,
+                } = parts;
+                Mat4::from_scale_rotation_translation(scale, rotation, translation)
+            });
+            placed.push(Placed {
+                matrix: above.map_or(matrix, |above| above.matrix * matrix),
+                turn: turn * moved.unwrap_or(bone.parts).rotation,
+            });
+        }
+    }
+
     /// Adds the matrices of a pose to `rows`: `ROWS_PER_JOINT` rows for each joint, from
     /// where a vertex was modelled to where the bone carries it, both in the frame of the
-    /// model. Without `shown` the bones are as the nodes of the file. `placed` is only room
-    /// to work in. Nothing is allocated once both are large enough.
-    pub(crate) fn pose(
-        &self,
-        shown: Option<ShownPose>,
-        placed: &mut Vec<Mat4>,
-        rows: &mut Vec<[f32; 4]>,
-    ) {
-        let clip = shown.and_then(|shown| Some((self.clips.get(shown.clip)?, shown.time)));
+    /// model. `placed` has all bones (`place`). Nothing is allocated once `rows` is large
+    /// enough.
+    pub(crate) fn rows(&self, placed: &[Placed], rows: &mut Vec<[f32; 4]>) {
         let first = rows.len();
         rows.resize(first + ROWS_PER_JOINT * self.joints(), [0.0; 4]);
-        placed.clear();
-        for bone in &self.bones {
-            let local = match (clip, bone.joint) {
-                (Some((clip, time)), Some(joint)) => bone.local(&clip.joints[joint], time),
-                _ => bone.rest,
-            };
-            let world = bone.parent.map_or(local, |parent| placed[parent] * local);
-            placed.push(world);
+        for (bone, placed) in self.bones.iter().zip(placed) {
             if let Some(joint) = bone.joint {
-                let matrix = world * self.inverse_bind[joint];
+                let matrix = placed.matrix * self.inverse_bind[joint];
                 let at = first + ROWS_PER_JOINT * joint;
                 for (index, row) in rows[at..at + ROWS_PER_JOINT].iter_mut().enumerate() {
                     *row = matrix.row(index).to_array();
                 }
             }
         }
-    }
-}
-
-impl Bone {
-    /// Relative to the parent at `time` of a clip that moves it by `tracks`.
-    fn local(&self, tracks: &JointTracks, time: f32) -> Mat4 {
-        let JointTracks {
-            translation,
-            rotation,
-            scale,
-        } = tracks;
-        if translation.is_none() && rotation.is_none() && scale.is_none() {
-            return self.rest;
-        }
-        let rest = self.parts;
-        Mat4::from_scale_rotation_translation(
-            sampled(scale.as_ref(), time, Vec3::lerp).unwrap_or(rest.scale),
-            // The shorter way round and normalized. Keys are close, so no `slerp`.
-            sampled(rotation.as_ref(), time, Quat::lerp).unwrap_or(rest.rotation),
-            sampled(translation.as_ref(), time, Vec3::lerp).unwrap_or(rest.translation),
-        )
     }
 }
 
@@ -266,10 +389,23 @@ mod tests {
         }
     }
 
-    fn rows(rig: &Rig, shown: Option<ShownPose>) -> Vec<[f32; 4]> {
+    /// The rows of a clip at a time; without one, of the bones as the file has them.
+    fn rows(rig: &Rig, shown: Option<(usize, f32)>) -> Vec<[f32; 4]> {
         let (mut placed, mut rows) = (Vec::new(), Vec::new());
-        rig.pose(shown, &mut placed, &mut rows);
+        add(rig, shown, &mut placed, &mut rows);
         rows
+    }
+
+    fn add(
+        rig: &Rig,
+        shown: Option<(usize, f32)>,
+        placed: &mut Vec<Placed>,
+        rows: &mut Vec<[f32; 4]>,
+    ) {
+        rig.place(rig.bones(), placed, |bone, _| {
+            shown.map(|(clip, time)| rig.at(bone, clip, time))
+        });
+        rig.rows(placed, rows);
     }
 
     /// Where the joint `joint` carries `point`, as the shader reckons.
@@ -291,17 +427,14 @@ mod tests {
         let rig = Rig::take(&mut model).expect("a skin");
         assert!(model.skin.is_none() && model.clips.is_empty());
         assert_eq!((rig.joints(), rig.bones.len()), (2, 3));
-        let rows = rows(&rig, None);
-        assert_eq!(rows.len(), 2 * ROWS_PER_JOINT);
+        let modelled = rows(&rig, None);
+        assert_eq!(modelled.len(), 2 * ROWS_PER_JOINT);
         for joint in 0..2 {
             let point = Vec3::new(10.5, 2.5, -0.5);
-            close(carried(&rows, joint, point), point);
+            close(carried(&modelled, joint, point), point);
         }
         // A clip that there is not is no clip.
-        let shown = ShownPose { clip: 7, time: 1.0 };
-        let (mut placed, mut other) = (Vec::new(), Vec::new());
-        rig.pose(Some(shown), &mut placed, &mut other);
-        assert_eq!(other, rows);
+        assert_eq!(rows(&rig, Some((7, 1.0))), modelled);
         assert!(Rig::take(&mut model).is_none());
     }
 
@@ -311,7 +444,8 @@ mod tests {
         let clip = rig.clip("wave").expect("it is there");
         assert_eq!(rig.clip("run"), None);
         assert_eq!(rig.clip_names().collect::<Vec<_>>(), ["wave"]);
-        let at = |time| rows(&rig, Some(ShownPose { clip, time }));
+        assert_eq!(rig.clip_facts(clip), Some(("wave", 2.0)));
+        let at = |time| rows(&rig, Some((clip, time)));
         // The joint of the arm, and a point 1 m above it.
         let (arm, above) = (Vec3::new(10.0, 2.0, 0.0), Vec3::new(10.0, 3.0, 0.0));
         let start = at(0.0);
@@ -351,24 +485,24 @@ mod tests {
         let mut model = model();
         model.nodes[3].transform = Mat4::from_scale(Vec3::ZERO);
         let rig = Rig::take(&mut model).expect("a skin");
-        let rows = rows(&rig, Some(ShownPose { clip: 0, time: 1.0 }));
+        let rows = rows(&rig, Some((0, 1.0)));
         assert!(rows.iter().flatten().all(|value| value.is_finite()));
     }
 
     #[test]
     fn poses_follow_one_another_and_the_room_is_used_again() {
         let rig = Rig::take(&mut model()).expect("a skin");
-        let shown = Some(ShownPose { clip: 0, time: 1.2 });
+        let shown = Some((0, 1.2));
         let (mut placed, mut both) = (Vec::new(), Vec::new());
-        rig.pose(None, &mut placed, &mut both);
-        rig.pose(shown, &mut placed, &mut both);
+        add(&rig, None, &mut placed, &mut both);
+        add(&rig, shown, &mut placed, &mut both);
         let half = ROWS_PER_JOINT * rig.joints();
         assert_eq!(both[..half], rows(&rig, None));
         assert_eq!(both[half..], rows(&rig, shown));
         let room = (placed.capacity(), both.capacity());
         both.clear();
-        rig.pose(shown, &mut placed, &mut both);
-        rig.pose(None, &mut placed, &mut both);
+        add(&rig, shown, &mut placed, &mut both);
+        add(&rig, None, &mut placed, &mut both);
         assert_eq!((placed.capacity(), both.capacity()), room);
     }
 
@@ -410,10 +544,7 @@ mod tests {
 
         /// Each vertex as modelled and as bent.
         fn bent(&self, clip: Option<(&str, f32)>) -> Vec<(Vec3, Vec3)> {
-            let shown = clip.map(|(name, time)| ShownPose {
-                clip: self.rig.clip(name).expect("it is there"),
-                time,
-            });
+            let shown = clip.map(|(name, time)| (self.rig.clip(name).expect("it is there"), time));
             let rows = rows(&self.rig, shown);
             let primitives = self.model.meshes.iter().flat_map(|mesh| &mesh.primitives);
             let vertices =

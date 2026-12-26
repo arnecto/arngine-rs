@@ -85,7 +85,7 @@ The box of a rigged file is that of the pose it was modelled in. It serves picki
 - 36 joints are 1.7 KB a character; 32 characters are 55 KB a frame.
 - Shader and buffers are made the first time a level has a skinned model. A level without one costs nothing more.
 
-**As built (A2, 2026-12-26):** `rig.rs` makes a pose of a clip and a time, `render/skinning.rs` has the pipelines and the poses, `skinned.wgsl` the shader; `skinned_storage.wgsl` and `skinned_uniform.wgsl` differ only in how the poses are declared. The poses begin with a header of 16 bytes that holds the number of joints. The uniform way draws as many characters at once as fit into 64 KB, 37 of ours, not 32. The environment variable `ARNGINE_NO_VERTEX_STORAGE` forces it on any computer. Until A3 a pose is set with `module::game::show_pose`, which is no part of the game API and is replaced by `play_animation`. A mesh without a skin in a file with one stays where it was modelled.
+**As built (A2, 2026-12-26):** `rig.rs` makes a pose of a clip and a time, `render/skinning.rs` has the pipelines and the poses, `skinned.wgsl` the shader; `skinned_storage.wgsl` and `skinned_uniform.wgsl` differ only in how the poses are declared. The poses begin with a header of 16 bytes that holds the number of joints. The uniform way draws as many characters at once as fit into 64 KB, 37 of ours, not 32. The environment variable `ARNGINE_NO_VERTEX_STORAGE` forces it on any computer. `module::game::show_pose`, which set a pose until A3, is gone. A mesh without a skin in a file with one stays where it was modelled.
 
 **Why storage and not uniform:** a uniform block holds 64 KB, about 37 such characters, and wants a fixed size in the shader. The default limits, which the engine already asks for and the GT 640 already grants, include storage buffers. Whether its driver allows them **in the vertex shader** is a separate flag (`VERTEX_STORAGE`); the first task of A2 is to log it. If it is missing, the uniform way is used: same code, 32 characters a draw.
 
@@ -111,7 +111,7 @@ Not chosen:
 
 ### 3.4 Playing and changing
 
-State of a character: two layers, each with one clip, its time, its speed and a fade.
+State of a character: two layers, each with one clip, its time, its speed and a fade. The owner added two things while A3 was built: a layer may play two loops mixed by a weight, and a third layer adds to the others. They are described at the end of this section.
 
 - `play` begins a clip and fades from the present pose within a given time, 0.15 s if nothing is said. A `play` during a fade starts from the mixed pose of that moment, so nothing jumps and no more than two poses are mixed.
 - Playing the looping clip that already plays only changes its speed. A game can call `play` in every step without starting anew.
@@ -122,6 +122,35 @@ State of a character: two layers, each with one clip, its time, its speed and a 
 - In the pause nothing moves. A restart of the level begins anew. A saved script keeps what plays.
 
 What a game does with it: `idle`, `walk` or `run` below by speed (`walk` at `v / 1.2`, `run` at `v / 3.2`, so the feet do not slide), `aim`, `shoot` or `reload` above, and `death` on the whole body with the upper layer ended.
+
+**As built (A3, 2026-12-26):** `animation.rs` keeps what plays and mixes the poses, for `bone_pose` and the renderer by the same code; `scene/animation.rs` has the calls. What the text above leaves open:
+
+- **The first bone of the upper layer keeps the turn that it has in the clip, seen from the character** (the way out of section 5). Without it the rifle of `aim` over `walk` pointed 15 to 29 degrees to the side and swung with the steps; now it stays within half a degree.
+- A fade starts from the pose of its moment, which stands still while it is left. Only the upper layer, when it begins or ends, is mixed with the moving lower one.
+- A clip of the upper layer that is over fades out in the time that was given for its fade in. A clip that plays once begins at its end if the speed is below 0.
+- A stopped lower layer fades to the modelled pose. After that the character is out of the hash again.
+- A speed outside -4 to 4 and a fade below 0 are errors, not brought into the range. `stop_animation` refuses such a fade with `false`.
+- The time counts in 64 bits, so that 180 steps are the 3 seconds of `reload` and long clips do not drift.
+- During a fade the hash holds the pose it began with, too, as `bone_pose` depends on it.
+- `bone_pose` answers for any model with bones, also one that plays nothing. A game therefore reads the model files of its level when that begins, with a window or without; before, a box collider left the file unread without a window, and the answers would have differed.
+- A change of the level in the editor puts a level back in which clips play, as it does for spawned objects.
+
+**Two loops mixed by a weight (added by the owner during A3).** `AnimationPlay` has `blend: Some(AnimationBlend { clip, weight })`, for example `run` into `walk`.
+
+- The weight goes from 0, the first loop alone, to 1, the second alone, and may change in every step: `play_animation` with the same two loops only takes over the weight and the speed.
+- Both are always at the same share of their rounds. So the layer keeps one time, and the second loop follows from it. The rounds a second go evenly from the one to the other: `walk` makes 1, `run` 1.5, a weight of 0.5 makes 1.25.
+- For feet that do not slide, the metres of a round are mixed, too: at a speed of 1 the character goes at `mix(1.2, 2.13) * mix(1, 1.5)` m/s. That is 1.2 at 0, 2.08 at 0.5 and 3.2 at 1. The engine does not know how fast a clip goes, so this is with the game; the text of `AnimationBlend` shows it. Measured at weights of 0, 0.25, 0.5, 0.75 and 1: the sole that carries the body slides by less than 0.1 m/s.
+- `walk` and `run` both begin with the left foot in front, and half a round later the right one is (`make_rig.py`, and measured in the file). So there is no offset between them. **Two loops that begin with different feet are not lined up by the engine**; such a clip has to be exported anew. An offset in `AnimationBlend` can come when there is a file that needs it.
+- Both layers can mix. A fade counts a mix as one pose. Going from a mix to one of its loops alone begins that loop anew with a fade, so a game that changes between gaits better stays with the mix; at 0 and at 1 it costs no more than one clip.
+
+**A layer that adds (added by the owner during A3).** `add_animation(object, clip, AnimationAdd { weight, fade, looped, speed, from_bone })` adds to each bone what the clip has moved it since its first frame: the move, the turn about the bone's own axes, and the size as a factor.
+
+- By default it is once, to the whole body, with a fade of 0.05 s, and it ends by itself with `AnimationDone` of the layer `Added`. `shoot` begins and ends on the first pose of `aim`, so it is a clean recoil over `idle`, `walk`, `run`, a mix and `reload`.
+- There is one such layer. A new shot takes the place of the one before, with the fade.
+- It comes last, so it also moves the bones of the upper layer. Over `aim` the barrel climbs with the shot, as it should. A turn of the hips is added there, too; `from_bone: Some("spine")` leaves the legs alone.
+- It is a call of its own and not a field of `AnimationPlay`, as its defaults are others and it has a weight where the other has a mix.
+
+A pose now mixes at most two clips and a kept pose in each of the three layers, and the first frame of the added clip.
 
 **No state machine in the engine.** A few lines of a game do it, and a graph editor would be a large step of its own.
 
@@ -140,11 +169,12 @@ The soldier takes two calls: `rifle` of `rifle_parts.glb` at the bone `weapon`, 
 
 ### 3.6 The calls
 
-Names are a proposal; A3 and A5 settle them.
+A3 took the names of the Rust side as they are here (`AnimationLayer::Lower`, `Upper` and `Added`); A5 settles those of Luau.
 
 | Rust (`Tick`) | Luau (`game.`) | |
 |---|---|---|
-| `play_animation(object, clip, AnimationPlay { fade, looped, speed, from_bone }) -> Result<(), Error>` | `play_animation(object, clip, looped?, speed?, fade?, from_bone?)` | command |
+| `play_animation(object, clip, AnimationPlay { fade, looped, speed, from_bone, blend }) -> Result<(), Error>`, by default 0.15 s, looped, speed 1, whole body, no mix | `play_animation(object, clip, looped?, speed?, fade?, from_bone?)` | command |
+| `add_animation(object, clip, AnimationAdd { weight, fade, looped, speed, from_bone }) -> Result<(), Error>`, by default all of it, 0.05 s, once, speed 1, whole body | settled in A5, with the mix | command |
 | `stop_animation(object, AnimationLayer, fade) -> bool` | `stop_animation(object, layer?, fade?)` | command |
 | `animation(object, AnimationLayer) -> Option<AnimationState>` (clip, time, length) | `animation(object, layer?)` gives clip, time, length | question |
 | `bone_pose(object, bone) -> Option<Pose>` | `bone_pose(object, bone)` gives position, rotation | question |

@@ -10,13 +10,13 @@ use std::fmt;
 use std::path::PathBuf;
 
 mod actions;
+mod animation;
 pub mod calls;
 mod context;
 mod event;
 mod headless;
 mod module;
 mod objects;
-mod pose;
 mod program;
 mod run;
 mod save;
@@ -27,12 +27,12 @@ mod ui;
 mod window;
 
 pub use actions::PlayerId;
+pub use animation::{AnimationAdd, AnimationBlend, AnimationLayer, AnimationPlay, AnimationState};
 pub use context::{Setup, Tick};
 pub use event::{Event, ModuleEvent, TimerId};
 pub use headless::Headless;
 pub use module::{Context, ContextMut, Module};
 pub use objects::{ModelSpawn, RayHit, Velocity};
-pub use pose::show_pose;
 pub use program::Program;
 pub use program::into_app;
 pub use save::SaveValue;
@@ -58,7 +58,8 @@ pub trait Game: 'static {
 
     /// Something happened in the step before. One call for each event: first those of the
     /// module in its order, then the impacts of models, then the contacts that ended and
-    /// began, then the zones in the order of the level, then the timers.
+    /// began, then the zones in the order of the level, then the timers, then the clips that
+    /// are over.
     fn event(&mut self, _cx: &mut Tick, _event: Event) {}
 
     /// Once in every step, after its events and before anything moves.

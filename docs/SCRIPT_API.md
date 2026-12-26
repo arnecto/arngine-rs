@@ -599,4 +599,9 @@ For `ui`. A button in a panel. A click on it is `game.pressed(action)` in the ne
 - `find_effect`: it gives an effect built in code.
 - `emit_effect`: it takes an effect built in code; see `emit`.
 - `start_emitter_of`: it takes an effect built in code; see `start_emitter`.
+- `play_animation`: its row comes with step A5 of `docs/PLAN_ANIMATION.md`.
+- `add_animation`: as `play_animation`.
+- `stop_animation`: as `play_animation`.
+- `animation`: as `play_animation`.
+- `bone_pose`: as `play_animation`.
 - `raw_ui`: egui itself, which is no part of the game API.

@@ -4,6 +4,7 @@ use glam::Vec3;
 
 use super::Error;
 use super::actions::PlayerId;
+use super::animation::{AnimationAdd, AnimationLayer, AnimationPlay};
 use super::event::TimerId;
 use super::module::{Context, ContextMut};
 use super::objects::ModelSpawn;
@@ -163,6 +164,25 @@ macro_rules! queries {
                 self.app.scene().velocity(id)
             }
 
+            /// The clip that a layer of a character plays, or whose last pose it holds. `None`
+            /// for a layer that plays nothing, also while it fades out, and for what is no
+            /// character.
+            pub fn animation(
+                &self,
+                object: ObjectId,
+                layer: super::animation::AnimationLayer,
+            ) -> Option<super::animation::AnimationState<'_>> {
+                self.app.scene().animation(object, layer)
+            }
+
+            /// Where a bone of a character is in the world, as its clips have it now, and how
+            /// it is turned: for a flash at the muzzle or a thing that falls from the hand.
+            /// It is part of the simulation and the same in every run. `None` for what is no
+            /// character and a bone that its file has not.
+            pub fn bone_pose(&self, object: ObjectId, bone: &str) -> Option<Pose> {
+                self.app.scene().bone_pose(object, bone)
+            }
+
             /// The first thing that a ray from `from` along `direction`, of any length but 0,
             /// hits within `max_distance` metres, leaving out the object `ignore`. It sees
             /// where things are now, also what was spawned, removed or placed in this step.
@@ -275,6 +295,53 @@ impl Tick<'_> {
     /// object of a module (a car), a zone or the ground, nor for one that is gone.
     pub fn remove(&mut self, object: ObjectId) -> bool {
         self.app.scene_mut().despawn(object)
+    }
+
+    /// Plays a clip of its file on a character, a model with bones: over and over or once,
+    /// with the whole body or from a bone on. The character goes over to it from the pose
+    /// that it has now, also in the middle of such a change. The clip moves it in place:
+    /// where it stands is the game's.
+    ///
+    /// The loop that the layer plays already goes on where it is and only gets the new speed,
+    /// so a game can call this in every step. The same holds for two loops that are mixed
+    /// (`AnimationBlend`), whose weight can change with it. Any other clip begins at its beginning, and so
+    /// does one that plays once each time it is played.
+    ///
+    /// An error for an object that is no model with bones, a clip or a bone that its file has
+    /// not, which names those that it has, a speed that is not from -4 to 4, a weight that is
+    /// not from 0 to 1, a fade that is negative or no number, or a mix that does not loop.
+    pub fn play_animation(
+        &mut self,
+        object: ObjectId,
+        clip: &str,
+        play: AnimationPlay,
+    ) -> Result<(), Error> {
+        Ok(self.app.scene_mut().play_animation(object, clip, &play)?)
+    }
+
+    /// Adds the movement of a clip to whatever the character plays, for example the recoil of
+    /// a shot to `walk`: each bone moves on by as much as the clip has moved it since its
+    /// first frame. It is once and ends by itself with `Event::AnimationDone`, if `add` does
+    /// not say otherwise. There is one such clip at a time; a new one takes its place, but
+    /// the loop that is added already only gets the new speed and weight.
+    ///
+    /// Errors are those of `play_animation`.
+    pub fn add_animation(
+        &mut self,
+        object: ObjectId,
+        clip: &str,
+        add: AnimationAdd,
+    ) -> Result<(), Error> {
+        Ok(self.app.scene_mut().add_animation(object, clip, &add)?)
+    }
+
+    /// Ends the clip of a layer within `fade` seconds: the upper layer gives the body back to
+    /// the lower one, and without that the character stands as it was modelled; what was
+    /// added goes. There is no
+    /// event of it. Returns whether the layer played something; nothing happens for a fade
+    /// that is negative or no number.
+    pub fn stop_animation(&mut self, object: ObjectId, layer: AnimationLayer, fade: f32) -> bool {
+        self.app.scene_mut().stop_animation(object, layer, fade)
     }
 
     /// Gives a movable model a push (N·s) at its centre of mass. Returns whether it did: not

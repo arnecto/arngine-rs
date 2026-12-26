@@ -10,13 +10,11 @@
 
 use std::ops::Range;
 
-use glam::Mat4;
-
 use super::mesh::{INSTANCE_LAYOUT, VERTEX_LAYOUT};
 use super::models::{self, Pipelines, UV_LAYOUT};
 use super::{LitPipeline, SceneRenderer};
 use crate::gpu::Gpu;
-use crate::rig::{ROWS_PER_JOINT, Rig, ShownPose};
+use crate::rig::{Placed, ROWS_PER_JOINT, Rig};
 
 /// The files of the shader in `assets/shaders/`. That of the models comes before them, one
 /// of the two for the poses between.
@@ -230,9 +228,9 @@ impl Poses {
         self.rows.clear();
     }
 
-    /// Adds the pose of the next instance. `placed` is room to work in.
-    pub(super) fn add(&mut self, rig: &Rig, shown: Option<ShownPose>, placed: &mut Vec<Mat4>) {
-        rig.pose(shown, placed, &mut self.rows);
+    /// Adds the pose of the next instance, all bones of `rig` as they are placed.
+    pub(super) fn add(&mut self, rig: &Rig, placed: &[Placed]) {
+        rig.rows(placed, &mut self.rows);
     }
 
     /// Uploads the poses of the frame.

@@ -13,12 +13,13 @@ use super::mesh::{
 };
 use super::skinning::{Poses, Skinning};
 use super::{LitPipeline, RenderLayer, SceneRenderer, ShadowMap, Stage};
+use crate::animation::{self, Animations};
 use crate::gpu::Gpu;
 use crate::log;
 use crate::model_library::{Geometry, ModelLibrary, Part};
 use crate::model_object;
 use crate::object::{ModelRef, Values};
-use crate::rig::ShownPose;
+use crate::rig::Placed;
 use crate::scene::SceneObject;
 use crate::stats::DrawCount;
 use crate::texture::{self, ImageRgba8};
@@ -90,7 +91,7 @@ pub(crate) struct ModelLayer {
     pending_skinned: Option<Pipelines>,
     skinned: Option<Pipelines>,
     /// Room to work out poses in.
-    placed: Vec<Mat4>,
+    placed: Vec<Placed>,
 }
 
 impl ModelLayer {
@@ -197,9 +198,9 @@ impl ModelLayer {
     }
 
     /// Brings the instances up to date with `objects`, reading and uploading the files that
-    /// are new. Those of `highlight` are shown as selected, those of `shown` in that pose, and
-    /// other skinned models as their file has them. Allocates nothing once the files are there
-    /// and the buffers are large enough.
+    /// are new. Those of `highlight` are shown as selected; skinned models are as `animations`
+    /// has them now, those that play nothing as their file has them. Allocates nothing once
+    /// the files are there and the buffers are large enough.
     pub(crate) fn prepare<'a>(
         &mut self,
         renderer: &SceneRenderer,
@@ -207,7 +208,7 @@ impl ModelLayer {
         objects: impl Iterator<Item = &'a SceneObject>,
         world: &World,
         highlight: &[ObjectId],
-        shown: &[(ObjectId, ShownPose)],
+        animations: &Animations,
     ) {
         let gpu = renderer.gpu();
         for slot in &mut self.slots {
@@ -268,8 +269,9 @@ impl ModelLayer {
             slot.data.extend_from_slice(&transform.to_cols_array());
             slot.data.extend_from_slice(&[1.0, 1.0, 1.0, code]);
             if let (Some(poses), Some(rig)) = (&mut slot.poses, rig) {
-                let pose = shown.iter().find(|(id, _)| *id == object.id);
-                poses.add(rig, pose.map(|&(_, pose)| pose), &mut self.placed);
+                let animated = animations.of(object.id);
+                animation::place(animated, rig, rig.bones(), &mut self.placed);
+                poses.add(rig, &self.placed);
             }
         }
         for slot in &mut self.slots {

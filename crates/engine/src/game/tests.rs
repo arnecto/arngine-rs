@@ -21,6 +21,7 @@ use crate::object::{Catalog, Group, ObjectKind, Stands, Turns, Values};
 use crate::scene::{SceneModule, SceneObject, module_mut};
 use crate::world::{ObjectId, System, World};
 
+mod animation;
 mod calls;
 mod effects;
 mod objects;
@@ -219,6 +220,7 @@ impl Game for Notes {
                 assert_eq!(cx.time_left(timer), 0.0);
                 format!("{step} time")
             }
+            Event::AnimationDone { .. } => format!("{step} animation"),
             Event::Module(event) => format!("{step} {} {}", event.name, event.part),
         });
     }

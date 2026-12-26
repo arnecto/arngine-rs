@@ -57,7 +57,7 @@ pub mod window {
 // Games: what a module does for them. The game API itself is at the root of the crate.
 
 pub mod game {
-    pub use crate::game::{Context, ContextMut, Module, into_app, raw_ui, show_pose};
+    pub use crate::game::{Context, ContextMut, Module, into_app, raw_ui};
 }
 
 // The simulation.

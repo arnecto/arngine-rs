@@ -123,6 +123,12 @@ impl ModelLibrary {
         &self.loaded[index]
     }
 
+    /// The bones of the file at `path`, if it was read and has some.
+    pub(crate) fn rig(&self, path: &str) -> Option<&Rig> {
+        let loaded = self.loaded.iter().find(|loaded| *loaded.path == *path)?;
+        loaded.geometry.as_ref().ok()?.rig.as_ref()
+    }
+
     /// The collider kept with the file at `path`, if one of this kind and scale was made.
     pub(crate) fn shape(
         &self,
