@@ -147,6 +147,20 @@ impl Caller {
         assert_eq!(self.call(cx, "remove", one), NO);
         assert_eq!(self.call(cx, "place", &moved[..2]), NO);
 
+        let one = [self.call(
+            cx,
+            "spawn_character",
+            &[vector(3.0, 0.0, 9.0), number(90.0)],
+        )];
+        assert_eq!(self.call(cx, "kind", &one), text("character"));
+        assert_eq!(self.call(cx, "on_ground", &one), NO);
+        assert_eq!(self.call(cx, "jump", &one), NO);
+        assert_eq!(self.call(cx, "turn", &[one[0].clone(), number(45.0)]), YES);
+        let there = [one[0].clone(), vector(1.0, 0.0, 0.0)];
+        assert_eq!(self.call(cx, "walk", &there), YES);
+        assert_eq!(self.call(cx, "remove", &one), YES);
+        assert_eq!(self.call(cx, "walk", &there), NO);
+
         assert_eq!(self.call(cx, "down", &[text("go")]), NO);
         assert_eq!(self.call(cx, "pressed", &[text("jump"), number(2.0)]), NO);
         assert_eq!(

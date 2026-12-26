@@ -7,7 +7,7 @@ use super::actions::PlayerId;
 use super::camera::{self, Camera};
 use super::event::TimerId;
 use super::module::{Context, ContextMut};
-use super::objects::ModelSpawn;
+use super::objects::{CharacterSpawn, ModelSpawn};
 use super::save::SaveValue;
 use super::state::{Request, State, level_error};
 use crate::audio::{LoopId, PlayParams, SoundId};
@@ -164,6 +164,12 @@ macro_rules! queries {
                 self.app.scene().velocity(id)
             }
 
+            /// Whether a character stood on something after the last step; false for anything
+            /// else.
+            pub fn on_ground(&self, id: ObjectId) -> bool {
+                self.app.scene().on_ground(id)
+            }
+
             /// The first thing that a ray from `from` along `direction`, of any length but 0,
             /// hits within `max_distance` metres, leaving out the object `ignore`. It sees
             /// where things are now, also what was spawned, removed or placed in this step.
@@ -276,6 +282,43 @@ impl Tick<'_> {
     /// object of a module (a car), a zone or the ground, nor for one that is gone.
     pub fn remove(&mut self, object: ObjectId) -> bool {
         self.app.scene_mut().despawn(object)
+    }
+
+    /// Puts a character into the running level: an upright body that goes where `walk` says,
+    /// stands on floors, falls, climbs small steps and slopes and does not go through things.
+    /// It is an object: rays hit it, zones notice its middle, things bounce off it, `pose` and
+    /// `place` are about its feet, and it is gone when a spawned model would be. Nothing pushes
+    /// it. `model`, a file as for `spawn`, is drawn with its origin at the feet and its +x
+    /// where the character faces; without one nothing is seen.
+    ///
+    /// An error for a value outside its limits, a model that is missing or broken, or when
+    /// there are 64 characters.
+    pub fn spawn_character(
+        &mut self,
+        model: Option<&str>,
+        spawn: CharacterSpawn,
+    ) -> Result<ObjectId, Error> {
+        Ok(self.app.scene_mut().spawn_character(model, &spawn)?)
+    }
+
+    /// Lets a character go with this velocity (m/s), of which only the horizontal part
+    /// counts, until it is called again. On the ground it has that velocity at once, in the
+    /// air little by little. `velocity` tells how it really moves. Returns whether it is a
+    /// character and the velocity is one, of at most 50 m/s.
+    pub fn walk(&mut self, character: ObjectId, velocity: Vec3) -> bool {
+        self.app.scene_mut().walk(character, velocity)
+    }
+
+    /// Lets a character jump so high in this step, up to 20 m. Returns whether it does: only
+    /// from the ground.
+    pub fn jump(&mut self, character: ObjectId, height: f32) -> bool {
+        self.app.scene_mut().jump(character, height)
+    }
+
+    /// Turns a character so that it faces `direction(yaw, 0)`, which its model shows. Where it
+    /// goes is a matter of `walk`. Returns whether it is a character and `yaw` a number.
+    pub fn turn(&mut self, character: ObjectId, yaw: f32) -> bool {
+        self.app.scene_mut().turn(character, yaw)
     }
 
     /// Gives a movable model a push (N·s) at its centre of mass. Returns whether it did: not

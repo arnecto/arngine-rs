@@ -7,11 +7,11 @@
     "back": ["S", "Down"],
     "left": ["A", "Left"],
     "right": ["D", "Right"],
-    "rise": ["Space"],
-    "sink": ["Ctrl"],
+    "jump": ["Space"],
     "fast": ["Shift"],
     "push": ["MouseLeft"],
     "crate": ["MouseRight"],
+    "map": ["M"],
     "restart": ["R"]
   }
 }

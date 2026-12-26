@@ -81,8 +81,8 @@ pub use effects::{
 /// What a script can call, as plain data: for the crate that binds a scripting language.
 pub use game::calls;
 pub use game::{
-    Camera, Error, Event, Game, Headless, ModelSpawn, ModuleEvent, Panel, Place, PlayerId, Program,
-    RayHit, SaveValue, Setup, Tick, TimerId, Ui, Velocity,
+    Camera, CharacterSpawn, Error, Event, Game, Headless, ModelSpawn, ModuleEvent, Panel, Place,
+    PlayerId, Program, RayHit, SaveValue, Setup, Tick, TimerId, Ui, Velocity,
 };
 pub use glam::{Quat, Vec2, Vec3};
 pub use model_collider::ColliderKind;

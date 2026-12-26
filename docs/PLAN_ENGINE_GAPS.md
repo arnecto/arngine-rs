@@ -1,6 +1,6 @@
 # Plan: what the engine lacks to be an engine for making games
 
-Status: written 2026-12-23 from `main` at `f125542` (engine split steps 1 to 9, editor part A). No code was changed, built or run. Nothing here is approved yet; the decisions are in section 6. Since then **G1 is done** (2026-12-23) and **G2 is done** (2026-12-24, both in `PLAN_SCENE.md`), so what sections 2 and 4 say of them is history. **G5 is done** (2026-12-26): camera, field of view, mouse look and buttons; the position of a free cursor is left (section 4).
+Status: written 2026-12-23 from `main` at `f125542` (engine split steps 1 to 9, editor part A). No code was changed, built or run. Nothing here is approved yet; the decisions are in section 6. Since then **G1 is done** (2026-12-23) and **G2 is done** (2026-12-24, both in `PLAN_SCENE.md`), so what sections 2 and 4 say of them is history. **G5 is done** (2026-12-26): camera, field of view, mouse look and buttons; the position of a free cursor is left (section 4). **G6 is done** (2026-12-26): characters that walk.
 
 Question (owner, translated): "what functionality is the engine itself missing? I want it to be professional, like Unity, Unreal and Godot".
 
@@ -103,7 +103,7 @@ Paths are under `crates/engine/src/` unless noted. "Have" means it is in the cod
 | Dynamic bodies in levels and from games | missing | M2 (movable), C2, G4 |
 | Colliders from models (hull, mesh) | missing | M2 |
 | Trigger volumes with real shapes (body against zone) | partly | zones test a point |
-| Character controller | missing | G6; `rapier3d` 0.36.1 has `KinematicCharacterController` |
+| Character controller | have | `world/character.rs`, `Tick::spawn_character`, `walk`, `jump` (G6, done); no crouching, swimming, ladders or riding on what moves |
 | Joints for games | missing | used by car parts only (`crates/cars/src/parts.rs`); G7 |
 | Destruction of anything that is not a car | missing | G8 |
 
@@ -202,7 +202,7 @@ G1 before G2 is deliberate: G1 gives a car-free program to design against; G2 th
 | M1 to M3 | Draw, place, collide, import own models; movable bodies | L, L, M | **high**, high, low | M1: G1 decides where it is drawn | no | as there |
 | G3 | **Object parts**: an object is a transform plus optional built-in parts (model, body, trigger, sound, light), edited in the inspector. Joins C2 and C4 | L | medium | G2, M2 | no | A crate that is movable and sounds on a hit is made in the editor without code; old levels load |
 | C1, C4, C3 | Zone editing; the game's kinds and values; play in the editor | M, M, M | low to medium | G1, G3 for C4 | no | as there |
-| G6 | **Character controller** (walk, jump, slopes, steps) on rapier's | M | medium | G4, G5, M2 | no | A walking test game; deterministic |
+| G6 | **Character controller** (walk, jump, slopes, steps; done 2026-12-26, on rapier's shape casts and not on its controller, see `EXPERIMENT.md`) | M | medium | G4, G5, M2 | no | A walking test game; deterministic |
 | G14 | **Debug drawing**: colliders, zones, rays, contact points | S | low | M1 | no | Toggled in the editor; off in release |
 | S3 | Higher limits, scale, folders, prefabs | M | medium | S1 | no | as there |
 
@@ -307,7 +307,7 @@ After that step 10 follows the editor being ready, as the owner asked.
 - The sizes and risks are estimates. The sum in section 5 is a count of steps, not of time.
 - Ukrainian text: only the font file's character map was read; input of Ukrainian text in egui and layout were not tried.
 - That a hand-copied release build runs on another machine.
-- `gilrs`: its version and behaviour were not looked up. `rapier3d`'s character controller exists in 0.36.1; its determinism was not checked, nor that of hull and mesh colliders.
+- `gilrs`: its version and behaviour were not looked up. `rapier3d`'s character controller exists in 0.36.1; its determinism was not checked, nor that of hull and mesh colliders. (G6 checked the runs of characters on mesh colliders: the same twice on Windows; Linux not.)
 - GPU picture tests in CI.
 - Godot: two public pages, partly as a summary; Unity and Unreal were not read again for this plan (see `PLAN_EDITOR_FULL.md` section 3).
 - The unmerged LOD branches were seen only as commit lists and changed files.

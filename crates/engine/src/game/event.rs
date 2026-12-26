@@ -27,11 +27,12 @@ pub enum Event {
         position: Vec3,
         speed: f32,
     },
-    /// Two things began to touch: `object` is a movable model or an object of a module (a
-    /// car), and `other` the object it touches, `None` for something without an id (a part
-    /// that came off a car). Contacts with the ground are not told. Of two movable ones,
-    /// `object` has the smaller id. They count as touching from about two centimetres. No
-    /// speed comes with it: `Impact` tells of hard hits.
+    /// Two things began to touch: `object` is a movable model, a character or an object of a
+    /// module (a car), and `other` the object it touches, `None` for something without an id
+    /// (a part that came off a car). Contacts with the ground are not told, nor those of a
+    /// character with what forces do not move, such as a wall. Of two movable ones, `object`
+    /// has the smaller id. They count as touching from about two centimetres. No speed comes
+    /// with it: `Impact` tells of hard hits.
     ContactBegan {
         object: ObjectId,
         other: Option<ObjectId>,

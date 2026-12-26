@@ -10,7 +10,7 @@ use super::actions::PlayerId;
 use super::camera::Camera;
 use super::context::Tick;
 use super::event::TimerId;
-use super::objects::ModelSpawn;
+use super::objects::{CharacterSpawn, ModelSpawn};
 use super::save::SaveValue;
 use super::ui::{Panel, Place};
 use crate::audio::{PlayParams, SoundId};
@@ -698,6 +698,84 @@ pub static TOPICS: &[Topic] = &[
                 Run::Do(|cx, a| done(cx.change_level(text(a, 0)?))),
                 "Changes to the level of this name after this step. An error if there is no \
                  such file.",
+            ),
+        ],
+    },
+    Topic {
+        title: "Characters that walk",
+        calls: &[
+            slow(row(
+                "spawn_character",
+                &[
+                    need("position", Kind::Vector),
+                    may("yaw", Kind::Number, "0: it faces +x"),
+                    may("model", Kind::Text, "nothing is seen of it"),
+                    may("height", Kind::Number, "1.8; from 0.5 to 3"),
+                    may("radius", Kind::Number, "0.3; from 0.1 to 1"),
+                    may("step", Kind::Number, "0.35; from 0 to 1"),
+                    may("slope", Kind::Number, "45; from 0 to 80"),
+                    may("push", Kind::Number, "1000; from 0 to 10000"),
+                ],
+                &[OBJECT],
+                Run::Do(|cx, a| {
+                    let usual = CharacterSpawn::at(vector(a, 0)?);
+                    let spawn = CharacterSpawn {
+                        yaw: number_or(a, 1, usual.yaw)?,
+                        height: number_or(a, 3, usual.height)?,
+                        radius: number_or(a, 4, usual.radius)?,
+                        step: number_or(a, 5, usual.step)?,
+                        slope: number_or(a, 6, usual.slope)?,
+                        push: number_or(a, 7, usual.push)?,
+                        ..usual
+                    };
+                    let model = given(a, 2).map(|_| text(a, 2)).transpose()?;
+                    cx.spawn_character(model, spawn).map(object_value)
+                }),
+                "Puts a character into the running level, its feet at `position`: an upright \
+                 body that goes where `walk` says, stands on floors, falls, climbs small steps \
+                 and slopes and does not go through things. It is an object: `pose` and `place` \
+                 are about its feet, rays hit it (leave it out with `ignore` when you aim \
+                 through its eyes), zones notice its middle, and it is gone after a restart. \
+                 `model` is a file as for `spawn`. `step` is the highest step (metres) and \
+                 `slope` the steepest slope (degrees) that it walks up, `push` the force \
+                 (newtons) with which it moves movable models out of its way. An error for a \
+                 value outside its limits, a missing model, and when there are 64 characters.",
+            )),
+            row(
+                "walk",
+                &[need("character", OBJECT), need("velocity", Kind::Vector)],
+                &[Kind::Bool],
+                Run::Do(|cx, a| yes(cx.walk(object(a, 0)?, vector(a, 1)?))),
+                "Lets a character go with this velocity (m/s, at most 50) until it is called \
+                 again; only the horizontal part counts. On the ground it has that velocity at \
+                 once, in the air little by little. `velocity` tells how it really moves. False \
+                 for what is no character.",
+            ),
+            row(
+                "jump",
+                &[
+                    need("character", OBJECT),
+                    may("height", Kind::Number, "1; at most 20"),
+                ],
+                &[Kind::Bool],
+                Run::Do(|cx, a| yes(cx.jump(object(a, 0)?, number_or(a, 1, 1.0)?))),
+                "Lets a character jump so many metres high. False if it does not: it jumps only \
+                 from the ground.",
+            ),
+            row(
+                "turn",
+                &[need("character", OBJECT), need("yaw", Kind::Number)],
+                &[Kind::Bool],
+                Run::Do(|cx, a| yes(cx.turn(object(a, 0)?, number(a, 1)?))),
+                "Turns a character so that it, and its model, faces `game.direction(yaw, 0)`. \
+                 Where it goes is a matter of `walk`. False for what is no character.",
+            ),
+            row(
+                "on_ground",
+                &[need("character", OBJECT)],
+                &[Kind::Bool],
+                Run::Ask(|cx, a| yes(cx.on_ground(object(a, 0)?))),
+                "Whether a character stood on something after the last step.",
             ),
         ],
     },

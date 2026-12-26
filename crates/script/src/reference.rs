@@ -44,6 +44,7 @@ return Main
 - `require("parts/score")` runs the file `scripts/parts/score.luau` and gives what it returns, for example a table of functions. A file runs once, however many require it. Write it at the top of a file: it works only while files are loaded, and only for files in `scripts`, in exactly the letters of their names.
 - The keys of an action such as `jump` are in `project.json`: `"actions": {"jump": ["Space"]}`. The keys are `A` to `Z`, `0` to `9`, `Up`, `Down`, `Left`, `Right`, `Space`, `Enter`, `Tab`, `Backspace`, `Shift` and `Ctrl`, and the mouse buttons `MouseLeft`, `MouseRight` and `MouseMiddle`. An action with an empty list is for a button.
 - For a view through somebody's eyes, `start` calls `game.capture_mouse(true)`, and `tick` turns the view by `game.look()` and calls `game.set_camera`. Esc always gives the mouse back. `examples/first-person` is a small game of this sort.
+- For somebody who walks, `start` calls `game.spawn_character(position)`, and `tick` says with `game.walk(character, velocity)` where to go. Floors, walls, steps, slopes and falling are the engine's.
 - `print(...)` writes a line to the console.
 - An error stops the script until its file is saved again or the level restarts; the console has the file, the line and the reason. The game itself goes on. Of what happens meanwhile the script hears only that its timers are done.
 - All scripts together have 64 MB of memory, and one second for a step. The console warns, once in a level, if they take more than 4 ms of each step.

@@ -34,6 +34,7 @@ return Main
 - `require("parts/score")` runs the file `scripts/parts/score.luau` and gives what it returns, for example a table of functions. A file runs once, however many require it. Write it at the top of a file: it works only while files are loaded, and only for files in `scripts`, in exactly the letters of their names.
 - The keys of an action such as `jump` are in `project.json`: `"actions": {"jump": ["Space"]}`. The keys are `A` to `Z`, `0` to `9`, `Up`, `Down`, `Left`, `Right`, `Space`, `Enter`, `Tab`, `Backspace`, `Shift` and `Ctrl`, and the mouse buttons `MouseLeft`, `MouseRight` and `MouseMiddle`. An action with an empty list is for a button.
 - For a view through somebody's eyes, `start` calls `game.capture_mouse(true)`, and `tick` turns the view by `game.look()` and calls `game.set_camera`. Esc always gives the mouse back. `examples/first-person` is a small game of this sort.
+- For somebody who walks, `start` calls `game.spawn_character(position)`, and `tick` says with `game.walk(character, velocity)` where to go. Floors, walls, steps, slopes and falling are the engine's.
 - `print(...)` writes a line to the console.
 - An error stops the script until its file is saved again or the level restarts; the console has the file, the line and the reason. The game itself goes on. Of what happens meanwhile the script hears only that its timers are done.
 - All scripts together have 64 MB of memory, and one second for a step. The console warns, once in a level, if they take more than 4 ms of each step.
@@ -312,6 +313,62 @@ game.change_level(name: text)
 ```
 
 Command. Changes to the level of this name after this step. An error if there is no such file.
+
+## Characters that walk
+
+### `game.spawn_character`
+
+```
+game.spawn_character(position: vector, yaw?: number, model?: text, height?: number, radius?: number, step?: number, slope?: number, push?: number) -> object
+```
+
+Command. Puts a character into the running level, its feet at `position`: an upright body that goes where `walk` says, stands on floors, falls, climbs small steps and slopes and does not go through things. It is an object: `pose` and `place` are about its feet, rays hit it (leave it out with `ignore` when you aim through its eyes), zones notice its middle, and it is gone after a restart. `model` is a file as for `spawn`. `step` is the highest step (metres) and `slope` the steepest slope (degrees) that it walks up, `push` the force (newtons) with which it moves movable models out of its way. An error for a value outside its limits, a missing model, and when there are 64 characters.
+
+Left out:
+
+- `yaw`: 0: it faces +x
+- `model`: nothing is seen of it
+- `height`: 1.8; from 0.5 to 3
+- `radius`: 0.3; from 0.1 to 1
+- `step`: 0.35; from 0 to 1
+- `slope`: 45; from 0 to 80
+- `push`: 1000; from 0 to 10000
+
+### `game.walk`
+
+```
+game.walk(character: object, velocity: vector) -> boolean
+```
+
+Command. Lets a character go with this velocity (m/s, at most 50) until it is called again; only the horizontal part counts. On the ground it has that velocity at once, in the air little by little. `velocity` tells how it really moves. False for what is no character.
+
+### `game.jump`
+
+```
+game.jump(character: object, height?: number) -> boolean
+```
+
+Command. Lets a character jump so many metres high. False if it does not: it jumps only from the ground.
+
+Left out:
+
+- `height`: 1; at most 20
+
+### `game.turn`
+
+```
+game.turn(character: object, yaw: number) -> boolean
+```
+
+Command. Turns a character so that it, and its model, faces `game.direction(yaw, 0)`. Where it goes is a matter of `walk`. False for what is no character.
+
+### `game.on_ground`
+
+```
+game.on_ground(character: object) -> boolean
+```
+
+Question. Whether a character stood on something after the last step.
 
 ## Input
 

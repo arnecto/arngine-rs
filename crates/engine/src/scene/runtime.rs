@@ -1,4 +1,5 @@
-//! What a game does to the running level: models that it spawns and objects that it removes.
+//! What a game does to the running level: models and characters (`character`) that it spawns
+//! and objects that it removes.
 //! None of it is in the layout, so the level and the editor's work stay as they are, and
 //! building the world anew (`Scene::reset`) undoes it all. The props and solids of the world
 //! then are no longer those of the layout, so every change of the layout begins with
@@ -43,6 +44,10 @@ impl Runtime {
         &self.spawned
     }
 
+    pub(super) fn add(&mut self, object: SceneObject) {
+        self.spawned.push(object);
+    }
+
     fn has(&self, id: ObjectId) -> bool {
         !self.removed.contains(&id)
     }
@@ -53,13 +58,14 @@ impl Runtime {
         level.or_else(|| self.spawned.iter().find(|o| o.id == id))
     }
 
-    /// The models of the running level.
+    /// The models of the running level, and the characters that have one.
     pub(super) fn models<'a>(
         &'a self,
         layout: &'a Layout,
     ) -> impl Iterator<Item = &'a SceneObject> {
         let level = layout.models.iter().filter(|o| self.has(o.id));
-        level.chain(self.spawned.iter())
+        let spawned = self.spawned.iter();
+        level.chain(spawned.filter(|o| o.object.values.model().is_some()))
     }
 }
 
@@ -116,6 +122,12 @@ impl Scene {
     }
 
     pub(crate) fn velocity(&self, id: ObjectId) -> Option<Velocity> {
+        if let Some(character) = self.world.character(id) {
+            return Some(Velocity {
+                linear: character.velocity(),
+                angular: Vec3::ZERO,
+            });
+        }
         let (linear, angular) = match self.loose(id) {
             Some(solid) => {
                 let body = &self.world.physics.bodies[solid.body()];
@@ -233,9 +245,9 @@ impl Scene {
         if self.layout.module_of(id).is_some() || self.find(id).is_none() {
             return false;
         }
-        let still = self.loose(id).is_none();
-        // A prop or a solid.
-        if !self.world.remove_prop(id) && !self.world.remove_solid(id) {
+        let still = self.loose(id).is_none() && self.world.character(id).is_none();
+        let world = &mut self.world;
+        if !world.remove_prop(id) && !world.remove_solid(id) && !world.remove_character(id) {
             return false;
         }
         match self.runtime.spawned.iter().position(|o| o.id == id) {

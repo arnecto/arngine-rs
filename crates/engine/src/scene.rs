@@ -30,6 +30,7 @@ use crate::time::DT;
 use crate::world::{ObjectId, PropLook, PropSpec, System, World};
 
 mod app;
+mod character;
 #[cfg(feature = "editor")]
 mod edit;
 mod modules;
@@ -639,6 +640,9 @@ impl Scene {
         }
         let object = &object.object;
         let pose = clamped(pose, (object.kind.bounds)(&object.values));
+        if self.world.character(id).is_some() {
+            return self.put_character(id, pose);
+        }
         if let Some(index) = self.layout.module_of(id) {
             let module = &mut self.modules.0[index];
             module.put(&mut self.world, id, pose);
@@ -769,7 +773,7 @@ impl Scene {
     }
 
     /// Gives `each` the objects that move, with the middle of each: those of the modules,
-    /// then those that were `put`, then the loose models.
+    /// then those that were `put`, then the loose models, then the characters.
     pub(crate) fn movers(&self, each: &mut dyn FnMut(ObjectId, Vec3)) {
         for module in &self.modules.0 {
             module.movers(&self.world, each);
@@ -780,6 +784,11 @@ impl Scene {
         for solid in self.world.loose() {
             if let Some(pose) = self.world.solid_pose(solid.id()) {
                 each(solid.id(), pose.position);
+            }
+        }
+        for character in self.world.characters() {
+            if let Some(pose) = self.world.solid_pose(character.id()) {
+                each(character.id(), pose.position + character.middle());
             }
         }
     }
@@ -893,7 +902,8 @@ impl Scene {
     /// The hash of the state: that of the modules, then of the engine's objects that were
     /// `put`, their place in the layout and their pose, in the order of the layout, then of
     /// the loose models, with their velocities. Ids are not in it: a reload gives new ones.
-    /// Spawned models come after those of the layout, in the order of their spawning.
+    /// Spawned models come after those of the layout, in the order of their spawning, and
+    /// characters last.
     pub fn state_hash(&self) -> u64 {
         let mut hasher = Fnv1a64::new();
         self.modules.hash(&self.world, &mut hasher);
@@ -923,6 +933,7 @@ impl Scene {
                 }
             }
         }
+        self.world.hash_characters(&mut hasher);
         hasher.finish()
     }
 }

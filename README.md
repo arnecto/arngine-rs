@@ -105,7 +105,7 @@ A project with `scripts/main.luau` is a game that needs no Rust. `examples/goal`
 cargo run --release -p arngine -- --play examples/goal
 ```
 
-`examples/first-person` is another, seen through somebody's eyes: the mouse looks around and W A S D move. Esc pauses and gives the mouse back.
+`examples/first-person` is another, seen through somebody's eyes: the mouse looks around, W A S D walk, Space jumps and M goes to a map made in Blender. Esc pauses and gives the mouse back.
 
 The script is Luau, a dialect of Lua. `docs/SCRIPT_API.md` says what it can do, and `"actions": {"jump": ["Space"]}` in `project.json` names its keys. A script that is saved while the game runs is taken over at once, and what it keeps in `self.state` goes on. A mistake is told with the file and the line, in the console and in the window, which stays open; a file that does not load leaves the script from before running.
 

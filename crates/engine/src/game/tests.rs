@@ -22,6 +22,7 @@ use crate::scene::{SceneModule, SceneObject, module_mut};
 use crate::world::{ObjectId, System, World};
 
 mod calls;
+mod characters;
 mod effects;
 #[cfg(feature = "editor")]
 mod host;

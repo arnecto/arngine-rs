@@ -15,7 +15,7 @@ use crate::world::{ObjectId, Prop, World};
 struct Side {
     ground: bool,
     id: Option<ObjectId>,
-    /// A movable model or an object of a module.
+    /// A movable model, a character or an object of a module.
     mover: bool,
 }
 
@@ -30,9 +30,11 @@ impl Scene {
     fn object_of(&self, collider: ColliderHandle) -> Option<ObjectId> {
         let props = self.world.props().iter().skip(1);
         let solids = self.world.solids().iter().chain(self.world.loose());
+        let characters = self.world.characters().iter();
         let engine = props
             .map(|prop| (prop.collider(), prop.id()))
             .chain(solids.map(|solid| (solid.collider(), solid.id())))
+            .chain(characters.map(|character| (character.collider(), character.id())))
             .find(|&(other, _)| other == collider);
         match engine {
             Some((_, id)) => Some(id),
@@ -213,6 +215,13 @@ impl Contacts {
                 ..still(solid.id())
             };
             set(solid.collider(), side);
+        }
+        for character in world.characters() {
+            let side = Side {
+                mover: true,
+                ..still(character.id())
+            };
+            set(character.collider(), side);
         }
     }
 

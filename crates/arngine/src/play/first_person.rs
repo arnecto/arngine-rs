@@ -24,7 +24,7 @@ fn play(copy: &Copy) -> Headless<ScriptGame> {
     program.headless(game(&project)).expect("it loads")
 }
 
-/// Looks around, moves, pushes and makes a crate; the hash after each step.
+/// Looks around, walks, jumps, pushes and makes a crate; the hash after each step.
 fn round(game: &mut Headless<ScriptGame>) -> Vec<u64> {
     let press = |game: &mut Headless<ScriptGame>, action| {
         assert!(game.hold(ME, action, true), "{action}");
@@ -40,6 +40,9 @@ fn round(game: &mut Headless<ScriptGame>) -> Vec<u64> {
         hashes.push(game.state_hash());
         if turn % 15 == 7 {
             hashes.push(press(game, "push"));
+        }
+        if turn == 40 {
+            hashes.push(press(game, "jump"));
         }
     }
     game.hold(ME, "forward", false);
@@ -70,7 +73,7 @@ fn what_is_aimed_at_is_pushed_and_the_same_mouse_gives_the_same_run() {
     assert_eq!(round(&mut second), hashes);
     assert_eq!(shown(&first), shown(&second));
 
-    // Down at one's own feet, and up at the sky.
+    // Down at one's own feet, and up at the sky; one's own body is not in the way.
     first.look(ME, 0.0, -300.0);
     first.steps(1);
     assert!(
@@ -88,6 +91,38 @@ fn what_is_aimed_at_is_pushed_and_the_same_mouse_gives_the_same_run() {
     first.hold(ME, "restart", false);
     first.steps(1);
     assert_eq!(round(&mut first), hashes);
+}
+
+#[test]
+fn the_other_level_is_the_arena_in_which_one_begins_at_its_start_point() {
+    let copy = Copy::of("first-person", "arena");
+    for file in ["levels/arena.json", "assets/models/arena.glb"] {
+        let from = sample_of("first-person").dir.join(file);
+        std::fs::copy(from, copy.project().dir.join(file)).expect(file);
+    }
+    let mut game = play(&copy);
+    let press = |game: &mut Headless<ScriptGame>, action| {
+        assert!(game.hold(ME, action, true), "{action}");
+        game.steps(1);
+        game.hold(ME, action, false);
+    };
+    press(&mut game, "map");
+    game.steps(30);
+    assert_eq!(game.game().stopped(), None);
+    let aimed = |game: &Headless<ScriptGame>| shown(game).last().map(|text| text.to_string());
+    // The wall that hides the start.
+    let first = aimed(&game).expect("a text");
+    assert!(first.starts_with("model 1, "), "{first}");
+    // It stops whoever runs against it.
+    game.hold(ME, "forward", true);
+    game.steps(240);
+    game.hold(ME, "forward", false);
+    let near = aimed(&game).expect("a text");
+    assert!(near.starts_with("model 1, 0."), "{first}, then {near}");
+    press(&mut game, "map");
+    game.steps(2);
+    assert_eq!(aimed(&game).as_deref(), Some("model 5, 13.5 m"));
+    assert_eq!(game.game().stopped(), None);
 }
 
 #[test]

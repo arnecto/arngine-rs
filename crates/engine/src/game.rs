@@ -36,7 +36,7 @@ pub use headless::Headless;
 #[cfg(feature = "editor")]
 pub use host::{EditorGame, in_editor};
 pub use module::{Context, ContextMut, Module};
-pub use objects::{ModelSpawn, RayHit, Velocity};
+pub use objects::{CharacterSpawn, ModelSpawn, RayHit, Velocity};
 pub use program::Program;
 pub use program::into_app;
 pub use save::SaveValue;

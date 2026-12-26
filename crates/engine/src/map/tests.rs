@@ -563,3 +563,128 @@ fn a_map_dropped_or_chosen_goes_to_its_own_place_and_names_the_level() {
     let (message, _) = update(&mut app);
     assert!(message.error && message.text.contains("none.glb"));
 }
+
+fn first_person() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/first-person")
+}
+
+/// `UPDATE_ARENA=1` writes the level anew, after `arena.glb` was made anew.
+#[test]
+fn the_arena_of_the_sample_is_what_an_import_gives() {
+    let own = first_person().join("assets/models/arena.glb");
+    let source = sample().with_file_name("arena.glb");
+    let level = level::path_in(&first_person().join("levels"), "arena");
+    let file = std::fs::read(source).expect("the arena");
+    let update = std::env::var_os("UPDATE_ARENA").is_some();
+    if update {
+        std::fs::write(&own, &file).expect("written");
+    }
+    assert!(
+        std::fs::read(&own).expect("the copy") == file,
+        "UPDATE_ARENA=1"
+    );
+    let mut bench = Bench::new("arena");
+    bench.temp.write("assets/models/arena.glb", &file);
+    let imported = bench.import("models/arena.glb").expect("a map");
+    assert_eq!(imported.warnings, Vec::<String>::new());
+    let catalog = bench.scene.catalog();
+    if update {
+        level::save_file(&level, &bench.level(), catalog).expect("written");
+    }
+    let written = level::load_file(&level, catalog).expect("the level");
+    assert!(written == bench.level(), "UPDATE_ARENA=1");
+}
+
+/// The arena with a character at a start point, as the sample has it.
+fn arena(start: &str) -> (Scene, ObjectId) {
+    let mut scene = Scene::new();
+    scene.set_assets(Some(first_person().join("assets")));
+    let path = level::path_in(&first_person().join("levels"), "arena");
+    scene.load(&level::load_file(&path, scene.catalog()).expect("the level"));
+    let zones = &scene.world().passive.zones;
+    let at = zones.named(start).expect("a start point").pose.position;
+    let spawn = crate::CharacterSpawn::at(at);
+    let me = scene.spawn_character(None, &spawn).expect("spawned");
+    scene.advance();
+    assert!(scene.on_ground(me));
+    (scene, me)
+}
+
+/// Walks to a point as seen from above; whether it got there in the time.
+fn walk_to(scene: &mut Scene, me: ObjectId, x: f32, z: f32, speed: f32) -> bool {
+    for _ in 0..1200 {
+        let feet = scene.pose(me).expect("it is there").position;
+        let way = Vec3::new(x - feet.x, 0.0, z - feet.z);
+        if way.length() < 0.1 {
+            return true;
+        }
+        assert!(scene.walk(me, way.normalize() * speed));
+        scene.advance();
+    }
+    false
+}
+
+#[test]
+fn a_character_goes_through_a_door_and_up_the_stairs_of_the_arena() {
+    for speed in [1.5, 4.0, 7.2] {
+        let (mut scene, me) = arena("spawn_1");
+        // Round the wall at the start, to the door of the building and out again.
+        for (x, z) in [
+            (-17.5, 8.0),
+            (-12.2, 6.0),
+            (-12.2, -9.0),
+            (-12.2, -5.5),
+            (-15.3, -6.0),
+        ] {
+            let there = walk_to(&mut scene, me, x, z, speed);
+            let feet = scene.pose(me).expect("it is there").position;
+            assert!(there, "{speed}: {feet} on the way to {x} {z}");
+            assert!((feet.y - 0.03).abs() < 0.1, "{speed}: {feet}");
+        }
+        // Up the stairs, whose collision is a ramp, onto the roof and down again.
+        for (x, z, height) in [
+            (-15.3, -13.2, 3.2),
+            (-10.0, -13.2, 3.2),
+            (-15.3, -13.2, 3.2),
+            (-15.3, -5.5, 0.03),
+        ] {
+            let there = walk_to(&mut scene, me, x, z, speed);
+            let feet = scene.pose(me).expect("it is there").position;
+            assert!(there, "{speed}: {feet} on the way to {x} {z}");
+            assert!((feet.y - height).abs() < 0.35, "{speed}: {feet}");
+            assert!(scene.on_ground(me), "{speed}: {feet}");
+        }
+    }
+}
+
+/// Runs and jumps at random all over the arena: never into the floor or out of the walls,
+/// and never stuck for good.
+#[test]
+fn nobody_falls_out_of_the_arena() {
+    let mut random = crate::random::XorShift64Star::new(7);
+    let (mut lowest, mut highest, mut widest) = (f32::MAX, 0.0_f32, 0.0_f32);
+    for start in ["spawn_1", "spawn_2"] {
+        let (mut scene, me) = arena(start);
+        let mut seen = std::collections::BTreeSet::new();
+        for step in 0..36_000 {
+            if step % 45 == 0 {
+                let turn = Quat::from_rotation_y(random.next_f32() * std::f32::consts::TAU);
+                assert!(scene.walk(me, turn * Vec3::X * (2.0 + 7.0 * random.next_f32())));
+            }
+            if random.next_f32() < 0.02 {
+                scene.jump(me, 1.1);
+            }
+            scene.advance();
+            let feet = scene.pose(me).expect("it is there").position;
+            lowest = lowest.min(feet.y);
+            highest = highest.max(feet.y);
+            widest = widest.max(feet.x.abs().max(feet.z.abs()));
+            seen.insert((feet.x.round() as i32, feet.z.round() as i32));
+        }
+        println!("{start}: {} places", seen.len());
+        assert!(seen.len() > 200, "{start}: {} places", seen.len());
+    }
+    println!("from {lowest} to {highest} high, {widest} from the middle");
+    assert!(lowest > 0.0, "{lowest}");
+    assert!(widest < 20.0 - 0.29, "{widest}");
+}
