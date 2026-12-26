@@ -7,6 +7,7 @@ use glam::Vec3;
 
 use super::Error;
 use super::actions::PlayerId;
+use super::animation::{AnimationAdd, AnimationBlend, AnimationLayer, AnimationPlay};
 use super::camera::Camera;
 use super::context::Tick;
 use super::event::TimerId;
@@ -295,16 +296,6 @@ pub const RUST_ONLY: &[(&str, &str)] = &[
         "start_emitter_of",
         "it takes an effect built in code; see `start_emitter`",
     ),
-    (
-        "play_animation",
-        "its row comes with step A5 of `docs/PLAN_ANIMATION.md`",
-    ),
-    ("add_animation", "as `play_animation`"),
-    ("stop_animation", "as `play_animation`"),
-    ("animation", "as `play_animation`"),
-    ("bone_pose", "as `play_animation`"),
-    ("attach", "as `play_animation`"),
-    ("detach", "as `play_animation`"),
     ("raw_ui", "egui itself, which is no part of the game API"),
 ];
 
@@ -326,6 +317,10 @@ fn flag(args: Args, index: usize) -> Result<bool, Error> {
     }
 }
 
+fn flag_or(args: Args, index: usize, default: bool) -> Result<bool, Error> {
+    given(args, index).map_or(Ok(default), |_| flag(args, index))
+}
+
 fn number(args: Args, index: usize) -> Result<f32, Error> {
     match args.get(index) {
         Some(CallValue::Number(number)) => Ok(*number as f32),
@@ -342,6 +337,10 @@ fn text(args: Args<'_>, index: usize) -> Result<&str, Error> {
         Some(CallValue::Text(text)) => Ok(text),
         _ => Err(wrong(index)),
     }
+}
+
+fn maybe_text(args: Args<'_>, index: usize) -> Result<Option<&str>, Error> {
+    given(args, index).map(|_| text(args, index)).transpose()
 }
 
 fn vector(args: Args, index: usize) -> Result<Vec3, Error> {
@@ -375,6 +374,30 @@ fn player(args: Args, index: usize) -> Result<PlayerId, Error> {
     Ok(PlayerId::from_index(number as u8 - 1))
 }
 
+/// The layer of a character that a script means; the lower one if it is left out.
+fn layer(args: Args, index: usize) -> Result<AnimationLayer, Error> {
+    let Some(name) = maybe_text(args, index)? else {
+        return Ok(AnimationLayer::Lower);
+    };
+    let found = AnimationLayer::ALL.into_iter().find(|l| l.name() == name);
+    found.ok_or_else(|| Error::new("`layer` must be \"lower\", \"upper\" or \"added\""))
+}
+
+/// The loop that `play_animation` mixes in: its name and its weight belong together.
+fn blend(args: Args<'_>, clip: usize, weight: usize) -> Result<Option<AnimationBlend<'_>>, Error> {
+    match (maybe_text(args, clip)?, given(args, weight)) {
+        (None, None) => Ok(None),
+        (Some(clip), Some(_)) => Ok(Some(AnimationBlend {
+            clip,
+            weight: number(args, weight)?,
+        })),
+        (Some(_), None) => Err(Error::new("`blend` needs a `weight` from 0 to 1")),
+        (None, Some(_)) => Err(Error::new(
+            "`weight` needs the name of a second loop, `blend`",
+        )),
+    }
+}
+
 /// A rotation as a script writes it: yaw, pitch and roll in degrees, as the editor has them.
 fn rotation(degrees: Vec3) -> Result<glam::Quat, Error> {
     if !degrees.is_finite() {
@@ -389,6 +412,16 @@ fn optional(object: Option<ObjectId>) -> CallValue {
 
 fn object_value(object: ObjectId) -> CallValue {
     CallValue::Id(Sort::Object, object.raw())
+}
+
+/// A place and how something is turned there, as `rotation` reads it.
+fn placed(pose: Option<Pose>) -> CallValue {
+    pose.map_or(CallValue::Nothing, |pose| {
+        CallValue::Several(vec![
+            CallValue::Vector(pose.position),
+            CallValue::Vector(Vec3::from_array(euler_degrees(pose.rotation))),
+        ])
+    })
 }
 
 fn done(result: Result<(), Error>) -> Result<CallValue, Error> {
@@ -524,16 +557,7 @@ pub static TOPICS: &[Topic] = &[
                 "pose",
                 &[need("object", OBJECT)],
                 &[Kind::Maybe(&Kind::Vector), Kind::Maybe(&Kind::Vector)],
-                Run::Ask(|cx, a| {
-                    let pose = cx.pose(object(a, 0)?);
-                    Ok(pose.map_or(CallValue::Nothing, |pose| {
-                        let degrees = euler_degrees(pose.rotation);
-                        CallValue::Several(vec![
-                            CallValue::Vector(pose.position),
-                            CallValue::Vector(Vec3::from_array(degrees)),
-                        ])
-                    }))
-                }),
+                Run::Ask(|cx, a| Ok(placed(cx.pose(object(a, 0)?)))),
                 "Where an object or a zone is (metres, y up) and how it is turned: yaw, pitch \
                  and roll in degrees, as the editor shows them.",
             ),
@@ -795,6 +819,166 @@ pub static TOPICS: &[Topic] = &[
                 &[Kind::Bool],
                 Run::Ask(|cx, a| yes(cx.on_ground(object(a, 0)?))),
                 "Whether a character stood on something after the last step.",
+            ),
+        ],
+    },
+    Topic {
+        title: "Animations and things in the hand",
+        calls: &[
+            row(
+                "play_animation",
+                &[
+                    need("object", OBJECT),
+                    need("clip", Kind::Text),
+                    may("looped", Kind::Bool, "true"),
+                    may("speed", Kind::Number, "1; from -4 to 4, below 0 backwards"),
+                    may("fade", Kind::Number, "0.15 seconds"),
+                    may(
+                        "from_bone",
+                        Kind::Text,
+                        "the whole body, in the layer \"lower\"",
+                    ),
+                    may("blend", Kind::Text, "only `clip` plays"),
+                    may(
+                        "weight",
+                        Kind::Number,
+                        "it goes with `blend`, and only with it",
+                    ),
+                ],
+                &[],
+                Run::Do(|cx, a| {
+                    let usual = AnimationPlay::default();
+                    let play = AnimationPlay {
+                        looped: flag_or(a, 2, usual.looped)?,
+                        speed: number_or(a, 3, usual.speed)?,
+                        fade: number_or(a, 4, usual.fade)?,
+                        from_bone: maybe_text(a, 5)?,
+                        blend: blend(a, 6, 7)?,
+                    };
+                    done(cx.play_animation(object(a, 0)?, text(a, 1)?, play))
+                }),
+                "Plays a clip of its file on a model with bones, from the pose that it has now \
+                 and in place: where the character goes is a matter of `walk` or `place`. A loop \
+                 that plays already goes on and only gets the new speed and weight, so this can \
+                 be called in every step; any other clip begins anew. With `looped` false it \
+                 plays once, and `animation_done` tells when it is over. With `from_bone` it \
+                 plays in the layer \"upper\" and moves only this bone and what hangs on it, \
+                 over what the rest of the body does: \"spine\" for a `reload` while walking. \
+                 `blend` is a second loop that is mixed in, and `weight` how much of it, from 0 \
+                 to 1: `game.play_animation(me, \"walk\", true, 1, nil, nil, \"run\", 0.5)`. Both \
+                 keep the same share of their rounds. An error for a model without bones, a \
+                 clip or bone that the file does not have (it names those that there are), and \
+                 a number outside its limits.",
+            ),
+            row(
+                "add_animation",
+                &[
+                    need("object", OBJECT),
+                    need("clip", Kind::Text),
+                    may("looped", Kind::Bool, "false"),
+                    may("speed", Kind::Number, "1; from -4 to 4, below 0 backwards"),
+                    may("fade", Kind::Number, "0.05 seconds"),
+                    may("from_bone", Kind::Text, "the whole body"),
+                    may("weight", Kind::Number, "1, all of it; from 0"),
+                ],
+                &[],
+                Run::Do(|cx, a| {
+                    let usual = AnimationAdd::default();
+                    let add = AnimationAdd {
+                        looped: flag_or(a, 2, usual.looped)?,
+                        speed: number_or(a, 3, usual.speed)?,
+                        fade: number_or(a, 4, usual.fade)?,
+                        from_bone: maybe_text(a, 5)?,
+                        weight: number_or(a, 6, usual.weight)?,
+                    };
+                    done(cx.add_animation(object(a, 0)?, text(a, 1)?, add))
+                }),
+                "Adds the movement of a clip, in the layer \"added\", to whatever the character \
+                 plays, for example the recoil of `shoot` while it walks. There is one such clip \
+                 at a time, and a new one takes its place. If it is not looped it ends by itself, \
+                 and `animation_done` tells when. Errors as for `play_animation`.",
+            ),
+            row(
+                "stop_animation",
+                &[
+                    need("object", OBJECT),
+                    may("layer", Kind::Text, "\"lower\"; or \"upper\" or \"added\""),
+                    may("fade", Kind::Number, "0.15 seconds"),
+                ],
+                &[Kind::Bool],
+                Run::Do(|cx, a| {
+                    let fade = number_or(a, 2, AnimationPlay::default().fade)?;
+                    yes(cx.stop_animation(object(a, 0)?, layer(a, 1)?, fade))
+                }),
+                "Ends what a layer of a character plays; there is no `animation_done` for it. \
+                 Without the upper layer the body does what the lower one does, and without \
+                 that it stands as it was modelled. False if the layer plays nothing, and for a \
+                 fade below 0.",
+            ),
+            row(
+                "animation",
+                &[
+                    need("object", OBJECT),
+                    may("layer", Kind::Text, "\"lower\"; or \"upper\" or \"added\""),
+                ],
+                &[
+                    Kind::Maybe(&Kind::Text),
+                    Kind::Maybe(&Kind::Number),
+                    Kind::Maybe(&Kind::Number),
+                ],
+                Run::Ask(|cx, a| {
+                    let now = cx.animation(object(a, 0)?, layer(a, 1)?);
+                    Ok(now.map_or(CallValue::Nothing, |now| {
+                        CallValue::Several(vec![
+                            CallValue::Text(now.clip.into()),
+                            CallValue::Number(now.time.into()),
+                            CallValue::Number(now.length.into()),
+                        ])
+                    }))
+                }),
+                "The clip that a layer of a character plays, or whose last pose it holds, where \
+                 in the clip it is and how long the clip is, in seconds at a speed of 1. Of two \
+                 loops that are mixed it is the first. Nothing for a layer that plays nothing, \
+                 also while it fades out.",
+            ),
+            row(
+                "bone_pose",
+                &[need("object", OBJECT), need("bone", Kind::Text)],
+                &[Kind::Maybe(&Kind::Vector), Kind::Maybe(&Kind::Vector)],
+                Run::Ask(|cx, a| Ok(placed(cx.bone_pose(object(a, 0)?, text(a, 1)?)))),
+                "Where a bone of a character is in the world now, and how it is turned, as \
+                 `pose` tells it: for a flash at the muzzle or a thing that falls from the hand. \
+                 Let shots begin at the camera or the body and not here, so that no animation \
+                 changes who is hit. Nothing for a model without bones and a bone that its file \
+                 does not have.",
+            ),
+            slow(row(
+                "attach",
+                &[
+                    need("object", OBJECT),
+                    need("bone", Kind::Text),
+                    need("model", Kind::Text),
+                    may("part", Kind::Text, "the whole file"),
+                ],
+                &[],
+                Run::Do(|cx, a| {
+                    let (bone, model) = (text(a, 1)?, text(a, 2)?);
+                    done(cx.attach(object(a, 0)?, bone, model, maybe_text(a, 3)?))
+                }),
+                "Shows a model at a bone of a character, for example a rifle in its hand, until \
+                 `detach`: a file as for `spawn`, or only its node `part`. It takes the place of \
+                 what was at that bone, and the same call again changes nothing. It is only \
+                 seen: no object, and nothing hits it. To drop it, detach it and `spawn` a \
+                 movable model at `bone_pose`. An error for a model without bones, a bone, file \
+                 or part that there is not (it names the bones and parts that there are), and \
+                 for a ninth thing on one character.",
+            )),
+            row(
+                "detach",
+                &[need("object", OBJECT), need("bone", Kind::Text)],
+                &[Kind::Bool],
+                Run::Do(|cx, a| yes(cx.detach(object(a, 0)?, text(a, 1)?))),
+                "Takes away what `attach` has put at a bone. False if there was nothing.",
             ),
         ],
     },

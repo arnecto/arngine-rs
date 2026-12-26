@@ -74,6 +74,14 @@ pub(crate) const HANDLERS: &[Handler] = &[
         help: "The time of a timer is over. `name` is what `game.start_timer` was given.",
     },
     Handler {
+        name: "animation_done",
+        takes: &[("object", OBJECT), ("layer", Kind::Text)],
+        help: "A clip that plays once came to its end (`game.play_animation`, \
+               `game.add_animation`). `layer` is `lower`, where the character stays in the last \
+               pose, `upper` or `added`. A clip that another one replaced or that was stopped \
+               tells nothing.",
+    },
+    Handler {
         name: "tick",
         takes: &[],
         help: "Once in every step, 60 times a second, after the events.",
@@ -120,6 +128,10 @@ pub(crate) fn told(event: &Event) -> Option<(&'static str, Vec<CallValue>)> {
         }
         Event::ContactBegan { object, other } => ("contact_began", vec![id(object), maybe(other)]),
         Event::ContactEnded { object, other } => ("contact_ended", vec![id(object), maybe(other)]),
+        Event::AnimationDone { object, layer } => (
+            "animation_done",
+            vec![id(object), CallValue::Text(layer.name().into())],
+        ),
         Event::Module(event) => (
             "module_event",
             vec![

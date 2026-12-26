@@ -171,18 +171,17 @@ The soldier takes two calls: `rifle` of `rifle_parts.glb` at the bone `weapon`, 
 - A node is drawn where the file has it, seen from the file's origin, not from the node's own. So the two nodes of the rifle files need no offset at `weapon` and `magazine`.
 - A file is uploaded once, whatever of it is shown: a node is a run of the indices of the same buffers, with the same texture.
 - A thing has the size of its character's scale. A skinned file that is attached is drawn as it was modelled.
-- The calls are Rust only until A5.
 
 **Not chosen: real objects fixed to a bone.** They would need objects without colliders, links that work in play, an order of removal and a place in the hash: that is G21, large and of high risk. Attachments do not stand in its way.
 
 ### 3.6 The calls
 
-A3 took the names of the Rust side as they are here (`AnimationLayer::Lower`, `Upper` and `Added`); A5 settles those of Luau.
+A3 took the names of the Rust side as they are here (`AnimationLayer::Lower`, `Upper` and `Added`); A5 settled those of Luau.
 
 | Rust (`Tick`) | Luau (`game.`) | |
 |---|---|---|
-| `play_animation(object, clip, AnimationPlay { fade, looped, speed, from_bone, blend }) -> Result<(), Error>`, by default 0.15 s, looped, speed 1, whole body, no mix | `play_animation(object, clip, looped?, speed?, fade?, from_bone?)` | command |
-| `add_animation(object, clip, AnimationAdd { weight, fade, looped, speed, from_bone }) -> Result<(), Error>`, by default all of it, 0.05 s, once, speed 1, whole body | settled in A5, with the mix | command |
+| `play_animation(object, clip, AnimationPlay { fade, looped, speed, from_bone, blend }) -> Result<(), Error>`, by default 0.15 s, looped, speed 1, whole body, no mix | `play_animation(object, clip, looped?, speed?, fade?, from_bone?, blend?, weight?)` | command |
+| `add_animation(object, clip, AnimationAdd { weight, fade, looped, speed, from_bone }) -> Result<(), Error>`, by default all of it, 0.05 s, once, speed 1, whole body | `add_animation(object, clip, looped?, speed?, fade?, from_bone?, weight?)` | command |
 | `stop_animation(object, AnimationLayer, fade) -> bool` | `stop_animation(object, layer?, fade?)` | command |
 | `animation(object, AnimationLayer) -> Option<AnimationState>` (clip, time, length) | `animation(object, layer?)` gives clip, time, length | question |
 | `bone_pose(object, bone) -> Option<Pose>` | `bone_pose(object, bone)` gives position, rotation | question |
@@ -208,6 +207,17 @@ function Main:animation_done(object, layer)
     end
 end
 ```
+
+**As built (A5, 2026-12-26):** seven rows in `game/calls.rs` and the handler `animation_done` in `crates/script/src/handlers.rs`. `crates/script/examples/scripts/soldier.luau` is a soldier who goes in a circle, shoots and reloads while he goes.
+
+- **Arguments beside each other, as in all other calls**, and no table of options: no call takes a table, and what passes between a script and the engine has no named fields. The price is a `nil` for each one that is left out in the middle: `game.play_animation(me, "walk", true, speed, nil, nil, "run", 0.4)`.
+- The first six arguments of `play_animation` and `add_animation` are the same in the same order. What is left out is as in Rust, so `add_animation(me, "shoot")` is once and `play_animation(me, "walk")` a loop.
+- `blend` and `weight` belong together: one without the other is an error, as a forgotten weight would else be a silent 0.
+- A layer is `"lower"`, `"upper"` or `"added"`, in the calls and in the handler. Left out it is `"lower"`. Another word is an error that names the three. `stop_animation` fades for 0.15 s if nothing is said.
+- What gives nothing or false in Rust does so here: `bone_pose` for a bone that there is not, `stop_animation` for a fade below 0. Turns are in degrees, as `pose` has them.
+- `animation_done` comes after `timer` and before `tick`, in the step in which a game in Rust hears of it.
+- **The end of a clip is not lost while the script is stopped by an error**; it hears of it once it is repaired, as of a timer. Else the `busy` of the example above would stay true for ever.
+- `attach` can read the disk, so its time is not the script's. `play_animation` reads nothing: a file with bones is read when its object comes into the level.
 
 ### 3.7 Cost, and the GT 640
 

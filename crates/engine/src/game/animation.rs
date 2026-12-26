@@ -116,6 +116,19 @@ pub enum AnimationLayer {
     Added,
 }
 
+impl AnimationLayer {
+    pub const ALL: [Self; 3] = [Self::Lower, Self::Upper, Self::Added];
+
+    /// Its name, for a script or a file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Lower => "lower",
+            Self::Upper => "upper",
+            Self::Added => "added",
+        }
+    }
+}
+
 /// What a layer plays (`Tick::animation`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AnimationState<'a> {
