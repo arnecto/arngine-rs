@@ -1,7 +1,8 @@
 //! The models of a level: a `RenderLayer` of the engine's own. The GPU data of a file is made
 //! once and its objects are drawn as instances of it, a draw call for each material. A file
 //! that cannot be drawn is a striped box of the size that its objects have. With no model
-//! in the level nothing is set or drawn.
+//! in the level nothing is set or drawn. What bones move has pipelines and buffers of its own
+//! (`skinning`), made when the first such model is shown.
 
 use std::sync::Arc;
 
@@ -10,11 +11,14 @@ use glam::{Mat4, Vec3};
 use super::mesh::{
     FLOATS_PER_INSTANCE, INSTANCE_LAYOUT, Mesh, VERTEX_LAYOUT, box_mesh, instance_buffer,
 };
+use super::skinning::{Poses, Skinning};
 use super::{LitPipeline, RenderLayer, SceneRenderer, ShadowMap, Stage};
 use crate::gpu::Gpu;
+use crate::log;
 use crate::model_library::{Geometry, ModelLibrary, Part};
 use crate::model_object;
 use crate::object::{ModelRef, Values};
+use crate::rig::ShownPose;
 use crate::scene::SceneObject;
 use crate::stats::DrawCount;
 use crate::texture::{self, ImageRgba8};
@@ -23,22 +27,36 @@ use crate::world::{ObjectId, World};
 /// The file of the models' shader in `assets/shaders/`, joined after the scene's.
 pub(crate) const SHADER_FILE: &str = "model.wgsl";
 
-const UV_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+pub(super) const UV_LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
     array_stride: (2 * size_of::<f32>()) as wgpu::BufferAddress,
     step_mode: wgpu::VertexStepMode::Vertex,
     attributes: &wgpu::vertex_attr_array![7 => Float32x2],
 };
 
-struct Pipelines {
-    main: wgpu::RenderPipeline,
-    near_shadow: wgpu::RenderPipeline,
-    far_shadow: wgpu::RenderPipeline,
+pub(super) struct Pipelines {
+    pub(super) main: wgpu::RenderPipeline,
+    pub(super) near_shadow: wgpu::RenderPipeline,
+    pub(super) far_shadow: wgpu::RenderPipeline,
+}
+
+impl Pipelines {
+    /// The one for a stage; `None` where no model is drawn.
+    fn of(&self, stage: Stage) -> Option<&wgpu::RenderPipeline> {
+        match stage {
+            Stage::Shadow(ShadowMap::Near) => Some(&self.near_shadow),
+            Stage::Shadow(ShadowMap::Far) => Some(&self.far_shadow),
+            Stage::Opaque => Some(&self.main),
+            Stage::Transparent => None,
+        }
+    }
 }
 
 /// The GPU data of one part.
 struct GpuPart {
     mesh: Mesh,
     uvs: wgpu::Buffer,
+    /// What moves each vertex; `None` in a part that no bone moves.
+    influences: Option<wgpu::Buffer>,
     material: wgpu::BindGroup,
 }
 
@@ -55,6 +73,8 @@ struct Slot {
     instances: wgpu::Buffer,
     capacity: usize,
     count: u32,
+    /// Of the instances, in their order, if the file has bones.
+    poses: Option<Poses>,
 }
 
 pub(crate) struct ModelLayer {
@@ -64,6 +84,13 @@ pub(crate) struct ModelLayer {
     /// Built by `load_shader`, put to use by `use_shader`.
     pending: Option<Pipelines>,
     pipelines: Option<Pipelines>,
+    /// There once a skinned model was shown.
+    skinning: Option<Skinning>,
+    /// As the two above, for the skinned parts. Without them those are drawn as modelled.
+    pending_skinned: Option<Pipelines>,
+    skinned: Option<Pipelines>,
+    /// Room to work out poses in.
+    placed: Vec<Mat4>,
 }
 
 impl ModelLayer {
@@ -116,6 +143,10 @@ impl ModelLayer {
             slots: Vec::new(),
             pending: None,
             pipelines: None,
+            skinning: None,
+            pending_skinned: None,
+            skinned: None,
+            placed: Vec::new(),
         }
     }
 
@@ -136,6 +167,11 @@ impl ModelLayer {
                 far_shadow: shader.shadow("model far shadow pipeline", ShadowMap::Far, None),
             }
         })?;
+        // Both or neither: the shader of the models is part of the other.
+        self.pending_skinned = match &self.skinning {
+            Some(skinning) => Some(skinning.pipelines(renderer, &self.materials)?),
+            None => None,
+        };
         self.pending = Some(built);
         Ok(())
     }
@@ -144,21 +180,41 @@ impl ModelLayer {
         if let Some(built) = self.pending.take() {
             self.pipelines = Some(built);
         }
+        if let Some(built) = self.pending_skinned.take() {
+            self.skinned = Some(built);
+        }
+    }
+
+    /// Makes what skinned models are drawn with, for the first of them. If the shader is
+    /// broken just then, they stay as modelled until it is mended and read again.
+    fn begin_skinning(&mut self, renderer: &SceneRenderer) {
+        let skinning = Skinning::new(renderer.gpu());
+        match skinning.pipelines(renderer, &self.materials) {
+            Ok(built) => self.skinned = Some(built),
+            Err(error) => log::error("renderer", format_args!("{error}")),
+        }
+        self.skinning = Some(skinning);
     }
 
     /// Brings the instances up to date with `objects`, reading and uploading the files that
-    /// are new. Those of `highlight` are shown as selected. Allocates nothing once the files
-    /// are there and the buffers are large enough.
+    /// are new. Those of `highlight` are shown as selected, those of `shown` in that pose, and
+    /// other skinned models as their file has them. Allocates nothing once the files are there
+    /// and the buffers are large enough.
     pub(crate) fn prepare<'a>(
         &mut self,
-        gpu: &Gpu,
+        renderer: &SceneRenderer,
         library: &mut ModelLibrary,
         objects: impl Iterator<Item = &'a SceneObject>,
         world: &World,
         highlight: &[ObjectId],
+        shown: &[(ObjectId, ShownPose)],
     ) {
+        let gpu = renderer.gpu();
         for slot in &mut self.slots {
             slot.data.clear();
+            if let Some(poses) = &mut slot.poses {
+                poses.clear();
+            }
         }
         for object in objects {
             let values = &object.object.values;
@@ -166,11 +222,15 @@ impl ModelLayer {
                 continue;
             };
             let loaded = library.load(&model.path);
+            let geometry = loaded.geometry.as_ref().ok();
+            let rig = geometry.and_then(|geometry| geometry.rig.as_ref());
+            if rig.is_some() && self.skinning.is_none() {
+                self.begin_skinning(renderer);
+            }
             let found = self.slots.iter().position(|slot| slot.path == model.path);
             let index = match found {
                 Some(index) if self.slots[index].serial == loaded.serial => index,
                 _ => {
-                    let geometry = loaded.geometry.as_ref().ok();
                     let parts = self.upload(gpu, geometry);
                     let slot = Slot {
                         path: model.path.clone(),
@@ -181,6 +241,9 @@ impl ModelLayer {
                         instances: instance_buffer(gpu, "model instances", 1),
                         capacity: 1,
                         count: 0,
+                        poses: rig
+                            .zip(self.skinning.as_ref())
+                            .map(|(rig, skinning)| skinning.poses(gpu, rig.joints())),
                     };
                     match found {
                         // The instances of this frame stay.
@@ -204,6 +267,10 @@ impl ModelLayer {
                 f32::from(u8::from(highlight.contains(&object.id)) + 2 * u8::from(slot.broken));
             slot.data.extend_from_slice(&transform.to_cols_array());
             slot.data.extend_from_slice(&[1.0, 1.0, 1.0, code]);
+            if let (Some(poses), Some(rig)) = (&mut slot.poses, rig) {
+                let pose = shown.iter().find(|(id, _)| *id == object.id);
+                poses.add(rig, pose.map(|&(_, pose)| pose), &mut self.placed);
+            }
         }
         for slot in &mut self.slots {
             let count = slot.data.len() / FLOATS_PER_INSTANCE;
@@ -217,6 +284,9 @@ impl ModelLayer {
             }
             gpu.queue
                 .write_buffer(&slot.instances, 0, bytemuck::cast_slice(&slot.data));
+            if let (Some(poses), Some(skinning)) = (&mut slot.poses, &self.skinning) {
+                poses.write(gpu, skinning);
+            }
         }
     }
 
@@ -228,7 +298,8 @@ impl ModelLayer {
             let uvs = vec![0.0; vertices.len() / 3];
             return vec![GpuPart {
                 mesh: Mesh::new(gpu, (vertices, indices)),
-                uvs: vertex_buffer(gpu, &uvs),
+                uvs: vertex_buffer(gpu, bytemuck::cast_slice(&uvs)),
+                influences: None,
                 material: self.material(gpu, [1.0; 4], &white),
             }];
         };
@@ -239,7 +310,8 @@ impl ModelLayer {
             .collect();
         let part = |part: &Part| GpuPart {
             mesh: Mesh::new(gpu, (part.vertices.clone(), part.indices.clone())),
-            uvs: vertex_buffer(gpu, &part.uvs),
+            uvs: vertex_buffer(gpu, bytemuck::cast_slice(&part.uvs)),
+            influences: (!part.influences.is_empty()).then(|| vertex_buffer(gpu, &part.influences)),
             material: self.material(
                 gpu,
                 part.colour,
@@ -293,15 +365,15 @@ fn transform(pose: crate::base::Pose, values: &Values, broken: Option<&ModelRef>
     placed * Mat4::from_translation((low + high) * 0.5) * Mat4::from_scale(half)
 }
 
-fn vertex_buffer(gpu: &Gpu, data: &[f32]) -> wgpu::Buffer {
+/// Vertex data beside that of the mesh.
+fn vertex_buffer(gpu: &Gpu, data: &[u8]) -> wgpu::Buffer {
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("model texture coordinates"),
-        size: size_of_val(data) as wgpu::BufferAddress,
+        label: Some("model vertices"),
+        size: data.len() as wgpu::BufferAddress,
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    gpu.queue
-        .write_buffer(&buffer, 0, bytemuck::cast_slice(data));
+    gpu.queue.write_buffer(&buffer, 0, data);
     buffer
 }
 
@@ -346,27 +418,55 @@ fn texture_view(gpu: &Gpu, image: &ImageRgba8) -> wgpu::TextureView {
 
 impl RenderLayer for ModelLayer {
     fn draw(&self, stage: Stage, pass: &mut wgpu::RenderPass<'_>, counted: &mut DrawCount) {
-        let Some(pipelines) = &self.pipelines else {
+        let Some(still) = self.pipelines.as_ref().and_then(|all| all.of(stage)) else {
             return;
         };
-        let (pipeline, textured) = match stage {
-            Stage::Shadow(ShadowMap::Near) => (&pipelines.near_shadow, false),
-            Stage::Shadow(ShadowMap::Far) => (&pipelines.far_shadow, false),
-            Stage::Opaque => (&pipelines.main, true),
-            Stage::Transparent => return,
-        };
-        let mut set = false;
+        let skinned = self.skinned.as_ref().and_then(|all| all.of(stage));
+        let textured = stage == Stage::Opaque;
+        // Which of the two is set.
+        let mut set = None;
         for slot in self.slots.iter().filter(|slot| slot.count > 0) {
-            if !std::mem::replace(&mut set, true) {
-                pass.set_pipeline(pipeline);
+            let bending = slot.poses.as_ref().zip(skinned);
+            let bends = bending.is_some();
+            let parts = |bent: bool| {
+                let is_bent = move |part: &GpuPart| bends && part.influences.is_some();
+                slot.parts.iter().filter(move |part| is_bent(part) == bent)
+            };
+            if parts(false).next().is_some() {
+                if set.replace(false) != Some(false) {
+                    pass.set_pipeline(still);
+                }
+                pass.set_vertex_buffer(1, slot.instances.slice(..));
             }
-            pass.set_vertex_buffer(1, slot.instances.slice(..));
-            for part in &slot.parts {
+            for part in parts(false) {
                 if textured {
                     pass.set_bind_group(2, &part.material, &[]);
                     pass.set_vertex_buffer(2, part.uvs.slice(..));
                 }
                 part.mesh.draw(pass, counted, 0..slot.count);
+            }
+            let Some((poses, pipeline)) = bending else {
+                continue;
+            };
+            if set.replace(true) != Some(true) {
+                pass.set_pipeline(pipeline);
+            }
+            for (instances, group) in poses.draws(slot.count as usize) {
+                // The shader counts the instances of a draw from 0.
+                let bytes = FLOATS_PER_INSTANCE * size_of::<f32>();
+                let first = (instances.start * bytes) as wgpu::BufferAddress;
+                pass.set_vertex_buffer(1, slot.instances.slice(first..));
+                pass.set_bind_group(3, group, &[]);
+                for part in parts(true) {
+                    if let Some(influences) = &part.influences {
+                        pass.set_vertex_buffer(2, influences.slice(..));
+                    }
+                    if textured {
+                        pass.set_bind_group(2, &part.material, &[]);
+                        pass.set_vertex_buffer(3, part.uvs.slice(..));
+                    }
+                    part.mesh.draw(pass, counted, 0..instances.len() as u32);
+                }
             }
         }
     }

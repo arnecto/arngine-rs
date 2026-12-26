@@ -1949,3 +1949,28 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - Main session, after review: normals and texture coordinates are now counted before they are read, as joints and weights are, so that a long accessor cannot be read again for every primitive.
 - AI-agent mistakes (metric 9): the first version re-exported the new types, which the compiler reported as unused; `read_influences` returned a type that clippy calls too complex; a 150 s limit set on clippy killed it in the middle of the first Luau build, so it had to be run again.
 - Verification: the baked geometry of the 14 shipped models has the same hash before and after (a temporary test, removed). fmt and clippy (with and without default features) are clean; `cargo test --release --workspace`: 898 passed, 0 failed, 1 ignored, no recorded hash changed. The checks were run again after the review with the same numbers. Not verified: the editor, the GT 640.
+
+## 2026-12-26 - animations A2, drawing a skinned model in a pose - delegated to an Opus agent
+- Done: a model with a skin is bent in the vertex shader, in the main pass and in both shadow passes (`PLAN_ANIMATION.md` 3.2). New: `rig.rs` (a pose from a clip and a time, plain numbers), `render/skinning.rs`, `game/pose.rs`, three shader files, the program `crates/engine/examples/characters.rs`. Still models keep their pipelines and buffers; pipelines for skinned ones are built when the first is shown, and take part in the hot reload from then on.
+- Choices: storage buffer and uniform buffer share all code but one small shader file each; characters of one file are one draw a material with the first, one for each 37 characters with the second. A character without a pose, or with a shader that is broken when the first one appears, is drawn as modelled. Weights are bytes that add up to exactly 255, so nothing shrinks. `module::game::show_pose` sets a pose; it changes pictures only, is no part of the game API and goes with A3.
+- `VERTEX_STORAGE`: yes on the laptop (Intel UHD, i3-N305) with Vulkan, DX12 and GL. Every program now logs it, and the size of the picture in pixels. In wgpu 30.0.2 only the GL backend can lack it, so with Vulkan or DX12 the GT 640 will have it; to be seen in its log. `ARNGINE_NO_VERTEX_STORAGE=1` forces the uniform way.
+- Metrics recorded: `characters --measure`, laptop, Vulkan, vsync off, 1600 x 900 pixels, `run`, in the arena, soldiers and raiders in turn without rifles, 600 frames a run without the first 30, three runs. Frame time in ms, average of the runs' averages (and the worst single frame of all):
+
+| Characters | Still models | Bones, storage | Bones, uniform |
+|---|---|---|---|
+| 0 | 9.8 (17.5) | | |
+| 1 | 10.1 (13.6) | 10.7 (17.6) | 10.1 (14.7) |
+| 10 | 11.6 (15.0) | 12.0 (17.9) | 11.7 (15.3) |
+| 20 | 13.3 (17.6) | 13.9 (17.7) | 14.1 (17.3) |
+
+- The same run repeated differs by up to 1 ms, so for 1 and 10 characters the cost of bending is lost in the noise; for 20 it is about 0.7 ms. Storage and uniform cannot be told apart.
+- Borrow-checker redesigns (metric 7): none; a closure that returned a reference had to be written out. `unsafe` added: none. New crates: none.
+- Panics, crashes, failures (metric 8): none.
+- AI-agent mistakes (metric 9): the first `cargo check` was started although `tasklist` had just shown a build of another session (the two commands were joined without a condition), against the rule of one build at a time; after that a script waited for a free moment. The first version of the drawing loop was needlessly tangled and was rewritten before it ran. A needless `mut` in a test was found by clippy.
+- A test of `cars` that lists the watched shader files failed on the three new ones; its list was extended.
+- Verification (Windows, laptop). Ten pictures before and after, compared byte by byte: the car scene at three times, a head-on crash, the arena twice, still models, a map and the sphere demo are the same. The rigged characters without a clip differ from A1 in 77 of 2.8 million bytes, by 1. Against Blender 5.3, which read the same two files: all vertices of `run` (frames 3 and 13), `reload` (40) and `death` (42), as the CPU bends them with the bytes of the shader, lie within 0.42 mm; a frame of `run` later the difference is up to 160 mm. Pictures looked at: `run` and the end of `death` from the front and the side, 60 soldiers in both shadow maps, 20 characters in the arena. Storage and uniform give the same bytes, also for 60 soldiers in two draws; DX12 draws both ways too, GL ran both ways without errors (it cannot save pictures).
+- Hot reload in a window: three broken shader files, one after another, each one error line and the last good picture; mended, they load. Broken from the start: one error line and the modelled pose, right again after mending. Resize, minimize and close in both ways: exit 0.
+- fmt, clippy `-D warnings` with and without default features, `cargo test --release --workspace`: 910 passed, 0 failed, 1 ignored, no recorded hash changed; `slice --car --frames 120` exits 0.
+- Not verified: the GT 640 (a copy without Rust is ready: `characters.exe --measure`), Linux, an adapter that truly lacks storage buffers in the vertex shader, rifles in the hands (A4).
+- Seen on the way, not touched: with the arena as a plain still model, stripes of shadow on its floor in the far shadow map; they were there before.
+- Main session, after review: fmt, clippy (both), 910 tests and `slice --car --frames 120` run again with the same result; `characters --measure` run again from a copy outside the repository: 10 characters 12.0 ms (bones) against 11.8 ms (still). The package for the GT 640 was rebuilt from the final code into `target/gt640` (not in git).

@@ -599,3 +599,45 @@ fn an_own_effect_file_is_emitted_read_again_and_changes_no_run() {
     assert_eq!(watch(&mut scene, 120).0.into_iter().max(), Some(0));
     std::fs::remove_dir_all(&folder).expect("removed");
 }
+
+#[test]
+fn a_shown_pose_is_a_picture_only_and_goes_with_its_object() {
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut scene = Scene::new();
+    scene.set_assets(Some(assets));
+    let spawn = |scene: &mut Scene, file: &str, x: f32, movable: bool| {
+        let spawn = crate::game::ModelSpawn {
+            movable,
+            ..crate::game::ModelSpawn::at(pose(x))
+        };
+        scene.spawn_model(file, &spawn).expect("it is there")
+    };
+    // One that falls, so that the hash has something in it.
+    let soldier = spawn(&mut scene, "models/soldier_rigged.glb", 0.0, true);
+    let raider = spawn(&mut scene, "models/raider_rigged.glb", 4.0, false);
+    let still = spawn(&mut scene, "models/crate.glb", 8.0, false);
+    let hash = scene.state_hash();
+
+    scene.show_pose(soldier, "run", 0.2).expect("it has one");
+    scene.show_pose(raider, "death", 9.0).expect("it has one");
+    scene.show_pose(soldier, "walk", 0.4).expect("it has one");
+    let shown: Vec<_> = scene.runtime.shown().iter().map(|(id, _)| *id).collect();
+    assert_eq!(shown, [soldier, raider]);
+    assert_eq!(scene.runtime.shown()[0].1.time, 0.4);
+    assert_eq!(scene.state_hash(), hash);
+
+    let mut refused = |id, clip: &str, time, part: &str| {
+        let error = scene.show_pose(id, clip, time).expect_err(part);
+        assert!(error.contains(part), "{error}");
+    };
+    refused(soldier, "swim", 0.0, "\"swim\", only: idle, ");
+    refused(soldier, "run", f32::NAN, "no number");
+    refused(still, "run", 0.0, "no bones");
+    assert_eq!(scene.runtime.shown().len(), 2);
+
+    assert!(scene.despawn(raider));
+    assert_eq!(scene.runtime.shown().len(), 1);
+    assert!(scene.show_pose(raider, "run", 0.0).is_err());
+    scene.reset();
+    assert!(scene.runtime.shown().is_empty());
+}

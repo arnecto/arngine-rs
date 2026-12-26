@@ -1,6 +1,6 @@
 // The models of a level (`render/models.rs`), joined after `scene.wgsl`: a mesh with a base
 // colour and its texture, lit and shadowed like the rest of the scene. Their shadows are
-// drawn by `vs_shadow` and `vs_shadow_far` of the scene.
+// drawn by `vs_shadow` and `vs_shadow_far` of the scene. `skinned.wgsl` has what bones move.
 //
 // The `a` of an instance's colour is a code: 0 a model as it is, 1 selected in the editor,
 // 2 the box that stands for a file that cannot be drawn, 3 that box, selected.
@@ -24,6 +24,10 @@ struct ModelOutput {
 
 @vertex
 fn vs_model(in: VertexInput, inst: InstanceInput, @location(7) uv: vec2<f32>) -> ModelOutput {
+    return model_vertex(in, inst, uv);
+}
+
+fn model_vertex(in: VertexInput, inst: InstanceInput, uv: vec2<f32>) -> ModelOutput {
     let base = placed(in, inst);
     var out: ModelOutput;
     out.clip_position = base.clip_position;

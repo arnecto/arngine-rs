@@ -1,6 +1,7 @@
 //! A whole glTF 2.0 model (`.gltf` or `.glb`) as engine data: the node tree of the default
 //! (or first) scene, its meshes, materials, base colour textures, skin, animation clips and
-//! bounds. +y is up and lengths are metres, as in glTF. Nothing here draws or plays.
+//! bounds. +y is up and lengths are metres, as in glTF. Nothing here draws or plays; `rig`
+//! makes poses of the skin and the clips.
 //!
 //! A file is untrusted input: loading never panics and never runs without bound. The `gltf`
 //! crate only splits the GLB container, reads the JSON and decodes data URIs and images;
@@ -29,8 +30,8 @@ use gltf::json;
 
 use crate::texture::ImageRgba8;
 
-use animation::Clip;
-use skin::Skin;
+pub(crate) use animation::{Clip, JointTracks, Track};
+pub(crate) use skin::Skin;
 
 /// The largest model file, and the largest file it refers to: far above a detailed model
 /// with its textures, small enough to hold in memory twice.

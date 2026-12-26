@@ -85,6 +85,8 @@ The box of a rigged file is that of the pose it was modelled in. It serves picki
 - 36 joints are 1.7 KB a character; 32 characters are 55 KB a frame.
 - Shader and buffers are made the first time a level has a skinned model. A level without one costs nothing more.
 
+**As built (A2, 2026-12-26):** `rig.rs` makes a pose of a clip and a time, `render/skinning.rs` has the pipelines and the poses, `skinned.wgsl` the shader; `skinned_storage.wgsl` and `skinned_uniform.wgsl` differ only in how the poses are declared. The poses begin with a header of 16 bytes that holds the number of joints. The uniform way draws as many characters at once as fit into 64 KB, 37 of ours, not 32. The environment variable `ARNGINE_NO_VERTEX_STORAGE` forces it on any computer. Until A3 a pose is set with `module::game::show_pose`, which is no part of the game API and is replaced by `play_animation`. A mesh without a skin in a file with one stays where it was modelled.
+
 **Why storage and not uniform:** a uniform block holds 64 KB, about 37 such characters, and wants a fixed size in the shader. The default limits, which the engine already asks for and the GT 640 already grants, include storage buffers. Whether its driver allows them **in the vertex shader** is a separate flag (`VERTEX_STORAGE`); the first task of A2 is to log it. If it is missing, the uniform way is used: same code, 32 characters a draw.
 
 Not chosen:

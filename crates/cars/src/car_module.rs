@@ -1105,7 +1105,15 @@ pub(crate) mod tests {
         let list = app().watch_list();
         assert_eq!(
             list.shaders,
-            ["scene.wgsl", "car.wgsl", "model.wgsl", "particle.wgsl"]
+            [
+                "scene.wgsl",
+                "car.wgsl",
+                "model.wgsl",
+                "skinned.wgsl",
+                "skinned_storage.wgsl",
+                "skinned_uniform.wgsl",
+                "particle.wgsl"
+            ]
         );
         let files = WatchedFiles::new(Path::new("assets"), &list);
         for (index, car_type) in CarType::all().enumerate() {

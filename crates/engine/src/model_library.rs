@@ -1,5 +1,6 @@
 //! The model files that the objects of a level show, each read once: the triangles of a model
-//! as its nodes place them, one part for each material, ready to upload. A file that cannot
+//! as its nodes place them, one part for each material, ready to upload. Skinned meshes are
+//! parts of their own, in the frame in which their bones take them (`rig`). A file that cannot
 //! be used is remembered as that, with one line in the log. No GPU types.
 
 use std::collections::BTreeMap;
@@ -18,14 +19,17 @@ use crate::model::{self, Model};
 use crate::model_collider::ColliderKind;
 use crate::model_object;
 use crate::object::ModelRef;
+use crate::rig::{Rig, influence};
 use crate::texture::ImageRgba8;
 
-/// The triangles of one material.
+/// The triangles of one material, skinned or not.
 #[derive(Debug, Default)]
 pub(crate) struct Part {
     /// Position and normal of each vertex, in the frame of the model.
     pub(crate) vertices: Vec<f32>,
     pub(crate) uvs: Vec<f32>,
+    /// `rig::influence` of each vertex; empty in a part that no bone moves.
+    pub(crate) influences: Vec<u8>,
     pub(crate) indices: Vec<u32>,
     /// Linear RGBA.
     pub(crate) colour: [f32; 4],
@@ -50,6 +54,8 @@ pub(crate) struct Geometry {
     pub(crate) images: Vec<ImageRgba8>,
     /// Minimum and maximum corner of what is drawn.
     pub(crate) bounds: [Vec3; 2],
+    /// What moves the skinned parts; there if the file has a skin.
+    pub(crate) rig: Option<Rig>,
     /// `None`: what is drawn is also what collides.
     pub(crate) collision: Option<Collision>,
     /// The start points and zones of a map.
@@ -197,8 +203,10 @@ pub(crate) fn read(file: Option<&Path>) -> Result<Geometry, String> {
     bake(model)
 }
 
-/// The meshes of `model` where its nodes put them, joined by material.
-fn bake(model: Model) -> Result<Geometry, String> {
+/// The meshes of `model` where its nodes put them, joined by material. In a file with a skin
+/// a mesh that is not skinned stays where its node was modelled, whatever a clip does.
+fn bake(mut model: Model) -> Result<Geometry, String> {
+    let rig = Rig::take(&mut model);
     let bounds = model.bounds.ok_or(match model.collision_bounds {
         Some(_) => {
             "all its meshes are called `col_...`, which are not drawn: nothing is left to see"
@@ -209,7 +217,7 @@ fn bake(model: Model) -> Result<Geometry, String> {
         bounds: [bounds.min, bounds.max],
         ..Collision::default()
     });
-    let mut parts: BTreeMap<Option<usize>, Part> = BTreeMap::new();
+    let mut parts: BTreeMap<(Option<usize>, bool), Part> = BTreeMap::new();
     let mut world: Vec<Mat4> = Vec::with_capacity(model.nodes.len());
     for node in &model.nodes {
         let placed = node
@@ -219,7 +227,7 @@ fn bake(model: Model) -> Result<Geometry, String> {
         let Some(mesh) = node.mesh.and_then(|mesh| model.meshes.get(mesh)) else {
             continue;
         };
-        // A skinned mesh is drawn as it was modelled.
+        // A skinned mesh stays in its own frame.
         let placed = node.mesh_placement(placed);
         if node.only_collides()
             && let Some(collision) = &mut collision
@@ -236,14 +244,16 @@ fn bake(model: Model) -> Result<Geometry, String> {
         }
         let turn = Mat3::from_mat4(placed).inverse().transpose();
         for primitive in &mesh.primitives {
-            let part = parts.entry(primitive.material).or_insert_with(|| {
-                let material = primitive.material.and_then(|m| model.materials.get(m));
-                Part {
-                    colour: material.map_or([1.0; 4], |m| m.base_color),
-                    image: material.and_then(|m| m.base_color_texture),
-                    ..Part::default()
-                }
-            });
+            let part = parts
+                .entry((primitive.material, node.skinned))
+                .or_insert_with(|| {
+                    let material = primitive.material.and_then(|m| model.materials.get(m));
+                    Part {
+                        colour: material.map_or([1.0; 4], |m| m.base_color),
+                        image: material.and_then(|m| m.base_color_texture),
+                        ..Part::default()
+                    }
+                });
             // Positions and normals take six floats a vertex.
             let first = (part.vertices.len() / 6) as u32;
             for (position, normal) in primitive.positions.iter().zip(&primitive.normals) {
@@ -253,6 +263,11 @@ fn bake(model: Model) -> Result<Geometry, String> {
                 part.vertices.extend_from_slice(&normal.to_array());
             }
             part.uvs.extend(primitive.uvs.iter().flatten());
+            if node.skinned {
+                let influences = primitive.joints.iter().zip(&primitive.weights);
+                part.influences
+                    .extend(influences.flat_map(|(&joints, &weights)| influence(joints, weights)));
+            }
             part.indices
                 .extend(primitive.indices.iter().map(|index| first + index));
         }
@@ -260,6 +275,7 @@ fn bake(model: Model) -> Result<Geometry, String> {
     Ok(Geometry {
         #[cfg(feature = "editor")]
         markers: Markers::of(&model.nodes, &world),
+        rig,
         collision,
         parts: parts
             .into_values()
@@ -292,6 +308,20 @@ mod tests {
         assert_eq!(geometry.parts.len(), 1);
         assert_eq!(geometry.parts[0].indices.len(), 36);
         assert_eq!(geometry.images.len(), 1);
+        assert!(geometry.rig.is_none() && geometry.parts[0].influences.is_empty());
+    }
+
+    #[test]
+    fn a_character_has_bones_and_eight_bytes_for_each_vertex() {
+        let mut library = ModelLibrary::new(Some(assets()));
+        let loaded = library.load(&"models/soldier_rigged.glb".into());
+        let geometry = loaded.geometry.as_ref().expect("it loads");
+        let rig = geometry.rig.as_ref().expect("bones");
+        assert_eq!((rig.joints(), rig.clip_names().count()), (36, 7));
+        let [part] = &geometry.parts[..] else {
+            panic!("one mesh of one material");
+        };
+        assert_eq!(part.vertices.len() / 6 * 8, part.influences.len());
     }
 
     #[test]

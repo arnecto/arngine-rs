@@ -153,12 +153,26 @@ impl SceneShader<'_> {
         map: ShadowMap,
         cull: Option<wgpu::Face>,
     ) -> wgpu::RenderPipeline {
-        let layout =
-            self.pipeline_layout("shadow pipeline layout", &[Some(&self.layouts.uniforms)]);
         let entry_point = match map {
             ShadowMap::Near => "vs_shadow",
             ShadowMap::Far => "vs_shadow_far",
         };
+        self.depth_only(label, &[], entry_point, &MESH_BUFFERS, cull)
+    }
+
+    /// A pipeline that draws into a shadow map with a vertex stage of its own. It gets the
+    /// engine's group 0 and then `groups`, which begin at 1.
+    pub(super) fn depth_only(
+        &self,
+        label: &str,
+        groups: &[Option<&wgpu::BindGroupLayout>],
+        entry_point: &str,
+        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+        cull: Option<wgpu::Face>,
+    ) -> wgpu::RenderPipeline {
+        let mut all = vec![Some(&self.layouts.uniforms)];
+        all.extend_from_slice(groups);
+        let layout = self.pipeline_layout("shadow pipeline layout", &all);
         let mut depth = depth_state();
         depth.bias.slope_scale = SHADOW_SLOPE_BIAS;
         self.device
@@ -169,7 +183,7 @@ impl SceneShader<'_> {
                     module: &self.module,
                     entry_point: Some(entry_point),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &MESH_BUFFERS,
+                    buffers,
                 },
                 primitive: wgpu::PrimitiveState {
                     cull_mode: cull,

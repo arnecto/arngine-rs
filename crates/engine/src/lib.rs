@@ -53,6 +53,7 @@ mod placement;
 mod profile;
 mod random;
 mod render;
+mod rig;
 mod scene;
 mod shader;
 mod shadow;
