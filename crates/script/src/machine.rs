@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use engine::Error;
 use engine::calls::CallValue;
 use mlua::chunk::{ChunkMode, Compiler};
+use mlua::state::{GcIncParams, GcMode};
 use mlua::{Function as LuaFunction, LightUserData, Lua, LuaOptions, MultiValue, Table};
 
 use crate::error::{ENGINE_CHUNK, ErrorKind, ScriptError, text_of};
@@ -209,6 +210,7 @@ impl Machine {
         lua.set_type_metatable::<LightUserData>(Some(ids));
 
         reserve(&lua)?;
+        collect_early(&lua);
 
         let shared = Rc::new(Shared::default());
         let time_up = TimeUp::default();
@@ -593,6 +595,14 @@ fn arguments(args: &MultiValue) -> Result<Vec<CallValue>, String> {
         })
     };
     args.iter().enumerate().map(convert).collect()
+}
+
+/// Luau picks the moment to clear garbage away by the clock, so on a busy computer it begins
+/// late. With its own goal, twice what is in use, a script that holds half of what is allowed
+/// then runs into the limit now and then. With this goal there is room to be late in.
+fn collect_early(lua: &Lua) {
+    let params = GcIncParams::default().goal(130).step_multiplier(300);
+    lua.gc_set_mode(GcMode::Incremental(params));
 }
 
 /// `mlua` takes a piece of memory for each function of Rust that is running and keeps it for

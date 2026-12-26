@@ -2060,3 +2060,9 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - Done: `main` (G5, G6, L5, release 0.2.0) merged into the animation branch. Five code files and this journal conflicted; both sides added things and both stay. The state hash takes the walking state of the characters first, then what they play. `docs/SCRIPT_API.md` was written anew.
 - Characters that walk are among the models, so they play clips and hold things without new code; a test now says so.
 - fmt, clippy `-D warnings` with and without default features, `cargo test --release --workspace`: 992 passed, 1 failed, 1 ignored. The failure was `garbage_does_not_use_the_memory_up` of `script` (not changed by the animations): "not enough memory" once, while another session was building; alone it passed five times. The new test was added after that run and passes.
+
+## 2026-12-26 - Unstable memory test (main session)
+
+- `garbage_does_not_use_the_memory_up` failed now and then under load. Cause: Luau picks the start of a collection by the clock (`lgc.cpp`, `getheaptrigger`), and its goal of twice the live size leaves no room when a script holds half of the 64 MB. This could also have stopped a real script. Fix: goal 130, step multiplier 300 (`collect_early` in `machine.rs`).
+- 12 runs at once, 8 rounds: 4 of 96 failed before, 0 of 96 after. The `cost` example shows no change beyond noise (one run each).
+- It makes such a failure much less likely; a script that keeps more than about two thirds of the limit and makes much garbage in one step can still run out.
