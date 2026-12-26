@@ -386,15 +386,43 @@ function Main:ui()
         ui.text(if upright and over then "upright" else "tilted")
         local _, arms = game.pose(state.arms)
         ui.text(`arms: {math.round(arms.y)}`)
+        -- How far the line of the barrel is from the middle of the picture, 3 m ahead.
+        local barrel, from = barrel_of(state.arms)
+        local eye, camera = state.camera.eye, state.camera
+        local off = eye + game.direction(camera.yaw, camera.pitch) * 3 - from
+        ui.text(`off: {math.round(vector.magnitude(vector.cross(off, barrel)) * 100)}`)
     end)
 end
 "#;
 
+/// A number that `SHADOW` shows, by its name.
+fn number(game: &Headless<ScriptGame>, name: &str) -> i32 {
+    let mut lines = shown(game).into_iter();
+    let number = lines.find_map(|t| t.strip_prefix(name)?.strip_prefix(": ")?.parse().ok());
+    number.expect(name)
+}
+
 /// How far the left foot of the body is ahead of the right one, in centimetres.
 fn step(game: &Headless<ScriptGame>) -> i32 {
-    let text = shown(game).into_iter().find(|t| t.starts_with("step: "));
-    let number = text.and_then(|text| text["step: ".len()..].parse().ok());
-    number.expect("a number")
+    number(game, "step")
+}
+
+#[test]
+fn the_barrel_points_to_the_middle_of_the_picture_of_the_bodycam() {
+    let numbers = [("SPAWN_DELAY", "1000"), ("AT_ONCE", "0")];
+    let mut game = play_with(&[&numbers[..], &[("SENSITIVITY", "1")]].concat(), SHADOW);
+    // Ahead, nearly straight down and nearly straight up.
+    for up in [0.0, -85.0, 170.0, 10.0] {
+        game.look(ME, 0.0, up);
+        game.steps(60);
+        let off = number(&game, "off");
+        assert!(off <= 5, "{up}: {off}");
+    }
+    // The plain view holds it at the shoulder, straight ahead.
+    game.look(ME, 0.0, -85.0);
+    hold(&mut game, "bodycam", 1);
+    game.steps(60);
+    assert!(number(&game, "off") > 10, "{:?}", shown(&game));
 }
 
 #[test]
@@ -407,7 +435,7 @@ fn the_shadow_of_the_player_is_an_upright_soldier_who_does_what_the_player_does(
     // Down at the feet: the arms go with the view, the body does not.
     game.look(ME, 0.0, -80.0);
     game.steps(30);
-    assert!(sees(&game, "arms: -80"), "{:?}", shown(&game));
+    assert!(number(&game, "arms") < -70, "{:?}", shown(&game));
     assert!(sees(&game, "upright"), "{:?}", shown(&game));
     assert!((step(&game) - stands).abs() <= 1);
 

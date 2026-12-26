@@ -37,8 +37,9 @@ stop your shots and theirs.
   runs with your steps, and aims, shoots and reloads when you do.
 - You see it through a small camera that you wear: a wide lens, dark corners, noise, less colour, a
   smear while you turn. It sinks and swings with your steps, leans when you walk to the side, jumps
-  with each shot and shakes when you are hit; the rifle stays a little behind your turns. B shows the
-  plain picture. The camera never lies about your aim: a shot goes to the middle of the picture as
+  with each shot and shakes when you are hit; the rifle stays a little behind your turns. The rifle
+  is held low in front of you: it comes from below, near the middle, and points to where you aim. B
+  shows the plain picture, with the rifle at your shoulder on the right. The camera never lies about your aim: a shot goes to the middle of the picture as
   you see it, so wait for the kick to be over, or aim lower.
 
 All of this is in `scripts/main.luau`: `animate` picks the clips of a raider, `fall` lets him fall,
@@ -66,6 +67,7 @@ of the picture are the engine's `game.set_screen_effect`.
 | `grain = 0.35,` | `1` | a very noisy camera; the lines around it are the other effects |
 | `local BOB = 0.035` | `0` | your steps no longer move the camera up and down |
 | `local KICK = 0.9` | `3` | a rifle that is hard to hold |
+| `bodycam = { ahead = 0.36, right = 0.05,` | `right = 0.12` | the rifle is held farther to the right; the lines around it are the other holds |
 
 Numbers that begin something, such as `HEALTH`, count from the next start on.
 
@@ -83,5 +85,5 @@ Numbers that begin something, such as `HEALTH`, count from the next start on.
 - The smear of the bodycam also takes the rifle, which turns with you and would stay sharp in a real
   camera.
 - After "Play again" the bodycam is as `BODYCAM` says, whatever B was before.
-- The rifle goes into a wall that you stand right in front of.
+- The rifle goes into a wall that you stand right in front of, with the bodycam from about a metre on.
 - There is no sound of its own for a shot: the sounds are those of the engine's cars.

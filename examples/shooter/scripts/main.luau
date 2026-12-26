@@ -90,11 +90,17 @@ local RUN, RUN_ROUNDS = 3.2, 1.5
 local RELOAD_CLIP = 3         -- the seconds of the clip `reload`
 
 -- Your view. You see the arms of the soldier as he aims, placed so that the grip of his rifle
--- is here in the picture: so far ahead of your eyes, to the right and below, in metres.
-local GRIP_AHEAD, GRIP_RIGHT, GRIP_DOWN = 0.06, 0.17, 0.18
--- While you reload, the grip goes farther from you and up, and the rifle tips up, so that you
+-- is `ahead` of your eyes, to the `right` and `down`, in metres. The barrel points to the middle
+-- of the picture, which it meets at `meets` metres; `math.huge` lets it point straight ahead.
+-- While you reload, the grip goes elsewhere and the rifle tips up by `tilt` degrees, so that you
 -- see the magazine go and come.
-local RELOAD_AHEAD, RELOAD_RIGHT, RELOAD_DOWN, RELOAD_TILT = 0.18, 0.3, 0.0, 30 -- metres, metres, metres, degrees
+local HOLD = {
+    plain = { ahead = 0.06, right = 0.17, down = 0.18, meets = math.huge },
+    plain_reload = { ahead = 0.18, right = 0.3, down = 0.0, tilt = 30 },
+    -- As a camera on your chest sees it: the rifle comes from below, near the middle.
+    bodycam = { ahead = 0.36, right = 0.05, down = 0.27, meets = 3 },
+    bodycam_reload = { ahead = 0.24, right = 0.26, down = 0.05, tilt = 30 },
+}
 -- And this is where that grip is on him: ahead of, above and right of the point between his feet.
 local AIM_GRIP = vector.create(0.352, 1.434, 0.114)
 
@@ -147,16 +153,6 @@ local function hold_rifle(who, file)
     game.attach(who, "magazine", file, "magazine")
 end
 
--- A flash at the mouth of the barrel that somebody holds, blown towards `way`.
-local function flash(who, way, count, speed, size)
-    local hand, rotation = game.bone_pose(who, "weapon")
-    local barrel = game.direction(rotation.x, rotation.y)
-    local up = game.direction(rotation.x, rotation.y + 90)
-    local muzzle = hand + barrel * MUZZLE + up * BORE
-    game.emit("sparks", muzzle, way or barrel, nil, count, speed, size)
-    return muzzle
-end
-
 -- What is right of and above somebody who looks along `ahead`, which has this yaw, and leans
 -- `roll` degrees to his right.
 local function sides(yaw, ahead, roll)
@@ -164,6 +160,22 @@ local function sides(yaw, ahead, roll)
     local over = vector.cross(right, ahead)
     local cos, sin = math.cos(math.rad(roll)), math.sin(math.rad(roll))
     return right * cos - over * sin, over * cos + right * sin
+end
+
+-- Where the barrel that somebody holds points, and a place on its line, beside his hand.
+local function barrel_of(who)
+    local hand, rotation = game.bone_pose(who, "weapon")
+    local barrel = game.direction(rotation.x, rotation.y)
+    local _, over = sides(rotation.x, barrel, rotation.z)
+    return barrel, hand + over * BORE
+end
+
+-- A flash at the mouth of the barrel that somebody holds, blown towards `way`.
+local function flash(who, way, count, speed, size)
+    local barrel, from = barrel_of(who)
+    local muzzle = from + barrel * MUZZLE
+    game.emit("sparks", muzzle, way or barrel, nil, count, speed, size)
+    return muzzle
 end
 
 -- How the camera and the rifle move with your body, all at rest.
@@ -232,15 +244,25 @@ local function view(state)
     -- clips; a shot also pushes them back a little. `lift` goes to 1 as a reload
     -- begins, and back to 0 as it ends.
     local lift = math.clamp(math.min(steps(RELOAD_TIME) - state.reload, state.reload) / 14, 0, 1)
-    local pitch = up_down + RELOAD_TILT * lift
-    local along = game.direction(yaw, pitch)
-    local beside_him, above = sides(yaw, along, camera.roll)
-    local forward = GRIP_AHEAD + (RELOAD_AHEAD - GRIP_AHEAD) * lift - state.kick * 0.03
-    local down = GRIP_DOWN + (RELOAD_DOWN - GRIP_DOWN) * lift
-    local beside = GRIP_RIGHT + (RELOAD_RIGHT - GRIP_RIGHT) * lift
-    local grip = camera.eye + ahead * forward + right * beside - over * down
-    local feet = grip - along * AIM_GRIP.x - above * AIM_GRIP.y - beside_him * AIM_GRIP.z
-    game.place(state.arms, feet, vector.create(yaw, pitch, camera.roll))
+    local hold = if state.bodycam then HOLD.bodycam else HOLD.plain
+    local other = if state.bodycam then HOLD.bodycam_reload else HOLD.plain_reload
+    local function now(name)
+        return hold[name] + (other[name] - hold[name]) * lift
+    end
+    local grip = camera.eye + ahead * (now("ahead") - state.kick * 0.03) + right * now("right") - over * now("down")
+    -- Where the barrel points, in the measure of the picture: to its middle, or up in a reload.
+    local far = hold.meets - hold.ahead
+    local tip = math.rad(other.tilt) * lift + math.atan((hold.down - BORE) / far) * (1 - lift)
+    local turn = math.atan(hold.right / far) * (1 - lift)
+    local level = ahead * math.cos(turn) - right * math.sin(turn)
+    local along = level * math.cos(tip) + over * math.sin(tip)
+    local above = over * math.cos(tip) - level * math.sin(tip)
+    local feet = grip - along * AIM_GRIP.x - above * AIM_GRIP.y - vector.cross(along, above) * AIM_GRIP.z
+    -- The same as a yaw, a pitch and a roll.
+    local arms_yaw = yaw_of(along)
+    local beside, upright = sides(arms_yaw, along, 0)
+    local roll = math.deg(math.atan2(vector.dot(above, beside), vector.dot(above, upright)))
+    game.place(state.arms, feet, vector.create(arms_yaw, math.deg(math.asin(math.clamp(along.y, -1, 1))), roll))
 end
 
 -- What your hands do: those that you see, and those of the body that casts your shadow, which
