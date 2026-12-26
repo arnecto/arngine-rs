@@ -191,6 +191,10 @@ impl Copy {
         std::fs::write(self.0.join("scripts/main.luau"), text).expect("written");
     }
 
+    pub(super) fn project(&self) -> Project {
+        Project::open(&self.0).expect("it opens")
+    }
+
     fn player(&self) -> Player {
         Player {
             dir: self.0.clone(),

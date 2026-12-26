@@ -39,7 +39,7 @@ once when you press Esc, open the editor (F1), press Stop in the editor, or go t
 
 | Line | Try | What happens |
 |---|---|---|
-| `local SENSITIVITY = 1` | `0.5` | the view turns half as far |
+| `local SENSITIVITY = 3` | `6` | the view turns twice as far |
 | `local FOV = 70` | `30` | everything is nearer, as through a telescope |
 | `local PUSH = 1500` | `6000` | the crates fly away |
 | `local SPEED = 5` | `15` | you move faster |

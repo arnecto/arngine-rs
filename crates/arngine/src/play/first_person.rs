@@ -9,8 +9,17 @@ use super::{game, program};
 
 const ME: PlayerId = PlayerId::FIRST;
 
-fn play() -> Headless<ScriptGame> {
-    let project = sample_of("first-person");
+/// The sample with a mouse sensitivity of 1, so that the angles below are the ones turned,
+/// whatever number the sample ships with.
+fn play(copy: &Copy) -> Headless<ScriptGame> {
+    let shipped = std::fs::read_to_string(sample_of("first-person").dir.join("scripts/main.luau"))
+        .expect("the script");
+    let line = shipped
+        .lines()
+        .find(|line| line.starts_with("local SENSITIVITY"))
+        .expect("the sensitivity line");
+    copy.script(&shipped.replace(line, "local SENSITIVITY = 1"));
+    let project = copy.project();
     let program = program(&project).assets(assets());
     program.headless(game(&project)).expect("it loads")
 }
@@ -42,7 +51,8 @@ fn round(game: &mut Headless<ScriptGame>) -> Vec<u64> {
 
 #[test]
 fn what_is_aimed_at_is_pushed_and_the_same_mouse_gives_the_same_run() {
-    let mut first = play();
+    let copy = Copy::of("first-person", "aim");
+    let mut first = play(&copy);
     assert_eq!(first.game().stopped(), None);
     first.steps(1);
     // Straight ahead is the crate in the middle.
@@ -55,7 +65,7 @@ fn what_is_aimed_at_is_pushed_and_the_same_mouse_gives_the_same_run() {
     assert_eq!(first.game().stopped(), None);
     // The other two went between the crates and met the wall, which nobody pushes.
     assert!(shown(&first).contains(&"Pushed: 2"), "{:?}", shown(&first));
-    let mut second = play();
+    let mut second = play(&copy);
     second.steps(1);
     assert_eq!(round(&mut second), hashes);
     assert_eq!(shown(&first), shown(&second));

@@ -4,7 +4,7 @@
 
 local SPEED = 5         -- how fast you move, in metres a second
 local FAST = 3          -- so many times faster with Shift
-local SENSITIVITY = 1   -- 2 turns twice as far for the same movement of the mouse
+local SENSITIVITY = 3   -- 6 turns twice as far for the same movement of the mouse
 local FOV = 70          -- how much you see from the bottom to the top, in degrees
 local EYES = 1.7        -- how high your eyes are at the start, in metres
 local PUSH = 1500       -- how hard you push a crate
