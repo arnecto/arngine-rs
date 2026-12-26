@@ -131,6 +131,8 @@ impl Caller {
             vector(2.0, 7.0, 8.0),
         ];
         assert_eq!(self.call(cx, "apply_impulse_at", &push), YES);
+        // Only a still one can be let through.
+        assert_eq!(self.call(cx, "set_solid", &[spawned.clone(), NO]), NO);
         assert_eq!(several(self.call(cx, "velocity", one)).len(), 2);
         self.call(cx, "follow", one);
         let ahead = self.call(cx, "direction", &[number(-90.0), number(0.0)]);

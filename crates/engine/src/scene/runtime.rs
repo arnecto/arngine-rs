@@ -240,6 +240,17 @@ impl Scene {
         Ok(id)
     }
 
+    /// See `Tick::set_solid`.
+    pub(crate) fn set_solid(&mut self, id: ObjectId, solid: bool) -> bool {
+        // Only what is spawned: an object of the level would stay so in the editor.
+        let spawned = self.runtime.spawned.iter().any(|object| object.id == id);
+        if !spawned || !self.world.enable_solid(id, solid) {
+            return false;
+        }
+        self.props_changed();
+        true
+    }
+
     /// See `Tick::remove`.
     pub(crate) fn despawn(&mut self, id: ObjectId) -> bool {
         if self.layout.module_of(id).is_some() || self.find(id).is_none() {

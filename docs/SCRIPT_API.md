@@ -270,6 +270,14 @@ game.remove(object: object) -> boolean
 
 Command. Takes an object out of the running level; a restart brings it back. False for an object of a module, a zone, the ground and what is gone already.
 
+### `game.set_solid`
+
+```
+game.set_solid(object: object, solid: boolean) -> boolean
+```
+
+Command. Lets a spawned still model be hit and in the way, as it is at first, or be only seen: rays and characters go through it, for example through a rifle in the hands. False for anything else, such as a movable model or one of the level.
+
 ### `game.place`
 
 ```

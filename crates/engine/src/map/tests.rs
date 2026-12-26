@@ -571,9 +571,19 @@ fn first_person() -> PathBuf {
 /// `UPDATE_ARENA=1` writes the level anew, after `arena.glb` was made anew.
 #[test]
 fn the_arena_of_the_sample_is_what_an_import_gives() {
-    let own = first_person().join("assets/models/arena.glb");
+    for name in ["first-person", "shooter"] {
+        arena_of(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples")
+                .join(name),
+        );
+    }
+}
+
+fn arena_of(project: &Path) {
+    let own = project.join("assets/models/arena.glb");
     let source = sample().with_file_name("arena.glb");
-    let level = level::path_in(&first_person().join("levels"), "arena");
+    let level = level::path_in(&project.join("levels"), "arena");
     let file = std::fs::read(source).expect("the arena");
     let update = std::env::var_os("UPDATE_ARENA").is_some();
     if update {

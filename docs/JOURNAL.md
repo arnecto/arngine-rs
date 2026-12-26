@@ -1980,3 +1980,13 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - Verification (Windows): fmt; clippy `-D warnings` with and without default features; release tests of the workspace (943 passed, 1 ignored), no recorded hash changed; `--frames 120` of `slice --car`, `wreck-minute`, `arngine`, `arngine --project` and `--play examples/first-person`, `--play examples/goal`. In the arena, without a window: through a door, up the stairs to the roof and down at three speeds, and twenty minutes of play time of random running and jumping, never under the floor or out of the walls. In a real window, with posted keys and pictures looked at: walking, being stopped by the crates and by a wall, a jump, the change to the arena, turning, and Esc with the cursor back.
 - Not verified: how it feels in a person's hands; a map of the owner's own imported by hand; `tools/package.ps1`; the cost of a step with many characters; Linux, macOS and CI.
 - Open: a character does not ride on what moves, is not pushed by anything (a car stops at it as at a pillar), does not press down what it stands on, cannot crouch, and tells no contacts with walls.
+
+## 2026-12-26 - sample "Shooter" - Sonnet agent
+- Done: `examples/shooter`, a first-person shooter in one Luau script: the arena, the rifle in view, a magazine and reload, raiders that walk up and shoot, health, score, win and loss. Hits are tested in the script against boxes around the raider's head, body, arms and legs, as his walking body is a capsule without his arms. A raider who is blocked tries a side; one who has not seen the player for 25 s starts again elsewhere.
+- One new call, `set_solid` (`Tick::set_solid`): a spawned still model is only seen, not hit and not in the way. Without it the rifle in front of the eyes stops shots and the player.
+- `the_arena_of_the_sample_is_what_an_import_gives` now looks after the copy of both samples.
+- Time spent: one session; not measured.
+- Blockers: none. Crates used: none new. `unsafe` added: none. Borrow-checker redesigns: none.
+- AI-agent mistakes (metric 9): none found by the builds and tests of this session.
+- Verification (Windows): fmt; clippy `-D warnings` with and without default features; release tests of the workspace pass (1 ignored), no recorded hash changed. Six tests play the sample without a window. In a window with `--frames`, pictures looked at: the rifle in view, the panels, a raider standing and fallen. Not verified: a person playing it (mouse, sounds, how hard it is), a click on "Play again", F1 and Stop with this sample, `tools/package.ps1`, Linux and CI.
+- Open: not in `tools/package.ps1`; no animations (another branch).

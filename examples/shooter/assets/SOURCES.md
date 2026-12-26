@@ -1,0 +1,6 @@
+# Where these files come from
+
+| File | Origin |
+|---|---|
+| `models/arena.glb`, `models/raider.glb`, `models/raider_rifle.glb`, `models/rifle.glb` | Copies of the engine's files in `assets/models`, see `SOURCES.md` there |
+| `sounds/*.wav` | Copies of the engine's files in `assets/sounds`, see `SOURCES.md` there |

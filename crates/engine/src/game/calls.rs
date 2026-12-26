@@ -638,6 +638,15 @@ pub static TOPICS: &[Topic] = &[
                  an object of a module, a zone, the ground and what is gone already.",
             ),
             row(
+                "set_solid",
+                &[need("object", OBJECT), need("solid", Kind::Bool)],
+                &[Kind::Bool],
+                Run::Do(|cx, a| yes(cx.set_solid(object(a, 0)?, flag(a, 1)?))),
+                "Lets a spawned still model be hit and in the way, as it is at first, or be only \
+                 seen: rays and characters go through it, for example through a rifle in the \
+                 hands. False for anything else, such as a movable model or one of the level.",
+            ),
+            row(
                 "place",
                 &[
                     need("object", OBJECT),

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "Shooter",
+  "start_level": "arena",
+  "actions": {
+    "forward": ["W", "Up"],
+    "back": ["S", "Down"],
+    "left": ["A", "Left"],
+    "right": ["D", "Right"],
+    "jump": ["Space"],
+    "fast": ["Shift"],
+    "fire": ["MouseLeft"],
+    "reload": ["R"],
+    "restart": ["Enter"]
+  }
+}

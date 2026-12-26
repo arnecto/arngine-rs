@@ -17,6 +17,8 @@ mod first_person;
 #[cfg(test)]
 mod goal;
 #[cfg(test)]
+mod shooter;
+#[cfg(test)]
 mod tests;
 
 /// The window of a project's game, without its folder of the program's own assets.

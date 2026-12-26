@@ -535,6 +535,16 @@ impl World {
         true
     }
 
+    /// Lets a still solid be hit and in the way, or not. Returns whether there is such a one:
+    /// one with a mass would fall through the floor.
+    pub fn enable_solid(&mut self, id: ObjectId, enabled: bool) -> bool {
+        let Some(solid) = self.solids.iter().find(|solid| solid.id == id) else {
+            return false;
+        };
+        self.physics.colliders[solid.collider].set_enabled(enabled);
+        true
+    }
+
     /// Takes a solid out of the world. Returns whether there was one.
     pub fn remove_solid(&mut self, id: ObjectId) -> bool {
         let Some((list, found)) = self.find_solid(id) else {

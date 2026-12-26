@@ -188,6 +188,37 @@ fn objects_are_listed_found_spawned_and_removed() {
 }
 
 #[test]
+fn a_still_model_that_is_not_solid_is_only_seen() {
+    let mut run = game(|cx, step| {
+        if step != 0 {
+            return;
+        }
+        let new = cx.spawn(CRATE, ModelSpawn::at(at(-3.0, 0.5, 0.0)));
+        let new = new.expect("spawned");
+        let hit = |cx: &Tick| {
+            let from = Vec3::new(-3.0, 0.5, 5.0);
+            cx.ray(from, Vec3::NEG_Z, 10.0, None).and_then(|h| h.object)
+        };
+        assert_eq!(hit(cx), Some(new));
+        assert!(cx.set_solid(new, false));
+        assert_eq!(hit(cx), None);
+        // Moving it does not make it solid again.
+        assert!(cx.place(new, at(-3.0, 0.5, 0.0)));
+        assert_eq!(hit(cx), None);
+        assert!(cx.set_solid(new, true));
+        assert_eq!(hit(cx), Some(new));
+        let [wall, loose, still] = ["wall 1", "model 1", "model 2"].map(|n| find(cx, n));
+        // Nothing of the level, and nothing that would fall.
+        for other in [wall, loose, still, ObjectId::GROUND] {
+            assert!(!cx.set_solid(other, false));
+        }
+        let fell = cx.spawn(CRATE, movable(3.0, 4.0, 0.0)).expect("spawned");
+        assert!(!cx.set_solid(fell, false));
+    });
+    run.steps(2);
+}
+
+#[test]
 fn what_cannot_be_spawned_or_pushed_is_refused() {
     let mut run = game(|cx, step| {
         if step != 0 {

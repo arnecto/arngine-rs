@@ -284,6 +284,14 @@ impl Tick<'_> {
         self.app.scene_mut().despawn(object)
     }
 
+    /// Lets a spawned still model be hit and in the way, as it is at first, or be only seen:
+    /// rays and characters go through it. It is for what is shown and is no thing of the
+    /// level, such as a rifle in the hands. Returns whether it did: not for a movable model,
+    /// a character or an object of the level.
+    pub fn set_solid(&mut self, object: ObjectId, solid: bool) -> bool {
+        self.app.scene_mut().set_solid(object, solid)
+    }
+
     /// Puts a character into the running level: an upright body that goes where `walk` says,
     /// stands on floors, falls, climbs small steps and slopes and does not go through things.
     /// It is an object: rays hit it, zones notice its middle, things bounce off it, `pose` and
