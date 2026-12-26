@@ -22,7 +22,7 @@ use crate::model_library::{Geometry, Loaded, ModelLibrary, Part, Slice};
 use crate::model_object;
 use crate::object::{ModelRef, Values};
 use crate::rig::Placed;
-use crate::scene::{Attachments, SceneObject};
+use crate::scene::{Attachments, SceneObject, Seen, SeenIn};
 use crate::stats::DrawCount;
 use crate::texture::{self, ImageRgba8};
 use crate::world::{ObjectId, World};
@@ -71,51 +71,80 @@ struct Slot {
     /// The file cannot be drawn: `parts` is the box.
     broken: bool,
     parts: Vec<GpuPart>,
-    /// The instances of the frame being prepared.
-    data: Vec<f32>,
-    instances: wgpu::Buffer,
-    capacity: usize,
-    count: u32,
+    /// The objects: one for each of the ways to be seen that there was.
+    whole: Vec<Whole>,
+    /// What of the file is attached to bones: one for each node that was asked for, and each
+    /// way to be seen.
+    pieces: Vec<Piece>,
+}
+
+/// The objects of a file that are seen in the same.
+struct Whole {
+    instances: Instances,
     /// Of the instances, in their order, if the file has bones.
     poses: Option<Poses>,
-    /// What of the file is attached to bones: one for each node that was asked for.
-    pieces: Vec<Piece>,
 }
 
 /// A node of a file, or all of it, as it is drawn at bones.
 struct Piece {
     part: Option<Arc<str>>,
     slices: Vec<Slice>,
-    /// As in `Slot`.
+    instances: Instances,
+}
+
+/// Instances that are drawn together.
+struct Instances {
+    seen: SeenIn,
+    /// Those of the frame being prepared.
     data: Vec<f32>,
-    instances: wgpu::Buffer,
+    buffer: wgpu::Buffer,
     capacity: usize,
     count: u32,
 }
 
-/// Brings `data` into `instances`, which grows if it must. Returns how many there are.
-fn write_instances(
-    gpu: &Gpu,
-    data: &[f32],
-    instances: &mut wgpu::Buffer,
-    capacity: &mut usize,
-) -> u32 {
-    let count = data.len() / FLOATS_PER_INSTANCE;
-    if count > *capacity {
-        *capacity = count.next_power_of_two();
-        *instances = instance_buffer(gpu, "model instances", *capacity);
+impl Instances {
+    fn new(gpu: &Gpu, seen: SeenIn) -> Self {
+        Self {
+            seen,
+            data: Vec::new(),
+            buffer: instance_buffer(gpu, "model instances", 1),
+            capacity: 1,
+            count: 0,
+        }
     }
-    if count > 0 {
-        gpu.queue
-            .write_buffer(instances, 0, bytemuck::cast_slice(data));
+
+    /// Adds one: where it is and the number for the fragment shader.
+    fn push(&mut self, transform: Mat4, code: f32) {
+        self.data.extend_from_slice(&transform.to_cols_array());
+        self.data.extend_from_slice(&[1.0, 1.0, 1.0, code]);
     }
-    count as u32
+
+    /// Brings those of the frame into the buffer, which grows if it must.
+    fn write(&mut self, gpu: &Gpu) {
+        let count = self.data.len() / FLOATS_PER_INSTANCE;
+        if count > self.capacity {
+            self.capacity = count.next_power_of_two();
+            self.buffer = instance_buffer(gpu, "model instances", self.capacity);
+        }
+        if count > 0 {
+            gpu.queue
+                .write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.data));
+        }
+        self.count = count as u32;
+    }
+
+    /// Whether there is something to draw in a stage.
+    fn drawn_in(&self, stage: Stage) -> bool {
+        self.count > 0 && is_seen(self.seen, stage)
+    }
 }
 
-/// One instance of a model: where it is and the number for the fragment shader.
-fn push_instance(data: &mut Vec<f32>, transform: Mat4, code: f32) {
-    data.extend_from_slice(&transform.to_cols_array());
-    data.extend_from_slice(&[1.0, 1.0, 1.0, code]);
+fn is_seen(seen: SeenIn, stage: Stage) -> bool {
+    match seen {
+        SeenIn::Both => true,
+        SeenIn::Picture => !matches!(stage, Stage::Shadow(_)),
+        SeenIn::Shadow => matches!(stage, Stage::Shadow(_)),
+    }
 }
 
 pub(crate) struct ModelLayer {
@@ -243,8 +272,8 @@ impl ModelLayer {
     /// Brings the instances up to date with `objects`, reading and uploading the files that
     /// are new. Those of `highlight` are shown as selected; skinned models are as `animations`
     /// has them now, those that play nothing as their file has them, each with what
-    /// `attachments` puts at its bones. Allocates nothing once the files are there and the
-    /// buffers are large enough.
+    /// `attachments` puts at its bones, in what `seen` says. Allocates nothing once the files
+    /// are there and the buffers are large enough.
     #[allow(
         clippy::too_many_arguments,
         reason = "each is a different part of the frame"
@@ -258,15 +287,18 @@ impl ModelLayer {
         highlight: &[ObjectId],
         animations: &Animations,
         attachments: &Attachments,
+        seen: &Seen,
     ) {
         let gpu = renderer.gpu();
         for slot in &mut self.slots {
-            slot.data.clear();
-            if let Some(poses) = &mut slot.poses {
-                poses.clear();
+            for whole in &mut slot.whole {
+                whole.instances.data.clear();
+                if let Some(poses) = &mut whole.poses {
+                    poses.clear();
+                }
             }
             for piece in &mut slot.pieces {
-                piece.data.clear();
+                piece.instances.data.clear();
             }
         }
         for object in objects {
@@ -284,17 +316,28 @@ impl ModelLayer {
             let placed = transform(pose, values, slot.broken.then_some(model));
             let selected = u8::from(highlight.contains(&object.id));
             let code = f32::from(selected + 2 * u8::from(slot.broken));
-            push_instance(&mut slot.data, placed, code);
+            let seen = seen.of(object.id);
+            let found = slot.whole.iter().position(|w| w.instances.seen == seen);
+            let found = found.unwrap_or_else(|| {
+                let skinning = rig.zip(self.skinning.as_ref());
+                slot.whole.push(Whole {
+                    instances: Instances::new(gpu, seen),
+                    poses: skinning.map(|(rig, skinning)| skinning.poses(gpu, rig.joints())),
+                });
+                slot.whole.len() - 1
+            });
+            let whole = &mut slot.whole[found];
+            whole.instances.push(placed, code);
             let Some(rig) = rig else {
                 continue;
             };
             let attached = attachments.of(object.id);
-            if slot.poses.is_none() && attached.is_empty() {
+            if whole.poses.is_none() && attached.is_empty() {
                 continue;
             }
             let animated = animations.of(object.id);
             animation::place(animated, rig, rig.bones(), &mut self.placed);
-            if let Some(poses) = &mut slot.poses {
+            if let Some(poses) = &mut whole.poses {
                 poses.add(rig, &self.placed);
             }
             self.held.clear();
@@ -306,37 +349,35 @@ impl ModelLayer {
                 let index = self.slot(renderer, &thing.model, loaded);
                 let part = thing.part.as_deref();
                 let pieces = &mut self.slots[index].pieces;
-                let found = pieces
-                    .iter()
-                    .position(|piece| piece.part.as_deref() == part);
+                let found = pieces.iter().position(|piece| {
+                    piece.part.as_deref() == part && piece.instances.seen == seen
+                });
                 let found = found.unwrap_or_else(|| {
                     let geometry = loaded.geometry.as_ref().ok();
                     let slices = geometry.and_then(|geometry| geometry.piece(part));
                     pieces.push(Piece {
                         part: thing.part.clone(),
                         slices: slices.unwrap_or_default(),
-                        data: Vec::new(),
-                        instances: instance_buffer(gpu, "model instances", 1),
-                        capacity: 1,
-                        count: 0,
+                        instances: Instances::new(gpu, seen),
                     });
                     pieces.len() - 1
                 });
-                let data = &mut pieces[found].data;
-                push_instance(data, self.held[number], f32::from(selected));
+                let instances = &mut pieces[found].instances;
+                instances.push(self.held[number], f32::from(selected));
             }
         }
         for slot in &mut self.slots {
             for piece in &mut slot.pieces {
-                piece.count =
-                    write_instances(gpu, &piece.data, &mut piece.instances, &mut piece.capacity);
+                piece.instances.write(gpu);
             }
-            slot.count = write_instances(gpu, &slot.data, &mut slot.instances, &mut slot.capacity);
-            if slot.count == 0 {
-                continue;
-            }
-            if let (Some(poses), Some(skinning)) = (&mut slot.poses, &self.skinning) {
-                poses.write(gpu, skinning);
+            for whole in &mut slot.whole {
+                whole.instances.write(gpu);
+                if whole.instances.count == 0 {
+                    continue;
+                }
+                if let (Some(poses), Some(skinning)) = (&mut whole.poses, &self.skinning) {
+                    poses.write(gpu, skinning);
+                }
             }
         }
     }
@@ -362,20 +403,13 @@ impl ModelLayer {
             serial: loaded.serial,
             broken: geometry.is_none(),
             parts,
-            data: Vec::new(),
-            instances: instance_buffer(gpu, "model instances", 1),
-            capacity: 1,
-            count: 0,
-            poses: rig
-                .zip(self.skinning.as_ref())
-                .map(|(rig, skinning)| skinning.poses(gpu, rig.joints())),
+            whole: Vec::new(),
             pieces: Vec::new(),
         };
         match found {
-            // The instances of this frame stay.
+            // Files are read again between two frames, so it has no instances yet.
             Some(index) => {
-                let data = std::mem::take(&mut self.slots[index].data);
-                self.slots[index] = Slot { data, ..slot };
+                self.slots[index] = slot;
                 index
             }
             None => {
@@ -521,11 +555,12 @@ impl RenderLayer for ModelLayer {
         // Which of the two is set.
         let mut set = None;
         for slot in &self.slots {
-            for piece in slot.pieces.iter().filter(|piece| piece.count > 0) {
+            let pieces = slot.pieces.iter();
+            for piece in pieces.filter(|piece| piece.instances.drawn_in(stage)) {
                 if set.replace(false) != Some(false) {
                     pass.set_pipeline(still);
                 }
-                pass.set_vertex_buffer(1, piece.instances.slice(..));
+                pass.set_vertex_buffer(1, piece.instances.buffer.slice(..));
                 for slice in &piece.slices {
                     let Some(part) = slot.parts.get(slice.part) else {
                         continue;
@@ -535,53 +570,54 @@ impl RenderLayer for ModelLayer {
                         pass.set_vertex_buffer(2, part.uvs.slice(..));
                     }
                     let indices = slice.indices.clone();
-                    part.mesh
-                        .draw_indices(pass, counted, indices, 0..piece.count);
+                    let count = piece.instances.count;
+                    part.mesh.draw_indices(pass, counted, indices, 0..count);
                 }
             }
-            if slot.count == 0 {
-                continue;
-            }
-            let bending = slot.poses.as_ref().zip(skinned);
-            let bends = bending.is_some();
-            let parts = |bent: bool| {
-                let is_bent = move |part: &GpuPart| bends && part.influences.is_some();
-                slot.parts.iter().filter(move |part| is_bent(part) == bent)
-            };
-            if parts(false).next().is_some() {
-                if set.replace(false) != Some(false) {
-                    pass.set_pipeline(still);
-                }
-                pass.set_vertex_buffer(1, slot.instances.slice(..));
-            }
-            for part in parts(false) {
-                if textured {
-                    pass.set_bind_group(2, &part.material, &[]);
-                    pass.set_vertex_buffer(2, part.uvs.slice(..));
-                }
-                part.mesh.draw(pass, counted, 0..slot.count);
-            }
-            let Some((poses, pipeline)) = bending else {
-                continue;
-            };
-            if set.replace(true) != Some(true) {
-                pass.set_pipeline(pipeline);
-            }
-            for (instances, group) in poses.draws(slot.count as usize) {
-                // The shader counts the instances of a draw from 0.
-                let bytes = FLOATS_PER_INSTANCE * size_of::<f32>();
-                let first = (instances.start * bytes) as wgpu::BufferAddress;
-                pass.set_vertex_buffer(1, slot.instances.slice(first..));
-                pass.set_bind_group(3, group, &[]);
-                for part in parts(true) {
-                    if let Some(influences) = &part.influences {
-                        pass.set_vertex_buffer(2, influences.slice(..));
+            let whole = slot.whole.iter();
+            for whole in whole.filter(|whole| whole.instances.drawn_in(stage)) {
+                let instances = &whole.instances;
+                let bending = whole.poses.as_ref().zip(skinned);
+                let bends = bending.is_some();
+                let parts = |bent: bool| {
+                    let is_bent = move |part: &GpuPart| bends && part.influences.is_some();
+                    slot.parts.iter().filter(move |part| is_bent(part) == bent)
+                };
+                if parts(false).next().is_some() {
+                    if set.replace(false) != Some(false) {
+                        pass.set_pipeline(still);
                     }
+                    pass.set_vertex_buffer(1, instances.buffer.slice(..));
+                }
+                for part in parts(false) {
                     if textured {
                         pass.set_bind_group(2, &part.material, &[]);
-                        pass.set_vertex_buffer(3, part.uvs.slice(..));
+                        pass.set_vertex_buffer(2, part.uvs.slice(..));
                     }
-                    part.mesh.draw(pass, counted, 0..instances.len() as u32);
+                    part.mesh.draw(pass, counted, 0..instances.count);
+                }
+                let Some((poses, pipeline)) = bending else {
+                    continue;
+                };
+                if set.replace(true) != Some(true) {
+                    pass.set_pipeline(pipeline);
+                }
+                for (drawn, group) in poses.draws(instances.count as usize) {
+                    // The shader counts the instances of a draw from 0.
+                    let bytes = FLOATS_PER_INSTANCE * size_of::<f32>();
+                    let first = (drawn.start * bytes) as wgpu::BufferAddress;
+                    pass.set_vertex_buffer(1, instances.buffer.slice(first..));
+                    pass.set_bind_group(3, group, &[]);
+                    for part in parts(true) {
+                        if let Some(influences) = &part.influences {
+                            pass.set_vertex_buffer(2, influences.slice(..));
+                        }
+                        if textured {
+                            pass.set_bind_group(2, &part.material, &[]);
+                            pass.set_vertex_buffer(3, part.uvs.slice(..));
+                        }
+                        part.mesh.draw(pass, counted, 0..drawn.len() as u32);
+                    }
                 }
             }
         }
@@ -595,6 +631,19 @@ mod tests {
     use super::*;
     use crate::render::shader_files;
     use crate::shader::ShaderSource;
+
+    #[test]
+    fn a_shadow_can_be_seen_without_its_thing_and_the_other_way_round() {
+        let stages = [
+            Stage::Shadow(ShadowMap::Near),
+            Stage::Shadow(ShadowMap::Far),
+            Stage::Opaque,
+        ];
+        let seen = |seen| stages.map(|stage| is_seen(seen, stage));
+        assert_eq!(seen(SeenIn::Both), [true, true, true]);
+        assert_eq!(seen(SeenIn::Picture), [false, false, true]);
+        assert_eq!(seen(SeenIn::Shadow), [true, true, false]);
+    }
 
     #[test]
     fn the_model_shader_joins_the_scene_shader() {

@@ -938,6 +938,7 @@ impl App for SceneApp {
                 highlight,
                 animations,
                 &self.scene.runtime.attachments,
+                &self.scene.runtime.seen,
             );
             layers[count] = &**models;
             count += 1;

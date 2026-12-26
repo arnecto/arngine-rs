@@ -19,6 +19,7 @@ use crate::base::Pose;
 use crate::effects::{BuiltinEffect, Emission, Emitter, EmitterId};
 use crate::model_collider::ColliderKind;
 use crate::placement::{euler_degrees, rotation_from_degrees};
+use crate::scene::SeenIn;
 use crate::screen_look::ScreenEffect;
 use crate::world::ObjectId;
 
@@ -680,6 +681,28 @@ pub static TOPICS: &[Topic] = &[
                 "Lets a spawned still model be hit and in the way, as it is at first, or be only \
                  seen: rays and characters go through it, for example through a rifle in the \
                  hands. False for anything else, such as a movable model or one of the level.",
+            ),
+            row(
+                "set_seen_in",
+                &[need("object", OBJECT), need("seen_in", Kind::Text)],
+                &[Kind::Bool],
+                Run::Do(|cx, a| {
+                    let seen = match text(a, 1)? {
+                        "both" => SeenIn::Both,
+                        "picture" => SeenIn::Picture,
+                        "shadow" => SeenIn::Shadow,
+                        _ => {
+                            let why = "`seen_in` must be \"both\", \"picture\" or \"shadow\"";
+                            return Err(Error::new(why));
+                        }
+                    };
+                    yes(cx.set_seen_in(object(a, 0)?, seen))
+                }),
+                "Shows a model and what is at its bones in \"both\" the picture and the shadows, \
+                 as it is at first, only in the \"picture\", without a shadow, or only as a \
+                 \"shadow\". For a view through the eyes of the player: the hands are seen only \
+                 in the picture, and a whole body at the feet casts the shadow. Rays and bodies \
+                 do not notice it. False for an object that shows no model.",
             ),
             row(
                 "place",

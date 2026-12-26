@@ -39,6 +39,7 @@ mod modules;
 mod objects;
 mod queries;
 mod runtime;
+mod seen;
 
 #[cfg(feature = "editor")]
 pub use app::AfterUpdate;
@@ -55,6 +56,8 @@ use objects::{
 };
 pub(crate) use queries::Contacts;
 use runtime::Runtime;
+pub(crate) use seen::Seen;
+pub use seen::SeenIn;
 
 /// The ground of every scene, a slab whose top face is the plane y = 0.
 pub const GROUND: PropSpec = PropSpec {

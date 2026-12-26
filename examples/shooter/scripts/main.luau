@@ -76,6 +76,7 @@ local SCORE_PER_RAIDER = 100
 -- You and the raiders are the soldier and the raider with bones. Their rifles are two meshes,
 -- the rifle and its magazine, each held at a bone of its own, so that a reload moves the magazine.
 local SOLDIER = "models/soldier_rigged.glb"
+local ARMS = "models/soldier_arms.glb" -- only his arms: what you see of yourself
 local RIFLE = "models/rifle_parts.glb"
 local RAIDER = "models/raider_rigged.glb"
 local RAIDER_RIFLE = "models/raider_rifle_parts.glb"
@@ -88,8 +89,8 @@ local WALK, WALK_ROUNDS = 1.2, 1
 local RUN, RUN_ROUNDS = 3.2, 1.5
 local RELOAD_CLIP = 3         -- the seconds of the clip `reload`
 
--- Your view. You are the soldier as he aims, placed so that the grip of his rifle is here
--- in the picture: so far ahead of your eyes, to the right and below, in metres.
+-- Your view. You see the arms of the soldier as he aims, placed so that the grip of his rifle
+-- is here in the picture: so far ahead of your eyes, to the right and below, in metres.
 local GRIP_AHEAD, GRIP_RIGHT, GRIP_DOWN = 0.06, 0.17, 0.18
 -- While you reload, the grip goes farther from you and up, and the rifle tips up, so that you
 -- see the magazine go and come.
@@ -227,8 +228,8 @@ local function view(state)
     local up_down = math.clamp(camera.pitch + body.lag_pitch, -89, 89)
     local ahead = game.direction(yaw, up_down)
     local right, over = sides(yaw, ahead, camera.roll)
-    -- The whole soldier turns about your eyes with your view, a little behind it. Recoil and
-    -- reload are his clips; a shot also pushes him back a little. `lift` goes to 1 as a reload
+    -- The arms turn about your eyes with your view, a little behind it. Recoil and reload are
+    -- clips; a shot also pushes them back a little. `lift` goes to 1 as a reload
     -- begins, and back to 0 as it ends.
     local lift = math.clamp(math.min(steps(RELOAD_TIME) - state.reload, state.reload) / 14, 0, 1)
     local pitch = up_down + RELOAD_TILT * lift
@@ -240,6 +241,13 @@ local function view(state)
     local grip = camera.eye + ahead * forward + right * beside - over * down
     local feet = grip - along * AIM_GRIP.x - above * AIM_GRIP.y - beside_him * AIM_GRIP.z
     game.place(state.arms, feet, vector.create(yaw, pitch, camera.roll))
+end
+
+-- What your hands do: those that you see, and those of the body that casts your shadow, which
+-- does it from the spine up while its legs walk.
+local function hands(state, clip, looped, rate, fade)
+    game.play_animation(state.arms, clip, looped, rate, fade)
+    game.play_animation(state.me, clip, looped, rate, fade, "spine")
 end
 
 local function beginning()
@@ -254,7 +262,11 @@ end
 function Main:start()
     local state = self.state
     local feet, yaw = beginning()
-    state.me = game.spawn_character(feet, yaw)
+    -- You are a whole soldier who stands where you stand, but only his shadow is seen: he
+    -- would be in the way of your eyes.
+    state.me = game.spawn_character(feet, yaw, SOLDIER)
+    game.set_seen_in(state.me, "shadow")
+    hold_rifle(state.me, RIFLE)
     state.eye = feet + UP * EYES
     state.yaw, state.pitch = yaw, 0
     state.bodycam, state.body, state.camera = BODYCAM, still(), {}
@@ -265,14 +277,14 @@ function Main:start()
     state.sent, state.killed = 0, 0
     state.next_spawn = steps(1)
     state.over = nil
-    state.arms = game.spawn(SOLDIER, feet, false)
-    -- Only to be seen: your shots and your body go through him.
+    -- What you see of yourself is only a picture: your shots and your body go through it, and
+    -- it turns with your view, so it casts no shadow.
+    state.arms = game.spawn(ARMS, feet, false)
     game.set_solid(state.arms, false)
+    game.set_seen_in(state.arms, "picture")
     hold_rifle(state.arms, RIFLE)
-    game.play_animation(state.arms, "aim", true, 1, 0)
-    -- The head keeps to the sights also in a reload: in it the soldier looks down at his pouch,
-    -- and the goggles on his helmet would swing into your eyes.
-    game.play_animation(state.arms, "aim", true, 1, 0, "neck")
+    game.play_animation(state.me, "idle", true, 1, 0)
+    hands(state, "aim", true, 1, 0)
     game.capture_mouse(true)
     game.show_crosshair(true)
     carry_camera(state)
@@ -284,6 +296,8 @@ local function finish(state, how)
     game.capture_mouse(false)
     game.show_crosshair(false)
     game.walk(state.me, vector.zero)
+    game.play_animation(state.me, "idle", true, 1, 0.3)
+    game.stop_animation(state.me, "upper", 0.3)
     for _, enemy in state.enemies do
         game.walk(enemy.body, vector.zero)
         game.play_animation(enemy.body, "idle", true, 1, 0.3)
@@ -389,25 +403,29 @@ local function raider_shoots(state, enemy)
     end
 end
 
--- The clips of a raider, by how fast he really goes and by whether he sees you.
-local function animate(enemy, aiming)
-    local velocity = game.velocity(enemy.body)
+-- The clips of a raider's legs, or of yours, by how fast he who looks along `yaw` really goes.
+local function step_out(who, yaw)
+    local velocity = game.velocity(who)
     local going = if velocity then flat(velocity) else vector.zero
     local speed = vector.magnitude(going)
     if speed < 0.2 then
-        game.play_animation(enemy.body, "idle", true, 1, 0.2)
+        game.play_animation(who, "idle", true, 1, 0.2)
     else
         -- From walking to running, and as fast as it takes for the feet not to slide.
         local run = math.clamp((speed - WALK) / (RUN - WALK), 0, 1)
         local metres = WALK / WALK_ROUNDS + (RUN / RUN_ROUNDS - WALK / WALK_ROUNDS) * run
         local rounds = WALK_ROUNDS + (RUN_ROUNDS - WALK_ROUNDS) * run
         local rate = math.clamp(speed / (metres * rounds), 0, 4)
-        -- One who backs off while he looks at you plays his steps backwards.
-        if vector.dot(going, game.direction(enemy.yaw, 0)) < -0.3 * speed then
+        -- One who backs off plays his steps backwards.
+        if vector.dot(going, game.direction(yaw, 0)) < -0.3 * speed then
             rate = -rate
         end
-        game.play_animation(enemy.body, "walk", true, rate, 0.2, nil, "run", run)
+        game.play_animation(who, "walk", true, rate, 0.2, nil, "run", run)
     end
+end
+
+local function animate(enemy, aiming)
+    step_out(enemy.body, enemy.yaw)
     -- From the spine up he aims, also while he walks.
     if aiming then
         game.play_animation(enemy.body, "aim", true, 1, 0.25, "spine")
@@ -616,6 +634,7 @@ local function shoot(state)
         state.body.aside += KICK * 0.4 * math.sin(state.ammo * 2.4)
     end
     game.add_animation(state.arms, "shoot", false, 1, 0.02)
+    game.add_animation(state.me, "shoot", false, 1, 0.02, "spine")
     flash(state.arms, way, 4, 0.4, 0.5)
     sound("impact_heavy.wav", 0.45, 1.8)
 
@@ -645,7 +664,7 @@ local function reload(state)
     if state.reload == 0 and state.ammo < MAGAZINE then
         state.reload = steps(RELOAD_TIME)
         -- The clip, as fast or slow as your reload takes.
-        game.play_animation(state.arms, "reload", false, math.min(RELOAD_CLIP * 60 / state.reload, 4), 0.1)
+        hands(state, "reload", false, math.min(RELOAD_CLIP * 60 / state.reload, 4), 0.1)
         sound("part_clank.wav", 0.8, 1)
     end
 end
@@ -657,7 +676,7 @@ local function rifle(state)
         state.reload -= 1
         if state.reload == 0 then
             state.ammo = MAGAZINE
-            game.play_animation(state.arms, "aim", true, 1, 0.1)
+            hands(state, "aim", true, 1, 0.1)
             sound("part_clank.wav", 0.8, 1.5)
         end
         return
@@ -704,6 +723,7 @@ local function move(state)
     end
     game.walk(state.me, way)
     game.turn(state.me, state.yaw)
+    step_out(state.me, state.yaw)
     if game.pressed("jump") then
         game.jump(state.me, JUMP)
     end

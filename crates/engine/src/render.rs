@@ -65,7 +65,11 @@ fn joined_files(assets_dir: &Path, module_files: &[&str]) -> Vec<PathBuf> {
 
 /// The vertical field of view of every camera that sets no other.
 pub const FOV_Y_DEGREES: f32 = 60.0;
-const NEAR_PLANE: f32 = 0.1;
+/// So near that the rifle in the hands of a player is whole, also at a wide view: what is
+/// 0.14 m beside the eye leaves a picture of 96 degrees at 0.065 m, and a wider one nearer.
+/// The depth is of 32 bits, so that this costs no fighting surfaces in a level: at 40 m it
+/// tells 3 mm apart.
+const NEAR_PLANE: f32 = 0.03;
 const FAR_PLANE: f32 = 500.0;
 
 /// Half width of the wide shadow map around the point the scene is about, across the light

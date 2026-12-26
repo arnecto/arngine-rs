@@ -90,5 +90,6 @@ pub use game::{
 };
 pub use glam::{Quat, Vec2, Vec3};
 pub use model_collider::ColliderKind;
+pub use scene::SeenIn;
 pub use screen_look::ScreenEffect;
 pub use world::ObjectId;

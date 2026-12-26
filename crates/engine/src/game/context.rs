@@ -15,7 +15,7 @@ use crate::audio::{LoopId, PlayParams, SoundId};
 use crate::base::Pose;
 use crate::effects::{BuiltinEffect, Effect, Emission, Emitter, EmitterId};
 use crate::model_object::check_relative;
-use crate::scene::SceneApp;
+use crate::scene::{SceneApp, SeenIn};
 use crate::screen_look::ScreenEffect;
 use crate::world::ObjectId;
 
@@ -311,6 +311,16 @@ impl Tick<'_> {
     /// a character or an object of the level.
     pub fn set_solid(&mut self, object: ObjectId, solid: bool) -> bool {
         self.app.scene_mut().set_solid(object, solid)
+    }
+
+    /// Shows a model, with what is at its bones, in the picture and with a shadow, as it is at
+    /// first, only in the picture or only as a shadow. A game that is seen through the eyes of
+    /// the player shows the hands so without a shadow, and lets a whole body cast one that is
+    /// not in the way of the eyes. It is only about how it looks: all else about the object
+    /// stays, and the state hash. It lasts until the object is gone, a restart, another level
+    /// or the editor. Returns whether it did: not for an object that shows no model.
+    pub fn set_seen_in(&mut self, object: ObjectId, seen: SeenIn) -> bool {
+        self.app.scene_mut().set_seen_in(object, seen)
     }
 
     /// Plays a clip of its file on a character, a model with bones: over and over or once,

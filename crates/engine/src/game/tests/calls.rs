@@ -132,6 +132,10 @@ impl Caller {
             vector(2.0, 7.0, 8.0),
         ];
         assert_eq!(self.call(cx, "apply_impulse_at", &push), YES);
+        for seen in ["picture", "shadow", "both"] {
+            let args = [spawned.clone(), text(seen)];
+            assert_eq!(self.call(cx, "set_seen_in", &args), YES);
+        }
         // Only a still one can be let through.
         assert_eq!(self.call(cx, "set_solid", &[spawned.clone(), NO]), NO);
         assert_eq!(several(self.call(cx, "velocity", one)).len(), 2);

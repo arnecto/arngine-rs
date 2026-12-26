@@ -33,6 +33,8 @@ stop your shots and theirs.
   through him, and after a while he is gone.
 - You see the arms and the rifle of the soldier, with his recoil and his reload: the magazine
   comes out and a new one goes in.
+- Your shadow is that of the whole soldier: he stands where you stand, turns with you, walks and
+  runs with your steps, and aims, shoots and reloads when you do.
 - You see it through a small camera that you wear: a wide lens, dark corners, noise, less colour, a
   smear while you turn. It sinks and swings with your steps, leans when you walk to the side, jumps
   with each shot and shakes when you are hit; the rifle stays a little behind your turns. B shows the
@@ -40,8 +42,10 @@ stop your shots and theirs.
   you see it, so wait for the kick to be over, or aim lower.
 
 All of this is in `scripts/main.luau`: `animate` picks the clips of a raider, `fall` lets him fall,
-`carry_camera` moves the camera, and `view` puts the soldier where his rifle is right for your eyes.
-The effects of the picture are the engine's `game.set_screen_effect`.
+`step_out` picks those of his legs and of yours, `carry_camera` moves the camera, and `view` puts the
+arms where the rifle is right for your eyes. You are two models: arms that are only seen in the
+picture, and a soldier at your feet of whom only the shadow is seen (`game.set_seen_in`). The effects
+of the picture are the engine's `game.set_screen_effect`.
 
 ## Change it
 
@@ -72,8 +76,8 @@ Numbers that begin something, such as `HEALTH`, count from the next start on.
 - One who falls next to a wall can fall partly into it.
 - Where a shot hits a raider is a matter of fixed boxes, which do not move with his clips: just
   beside his hips a shot can count although you see nothing there.
-- What you see of yourself is turned as a whole with your view, so its shadow is not that of
-  somebody who stands.
+- Your shadow aims straight ahead, also when you look up or down, and its legs go on running in a
+  jump.
 - They find no real way around the buildings. One who is stopped tries a side; one who has not
   seen you for 25 seconds starts again at another place.
 - The smear of the bodycam also takes the rifle, which turns with you and would stay sharp in a real

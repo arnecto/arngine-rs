@@ -365,3 +365,71 @@ fn a_shot_goes_to_the_middle_of_the_picture_however_the_camera_moves() {
         game.steps(wait);
     }
 }
+
+/// Shows what the body does that casts the player's shadow.
+const SHADOW: &str = r#"
+local ui_of_sample = Main.ui
+function Main:ui()
+    ui_of_sample(self)
+    local state = self.state
+    local feet, turned = game.pose(state.me)
+    local head = game.bone_pose(state.me, "head")
+    local left, right = game.bone_pose(state.me, "foot.L"), game.bone_pose(state.me, "foot.R")
+    local ahead = game.direction(state.yaw, 0)
+    local lower, upper = game.animation(state.me), game.animation(state.me, "upper")
+    local added = game.animation(state.me, "added")
+    ui.panel("bottom", function()
+        ui.text(`you: {lower or "-"} {upper or "-"} {added or "-"}`)
+        ui.text(`step: {math.round(vector.dot(left - right, ahead) * 100)}`)
+        local upright = turned.y == 0 and turned.z == 0 and head.y - feet.y > 1.3
+        local over = vector.magnitude(vector.create(head.x - feet.x, 0, head.z - feet.z)) < 0.4
+        ui.text(if upright and over then "upright" else "tilted")
+        local _, arms = game.pose(state.arms)
+        ui.text(`arms: {math.round(arms.y)}`)
+    end)
+end
+"#;
+
+/// How far the left foot of the body is ahead of the right one, in centimetres.
+fn step(game: &Headless<ScriptGame>) -> i32 {
+    let text = shown(game).into_iter().find(|t| t.starts_with("step: "));
+    let number = text.and_then(|text| text["step: ".len()..].parse().ok());
+    number.expect("a number")
+}
+
+#[test]
+fn the_shadow_of_the_player_is_an_upright_soldier_who_does_what_the_player_does() {
+    let numbers = [("SPAWN_DELAY", "1000"), ("AT_ONCE", "0")];
+    let mut game = play_with(&[&numbers[..], &[("SENSITIVITY", "1")]].concat(), SHADOW);
+    game.steps(30);
+    assert!(sees(&game, "you: idle aim -"), "{:?}", shown(&game));
+    let stands = step(&game);
+    // Down at the feet: the arms go with the view, the body does not.
+    game.look(ME, 0.0, -80.0);
+    game.steps(30);
+    assert!(sees(&game, "arms: -80"), "{:?}", shown(&game));
+    assert!(sees(&game, "upright"), "{:?}", shown(&game));
+    assert!((step(&game) - stands).abs() <= 1);
+
+    // Backwards, and then ahead again, as there are walls: each foot comes before the other.
+    let mut steps = [0; 2];
+    assert!(game.hold(ME, "back", true));
+    for _ in 0..60 {
+        game.steps(1);
+        steps = [steps[0].min(step(&game)), steps[1].max(step(&game))];
+        assert!(sees(&game, "upright"), "{:?}", shown(&game));
+    }
+    assert!(steps[0] < -20 && steps[1] > 20, "{steps:?}");
+    assert!(sees(&game, "you: walk aim -"), "{:?}", shown(&game));
+    hold(&mut game, "fire", 1);
+    assert!(sees(&game, "you: walk aim shoot"), "{:?}", shown(&game));
+    game.hold(ME, "back", false);
+    assert!(game.hold(ME, "forward", true));
+    hold(&mut game, "reload", 1);
+    game.steps(30);
+    assert!(sees(&game, "you: walk reload -"), "{:?}", shown(&game));
+    game.hold(ME, "forward", false);
+    game.steps(90);
+    assert!(sees(&game, "you: idle aim -"), "{:?}", shown(&game));
+    assert_eq!(game.game().stopped(), None);
+}

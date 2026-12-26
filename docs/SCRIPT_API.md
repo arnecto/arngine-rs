@@ -287,6 +287,14 @@ game.set_solid(object: object, solid: boolean) -> boolean
 
 Command. Lets a spawned still model be hit and in the way, as it is at first, or be only seen: rays and characters go through it, for example through a rifle in the hands. False for anything else, such as a movable model or one of the level.
 
+### `game.set_seen_in`
+
+```
+game.set_seen_in(object: object, seen_in: text) -> boolean
+```
+
+Command. Shows a model and what is at its bones in "both" the picture and the shadows, as it is at first, only in the "picture", without a shadow, or only as a "shadow". For a view through the eyes of the player: the hands are seen only in the picture, and a whole body at the feet casts the shadow. Rays and bodies do not notice it. False for an object that shows no model.
+
 ### `game.place`
 
 ```
