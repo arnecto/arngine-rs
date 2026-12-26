@@ -650,14 +650,15 @@ Command. Writes the saved progress to the disk now. It is written anyway when th
 ### `game.set_camera`
 
 ```
-game.set_camera(eye: vector, target: vector, fov?: number)
+game.set_camera(eye: vector, target: vector, fov?: number, roll?: number)
 ```
 
-Command. Puts the camera at `eye`, looking at `target`, where it stays until it is put elsewhere, `follow` is called or the level starts again. For a view through somebody's eyes call it in every step, with `eye + game.direction(yaw, pitch)` as the target. `fov` is how much is seen from the bottom to the top of the picture, from 5 to 120 degrees. It changes only what is seen.
+Command. Puts the camera at `eye`, looking at `target`, where it stays until it is put elsewhere, `follow` is called or the level starts again. For a view through somebody's eyes call it in every step, with `eye + game.direction(yaw, pitch)` as the target. `fov` is how much is seen from the bottom to the top of the picture, from 5 to 120 degrees. `roll` is how far the camera leans to its right, in degrees; the middle of the picture stays. It changes only what is seen.
 
 Left out:
 
 - `fov`: 60
+- `roll`: 0, upright
 
 ### `game.direction`
 
@@ -682,6 +683,14 @@ game.show_crosshair(on: boolean)
 ```
 
 Command. Shows a small cross in the middle of the picture, which is where the camera looks, or with false hides it. It is hidden while the game is paused and after a start of the level.
+
+### `game.set_screen_effect`
+
+```
+game.set_screen_effect(effect: text, strength: number)
+```
+
+Command. Changes the finished picture, below the panels and the crosshair, for example to that of a small camera. 0 switches an effect off, 1 is its full strength; it holds until it is set again. `wide_lens` bulges the picture, and its middle looks nearer, so give `set_camera` a larger `fov` with it; `vignette` darkens the corners; `grain` is the noise of a sensor; `fringe` colours edges away from the middle; `desaturate` takes the colour out; `smear` blurs the picture while the camera turns. `exposure`, how bright it is, and `contrast` go from -1 to 1. The middle of the picture stays where it is, so what is aimed at does, too. Everything is off after a start of the level. It changes only what is seen.
 
 ## Sound and effects
 

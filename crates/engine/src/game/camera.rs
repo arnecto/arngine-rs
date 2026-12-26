@@ -22,15 +22,18 @@ pub struct Camera {
     pub target: Vec3,
     /// How much is seen from the bottom to the top of the picture, in degrees.
     pub fov: f32,
+    /// How far it leans to its right, in degrees. The middle of the picture stays.
+    pub roll: f32,
 }
 
 impl Camera {
-    /// At `eye`, looking at `target`, with a field of view of 60 degrees.
+    /// At `eye`, looking at `target`, upright, with a field of view of 60 degrees.
     pub fn at(eye: Vec3, target: Vec3) -> Self {
         Self {
             eye,
             target,
             fov: FOV_Y_DEGREES,
+            roll: 0.0,
         }
     }
 
@@ -43,6 +46,11 @@ impl Camera {
     /// The same with another field of view, from 5 to 120 degrees.
     pub fn fov(self, fov: f32) -> Self {
         Self { fov, ..self }
+    }
+
+    /// The same, leaning so many degrees to its right, or to its left below 0.
+    pub fn roll(self, roll: f32) -> Self {
+        Self { roll, ..self }
     }
 
     pub(super) fn check(&self) -> Result<(), Error> {
@@ -61,6 +69,9 @@ impl Camera {
             return Err(Error::new(format!(
                 "the field of view must be from {MIN_FOV} to {MAX_FOV} degrees"
             )));
+        }
+        if !self.roll.is_finite() {
+            return Err(Error::new("the roll of the camera must be a number"));
         }
         Ok(())
     }
@@ -113,11 +124,12 @@ mod tests {
     fn what_cannot_be_a_camera_is_an_error() {
         let good = Camera::first_person(Vec3::Y, 10.0, 20.0);
         assert_eq!(good.check(), Ok(()));
-        assert_eq!(good.fov(5.0).check(), Ok(()));
+        assert_eq!(good.fov(5.0).roll(-400.0).check(), Ok(()));
         for bad in [
             good.fov(4.0),
             good.fov(f32::NAN),
             good.fov(180.0),
+            good.roll(f32::NAN),
             Camera::at(Vec3::Y, Vec3::Y),
             Camera::at(Vec3::NAN, Vec3::Y),
             Camera::at(Vec3::Y, Vec3::splat(f32::INFINITY)),

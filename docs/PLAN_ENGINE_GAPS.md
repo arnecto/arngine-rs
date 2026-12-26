@@ -60,7 +60,7 @@ Paths are under `crates/engine/src/` unless noted. "Have" means it is in the cod
 | Spawn, remove, move, push objects; read velocity | have | `Tick::spawn`, `remove`, `place`, `apply_impulse`, `velocity` (`scene/runtime.rs`); models only are spawned |
 | Ray and shape queries | partly | `Tick::ray` (`scene/queries.rs`); no shape queries |
 | Collision events | have | `Event::ContactBegan`, `ContactEnded`, `Impact` and what a module reports; ground contacts are not told |
-| Camera | have | follows an object, or stands where the game puts it, with a field of view: `follow`, `set_camera` (G5, done) |
+| Camera | have | follows an object, or stands where the game puts it, with a field of view and a lean: `follow`, `set_camera` (G5, done) |
 | Random numbers for games, game state in the hash | missing | open since split step 8 (`random.rs` is module level) |
 
 ### Assets
@@ -87,6 +87,7 @@ Paths are under `crates/engine/src/` unless noted. "Have" means it is in the cod
 | Sun colour and strength, sky colours, ambient light, fog | have | `environment.rs`, the `environment` section of a level (C5) |
 | Point and spot lights | missing | C6 |
 | Anti-aliasing | missing | `sample_count: 1` (`gpu.rs`) |
+| Screen effects | have | one pass over the finished scene, off by default: wide lens, vignette, grain, fringes, exposure, contrast, less colour, smear (`render/post.rs`, `Tick::set_screen_effect`) |
 | HDR, tone mapping, bloom, ambient occlusion | missing | `shoulder` in `scene.wgsl` only rounds off highlights |
 | Particles | missing | G12a, G12b |
 | Level of detail | missing in `main` | unmerged: `feature/lod-select`, `feature/lod-simplify` with `PLAN_LOD.md` |

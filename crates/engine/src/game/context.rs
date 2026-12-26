@@ -16,6 +16,7 @@ use crate::base::Pose;
 use crate::effects::{BuiltinEffect, Effect, Emission, Emitter, EmitterId};
 use crate::model_object::check_relative;
 use crate::scene::SceneApp;
+use crate::screen_look::ScreenEffect;
 use crate::world::ObjectId;
 
 /// What a game can do before anything runs. A module may add to it.
@@ -595,6 +596,15 @@ impl Tick<'_> {
     /// hides it. It is hidden while the game is paused and after a start of the level.
     pub fn show_crosshair(&mut self, on: bool) {
         self.state.crosshair = on;
+    }
+
+    /// Changes the finished picture, below the panels and the crosshair: each effect with a
+    /// strength of its own, where 0 is off. All are off after a start of the level. They only
+    /// look and change no run, and the middle of the picture stays where it is.
+    ///
+    /// An error for a strength that the effect does not have (`ScreenEffect`).
+    pub fn set_screen_effect(&mut self, effect: ScreenEffect, strength: f32) -> Result<(), Error> {
+        Ok(self.state.look.set(effect, strength)?)
     }
 
     /// The sound of a file of the folder `sounds` in the assets, for example `horn.wav`.

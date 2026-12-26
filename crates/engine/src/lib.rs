@@ -57,6 +57,7 @@ mod random;
 mod render;
 mod rig;
 mod scene;
+mod screen_look;
 mod shader;
 mod shadow;
 mod stats;
@@ -89,4 +90,5 @@ pub use game::{
 };
 pub use glam::{Quat, Vec2, Vec3};
 pub use model_collider::ColliderKind;
+pub use screen_look::ScreenEffect;
 pub use world::ObjectId;

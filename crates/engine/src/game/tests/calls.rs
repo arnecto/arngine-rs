@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::game::calls::{Call, CallValue, RUST_ONLY, Run, Shown, Sort, calls};
 use crate::game::window::show;
+use crate::screen_look::ScreenEffect;
 
 /// Calls rows as a script would and keeps the names of those that were called.
 #[derive(Default)]
@@ -140,11 +141,18 @@ impl Caller {
             panic!("a vector");
         };
         assert!(ahead.distance(Vec3::Z) < 1e-5, "{ahead}");
-        let view = [vector(0.0, 2.0, 0.0), vector(5.0, 0.0, 0.0), number(75.0)];
-        self.call(cx, "set_camera", &view[..2]);
-        self.call(cx, "set_camera", &view);
-        let camera = cx.state.camera.expect("it was set");
-        assert_eq!((camera.eye, camera.fov), (Vec3::Y * 2.0, 75.0));
+        let view = [
+            vector(0.0, 2.0, 0.0),
+            vector(5.0, 0.0, 0.0),
+            number(75.0),
+            number(-4.0),
+        ];
+        for (count, fov, roll) in [(2, 60.0, 0.0), (3, 75.0, 0.0), (4, 75.0, -4.0)] {
+            self.call(cx, "set_camera", &view[..count]);
+            let camera = cx.state.camera.expect("it was set");
+            assert_eq!(camera.eye, Vec3::Y * 2.0);
+            assert_eq!((camera.fov, camera.roll), (fov, roll));
+        }
         assert_eq!(self.call(cx, "remove", one), YES);
         assert_eq!(self.call(cx, "remove", one), NO);
         assert_eq!(self.call(cx, "place", &moved[..2]), NO);
@@ -178,6 +186,12 @@ impl Caller {
         self.call(cx, "capture_mouse", &[YES]);
         assert_eq!(self.call(cx, "mouse_captured", &[]), YES);
         self.call(cx, "show_crosshair", &[YES]);
+        assert!(cx.state.look.is_plain());
+        for effect in ScreenEffect::ALL {
+            let strength = [text(effect.name()), number(0.25)];
+            self.call(cx, "set_screen_effect", &strength);
+            assert_eq!(cx.state.look.strength(effect), 0.25);
+        }
         assert_eq!(self.call(cx, "time", &[]), number(0.0));
         let timer = self.call(cx, "start_timer", &[number(2.0), text("over")]);
         let one = std::slice::from_ref(&timer);
@@ -406,6 +420,22 @@ impl Game for Wrong {
                 "set_camera",
                 vec![vector(1.0, 0.0, 0.0), vector(0.0, 0.0, 0.0), number(179.0)],
                 "game.set_camera: the field of view must be from 5 to 120 degrees",
+            ),
+            (
+                "set_screen_effect",
+                vec![text("grain"), number(1.5)],
+                "game.set_screen_effect: the strength of \"grain\" must be from 0 to 1",
+            ),
+            (
+                "set_screen_effect",
+                vec![text("contrast"), number(-2.0)],
+                "game.set_screen_effect: the strength of \"contrast\" must be from -1 to 1",
+            ),
+            (
+                "set_screen_effect",
+                vec![text("bloom"), number(1.0)],
+                "game.set_screen_effect: `effect` must be one of \"wide_lens\", \"vignette\", \
+                 \"grain\", \"fringe\", \"exposure\", \"contrast\", \"desaturate\", \"smear\"",
             ),
             ("text", vec![text("x")], "ui.text: is for `ui` only"),
         ] {

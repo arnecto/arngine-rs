@@ -31,16 +31,23 @@ pub(crate) struct Placed {
     pub(crate) ahead: Vec3,
     /// The vertical field of view, in radians.
     pub(crate) fov_y: f32,
+    /// How far it leans to its right, in radians.
+    pub(crate) roll: f32,
 }
 
 impl Placed {
-    pub(crate) fn new(eye: Vec3, target: Vec3, fov_y: f32) -> Self {
+    pub(crate) fn new(eye: Vec3, target: Vec3, fov_y: f32, roll: f32) -> Self {
         let mut ahead = (target - eye).normalize_or(Vec3::X);
         if ahead.x.hypot(ahead.z) < MIN_LEAN {
             // The picture would have no "up": it is as after a look along +x.
             ahead = Vec3::new(MIN_LEAN, ahead.y, 0.0).normalize();
         }
-        Self { eye, ahead, fov_y }
+        Self {
+            eye,
+            ahead,
+            fov_y,
+            roll,
+        }
     }
 }
 
@@ -106,6 +113,11 @@ impl ViewCamera {
     pub(crate) fn fov_y(&self) -> f32 {
         self.placed()
             .map_or(FOV_Y_DEGREES.to_radians(), |placed| placed.fov_y)
+    }
+
+    /// How far the camera leans to its right, in radians; only a placed one does.
+    pub(crate) fn roll(&self) -> f32 {
+        self.placed().map_or(0.0, |placed| placed.roll)
     }
 
     /// Whether the free camera takes over from the chase camera.
@@ -266,11 +278,11 @@ mod tests {
         let (first, _) = ids();
         let mut camera = ViewCamera::new();
         let followed = camera.update(Some(first), pose(3.0, 0.5), 0.0);
-        let placed = Placed::new(Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 9.0), 1.2);
+        let placed = Placed::new(Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 9.0), 1.2, 0.1);
         camera.place(Some(placed));
         let view = camera.update(Some(first), pose(3.0, 0.5), 0.1);
         let wanted = (placed.eye, placed.eye + Vec3::Z);
-        assert_eq!((view, camera.fov_y()), (wanted, 1.2));
+        assert_eq!((view, camera.fov_y(), camera.roll()), (wanted, 1.2, 0.1));
         // The mouse and the wheel are not the orbit's meanwhile.
         camera.look(50.0, 50.0);
         camera.scroll(3.0);
@@ -278,7 +290,10 @@ mod tests {
         let (eye, target) = camera.update(Some(first), pose(3.0, 0.5), 0.2);
         assert_eq!(eye, placed.eye);
         assert!((target - eye).distance(Vec3::Z) < 1e-4);
-        assert_eq!(camera.fov_y(), FOV_Y_DEGREES.to_radians());
+        assert_eq!(
+            (camera.fov_y(), camera.roll()),
+            (FOV_Y_DEGREES.to_radians(), 0.0)
+        );
         camera.look(50.0, 0.0);
         camera.set_editing(false);
         // Back in the game the camera is where the game has it.
@@ -290,7 +305,7 @@ mod tests {
     #[test]
     fn a_camera_that_looks_straight_down_has_an_up() {
         for (down, top) in [(-5.0, 1.0), (5.0, -1.0)] {
-            let placed = Placed::new(Vec3::Y, Vec3::Y * (1.0 + down), 1.0);
+            let placed = Placed::new(Vec3::Y, Vec3::Y * (1.0 + down), 1.0, 0.0);
             let right = placed.ahead.cross(Vec3::Y).normalize();
             let up = right.cross(placed.ahead);
             assert!((up.x - top).abs() < 1e-3, "{up}");

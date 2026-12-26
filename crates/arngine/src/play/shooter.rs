@@ -1,6 +1,6 @@
 //! The sample project `examples/shooter`, played without a window.
 
-use engine::{Headless, PlayerId};
+use engine::{Camera, Headless, PlayerId, ScreenEffect};
 use script::ScriptGame;
 
 use super::program;
@@ -271,4 +271,97 @@ fn a_raider_finds_his_way_from_every_place() {
         }
     }
     assert!(late.is_empty(), "{late:?}");
+}
+
+fn camera(game: &Headless<ScriptGame>) -> Camera {
+    game.camera().expect("the sample puts it")
+}
+
+/// The effects of the bodycam that are on.
+fn effects(game: &Headless<ScriptGame>) -> usize {
+    let all = [
+        ScreenEffect::WideLens,
+        ScreenEffect::Vignette,
+        ScreenEffect::Grain,
+        ScreenEffect::Fringe,
+        ScreenEffect::Exposure,
+        ScreenEffect::Contrast,
+        ScreenEffect::Desaturate,
+        ScreenEffect::Smear,
+    ];
+    let on = all.iter().filter(|e| game.screen_effect(**e) != 0.0);
+    on.count()
+}
+
+/// The lowest and the highest that the eyes are in a second of walking ahead, and the most that
+/// the camera leans to each side in a second of walking to the right.
+fn walked(game: &mut Headless<ScriptGame>) -> ([f32; 2], [f32; 2]) {
+    let mut seen = |action: &str, of: fn(Camera) -> f32| {
+        assert!(game.hold(ME, action, true));
+        let mut range = [f32::INFINITY, f32::NEG_INFINITY];
+        for _ in 0..60 {
+            game.steps(1);
+            let now = of(camera(game));
+            range = [range[0].min(now), range[1].max(now)];
+        }
+        game.hold(ME, action, false);
+        game.steps(60);
+        range
+    };
+    let height = seen("forward", |camera| camera.eye.y);
+    let lean = seen("right", |camera| camera.roll);
+    assert_eq!(game.game().stopped(), None);
+    (height, lean)
+}
+
+#[test]
+fn the_bodycam_moves_with_the_player_and_a_key_switches_it() {
+    let mut game = play(&[("SPAWN_DELAY", "1000"), ("AT_ONCE", "0")]);
+    game.steps(60);
+    assert_eq!((effects(&game), camera(&game).fov), (8, 96.0));
+    let ([low, high], [_, right]) = walked(&mut game);
+    assert!((0.02..0.08).contains(&(high - low)), "{low} {high}");
+    assert!((1.5..5.0).contains(&right), "{right}");
+    let rest = camera(&game);
+    assert!((rest.eye.y - high).abs() < 0.005 && rest.roll.abs() < 0.05);
+
+    hold(&mut game, "bodycam", 1);
+    assert_eq!((effects(&game), camera(&game).fov), (0, 70.0));
+    let ([low, high], lean) = walked(&mut game);
+    assert!(high - low < 0.001, "{low} {high}");
+    assert_eq!(lean, [0.0, 0.0]);
+    hold(&mut game, "bodycam", 1);
+    assert_eq!((effects(&game), camera(&game).fov), (8, 96.0));
+}
+
+/// A kick so large that the picture is far above the raider at the second shot: it goes there,
+/// too, and only the third, with the camera back, is the second that hits him.
+#[test]
+fn a_shot_goes_to_the_middle_of_the_picture_however_the_camera_moves() {
+    let spawns = format!("{{ {AHEAD} }}");
+    let mut game = play(&[
+        ("SENSITIVITY", "1"),
+        ("SPAWNS", &spawns),
+        ("SPAWN_AWAY", "0"),
+        ("ENEMY_SPEED", "0"),
+        ("ENEMY_HEALTH", "2"),
+        ("ACCURACY", "0"),
+        ("AT_ONCE", "1"),
+        ("KICK", "100"),
+    ]);
+    arrived(&mut game);
+    game.look(ME, 0.0, -10.0);
+    // The rifle fires every 7 steps. After the step of a shot the camera is where it was fired.
+    for (shot, wait, pitch, score) in [
+        (1, 6, -10.2..-9.8, "Score: 0"),
+        (2, 40, 15.0..25.0, "Score: 0"),
+        (3, 0, -10.2..-9.8, "Score: 100"),
+    ] {
+        hold(&mut game, "fire", 1);
+        let camera = camera(&game);
+        let found = (camera.target - camera.eye).y.asin().to_degrees();
+        assert!(pitch.contains(&found), "{shot}: {found}");
+        assert!(sees(&game, score), "{shot}: {:?}", shown(&game));
+        game.steps(wait);
+    }
 }

@@ -384,6 +384,7 @@ impl<G: Game> App for GameApp<G> {
         let followed = self.run.state.followed;
         self.run.app.follow(followed);
         self.run.app.place_camera(self.run.state.camera);
+        self.run.app.set_look(self.run.state.look);
         self.run.app.render(ui);
     }
 

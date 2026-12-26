@@ -19,6 +19,7 @@ use crate::base::Pose;
 use crate::effects::{BuiltinEffect, Emission, Emitter, EmitterId};
 use crate::model_collider::ColliderKind;
 use crate::placement::{euler_degrees, rotation_from_degrees};
+use crate::screen_look::ScreenEffect;
 use crate::world::ObjectId;
 
 /// What an id is of, so that a timer cannot be passed as an object.
@@ -1196,17 +1197,20 @@ pub static TOPICS: &[Topic] = &[
                     need("eye", Kind::Vector),
                     need("target", Kind::Vector),
                     may("fov", Kind::Number, "60"),
+                    may("roll", Kind::Number, "0, upright"),
                 ],
                 &[],
                 Run::Do(|cx, a| {
                     let camera = Camera::at(vector(a, 0)?, vector(a, 1)?);
-                    done(cx.set_camera(camera.fov(number_or(a, 2, camera.fov)?)))
+                    let camera = camera.fov(number_or(a, 2, camera.fov)?);
+                    done(cx.set_camera(camera.roll(number_or(a, 3, 0.0)?)))
                 }),
                 "Puts the camera at `eye`, looking at `target`, where it stays until it is put \
                  elsewhere, `follow` is called or the level starts again. For a view through \
                  somebody's eyes call it in every step, with `eye + game.direction(yaw, pitch)` \
                  as the target. `fov` is how much is seen from the bottom to the top of the \
-                 picture, from 5 to 120 degrees. It changes only what is seen.",
+                 picture, from 5 to 120 degrees. `roll` is how far the camera leans to its right, \
+                 in degrees; the middle of the picture stays. It changes only what is seen.",
             ),
             row(
                 "direction",
@@ -1243,6 +1247,28 @@ pub static TOPICS: &[Topic] = &[
                 "Shows a small cross in the middle of the picture, which is where the camera \
                  looks, or with false hides it. It is hidden while the game is paused and after \
                  a start of the level.",
+            ),
+            row(
+                "set_screen_effect",
+                &[need("effect", Kind::Text), need("strength", Kind::Number)],
+                &[],
+                Run::Do(|cx, a| {
+                    let Some(effect) = ScreenEffect::named(text(a, 0)?) else {
+                        let names = ScreenEffect::ALL.map(|e| format!("\"{}\"", e.name()));
+                        let names = names.join(", ");
+                        return Err(Error::new(format!("`effect` must be one of {names}")));
+                    };
+                    done(cx.set_screen_effect(effect, number(a, 1)?))
+                }),
+                "Changes the finished picture, below the panels and the crosshair, for example \
+                 to that of a small camera. 0 switches an effect off, 1 is its full strength; it \
+                 holds until it is set again. `wide_lens` bulges the picture, and its middle \
+                 looks nearer, so give `set_camera` a larger `fov` with it; `vignette` darkens \
+                 the corners; `grain` is the noise of a sensor; `fringe` colours edges away from \
+                 the middle; `desaturate` takes the colour out; `smear` blurs the picture while \
+                 the camera turns. `exposure`, how bright it is, and `contrast` go from -1 to 1. \
+                 The middle of the picture stays where it is, so what is aimed at does, too. \
+                 Everything is off after a start of the level. It changes only what is seen.",
             ),
         ],
     },

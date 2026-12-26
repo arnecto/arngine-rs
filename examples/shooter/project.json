@@ -11,6 +11,7 @@
     "fast": ["Shift"],
     "fire": ["MouseLeft"],
     "reload": ["R"],
+    "bodycam": ["B"],
     "restart": ["Enter"]
   }
 }

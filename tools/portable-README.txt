@@ -15,6 +15,8 @@ HOW TO RUN
   arngine.exe --play examples\first-person
                            walk, jump and push crates, seen through somebody's eyes; M
                            goes to the arena, Esc pauses and gives the mouse back
+  arngine.exe --play examples\shooter
+                           hold an arena against raiders; B switches the bodycam look
   slice.exe --car          the car game
   wreck-minute.exe         knock down every crate with the car in 30 seconds
   slice.exe                the engine demo (10,000 entities)
