@@ -28,7 +28,7 @@ use crate::log;
 use crate::obstacle::ObstacleKind;
 use crate::render::models::{self, ModelLayer};
 use crate::render::particles::{self, ParticleLayer};
-use crate::render::{self, RenderLayer, SceneRenderer, SceneView, Stage as DrawStage};
+use crate::render::{self, RenderLayer, SceneRenderer, SceneView, Stage as DrawStage, skinning};
 use crate::stats::DrawCount;
 use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
@@ -631,6 +631,7 @@ impl App for SceneApp {
     fn watch_list(&self) -> WatchList {
         let mut list = self.scene.modules.watch_list(render::SHADER_FILE);
         list.shaders.push(models::SHADER_FILE);
+        list.shaders.extend(skinning::SHADER_FILES);
         list.shaders.push(particles::SHADER_FILE);
         list
     }
@@ -869,11 +870,13 @@ impl App for SceneApp {
         let mut count = 0;
         if let Some(models) = &mut self.models {
             models.prepare(
-                renderer.gpu(),
+                renderer,
                 &mut self.scene.library,
                 self.scene.runtime.models(&self.scene.layout),
                 &self.scene.world,
                 highlight,
+                &self.scene.runtime.animations,
+                &self.scene.runtime.attachments,
             );
             layers[count] = &**models;
             count += 1;

@@ -1,6 +1,7 @@
 //! A whole glTF 2.0 model (`.gltf` or `.glb`) as engine data: the node tree of the default
-//! (or first) scene, its meshes, materials, base colour textures and bounds. +y is up and
-//! lengths are metres, as in glTF. Nothing here draws.
+//! (or first) scene, its meshes, materials, base colour textures, skin, animation clips and
+//! bounds. +y is up and lengths are metres, as in glTF. Nothing here draws or plays; `rig`
+//! makes poses of the skin and the clips.
 //!
 //! A file is untrusted input: loading never panics and never runs without bound. The `gltf`
 //! crate only splits the GLB container, reads the JSON and decodes data URIs and images;
@@ -10,13 +11,17 @@
 //! A node called `col_...` holds triangles that things collide with and that are not drawn
 //! (`Node::only_collides`). The names that a map has beside these are read in `map`.
 
+mod animation;
 mod geometry;
 mod images;
+mod skin;
+#[cfg(test)]
+mod skin_tests;
 mod source;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
@@ -24,6 +29,9 @@ use glam::{Mat4, Quat, Vec3};
 use gltf::json;
 
 use crate::texture::ImageRgba8;
+
+pub(crate) use animation::{Clip, JointTracks, Track};
+pub(crate) use skin::Skin;
 
 /// The largest model file, and the largest file it refers to: far above a detailed model
 /// with its textures, small enough to hold in memory twice.
@@ -51,6 +59,14 @@ const MAX_IMAGES: usize = 256;
 const MAX_IMAGE_BYTES: usize = 256 << 20;
 /// Warnings that are kept.
 const MAX_WARNINGS: usize = 100;
+/// Joints of a skin: a joint number of a vertex is one byte, and a pose is small.
+const MAX_JOINTS: usize = 128;
+/// Animation clips of a file.
+const MAX_CLIPS: usize = 64;
+/// The longest clip.
+const MAX_CLIP_SECONDS: f32 = 600.0;
+/// Keys of all channels of all clips of a file.
+const MAX_KEYS: usize = 2_000_000;
 
 /// A loaded model.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,8 +79,12 @@ pub struct Model {
     pub materials: Vec<Material>,
     /// The base colour textures of the materials.
     pub images: Vec<ImageRgba8>,
-    /// Around every mesh that is drawn, where its nodes put it; `None` if there is no
-    /// triangle.
+    /// What moves the skinned meshes; `None` if no node of the scene is skinned.
+    pub skin: Option<Skin>,
+    /// The animations of the skin, in the order of the file.
+    pub clips: Vec<Clip>,
+    /// Around every mesh that is drawn, where its nodes put it (a skinned one in the pose it
+    /// was modelled in); `None` if there is no triangle.
     pub bounds: Option<Bounds>,
     /// The same around the meshes that only collide.
     pub collision_bounds: Option<Bounds>,
@@ -81,12 +101,20 @@ pub struct Node {
     pub parent: Option<usize>,
     /// Index into `Model::meshes`.
     pub mesh: Option<usize>,
+    /// The mesh is moved by the joints of `Model::skin`, not by this node.
+    pub skinned: bool,
 }
 
 /// What the name of a node begins with whose mesh only collides.
 const COLLISION_PREFIX: &str = "col_";
 
 impl Node {
+    /// Where the mesh of this node lies, for a node that `world` places: glTF ignores the
+    /// transforms above a skinned mesh, which its joints alone move.
+    pub(crate) fn mesh_placement(&self, world: Mat4) -> Mat4 {
+        if self.skinned { Mat4::IDENTITY } else { world }
+    }
+
     /// Whether the mesh of this node is only there to collide with and is not drawn: that of
     /// a node called `col_...`, in capitals or not.
     pub fn only_collides(&self) -> bool {
@@ -119,6 +147,10 @@ pub struct Primitive {
     /// `TEXCOORD_0`, one per position; zeros where the file has none.
     pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    /// Four joints of `Model::skin` for each position; empty in a mesh that no node skins.
+    pub joints: Vec<[u8; 4]>,
+    /// How much each of those joints moves the vertex; the four add up to 1.
+    pub weights: Vec<[f32; 4]>,
     /// Index into `Model::materials`; `None` is glTF's default material (white).
     pub material: Option<usize>,
 }
@@ -216,9 +248,39 @@ pub fn load(path: &Path) -> Result<Model, ModelError> {
         )));
     }
     let mut warnings = Warnings::default();
-    let (mut nodes, file_meshes) = read_nodes(root)?;
+    if root.skins.len() > 1 {
+        return Err(ModelError::Unsupported("more than one skin".into()));
+    }
+    let Tree {
+        mut nodes,
+        meshes: file_meshes,
+        places,
+    } = read_nodes(root)?;
+    // A skin that no node of the scene uses moves nothing.
+    let skin = match root.skins.first() {
+        Some(skin) if nodes.iter().any(|node| node.skinned) => {
+            Some(skin::read_skin(&source, skin, &places)?)
+        }
+        _ => None,
+    };
+    let joint_count = skin.as_ref().map_or(0, |skin| skin.joints.len());
     let (materials, images) = images::read_materials(&source, &mut warnings)?;
-    let meshes = geometry::read_meshes(&source, &file_meshes, &mut warnings)?;
+    let skinned: BTreeSet<usize> = nodes
+        .iter()
+        .filter(|node| node.skinned)
+        .filter_map(|node| node.mesh)
+        .collect();
+    let meshes =
+        geometry::read_meshes(&source, &file_meshes, &skinned, joint_count, &mut warnings)?;
+    let mut joint_of_place = vec![None; nodes.len()];
+    for (joint, &place) in skin.iter().flat_map(|skin| &skin.joints).enumerate() {
+        joint_of_place[place] = Some(joint);
+    }
+    let joint_of: Vec<Option<usize>> = places
+        .iter()
+        .map(|place| place.and_then(|place| joint_of_place[place]))
+        .collect();
+    let clips = animation::read_clips(&source, &joint_of, joint_count, &mut warnings)?;
     // From the mesh numbers of the file to those of `meshes`.
     for node in &mut nodes {
         node.mesh = node.mesh.and_then(|mesh| file_meshes.get(&mesh).copied());
@@ -229,14 +291,14 @@ pub fn load(path: &Path) -> Result<Model, ModelError> {
         meshes,
         materials,
         images,
+        skin,
+        clips,
         bounds,
         collision_bounds,
         warnings: warnings.0,
     })
 }
 
-/// The nodes of the scene, their `mesh` still numbered as in the file, and the meshes they
-/// use, each with its place in `Model::meshes`.
 /// The PNG or JPEG picture in `bytes`, if it has at most `most` texels and no side above
 /// the engine's limit.
 #[cfg(feature = "editor")]
@@ -244,7 +306,17 @@ pub(crate) fn picture(bytes: Vec<u8>, most: u64) -> Result<ImageRgba8, String> {
     images::picture(bytes, most)
 }
 
-fn read_nodes(root: &json::Root) -> Result<(Vec<Node>, BTreeMap<usize, usize>), ModelError> {
+/// The node tree of the scene.
+struct Tree {
+    /// Their `mesh` still numbered as in the file.
+    nodes: Vec<Node>,
+    /// The meshes they use, each with its place in `Model::meshes`.
+    meshes: BTreeMap<usize, usize>,
+    /// For each node of the file, its index into `nodes`.
+    places: Vec<Option<usize>>,
+}
+
+fn read_nodes(root: &json::Root) -> Result<Tree, ModelError> {
     if root.nodes.len() > MAX_NODES {
         return Err(too_large("nodes", MAX_NODES as u64));
     }
@@ -286,6 +358,7 @@ fn read_nodes(root: &json::Root) -> Result<(Vec<Node>, BTreeMap<usize, usize>), 
     let mut nodes: Vec<Node> = Vec::new();
     let mut world: Vec<Mat4> = Vec::new();
     let mut meshes = BTreeMap::new();
+    let mut places = vec![None; root.nodes.len()];
     while let Some((index, parent)) = stack.pop() {
         let node = entry(&root.nodes, index, "node")?;
         let transform = transform(node, index)?;
@@ -299,12 +372,17 @@ fn read_nodes(root: &json::Root) -> Result<(Vec<Node>, BTreeMap<usize, usize>), 
             entry(&root.meshes, mesh, "mesh")?;
             meshes.insert(mesh, 0);
         }
+        if let Some(skin) = node.skin {
+            entry(&root.skins, skin.value(), "skin")?;
+        }
         let number = nodes.len();
+        places[index] = Some(number);
         nodes.push(Node {
             name: node.name.clone(),
             transform,
             parent,
             mesh,
+            skinned: node.skin.is_some() && mesh.is_some(),
         });
         for child in node.children.iter().flatten().rev() {
             put(&mut stack, child.value(), Some(number))?;
@@ -318,7 +396,11 @@ fn read_nodes(root: &json::Root) -> Result<(Vec<Node>, BTreeMap<usize, usize>), 
     for (place, number) in meshes.values_mut().enumerate() {
         *number = place;
     }
-    Ok((nodes, meshes))
+    Ok(Tree {
+        nodes,
+        meshes,
+        places,
+    })
 }
 
 fn transform(node: &json::Node, index: usize) -> Result<Mat4, ModelError> {
@@ -377,6 +459,7 @@ fn bounds(nodes: &[Node], meshes: &[Mesh]) -> Result<[Option<Bounds>; 2], ModelE
                 MAX_TRIANGLES as u64,
             ));
         }
+        let placed = node.mesh_placement(placed);
         let bounds = &mut bounds[usize::from(node.only_collides())];
         for primitive in &meshes[mesh].primitives {
             for &position in &primitive.positions {

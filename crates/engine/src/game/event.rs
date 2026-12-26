@@ -2,6 +2,7 @@
 
 use glam::Vec3;
 
+use super::animation::AnimationLayer;
 use crate::world::ObjectId;
 
 /// Something that happened in one step of the simulation. The events of a step and their
@@ -42,6 +43,14 @@ pub enum Event {
     ContactEnded {
         object: ObjectId,
         other: Option<ObjectId>,
+    },
+    /// A clip that plays once came to its end (`Tick::play_animation`). In the lower layer the
+    /// character stays in its last pose, in the others it begins to fade out. None comes
+    /// for a clip that another one replaced or that was stopped. They are the last of a step,
+    /// in the order of the ids and of the layers.
+    AnimationDone {
+        object: ObjectId,
+        layer: AnimationLayer,
     },
     /// Something that the module reports, for example that a part came off.
     Module(ModuleEvent),

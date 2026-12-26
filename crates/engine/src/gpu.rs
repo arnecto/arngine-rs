@@ -26,6 +26,10 @@ pub const CLEAR_COLOR: wgpu::Color = wgpu::Color {
 
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// Set to anything, it makes every program bend skinned models as on an adapter without
+/// storage buffers in the vertex shader (`Gpu::vertex_storage`), to test that way elsewhere.
+const NO_VERTEX_STORAGE: &str = "ARNGINE_NO_VERTEX_STORAGE";
+
 /// Side length of the placeholder shadow map bound when shadows are disabled.
 const DISABLED_SHADOW_MAP_SIZE: u32 = 1;
 
@@ -63,6 +67,7 @@ pub struct Gpu {
     depth_size: (u32, u32),
     /// What the adapter lets the surface be used for.
     surface_usages: wgpu::TextureUsages,
+    vertex_storage: bool,
     /// Frames presented so far.
     presented: u64,
     /// The next presented frame is to be read back (`request_capture`).
@@ -157,6 +162,22 @@ impl Gpu {
                 stats_overlay::backend_name(info.backend)
             ),
         );
+        let flags = adapter.get_downlevel_capabilities().flags;
+        let mut vertex_storage = flags.contains(wgpu::DownlevelFlags::VERTEX_STORAGE);
+        let found = if vertex_storage { "yes" } else { "no" };
+        let switched_off = std::env::var_os(NO_VERTEX_STORAGE).is_some();
+        vertex_storage &= !switched_off;
+        log::info(
+            "renderer",
+            format_args!(
+                "storage buffers in the vertex shader: {found}{}",
+                if switched_off {
+                    ", not used (ARNGINE_NO_VERTEX_STORAGE)"
+                } else {
+                    ""
+                }
+            ),
+        );
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
                 .map_err(|e| format!("failed to create device: {e}"))?;
@@ -167,7 +188,10 @@ impl Gpu {
         config.present_mode = choose_present_mode(no_vsync, &capabilities.present_modes);
         log::info(
             "renderer",
-            format_args!("present mode {:?}", config.present_mode),
+            format_args!(
+                "present mode {:?}, {} x {} pixels",
+                config.present_mode, config.width, config.height
+            ),
         );
         surface.configure(&device, &config);
         let depth_view = create_depth_view(&device, config.width, config.height);
@@ -179,12 +203,19 @@ impl Gpu {
             depth_view,
             depth_size: (size.width.max(1), size.height.max(1)),
             surface_usages: capabilities.usages,
+            vertex_storage,
             presented: 0,
             capture_requested: false,
             captured: None,
             adapter: info,
             overlay: StatsOverlay::default(),
         })
+    }
+
+    /// Whether a vertex shader may read storage buffers. Old adapters and drivers have them
+    /// in other shaders only.
+    pub(crate) fn vertex_storage(&self) -> bool {
+        self.vertex_storage
     }
 
     /// Reconfigures the surface and depth buffer after a window resize.

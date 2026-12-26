@@ -599,3 +599,41 @@ fn an_own_effect_file_is_emitted_read_again_and_changes_no_run() {
     assert_eq!(watch(&mut scene, 120).0.into_iter().max(), Some(0));
     std::fs::remove_dir_all(&folder).expect("removed");
 }
+
+/// The clips go with their object, and a change of the level puts it back first, as for
+/// what a game has spawned: what plays is no part of the layout.
+#[test]
+fn what_plays_goes_with_its_object_and_with_the_running_level() {
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut scene = Scene::new();
+    scene.set_assets(Some(assets));
+    let file = scene.library.model_ref("models/soldier_rigged.glb");
+    let file = file.expect("it is there");
+    let [first, second] = [0.0, 4.0].map(|x| scene.add_model(file.clone(), Vec3::X * x));
+    let [first, second] = [first, second].map(|id| id.expect("room"));
+    let still = scene.state_hash();
+    let play = crate::game::AnimationPlay::default();
+    let hash_of = |scene: &mut Scene, ids: &[ObjectId]| {
+        for id in ids {
+            scene.play_animation(*id, "idle", &play).expect("it plays");
+        }
+        scene.state_hash()
+    };
+    let of_first = hash_of(&mut scene, &[first]);
+    let of_both = hash_of(&mut scene, &[second]);
+    assert!(still != of_first && of_first != of_both && still != of_both);
+    assert!(scene.despawn(second));
+    assert_eq!(scene.state_hash(), of_first);
+    scene.reset();
+    assert_eq!(scene.state_hash(), still);
+    // Which of the two plays it is in the hash.
+    assert_ne!(hash_of(&mut scene, &[second]), of_first);
+
+    let restarts = scene.restarts();
+    scene.place(first, pose(9.0));
+    assert_eq!(
+        (scene.restarts(), scene.state_hash()),
+        (restarts + 1, still)
+    );
+    assert!(scene.runtime.animations.is_empty());
+}

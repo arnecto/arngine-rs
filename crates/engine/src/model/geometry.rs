@@ -1,6 +1,6 @@
 //! Meshes: accessors read with their ranges checked, and triangle lists made of them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DVec3, Vec3};
 use gltf::json;
@@ -8,6 +8,7 @@ use gltf::json::accessor::{ComponentType, Type};
 use gltf::json::mesh::{Mode, Semantic};
 use gltf::json::validation::Checked;
 
+use super::skin::read_influences;
 use super::source::Source;
 use super::{
     MAX_TRIANGLES, MAX_VERTICES, Mesh, ModelError, Primitive, Warnings, broken, entry, too_large,
@@ -20,10 +21,13 @@ struct Used {
     triangles: usize,
 }
 
-/// The meshes of `wanted` (file number to place), in the order of the file.
+/// The meshes of `wanted` (file number to place), in the order of the file. Those in
+/// `skinned` have joints and weights, for a skin of `joint_count` joints.
 pub(super) fn read_meshes(
     source: &Source,
     wanted: &BTreeMap<usize, usize>,
+    skinned: &BTreeSet<usize>,
+    joint_count: usize,
     warnings: &mut Warnings,
 ) -> Result<Vec<Mesh>, ModelError> {
     let mut used = Used::default();
@@ -33,10 +37,22 @@ pub(super) fn read_meshes(
         let mut primitives = Vec::new();
         for (index, primitive) in mesh.primitives.iter().enumerate() {
             let place = format!("mesh {number}, primitive {index}");
-            match read_primitive(source, primitive, &mut used)? {
-                Ok(primitive) => primitives.push(primitive),
-                Err(why) => warnings.add(format!("{place} is left out: {why}")),
+            let mut read = match read_primitive(source, primitive, &mut used)? {
+                Ok(read) => read,
+                Err(why) => {
+                    warnings.add(format!("{place} is left out: {why}"));
+                    continue;
+                }
+            };
+            if primitive.targets.as_ref().is_some_and(|t| !t.is_empty()) {
+                warnings.add(format!("{place}: its morph targets are left out"));
             }
+            if skinned.contains(&number) {
+                let vertices = read.positions.len();
+                (read.joints, read.weights) =
+                    read_influences(source, primitive, vertices, joint_count, &place, warnings)?;
+            }
+            primitives.push(read);
         }
         meshes.push(Mesh {
             name: mesh.name.clone(),
@@ -102,6 +118,15 @@ fn read_primitive(
     if indices.is_empty() {
         return Ok(Err("it has no triangle"));
     }
+    // Before reading, so that a long accessor cannot be read again for every primitive.
+    for index in [Semantic::Normals, Semantic::TexCoords(0)]
+        .into_iter()
+        .filter_map(attribute)
+    {
+        if count_of(source, index)? != positions.len() {
+            return Err(broken("the attributes of a primitive differ in length"));
+        }
+    }
     let normals = match attribute(Semantic::Normals) {
         Some(index) => read_floats::<3>(source, index, Type::Vec3, false)?,
         None => make_normals(&positions, &indices),
@@ -110,9 +135,6 @@ fn read_primitive(
         Some(index) => read_floats::<2>(source, index, Type::Vec2, true)?,
         None => vec![[0.0; 2]; positions.len()],
     };
-    if normals.len() != positions.len() || uvs.len() != positions.len() {
-        return Err(broken("the attributes of a primitive differ in length"));
-    }
     let material = primitive.material.map(|material| material.value());
     if let Some(material) = material {
         entry(&source.root.materials, material, "material")?;
@@ -122,28 +144,30 @@ fn read_primitive(
         normals,
         uvs,
         indices,
+        joints: Vec::new(),
+        weights: Vec::new(),
         material,
     }))
 }
 
-fn count_of(source: &Source, index: usize) -> Result<usize, ModelError> {
+pub(super) fn count_of(source: &Source, index: usize) -> Result<usize, ModelError> {
     let accessor = entry(&source.root.accessors, index, "accessor")?;
     usize::try_from(accessor.count.0).map_err(|_| too_large("vertices", MAX_VERTICES as u64))
 }
 
 /// The elements of an accessor, all of them inside its buffer view.
-struct Elements<'a> {
+pub(super) struct Elements<'a> {
     data: &'a [u8],
     offset: usize,
     stride: usize,
     size: usize,
-    count: usize,
-    component: ComponentType,
-    normalized: bool,
+    pub(super) count: usize,
+    pub(super) component: ComponentType,
+    pub(super) normalized: bool,
 }
 
 impl<'a> Elements<'a> {
-    fn open(source: &'a Source, index: usize, shape: Type) -> Result<Self, ModelError> {
+    pub(super) fn open(source: &'a Source, index: usize, shape: Type) -> Result<Self, ModelError> {
         let accessor = entry(&source.root.accessors, index, "accessor")?;
         if accessor.sparse.is_some() {
             return Err(ModelError::Unsupported("a sparse accessor".into()));
@@ -191,7 +215,7 @@ impl<'a> Elements<'a> {
         })
     }
 
-    fn iter(&self) -> impl Iterator<Item = &'a [u8]> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &'a [u8]> {
         let (data, offset, stride, size) = (self.data, self.offset, self.stride, self.size);
         (0..self.count).map(move |i| &data[offset + i * stride..][..size])
     }
@@ -199,7 +223,7 @@ impl<'a> Elements<'a> {
 
 /// Finite floats, `N` per element. `integers` also allows the normalized unsigned types
 /// that glTF allows for texture coordinates.
-fn read_floats<const N: usize>(
+pub(super) fn read_floats<const N: usize>(
     source: &Source,
     index: usize,
     shape: Type,

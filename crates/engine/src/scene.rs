@@ -29,7 +29,9 @@ use crate::placement::{clamped, floor_height, free_spot, heading};
 use crate::time::DT;
 use crate::world::{ObjectId, PropLook, PropSpec, System, World};
 
+mod animation;
 mod app;
+mod attach;
 mod character;
 #[cfg(feature = "editor")]
 mod edit;
@@ -43,6 +45,7 @@ pub use app::AfterUpdate;
 #[cfg(feature = "editor")]
 pub(crate) use app::LevelMark;
 pub use app::SceneApp;
+pub(crate) use attach::Attachments;
 use modules::Modules;
 pub use modules::{FrameEnd, KeyAction, KeyContext, LayerFrame, MAX_MODULES, SceneModule};
 pub use objects::{Layout, SceneObject};
@@ -855,10 +858,11 @@ impl Scene {
         self.edits += 1;
     }
 
-    /// Runs one fixed step, and after it the particles.
+    /// Runs one fixed step, with the clips of the characters, and after it the particles.
     pub fn advance(&mut self) {
         self.effects.before_step(&self.world);
         self.world.step(&mut self.modules);
+        self.step_animations();
         let mut effects = std::mem::take(&mut self.effects);
         effects.run_emitters(DT, |id| {
             let zone = || self.world.passive.zones.get(id).map(|zone| zone.pose);
@@ -902,8 +906,9 @@ impl Scene {
     /// The hash of the state: that of the modules, then of the engine's objects that were
     /// `put`, their place in the layout and their pose, in the order of the layout, then of
     /// the loose models, with their velocities. Ids are not in it: a reload gives new ones.
-    /// Spawned models come after those of the layout, in the order of their spawning, and
-    /// characters last.
+    /// Spawned models and characters come after those of the layout, in the order of their
+    /// spawning. Then the walking state of the characters, and last those that play
+    /// something, with what they play.
     pub fn state_hash(&self) -> u64 {
         let mut hasher = Fnv1a64::new();
         self.modules.hash(&self.world, &mut hasher);
@@ -934,6 +939,10 @@ impl Scene {
             }
         }
         self.world.hash_characters(&mut hasher);
+        let models = self.layout.models.iter().chain(self.runtime.spawned());
+        for (index, object) in (first..).zip(models) {
+            self.runtime.animations.hash(object.id, index, &mut hasher);
+        }
         hasher.finish()
     }
 }

@@ -10,6 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 mod actions;
+mod animation;
 pub mod calls;
 mod camera;
 mod context;
@@ -29,6 +30,7 @@ mod ui;
 mod window;
 
 pub use actions::PlayerId;
+pub use animation::{AnimationAdd, AnimationBlend, AnimationLayer, AnimationPlay, AnimationState};
 pub use camera::Camera;
 pub use context::{Setup, Tick};
 pub use event::{Event, ModuleEvent, TimerId};
@@ -62,7 +64,8 @@ pub trait Game: 'static {
 
     /// Something happened in the step before. One call for each event: first those of the
     /// module in its order, then the impacts of models, then the contacts that ended and
-    /// began, then the zones in the order of the level, then the timers.
+    /// began, then the zones in the order of the level, then the timers, then the clips that
+    /// are over.
     fn event(&mut self, _cx: &mut Tick, _event: Event) {}
 
     /// Once in every step, after its events and before anything moves.

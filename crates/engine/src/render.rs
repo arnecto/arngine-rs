@@ -33,6 +33,7 @@ pub(crate) mod particles;
 mod pipeline;
 mod props;
 mod shade;
+pub(crate) mod skinning;
 
 pub use pipeline::{LitPipeline, MESH_BUFFERS, SceneShader};
 pub use shade::{GroundShade, GroundShades, MAX_GROUND_SHADES};
@@ -48,8 +49,13 @@ pub const SHADER_FILE: &str = "scene.wgsl";
 /// The files of a shader in the order in which they are joined: the scene's and, after it, a
 /// module's.
 pub fn shader_files(assets_dir: &Path, module_file: Option<&str>) -> Vec<PathBuf> {
+    joined_files(assets_dir, module_file.as_slice())
+}
+
+/// `shader_files` with any number of files after the scene's.
+fn joined_files(assets_dir: &Path, module_files: &[&str]) -> Vec<PathBuf> {
     let dir = assets_dir.join("shaders");
-    let names = std::iter::once(SHADER_FILE).chain(module_file);
+    let names = std::iter::once(&SHADER_FILE).chain(module_files);
     names.map(|name| dir.join(name)).collect()
 }
 
@@ -339,17 +345,26 @@ impl SceneRenderer {
         module_file: Option<&str>,
         build: impl FnOnce(&SceneShader<'_>) -> T,
     ) -> Result<T, String> {
+        self.load_joined(module_file.as_slice(), build)
+    }
+
+    /// `load_shader` with any number of files after the scene's.
+    fn load_joined<T>(
+        &self,
+        module_files: &[&str],
+        build: impl FnOnce(&SceneShader<'_>) -> T,
+    ) -> Result<T, String> {
         let assets_dir = self
             .assets_dir
             .as_deref()
             .ok_or("no `assets` directory; cannot load a shader")?;
-        let source = ShaderSource::read(&shader_files(assets_dir, module_file))?;
+        let source = ShaderSource::read(&joined_files(assets_dir, module_files))?;
         let device = &self.gpu.device;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = SceneShader {
             device,
             module: device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(module_file.unwrap_or(SHADER_FILE)),
+                label: Some(module_files.last().unwrap_or(&SHADER_FILE)),
                 source: wgpu::ShaderSource::Wgsl(source.text().into()),
             }),
             layouts: &self.layouts,

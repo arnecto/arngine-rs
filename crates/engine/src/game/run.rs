@@ -86,6 +86,7 @@ impl<G: Game> Run<G> {
         self.restarts = self.app.restarts();
         self.events.clear();
         self.state.begin();
+        self.app.scene_mut().read_models();
         self.game.start(&mut Tick {
             app: &mut self.app,
             state: &mut self.state,
@@ -182,5 +183,7 @@ impl<G: Game> Run<G> {
         let zones = &app.world().passive.zones;
         state.presence.update(zones, movers, events);
         state.timers.finish(state.steps, events);
+        let done = app.scene().animations_done().iter();
+        events.extend(done.map(|&(object, layer)| Event::AnimationDone { object, layer }));
     }
 }

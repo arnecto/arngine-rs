@@ -105,10 +105,22 @@ impl Mesh {
         counted: &mut DrawCount,
         instances: std::ops::Range<u32>,
     ) {
-        counted.draw(self.index_count / 3, instances.end - instances.start);
+        self.draw_indices(pass, counted, 0..self.index_count, instances);
+    }
+
+    /// `draw` of a run of the indices only.
+    pub(crate) fn draw_indices(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        counted: &mut DrawCount,
+        indices: std::ops::Range<u32>,
+        instances: std::ops::Range<u32>,
+    ) {
+        let triangles = (indices.end - indices.start) / 3;
+        counted.draw(triangles, instances.end - instances.start);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.index_count, 0, instances);
+        pass.draw_indexed(indices, 0, instances);
     }
 }
 

@@ -295,6 +295,16 @@ pub const RUST_ONLY: &[(&str, &str)] = &[
         "start_emitter_of",
         "it takes an effect built in code; see `start_emitter`",
     ),
+    (
+        "play_animation",
+        "its row comes with step A5 of `docs/PLAN_ANIMATION.md`",
+    ),
+    ("add_animation", "as `play_animation`"),
+    ("stop_animation", "as `play_animation`"),
+    ("animation", "as `play_animation`"),
+    ("bone_pose", "as `play_animation`"),
+    ("attach", "as `play_animation`"),
+    ("detach", "as `play_animation`"),
     ("raw_ui", "egui itself, which is no part of the game API"),
 ];
 
