@@ -13,6 +13,11 @@ const AHEAD: &str = "vector.create(-14.81, 0.1, 13.95)";
 
 /// The sample with other numbers at the top: each is the name of a number and its new value.
 fn play(numbers: &[(&str, &str)]) -> Headless<ScriptGame> {
+    play_with(numbers, "")
+}
+
+/// Also with `more` script before the end, which may replace what the sample's `Main` does.
+fn play_with(numbers: &[(&str, &str)], more: &str) -> Headless<ScriptGame> {
     let project = sample_of("shooter");
     let text = std::fs::read_to_string(project.scripts().join("main.luau")).expect("the script");
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
@@ -21,7 +26,10 @@ fn play(numbers: &[(&str, &str)]) -> Headless<ScriptGame> {
         let line = lines.iter_mut().find(|line| line.starts_with(&start));
         *line.expect(name) = format!("{start}{value}");
     }
-    let game = ScriptGame::with_text("main.luau", &lines.join("\n")).level("arena");
+    let text = lines.join("\n");
+    let end = text.rfind("return Main").expect("the end");
+    let text = format!("{}{more}\nreturn Main\n", &text[..end]);
+    let game = ScriptGame::with_text("main.luau", &text).level("arena");
     let program = program(&project).assets(assets());
     let mut game = program.headless(game).expect("it loads");
     assert_eq!(game.game().stopped(), None);
@@ -94,6 +102,50 @@ fn what_is_seen_of_a_raider_can_be_hit_and_beside_him_is_nothing() {
     hold(&mut game, "fire", 1);
     assert!(!sees(&game, "Hit"), "{:?}", shown(&game));
     assert!(sees(&game, "Ammo: 28 / 30"));
+}
+
+/// Shows the clips of the first raider, and of the first who has fallen.
+const CLIPS: &str = r#"
+local ui_of_sample = Main.ui
+function Main:ui()
+    ui_of_sample(self)
+    local enemy, corpse = self.state.enemies[1], self.state.corpses[1]
+    ui.panel("bottom", function()
+        if enemy then
+            local lower, upper = game.animation(enemy.body), game.animation(enemy.body, "upper")
+            ui.text(`raider: {lower or "-"} {upper or "-"}`)
+        end
+        ui.text(if corpse then `fallen: {game.animation(corpse.object) or "-"}` else "none fallen")
+    end)
+end
+"#;
+
+#[test]
+fn a_raider_walks_aims_and_falls_and_is_gone_after_a_while() {
+    let spawns = format!("{{ {AHEAD} }}");
+    let mut game = play_with(
+        &[
+            ("SPAWNS", &spawns),
+            ("SPAWN_AWAY", "0"),
+            ("ACCURACY", "0"),
+            ("AT_ONCE", "1"),
+            ("KEEP_DISTANCE", "1"),
+            ("SPAWN_DELAY", "60"),
+        ],
+        CLIPS,
+    );
+    game.steps(75);
+    assert!(sees(&game, "raider: walk aim"), "{:?}", shown(&game));
+    game.steps(120);
+    assert!(sees(&game, "raider: idle aim"), "{:?}", shown(&game));
+    // Up to his head, which is near by now.
+    game.look(ME, 0.0, -1.0);
+    hold(&mut game, "fire", 30);
+    assert!(sees(&game, "fallen: death"), "{:?}", shown(&game));
+    assert!(sees(&game, "Score: 100"), "{:?}", shown(&game));
+    game.steps(240);
+    assert!(sees(&game, "none fallen"), "{:?}", shown(&game));
+    assert_eq!(game.game().stopped(), None);
 }
 
 #[test]

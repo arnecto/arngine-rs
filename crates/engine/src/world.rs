@@ -194,6 +194,11 @@ impl Solid {
         self.collider
     }
 
+    /// Whether its shape fills the box around it.
+    pub(crate) fn fills_block(&self) -> bool {
+        self.is_box
+    }
+
     /// The box around it where it was last put: where its middle is, and its half extents.
     pub fn block(&self) -> (Pose, Vec3) {
         let [min, max] = self.bounds;

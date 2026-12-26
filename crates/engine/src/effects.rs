@@ -114,6 +114,9 @@ struct Obstacle {
     centre: Vec3,
     rotation: Quat,
     half: Vec3,
+    /// Whether the thing fills the box. The box of a mesh or a hull may hold empty room, such
+    /// as a whole walled map: particles that are born in there pass it by.
+    filled: bool,
 }
 
 /// The number in [0, 1) that the state `z` of the generator stands for.
@@ -316,6 +319,10 @@ fn fly(particle: &mut Particle, dt: f32, ground: f32, obstacles: &[Obstacle]) {
         bounce(particle, &effect, Vec3::Y);
     }
     for obstacle in obstacles {
+        let born = obstacle.rotation.inverse() * (particle.origin - obstacle.centre);
+        if !obstacle.filled && born.abs().cmplt(obstacle.half).all() {
+            continue;
+        }
         let reach = obstacle.half.length() + radius;
         if particle.position.distance_squared(obstacle.centre) > reach * reach {
             continue;
@@ -460,19 +467,20 @@ impl Effects {
     fn gather_obstacles(&mut self, world: &World) {
         let obstacles = &mut self.particles.obstacles;
         obstacles.clear();
-        let mut add = |pose: Pose, half: Vec3| {
+        let mut add = |pose: Pose, half: Vec3, filled: bool| {
             obstacles.push(Obstacle {
                 centre: pose.position,
                 rotation: pose.rotation,
                 half,
+                filled,
             });
         };
         for prop in &world.props()[1..] {
-            add(prop.pose(), prop.half_extents());
+            add(prop.pose(), prop.half_extents(), true);
         }
         for solid in world.solids() {
             let (pose, half) = solid.block();
-            add(pose, half);
+            add(pose, half, solid.fills_block());
         }
     }
 }
@@ -556,6 +564,7 @@ mod tests {
             centre: Vec3::new(0.0, 0.5, 0.0),
             rotation: Quat::IDENTITY,
             half: Vec3::new(2.0, 0.5, 2.0),
+            filled: true,
         });
         particles.emit(Effect::SHARDS, &burst_at(Vec3::Y * 2.0));
         for _ in 0..90 {
@@ -571,6 +580,23 @@ mod tests {
             particles.step(1.0 / 60.0, 0.0);
         }
         assert_eq!(particles.alive().count(), 0);
+    }
+
+    #[test]
+    fn the_empty_room_of_a_mesh_does_not_push_particles_out() {
+        let mut particles = Particles::default();
+        particles.obstacles.push(Obstacle {
+            centre: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            half: Vec3::new(20.0, 3.0, 20.0),
+            filled: false,
+        });
+        particles.emit(Effect::DUST, &burst_at(Vec3::Y * 1.5));
+        particles.step(1.0 / 60.0, 0.0);
+        assert!(particles.alive().count() > 0);
+        for (p, _, _) in particles.alive() {
+            assert!((p.position.y - 1.5).abs() < 0.5, "{}", p.position);
+        }
     }
 
     #[test]
