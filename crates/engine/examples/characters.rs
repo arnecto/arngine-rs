@@ -1,11 +1,12 @@
 //! Characters that play their clips (`docs/PLAN_ANIMATION.md`), to look at and to measure:
 //! `cargo run --release -p engine --example characters -- --show` lets one stand, walk, run,
 //! aim, reload while it walks, shoot, go from `walk` to `run` and back by a weight, shoot while
-//! it goes, and die, over and over. `--shot` saves the picture of any step of it, for example
+//! it goes, and die, over and over. Each has its own rifle and magazine at the bones `weapon`
+//! and `magazine`, and drops the rifle as it dies. `--shot` saves the picture of any step of it, for example
 //! `--show --tick 570 --shot reload.bmp`.
 //!
-//! `--measure` draws 1, 10 and 20 of them in the arena, still and with bones, without waiting
-//! for the screen, prints how long a frame takes and writes that to `characters.txt` in the
+//! `--measure` draws 1, 10 and 20 of them in the arena, still, with bones and with rifles,
+//! without waiting for the screen, prints how long a frame takes and writes that to `characters.txt` in the
 //! current folder. For another computer copy this program with the folder `assets` beside it,
 //! built with a C runtime of its own: `RUSTFLAGS="-C target-feature=+crt-static"` and another
 //! `--target-dir`.
@@ -21,14 +22,15 @@ use engine::module::stats::{after_warm_up, frame_stats};
 use engine::module::time::DT;
 use engine::module::window::{self, Screenshot};
 use engine::{
-    AnimationAdd, AnimationBlend, AnimationLayer, AnimationPlay, Event, Game, ModelSpawn, ObjectId,
-    Place, Pose, Program, Quat, Tick, Ui, Vec3,
+    AnimationAdd, AnimationBlend, AnimationLayer, AnimationPlay, ColliderKind, Event, Game,
+    ModelSpawn, ObjectId, Place, Pose, Program, Quat, Tick, Ui, Vec3,
 };
 
 const HELP: &str = "characters [options]
   --count <n>           how many characters, 0 to 64 (default 1)
   --who <name>          soldier, raider or both in turn (default)
   --still               the models without bones
+  --no-rifles           nothing in their hands
   --clip <name>         idle, walk, run, aim, shoot, reload or death, over and over; without
                         it they stand as they were modelled
   --over <name>         another clip over it, from the spine on
@@ -57,6 +59,7 @@ struct Args {
     count: usize,
     who: Vec<&'static str>,
     still: bool,
+    rifles: bool,
     clip: Option<String>,
     over: Option<String>,
     blend: Option<(String, f32)>,
@@ -79,6 +82,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, Box<dyn
         count: 1,
         who: vec!["soldier", "raider"],
         still: false,
+        rifles: true,
         clip: None,
         over: None,
         blend: None,
@@ -108,6 +112,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, Box<dyn
                 }
             }
             "--still" => parsed.still = true,
+            "--no-rifles" => parsed.rifles = false,
             "--clip" => parsed.clip = Some(value()?),
             "--over" => parsed.over = Some(value()?),
             "--blend" => parsed.blend = Some((value()?, value()?.parse()?)),
@@ -136,6 +141,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, Box<dyn
 /// A character on the stage.
 struct Character {
     object: ObjectId,
+    who: &'static str,
+    /// The rifle that it has dropped.
+    dropped: Option<ObjectId>,
     /// Where it began.
     start: Pose,
     /// How far it has walked, in metres.
@@ -165,9 +173,11 @@ enum Act {
     Gait,
     /// The recoil of a shot on top of all that.
     Shot,
+    /// The rifle falls out of the hand.
+    Drop,
 }
 
-const ACTS: [(u32, Act); 21] = [
+const ACTS: [(u32, Act); 22] = [
     (0, Act::Go("idle", 0.0)),
     (60, Act::Go("walk", WALK)),
     (180, Act::Go("run", RUN)),
@@ -191,6 +201,7 @@ const ACTS: [(u32, Act); 21] = [
     (1580, Act::Shot),
     (1640, Act::LetGo),
     (1680, Act::Once("death")),
+    (1695, Act::Drop),
 ];
 /// Then `--show` begins again.
 const SHOW_STEPS: u32 = 1860;
@@ -267,12 +278,19 @@ impl Characters {
             } else {
                 format!("models/{who}_rigged.glb")
             };
-            self.all.push(Character {
-                object: cx.spawn(&file, ModelSpawn::at(start))?,
+            let object = cx.spawn(&file, ModelSpawn::at(start))?;
+            let character = Character {
+                object,
+                who,
+                dropped: None,
                 start,
                 walked: 0.0,
                 begins: (args.spread * index as f32 / DT).round() as u32,
-            });
+            };
+            if args.rifles && !args.still {
+                character.arm(cx)?;
+            }
+            self.all.push(character);
         }
         if args.show
             && let Some(first) = self.all.first()
@@ -320,11 +338,61 @@ impl Characters {
     }
 }
 
+/// The file of the rifle of a character, or of its two parts for the hand.
+fn rifle_file(who: &str, parts: bool) -> &'static str {
+    match (who, parts) {
+        ("soldier", false) => "models/rifle.glb",
+        ("soldier", true) => "models/rifle_parts.glb",
+        (_, false) => "models/raider_rifle.glb",
+        (_, true) => "models/raider_rifle_parts.glb",
+    }
+}
+
+/// The bones that hold something, each with the node of the file of the parts.
+const HELD: [&str; 2] = ["weapon", "magazine"];
+const NODES: [&str; 2] = ["rifle", "magazine"];
+
 impl Character {
+    /// Puts the rifle into the hands and the magazine into the rifle.
+    fn arm(&self, cx: &mut Tick) -> Result<(), engine::Error> {
+        let file = rifle_file(self.who, true);
+        for (bone, node) in HELD.into_iter().zip(NODES) {
+            cx.attach(self.object, bone, file, Some(node))?;
+        }
+        Ok(())
+    }
+
+    /// Lets the rifle fall from where it is: it is no longer attached but a model of its
+    /// own that physics moves.
+    fn drop_rifle(&mut self, cx: &mut Tick) -> Result<(), engine::Error> {
+        let Some(pose) = cx.bone_pose(self.object, HELD[0]) else {
+            return Ok(());
+        };
+        let mut held = false;
+        for bone in HELD {
+            held |= cx.detach(self.object, bone);
+        }
+        if held {
+            let spawn = ModelSpawn {
+                movable: true,
+                // A box would let it stand on its magazine.
+                collider: ColliderKind::Hull,
+                ..ModelSpawn::at(pose)
+            };
+            self.dropped = Some(cx.spawn(rifle_file(self.who, false), spawn)?);
+        }
+        Ok(())
+    }
+
     fn act(&mut self, cx: &mut Tick, step: u32) -> Result<(), engine::Error> {
         let object = self.object;
         if step == 0 {
             self.walked = 0.0;
+            // The show begins again, with the rifle back in the hands.
+            if let Some(rifle) = self.dropped.take() {
+                cx.remove(rifle);
+                self.arm(cx)?;
+            }
         }
         let mut speed = 0.0;
         for (at, act) in &ACTS {
@@ -363,6 +431,7 @@ impl Character {
                 }
                 Act::Gait => {}
                 Act::Shot => cx.add_animation(object, "shoot", AnimationAdd::default())?,
+                Act::Drop => self.drop_rifle(cx)?,
                 Act::LetGo => {
                     cx.stop_animation(object, AnimationLayer::Upper, 0.2);
                 }
@@ -470,7 +539,8 @@ fn measure(args: &Args) -> Result<(), Box<dyn Error>> {
     let mut table = String::new();
     let mut runs = vec![(0, "arena alone")];
     for count in [1, 10, 20] {
-        runs.extend(["still", "bones", "bones, uniform"].map(|how| (count, how)));
+        let hows = ["still", "bones", "rifles", "rifles, uniform"];
+        runs.extend(hows.map(|how| (count, how)));
     }
     for (count, how) in runs {
         let mut run = Command::new(&program);
@@ -481,7 +551,10 @@ fn measure(args: &Args) -> Result<(), Box<dyn Error>> {
         if how == "still" {
             run.arg("--still");
         }
-        if how == "bones, uniform" {
+        if !how.starts_with("rifles") {
+            run.arg("--no-rifles");
+        }
+        if how == "rifles, uniform" {
             run.env(NO_VERTEX_STORAGE, "1");
         } else {
             run.env_remove(NO_VERTEX_STORAGE);

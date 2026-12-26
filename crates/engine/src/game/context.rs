@@ -344,6 +344,36 @@ impl Tick<'_> {
         self.app.scene_mut().stop_animation(object, layer, fade)
     }
 
+    /// Draws a model at a bone of a character, for example a rifle in its hand: the file at
+    /// `model`, relative to `assets`, or only its node `part` with all that hang on it. The
+    /// frame of the bone is that of the file, so the thing is where the file has it, seen
+    /// from the bone, and it has the size of the character's scale. What was at that bone
+    /// before is gone, and the same call again changes nothing, so it can be made in every
+    /// step.
+    ///
+    /// The thing is no object: it has no collider and no id, rays pass through it, and it
+    /// does not change the state hash. It is gone with its character, after a restart,
+    /// another level or the editor. The first use of a file reads it from the disk. To drop
+    /// it, detach it and `spawn` a movable model at `bone_pose`.
+    ///
+    /// An error for an object that is no model with bones, a bone, file or node that there
+    /// is not, which names what there is, or a ninth thing on one character.
+    pub fn attach(
+        &mut self,
+        object: ObjectId,
+        bone: &str,
+        model: &str,
+        part: Option<&str>,
+    ) -> Result<(), Error> {
+        let scene = self.app.scene_mut();
+        Ok(scene.attach(object, bone, model, part)?)
+    }
+
+    /// Takes away what `attach` has put at a bone. Returns whether there was something.
+    pub fn detach(&mut self, object: ObjectId, bone: &str) -> bool {
+        self.app.scene_mut().detach(object, bone)
+    }
+
     /// Gives a movable model a push (N·s) at its centre of mass. Returns whether it did: not
     /// for anything else, such as a car or a still model, nor for values that are not finite
     /// or are over 10 million.

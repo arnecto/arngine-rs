@@ -604,4 +604,6 @@ For `ui`. A button in a panel. A click on it is `game.pressed(action)` in the ne
 - `stop_animation`: as `play_animation`.
 - `animation`: as `play_animation`.
 - `bone_pose`: as `play_animation`.
+- `attach`: as `play_animation`.
+- `detach`: as `play_animation`.
 - `raw_ui`: egui itself, which is no part of the game API.

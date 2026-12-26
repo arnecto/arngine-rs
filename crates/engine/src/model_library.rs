@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -35,6 +36,23 @@ pub(crate) struct Part {
     pub(crate) colour: [f32; 4],
     /// Index into `Geometry::images`.
     pub(crate) image: Option<usize>,
+    /// Which of `indices` come from which of `Geometry::nodes`, in their order.
+    spans: Vec<(usize, Range<u32>)>,
+}
+
+/// A run of the indices of one of `Geometry::parts`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Slice {
+    pub(crate) part: usize,
+    pub(crate) indices: Range<u32>,
+}
+
+/// A node of the file, kept so that it can be drawn alone.
+#[derive(Debug)]
+struct Branch {
+    name: Option<String>,
+    /// Index into `Geometry::nodes`, smaller than that of this one.
+    parent: Option<usize>,
 }
 
 /// The triangles that are only there to collide with (`Node::only_collides`), in the frame
@@ -54,6 +72,8 @@ pub(crate) struct Geometry {
     pub(crate) images: Vec<ImageRgba8>,
     /// Minimum and maximum corner of what is drawn.
     pub(crate) bounds: [Vec3; 2],
+    /// The nodes of the file, a parent before its children.
+    nodes: Vec<Branch>,
     /// What moves the skinned parts; there if the file has a skin.
     pub(crate) rig: Option<Rig>,
     /// `None`: what is drawn is also what collides.
@@ -61,6 +81,56 @@ pub(crate) struct Geometry {
     /// The start points and zones of a map.
     #[cfg(feature = "editor")]
     pub(crate) markers: Markers,
+}
+
+impl Geometry {
+    /// What of `parts` is drawn for the node called `name` with all that hang on it, or for
+    /// the whole file. The first node of that name that has something to draw counts; `None`
+    /// if there is none. The vertices stay where the file has them.
+    pub(crate) fn piece(&self, name: Option<&str>) -> Option<Vec<Slice>> {
+        let Some(name) = name else {
+            let whole = self.parts.iter().enumerate().map(|(part, of)| Slice {
+                part,
+                indices: 0..of.indices.len() as u32,
+            });
+            return Some(whole.collect());
+        };
+        let called = self.nodes.iter().enumerate();
+        let called = called.filter(|(_, node)| node.name.as_deref() == Some(name));
+        let mut under = vec![false; self.nodes.len()];
+        for (top, _) in called {
+            for (index, node) in self.nodes.iter().enumerate() {
+                under[index] = index == top || node.parent.is_some_and(|parent| under[parent]);
+            }
+            let mut slices = Vec::new();
+            for (part, of) in self.parts.iter().enumerate() {
+                let spans = of.spans.iter().filter(|(node, _)| under[*node]);
+                slices.extend(spans.map(|(_, indices)| Slice {
+                    part,
+                    indices: indices.clone(),
+                }));
+            }
+            if !slices.is_empty() {
+                return Some(slices);
+            }
+        }
+        None
+    }
+
+    /// The names that `piece` knows.
+    pub(crate) fn piece_names(&self) -> impl Iterator<Item = &str> {
+        let mut drawn = vec![false; self.nodes.len()];
+        for (node, _) in self.parts.iter().flat_map(|part| &part.spans) {
+            drawn[*node] = true;
+        }
+        for (index, node) in self.nodes.iter().enumerate().rev() {
+            if let Some(parent) = node.parent {
+                drawn[parent] |= drawn[index];
+            }
+        }
+        let nodes = self.nodes.iter().zip(drawn);
+        nodes.filter_map(|(node, drawn)| node.name.as_deref().filter(|_| drawn))
+    }
 }
 
 /// Length and time of the last change of a file; `None` without one.
@@ -225,7 +295,7 @@ fn bake(mut model: Model) -> Result<Geometry, String> {
     });
     let mut parts: BTreeMap<(Option<usize>, bool), Part> = BTreeMap::new();
     let mut world: Vec<Mat4> = Vec::with_capacity(model.nodes.len());
-    for node in &model.nodes {
+    for (number, node) in model.nodes.iter().enumerate() {
         let placed = node
             .parent
             .map_or(node.transform, |parent| world[parent] * node.transform);
@@ -274,13 +344,22 @@ fn bake(mut model: Model) -> Result<Geometry, String> {
                 part.influences
                     .extend(influences.flat_map(|(&joints, &weights)| influence(joints, weights)));
             }
+            let begin = part.indices.len() as u32;
             part.indices
                 .extend(primitive.indices.iter().map(|index| first + index));
+            part.spans.push((number, begin..part.indices.len() as u32));
         }
     }
+    #[cfg(feature = "editor")]
+    let markers = Markers::of(&model.nodes, &world);
+    let nodes = model.nodes.into_iter().map(|node| Branch {
+        name: node.name,
+        parent: node.parent,
+    });
     Ok(Geometry {
         #[cfg(feature = "editor")]
-        markers: Markers::of(&model.nodes, &world),
+        markers,
+        nodes: nodes.collect(),
         rig,
         collision,
         parts: parts
@@ -328,6 +407,76 @@ mod tests {
             panic!("one mesh of one material");
         };
         assert_eq!(part.vertices.len() / 6 * 8, part.influences.len());
+    }
+
+    #[test]
+    fn the_parts_of_a_rifle_share_one_part_and_one_texture() {
+        let mut library = ModelLibrary::new(Some(assets()));
+        for file in ["models/rifle_parts.glb", "models/raider_rifle_parts.glb"] {
+            let loaded = library.load(&file.into());
+            let geometry = loaded.geometry.as_ref().expect("it loads");
+            assert_eq!((geometry.parts.len(), geometry.images.len()), (1, 1));
+            let mut names: Vec<_> = geometry.piece_names().collect();
+            names.sort_unstable();
+            assert_eq!(names, ["magazine", "rifle"]);
+            let whole = geometry.parts[0].indices.len() as u32;
+            let mut slices: Vec<_> = names
+                .iter()
+                .flat_map(|name| geometry.piece(Some(name)).expect("drawn"))
+                .collect();
+            slices.sort_by_key(|slice| slice.indices.start);
+            let [one, other] = &slices[..] else {
+                panic!("a run for each: {slices:?}");
+            };
+            assert_eq!((one.indices.start, other.indices.end), (0, whole));
+            assert_eq!(one.indices.end, other.indices.start);
+            assert_eq!(
+                geometry.piece(None).expect("all"),
+                [Slice {
+                    part: 0,
+                    indices: 0..whole
+                }]
+            );
+            assert_eq!(geometry.piece(Some("Rifle")), None);
+        }
+    }
+
+    #[test]
+    fn a_node_comes_with_its_children() {
+        let branch = |name: &str, parent| Branch {
+            name: Some(name.to_string()),
+            parent,
+        };
+        let spans = vec![(1, 0..3), (2, 3..6), (3, 6..9)];
+        let geometry = Geometry {
+            parts: vec![Part {
+                indices: vec![0; 9],
+                spans,
+                ..Part::default()
+            }],
+            images: Vec::new(),
+            bounds: [Vec3::ZERO; 2],
+            nodes: vec![
+                branch("empty", None),
+                branch("top", None),
+                branch("other", None),
+                branch("child", Some(1)),
+            ],
+            rig: None,
+            collision: None,
+            #[cfg(feature = "editor")]
+            markers: Markers::default(),
+        };
+        let runs = |name| {
+            let slices = geometry.piece(Some(name))?;
+            let runs = slices.into_iter().map(|s| (s.indices.start, s.indices.end));
+            Some(runs.collect::<Vec<_>>())
+        };
+        assert_eq!(runs("top"), Some(vec![(0, 3), (6, 9)]));
+        assert_eq!(runs("child"), Some(vec![(6, 9)]));
+        assert_eq!(runs("empty"), None);
+        let names: Vec<_> = geometry.piece_names().collect();
+        assert_eq!(names, ["top", "other", "child"]);
     }
 
     #[test]

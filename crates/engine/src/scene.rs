@@ -29,6 +29,7 @@ use crate::world::{ObjectId, PropLook, PropSpec, System, World};
 
 mod animation;
 mod app;
+mod attach;
 #[cfg(feature = "editor")]
 mod edit;
 mod modules;
@@ -39,6 +40,7 @@ mod runtime;
 #[cfg(feature = "editor")]
 pub use app::AfterUpdate;
 pub use app::SceneApp;
+pub(crate) use attach::Attachments;
 use modules::Modules;
 pub use modules::{FrameEnd, KeyAction, KeyContext, LayerFrame, MAX_MODULES, SceneModule};
 pub use objects::{Layout, SceneObject};

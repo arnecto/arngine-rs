@@ -1134,3 +1134,135 @@ fn the_recorded_state_and_bones_of_a_run_are_the_same_everywhere() {
         assert_eq!(found, (wanted, bones), "{file}: {found:#x?}");
     }
 }
+
+const RIFLE: &str = "models/rifle_parts.glb";
+
+/// Puts the rifle and its magazine into the hand.
+fn arm(cx: &mut Tick, who: ObjectId) {
+    for (bone, part) in [("weapon", "rifle"), ("magazine", "magazine")] {
+        cx.attach(who, bone, RIFLE, Some(part)).expect("attached");
+    }
+}
+
+/// How many things the character has, and their files and nodes.
+fn held(game: &Headless<Stage>) -> Vec<(String, Option<String>)> {
+    let who = game.game().who.expect("spawned");
+    let things = game.run.app.scene().attached(who);
+    let things = things.iter();
+    let owned = things.map(|&(_, model, part)| (model.to_string(), part.map(String::from)));
+    owned.collect()
+}
+
+#[test]
+fn a_wrong_bone_file_or_node_names_what_there_is() {
+    let mut game = soldier(|cx, who, step| {
+        if step != 0 {
+            return;
+        }
+        let refused = |cx: &mut Tick, object, bone, model, part, words: &[&str]| {
+            let error = cx.attach(object, bone, model, part).expect_err("refused");
+            let error = error.to_string();
+            for word in words {
+                assert!(error.contains(word), "{error}");
+            }
+        };
+        let none = None;
+        let words = ["no bone \"tail\"", "weapon", "magazine", "hips"];
+        refused(cx, who, "tail", RIFLE, none, &words);
+        let words = ["no part \"stock\"", "rifle", "magazine"];
+        refused(cx, who, "weapon", RIFLE, Some("stock"), &words);
+        refused(cx, who, "weapon", "models/none.glb", none, &["cannot read"]);
+        refused(cx, who, "weapon", "../Cargo.toml", none, &["attaching"]);
+        refused(
+            cx,
+            ObjectId::GROUND,
+            "weapon",
+            RIFLE,
+            none,
+            &["no such model"],
+        );
+        let crate_there = cx.spawn("models/crate.glb", ModelSpawn::at(ORIGIN));
+        let crate_there = crate_there.expect("spawned");
+        refused(cx, crate_there, "weapon", RIFLE, none, &["has no bones"]);
+        assert!(!cx.detach(crate_there, "weapon"));
+        assert!(!cx.detach(who, "weapon"));
+        assert!(!cx.detach(who, "tail"));
+        // One thing a bone, 8 a character.
+        let bones = [
+            "hips", "spine", "head", "hand.L", "hand.R", "foot.L", "foot.R", "weapon",
+        ];
+        for bone in bones {
+            cx.attach(who, bone, RIFLE, none).expect("attached");
+        }
+        refused(cx, who, "magazine", RIFLE, none, &["at most 8"]);
+        // Another thing at a bone that has one takes its place, also when all are taken.
+        cx.attach(who, "weapon", "models/rifle.glb", none)
+            .expect("replaced");
+        assert!(cx.detach(who, "hips"));
+        assert!(!cx.detach(who, "hips"));
+        cx.attach(who, "magazine", RIFLE, Some("magazine"))
+            .expect("there is room");
+    });
+    game.steps(2);
+    let held = held(&game);
+    assert_eq!(held.len(), 8);
+    let whole = |file: &str| (file.to_string(), None);
+    assert!(held.contains(&whole("models/rifle.glb")));
+    assert!(held.contains(&(RIFLE.to_string(), Some("magazine".to_string()))));
+}
+
+#[test]
+fn attached_things_are_no_objects_and_not_in_the_hash() {
+    let bare = |cx: &mut Tick, who: ObjectId, step: u32| {
+        if step == 0 {
+            play(cx, who, "walk", LOOP);
+        }
+    };
+    let armed = |cx: &mut Tick, who: ObjectId, step: u32| {
+        if step == 0 {
+            play(cx, who, "walk", LOOP);
+        }
+        // The same call in every step changes nothing.
+        arm(cx, who);
+        assert_eq!(cx.objects().count(), 1);
+        // Across the rifle: only the character could be in the way.
+        let weapon = place(cx, who, "weapon") + Vec3::X * 0.2;
+        let ray = cx.ray(weapon - Vec3::Z * 3.0, Vec3::Z, 6.0, Some(who));
+        assert_eq!(ray, None);
+    };
+    let mut one = soldier(bare);
+    let mut other = soldier(armed);
+    for _ in 0..20 {
+        one.steps(1);
+        other.steps(1);
+        assert_eq!(one.state_hash(), other.state_hash());
+    }
+    assert_eq!(held(&other).len(), 2);
+    assert_eq!(one.game().places, other.game().places);
+}
+
+#[test]
+fn attached_things_go_with_their_character_and_with_a_restart() {
+    let mut game = soldier(|cx, who, step| match step {
+        0 => arm(cx, who),
+        2 => {
+            assert!(cx.remove(who));
+        }
+        _ => {}
+    });
+    game.steps(2);
+    assert_eq!(held(&game).len(), 2);
+    game.steps(2);
+    assert_eq!(held(&game), []);
+
+    let mut game = soldier(|cx, who, step| {
+        if step == 0 {
+            arm(cx, who);
+        }
+    });
+    game.steps(2);
+    let before = game.game().who.expect("spawned");
+    assert_eq!(game.run.app.scene().attached(before).len(), 2);
+    game.run.app.restart();
+    assert_eq!(game.run.app.scene().attached(before), []);
+}

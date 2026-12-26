@@ -165,6 +165,14 @@ The soldier takes two calls: `rifle` of `rifle_parts.glb` at the bone `weapon`, 
 - To drop a rifle, a game detaches it and spawns a movable model where `bone_pose` says. The whole rifle has files of its own for that.
 - The muzzle flash is an effect at `bone_pose(..., "weapon")`, moved along +x by the length of the barrel.
 
+**As built (A4, 2026-12-26):** `scene/attach.rs` keeps the list and has the calls, `render/models.rs` draws it.
+
+- A thing at a bone that has one takes its place; the same call again changes nothing, so it can be made in every step. A ninth bone is an error.
+- A node is drawn where the file has it, seen from the file's origin, not from the node's own. So the two nodes of the rifle files need no offset at `weapon` and `magazine`.
+- A file is uploaded once, whatever of it is shown: a node is a run of the indices of the same buffers, with the same texture.
+- A thing has the size of its character's scale. A skinned file that is attached is drawn as it was modelled.
+- The calls are Rust only until A5.
+
 **Not chosen: real objects fixed to a bone.** They would need objects without colliders, links that work in play, an order of removal and a place in the hash: that is G21, large and of high risk. Attachments do not stand in its way.
 
 ### 3.6 The calls

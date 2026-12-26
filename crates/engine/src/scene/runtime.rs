@@ -1,11 +1,12 @@
-//! What a game does to the running level: models that it spawns, objects that it removes and
-//! clips that it plays (`animation`). None of it is in the layout, so the level and the
+//! What a game does to the running level: models that it spawns, objects that it removes,
+//! clips that it plays (`animation`) and things that it attaches to bones (`attach`). None of it is in the layout, so the level and the
 //! editor's work stay as they are, and building the world anew (`Scene::reset`) undoes it
 //! all. The props and solids of the world then are no longer those of the layout, so every
 //! change of the layout begins with `drop_runtime`.
 
 use glam::Vec3;
 
+use super::attach::Attachments;
 use super::objects::{is_model, next_number, values_of};
 use super::{Layout, Scene, SceneObject};
 use crate::animation::Animations;
@@ -30,6 +31,8 @@ pub(super) struct Runtime {
     removed: Vec<ObjectId>,
     /// What the characters play.
     pub(super) animations: Animations,
+    /// What is at their bones. It only looks: it is not in the state hash.
+    pub(super) attachments: Attachments,
 }
 
 impl Runtime {
@@ -37,11 +40,15 @@ impl Runtime {
         self.spawned.clear();
         self.removed.clear();
         self.animations.clear();
+        self.attachments.clear();
     }
 
-    /// Whether the world is that of the layout, and no character plays anything.
+    /// Whether the world is that of the layout, and no character plays or holds anything.
     fn is_empty(&self) -> bool {
-        self.spawned.is_empty() && self.removed.is_empty() && self.animations.is_empty()
+        self.spawned.is_empty()
+            && self.removed.is_empty()
+            && self.animations.is_empty()
+            && self.attachments.is_empty()
     }
 
     pub(super) fn spawned(&self) -> &[SceneObject] {
@@ -69,7 +76,8 @@ impl Runtime {
 }
 
 impl Scene {
-    /// Puts the level back if a game has spawned or removed something or plays a clip.
+    /// Puts the level back if a game has spawned, removed or attached something or plays a
+    /// clip.
     pub(super) fn drop_runtime(&mut self) {
         if !self.runtime.is_empty() {
             self.reset();
@@ -251,6 +259,7 @@ impl Scene {
         }
         self.moved.retain(|&other| other != id);
         self.runtime.animations.remove(id);
+        self.runtime.attachments.remove(id);
         if still {
             self.props_changed();
         }

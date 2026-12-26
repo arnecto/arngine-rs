@@ -2,7 +2,9 @@
 //! once and its objects are drawn as instances of it, a draw call for each material. A file
 //! that cannot be drawn is a striped box of the size that its objects have. With no model
 //! in the level nothing is set or drawn. What bones move has pipelines and buffers of its own
-//! (`skinning`), made when the first such model is shown.
+//! (`skinning`), made when the first such model is shown. What is attached to a bone
+//! (`scene::Attachments`) is drawn as a still model, or a run of its indices for a node of
+//! it, from the same buffers and textures as the whole file.
 
 use std::sync::Arc;
 
@@ -16,11 +18,11 @@ use super::{LitPipeline, RenderLayer, SceneRenderer, ShadowMap, Stage};
 use crate::animation::{self, Animations};
 use crate::gpu::Gpu;
 use crate::log;
-use crate::model_library::{Geometry, ModelLibrary, Part};
+use crate::model_library::{Geometry, Loaded, ModelLibrary, Part, Slice};
 use crate::model_object;
 use crate::object::{ModelRef, Values};
 use crate::rig::Placed;
-use crate::scene::SceneObject;
+use crate::scene::{Attachments, SceneObject};
 use crate::stats::DrawCount;
 use crate::texture::{self, ImageRgba8};
 use crate::world::{ObjectId, World};
@@ -76,6 +78,44 @@ struct Slot {
     count: u32,
     /// Of the instances, in their order, if the file has bones.
     poses: Option<Poses>,
+    /// What of the file is attached to bones: one for each node that was asked for.
+    pieces: Vec<Piece>,
+}
+
+/// A node of a file, or all of it, as it is drawn at bones.
+struct Piece {
+    part: Option<Arc<str>>,
+    slices: Vec<Slice>,
+    /// As in `Slot`.
+    data: Vec<f32>,
+    instances: wgpu::Buffer,
+    capacity: usize,
+    count: u32,
+}
+
+/// Brings `data` into `instances`, which grows if it must. Returns how many there are.
+fn write_instances(
+    gpu: &Gpu,
+    data: &[f32],
+    instances: &mut wgpu::Buffer,
+    capacity: &mut usize,
+) -> u32 {
+    let count = data.len() / FLOATS_PER_INSTANCE;
+    if count > *capacity {
+        *capacity = count.next_power_of_two();
+        *instances = instance_buffer(gpu, "model instances", *capacity);
+    }
+    if count > 0 {
+        gpu.queue
+            .write_buffer(instances, 0, bytemuck::cast_slice(data));
+    }
+    count as u32
+}
+
+/// One instance of a model: where it is and the number for the fragment shader.
+fn push_instance(data: &mut Vec<f32>, transform: Mat4, code: f32) {
+    data.extend_from_slice(&transform.to_cols_array());
+    data.extend_from_slice(&[1.0, 1.0, 1.0, code]);
 }
 
 pub(crate) struct ModelLayer {
@@ -92,6 +132,8 @@ pub(crate) struct ModelLayer {
     skinned: Option<Pipelines>,
     /// Room to work out poses in.
     placed: Vec<Placed>,
+    /// Room for where the things of one character are.
+    held: Vec<Mat4>,
 }
 
 impl ModelLayer {
@@ -148,6 +190,7 @@ impl ModelLayer {
             pending_skinned: None,
             skinned: None,
             placed: Vec::new(),
+            held: Vec::new(),
         }
     }
 
@@ -199,8 +242,13 @@ impl ModelLayer {
 
     /// Brings the instances up to date with `objects`, reading and uploading the files that
     /// are new. Those of `highlight` are shown as selected; skinned models are as `animations`
-    /// has them now, those that play nothing as their file has them. Allocates nothing once
-    /// the files are there and the buffers are large enough.
+    /// has them now, those that play nothing as their file has them, each with what
+    /// `attachments` puts at its bones. Allocates nothing once the files are there and the
+    /// buffers are large enough.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each is a different part of the frame"
+    )]
     pub(crate) fn prepare<'a>(
         &mut self,
         renderer: &SceneRenderer,
@@ -209,12 +257,16 @@ impl ModelLayer {
         world: &World,
         highlight: &[ObjectId],
         animations: &Animations,
+        attachments: &Attachments,
     ) {
         let gpu = renderer.gpu();
         for slot in &mut self.slots {
             slot.data.clear();
             if let Some(poses) = &mut slot.poses {
                 poses.clear();
+            }
+            for piece in &mut slot.pieces {
+                piece.data.clear();
             }
         }
         for object in objects {
@@ -223,71 +275,112 @@ impl ModelLayer {
                 continue;
             };
             let loaded = library.load(&model.path);
-            let geometry = loaded.geometry.as_ref().ok();
-            let rig = geometry.and_then(|geometry| geometry.rig.as_ref());
-            if rig.is_some() && self.skinning.is_none() {
-                self.begin_skinning(renderer);
+            let index = self.slot(renderer, &model.path, loaded);
+            let rig = loaded.geometry.as_ref().ok();
+            let rig = rig.and_then(|geometry| geometry.rig.as_ref());
+            let slot = &mut self.slots[index];
+            // Where its body is.
+            let pose = world.solid_pose(object.id).unwrap_or(object.object.pose);
+            let placed = transform(pose, values, slot.broken.then_some(model));
+            let selected = u8::from(highlight.contains(&object.id));
+            let code = f32::from(selected + 2 * u8::from(slot.broken));
+            push_instance(&mut slot.data, placed, code);
+            let Some(rig) = rig else {
+                continue;
+            };
+            let attached = attachments.of(object.id);
+            if slot.poses.is_none() && attached.is_empty() {
+                continue;
             }
-            let found = self.slots.iter().position(|slot| slot.path == model.path);
-            let index = match found {
-                Some(index) if self.slots[index].serial == loaded.serial => index,
-                _ => {
-                    let parts = self.upload(gpu, geometry);
-                    let slot = Slot {
-                        path: model.path.clone(),
-                        serial: loaded.serial,
-                        broken: geometry.is_none(),
-                        parts,
+            let animated = animations.of(object.id);
+            animation::place(animated, rig, rig.bones(), &mut self.placed);
+            if let Some(poses) = &mut slot.poses {
+                poses.add(rig, &self.placed);
+            }
+            self.held.clear();
+            let bones = attached.iter().map(|thing| self.placed.get(thing.bone));
+            let at = bones.map(|bone| placed * bone.map_or(Mat4::IDENTITY, |bone| bone.matrix));
+            self.held.extend(at);
+            for (number, thing) in attached.iter().enumerate() {
+                let loaded = library.load(&thing.model);
+                let index = self.slot(renderer, &thing.model, loaded);
+                let part = thing.part.as_deref();
+                let pieces = &mut self.slots[index].pieces;
+                let found = pieces
+                    .iter()
+                    .position(|piece| piece.part.as_deref() == part);
+                let found = found.unwrap_or_else(|| {
+                    let geometry = loaded.geometry.as_ref().ok();
+                    let slices = geometry.and_then(|geometry| geometry.piece(part));
+                    pieces.push(Piece {
+                        part: thing.part.clone(),
+                        slices: slices.unwrap_or_default(),
                         data: Vec::new(),
                         instances: instance_buffer(gpu, "model instances", 1),
                         capacity: 1,
                         count: 0,
-                        poses: rig
-                            .zip(self.skinning.as_ref())
-                            .map(|(rig, skinning)| skinning.poses(gpu, rig.joints())),
-                    };
-                    match found {
-                        // The instances of this frame stay.
-                        Some(index) => {
-                            let data = std::mem::take(&mut self.slots[index].data);
-                            self.slots[index] = Slot { data, ..slot };
-                            index
-                        }
-                        None => {
-                            self.slots.push(slot);
-                            self.slots.len() - 1
-                        }
-                    }
-                }
-            };
-            let slot = &mut self.slots[index];
-            // Where its body is.
-            let pose = world.solid_pose(object.id).unwrap_or(object.object.pose);
-            let transform = transform(pose, values, slot.broken.then_some(model));
-            let code =
-                f32::from(u8::from(highlight.contains(&object.id)) + 2 * u8::from(slot.broken));
-            slot.data.extend_from_slice(&transform.to_cols_array());
-            slot.data.extend_from_slice(&[1.0, 1.0, 1.0, code]);
-            if let (Some(poses), Some(rig)) = (&mut slot.poses, rig) {
-                let animated = animations.of(object.id);
-                animation::place(animated, rig, rig.bones(), &mut self.placed);
-                poses.add(rig, &self.placed);
+                    });
+                    pieces.len() - 1
+                });
+                let data = &mut pieces[found].data;
+                push_instance(data, self.held[number], f32::from(selected));
             }
         }
         for slot in &mut self.slots {
-            let count = slot.data.len() / FLOATS_PER_INSTANCE;
-            slot.count = count as u32;
-            if count == 0 {
+            for piece in &mut slot.pieces {
+                piece.count =
+                    write_instances(gpu, &piece.data, &mut piece.instances, &mut piece.capacity);
+            }
+            slot.count = write_instances(gpu, &slot.data, &mut slot.instances, &mut slot.capacity);
+            if slot.count == 0 {
                 continue;
             }
-            if count > slot.capacity {
-                slot.capacity = count.next_power_of_two();
-                slot.instances = instance_buffer(gpu, "model instances", slot.capacity);
-            }
-            gpu.queue
-                .write_buffer(&slot.instances, 0, bytemuck::cast_slice(&slot.data));
             if let (Some(poses), Some(skinning)) = (&mut slot.poses, &self.skinning) {
                 poses.write(gpu, skinning);
+            }
+        }
+    }
+
+    /// The number of the slot of the file at `path`, which `loaded` is, made or made anew
+    /// if it is not up to date. A file has one, so its buffers and textures are made once.
+    fn slot(&mut self, renderer: &SceneRenderer, path: &Arc<str>, loaded: &Loaded) -> usize {
+        let gpu = renderer.gpu();
+        let geometry = loaded.geometry.as_ref().ok();
+        let rig = geometry.and_then(|geometry| geometry.rig.as_ref());
+        if rig.is_some() && self.skinning.is_none() {
+            self.begin_skinning(renderer);
+        }
+        let found = self.slots.iter().position(|slot| slot.path == *path);
+        if let Some(index) = found
+            && self.slots[index].serial == loaded.serial
+        {
+            return index;
+        }
+        let parts = self.upload(gpu, geometry);
+        let slot = Slot {
+            path: path.clone(),
+            serial: loaded.serial,
+            broken: geometry.is_none(),
+            parts,
+            data: Vec::new(),
+            instances: instance_buffer(gpu, "model instances", 1),
+            capacity: 1,
+            count: 0,
+            poses: rig
+                .zip(self.skinning.as_ref())
+                .map(|(rig, skinning)| skinning.poses(gpu, rig.joints())),
+            pieces: Vec::new(),
+        };
+        match found {
+            // The instances of this frame stay.
+            Some(index) => {
+                let data = std::mem::take(&mut self.slots[index].data);
+                self.slots[index] = Slot { data, ..slot };
+                index
+            }
+            None => {
+                self.slots.push(slot);
+                self.slots.len() - 1
             }
         }
     }
@@ -427,7 +520,28 @@ impl RenderLayer for ModelLayer {
         let textured = stage == Stage::Opaque;
         // Which of the two is set.
         let mut set = None;
-        for slot in self.slots.iter().filter(|slot| slot.count > 0) {
+        for slot in &self.slots {
+            for piece in slot.pieces.iter().filter(|piece| piece.count > 0) {
+                if set.replace(false) != Some(false) {
+                    pass.set_pipeline(still);
+                }
+                pass.set_vertex_buffer(1, piece.instances.slice(..));
+                for slice in &piece.slices {
+                    let Some(part) = slot.parts.get(slice.part) else {
+                        continue;
+                    };
+                    if textured {
+                        pass.set_bind_group(2, &part.material, &[]);
+                        pass.set_vertex_buffer(2, part.uvs.slice(..));
+                    }
+                    let indices = slice.indices.clone();
+                    part.mesh
+                        .draw_indices(pass, counted, indices, 0..piece.count);
+                }
+            }
+            if slot.count == 0 {
+                continue;
+            }
             let bending = slot.poses.as_ref().zip(skinned);
             let bends = bending.is_some();
             let parts = |bent: bool| {

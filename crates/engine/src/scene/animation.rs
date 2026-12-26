@@ -19,7 +19,7 @@ fn is_fade(seconds: f32) -> bool {
 }
 
 /// The names of a file, for an error.
-fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
+pub(super) fn listed<'a>(names: impl Iterator<Item = &'a str>) -> String {
     names.collect::<Vec<_>>().join(", ")
 }
 
