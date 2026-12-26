@@ -1,6 +1,6 @@
 # Plan: games in Lua
 
-Status: accepted by the owner with every recommendation of section 7 (2026-12-25). **L1 is done** (`crates/script`); section 8 has its numbers and what this plan had wrong. **L2 is done** (`engine::calls`, `docs/SCRIPT_API.md`; section 9). **L3 is done** (`script::ScriptGame`, `arngine --play`, `examples/goal`; section 10). L4 is next.
+Status: accepted by the owner with every recommendation of section 7 (2026-12-25). **L1 is done** (`crates/script`); section 8 has its numbers and what this plan had wrong. **L2 is done** (`engine::calls`, `docs/SCRIPT_API.md`; section 9). **L3 is done** (`script::ScriptGame`, `arngine --play`, `examples/goal`; section 10). **L4 is done** (saved scripts are taken over while the game runs, `require`; section 11). L5 is next.
 
 Decided before this plan: a game is written in Rust, in Lua, or in both together. Someone without Rust makes one with the ready `arngine.exe`: new project, write a script, Play; saving a script reloads it. A broken script never ends the program, its error goes to the console. Cars stay an optional module and `crates/engine` car-free.
 
@@ -321,8 +321,42 @@ The list is `crates/engine/src/game/calls.rs`, public as `engine::calls`. `crate
 **For L4 and later:**
 
 - The file is read once, when the game starts. R begins the same text again.
-- `require` (3.5) has no step in the table. It belongs to L4 or L5, because a reload has to know all files.
-- The warning when scripts take over 4 ms in a step (3.11) is not there yet; no step names it.
+- `require` (3.5) and the warning when scripts take over 4 ms in a step (3.11) have no step in the table. Both came with L4.
 - `arngine` now contains Luau, and `tools/third-party-licenses.ps1` still misses its licence (section 2). **No release before that is fixed in L5.**
 - The saved progress is in a folder with the name of the project, so two projects of one name share it.
 
+## 11. Result of L4 (2026-12-26)
+
+In the engine, for games in Rust too: `Program::watch(folder)` and `Game::files_changed` (`hot_reload::FolderWatcher`; a folder that is made later or again is noticed). In `crates/script`: `files.rs` (the texts, read once and compared after a save), `memory.rs` (copies `self.state`), the reload itself in `game.rs`, `require` in `machine.rs` and `engine.luau`.
+
+**What happens on a save** (120 ms after the last change, between two steps, also in the pause; while the F1 editor is open it waits):
+
+| The script that was running | The saved file | Result |
+|---|---|---|
+| runs | loads | a new machine with the old `self.state`; `start` is not called |
+| runs | does not load | the old script goes on, one console line and a panel; R restarts the old script |
+| has stopped | loads | goes on with its state as it was at the error |
+| has stopped | does not load | stays stopped; the panel shows the newer mistake |
+| never finished `start` | loads | the level begins again, and a paused game stays paused |
+
+**Where it differs from 3.8 or adds to it:**
+
+- "The first run of the new file" is the loading. A mistake that shows only later, such as a wrong name in `tick`, stops the script; the next save repairs it, and the state is kept. So a stopped script's machine is kept until then.
+- Timers that end while the script is stopped are told to it when it goes on, or a chain of timers would be cut for ever. All other events of that time are lost.
+- If the state does not fit into the new machine (the memory is full, or over 100,000 tables), the level begins again. Otherwise a script stopped for its memory could never be repaired without a restart.
+- The new file's own `Main.state = {...}` fills what the old state does not have. A value that the script had set to `nil` comes back that way.
+- A table keeps its contents without its metatable; tables in two places stay one table. Keys that are tables or functions are dropped. What is dropped is told by name in one warning.
+- The same text saved again does nothing, except for a stopped script, which is tried again: it may have lacked another file.
+- The game compares texts, so how an editor saves (in several goes, or by renaming) does not matter.
+
+**Placed here although no step named them:**
+
+- **`require`** (3.5), because a reload has to know all files. It works only while files are loaded; a file runs once in a machine; a name has to be written in exactly the letters of the file, as Linux tells them apart. No path with `..`, no whole path, no link out of `scripts`.
+- **The warning at 4 ms** (3.11). It is about the mean of 60 steps and not about one, or every hiccup of the computer would be told. Waiting for the disk is not in it.
+
+**For L5 and later:**
+
+- The console and the panel are what a person sees. In `arngine`'s editor a mistake should be shown while the editor is open; today the file waits until F1 closes it.
+- `project.json` (keys, first level) is still read only at the start.
+- For L7: `Machine::load_with` shares the required files among the scripts of one machine, and `carry` copies one script's state at a time; tables that two scripts share would become two.
+- Recorded and network runs do not exist for scripts yet. They must not call `Program::watch`.

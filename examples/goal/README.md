@@ -21,35 +21,43 @@ The mouse turns the picture while a button is held, and the wheel zooms.
 
 ## Change it
 
-1. Close the game.
+1. Start the game and leave its window open.
 2. Open `examples/goal/scripts/main.luau` in a text editor. Notepad will do.
-3. Change a number at the top and save the file:
+3. Change a number at the top and save the file (Ctrl+S). The game changes at once:
 
 | Line | Try | What happens |
 |---|---|---|
-| `local TIME = 60` | `20` | you have less time |
 | `local SPEED = 8` | `14` | you drive faster |
 | `local TURN = 130` | `60` | you turn slowly |
 | `local KICK = 0` | `2000` | a wooden crate jumps away when you touch it |
+| `local TIME = 60` | `20` | you have less time, from the next start on (press R) |
 
-4. Start the game with the same command. (R alone is not enough: the file is read when the
-   game starts.)
+The crates stay where they are, and so do the count of crates and the time: what the script
+keeps in `self.state` goes on in the new one. The clock was started with the old `TIME`, so
+that number alone waits for R.
 
 The texts are in the same file, in `Main:win`, `Main:timer` and `Main:ui`: change
-`"You won!"`, for example. The keys are in `project.json`. All that a script can do is in
-`docs/SCRIPT_API.md`.
+`Crates left:`, for example. It works while the game is paused, too. While the editor (F1) is
+open a saved file waits until you close it. The keys are in `project.json`, which is read when
+the game starts. All that a script can do is in `docs/SCRIPT_API.md`.
 
 ## When something is wrong
 
 The window stays open, and a panel at the bottom and the console say where the mistake is:
 
 ```
-error: main.luau:9: Expected identifier when parsing expression, got 'local'
+error: main.luau:9: Expected identifier when parsing expression, got 'local'; the script from before goes on
 ```
 
-`main.luau:9` is line 9 of the file. The mistake is there or just before it. Correct it, save
-the file and start the game again. If nothing helps, `git checkout examples/goal` brings back
-the files as they were.
+`main.luau:9` is line 9 of the file. The mistake is there or just before it. The game goes on
+as it was before you saved. Correct the file and save it again, and the panel is gone.
+
+Some mistakes show only when the line runs, for example a name that is written wrongly
+(`SPED` for `SPEED`). Then the script stops, so the crate does not obey you, but the crates
+still fall and roll. Correct the file and save it, and the script goes on with its count and
+its time.
+
+If nothing helps, `git checkout examples/goal` brings back the files as they were.
 
 ## Move the crates
 

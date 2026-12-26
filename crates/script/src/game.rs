@@ -1,26 +1,28 @@
 //! A game whose rules are a script: `scripts/main.luau` of a project.
 //!
-//! Every error of the script ends the script and not the program: it is one line of the
-//! console and a panel on the screen, the simulation goes on, and the next start of the level
-//! begins the script again.
+//! Every error of the script stops the script and not the program: it is one line of the
+//! console and a panel on the screen, and the simulation goes on. The script goes on when its
+//! file is saved again, and begins again with the next start of the level.
+//!
+//! A saved file is taken over between two steps (`Game::files_changed`), also while the game is
+//! paused: a new machine with the new code gets what the old one has in `self.state`. If the
+//! new code does not even load, the old one goes on.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use engine::calls::{Call, CallValue, Run, Shown, Sort, calls};
 use engine::module::log;
 use engine::{Error, Event, Game, Place, Setup, Tick, Ui};
 
 use crate::error::one_line;
+use crate::files::Files;
 use crate::handlers::{meant, told};
 use crate::limits::Limits;
-use crate::machine::{Function, Library, MAX_FILE_BYTES, Machine, Script};
+use crate::machine::{Function, Library, Machine, Script};
 
-/// The script of a game, in the folder of its scripts.
-const MAIN: &str = "main.luau";
 /// Where the lines of the console come from.
 const SOURCE: &str = "script";
 
@@ -33,6 +35,41 @@ const MAX_SHOWN_TEXT: usize = 1000;
 
 /// Letters in a line of the panel that shows an error.
 const PANEL_WIDTH: usize = 70;
+
+/// A script that takes more of each step is told about: a step has 16.7 ms for everything.
+const SLOW: Duration = Duration::from_millis(4);
+/// Over so many steps, so that one that the computer has held up does not count.
+const PACE_STEPS: u32 = 60;
+
+/// How much of the steps the script takes.
+#[derive(Default)]
+struct Pace {
+    steps: u32,
+    busy: Duration,
+    told: bool,
+}
+
+impl Pace {
+    /// Counts a step; the mean time of the last ones, once, if it is too much.
+    fn add(&mut self, busy: Duration) -> Option<Duration> {
+        self.busy += busy;
+        self.steps += 1;
+        if self.steps < PACE_STEPS {
+            return None;
+        }
+        let mean = std::mem::take(&mut self.busy) / PACE_STEPS;
+        self.steps = 0;
+        let tell = mean > SLOW && !self.told;
+        self.told |= tell;
+        tell.then_some(mean)
+    }
+}
+
+/// Files that were saved and do not load.
+struct Refused {
+    files: Files,
+    why: String,
+}
 
 /// What a number of `machine::Host` is.
 #[derive(Clone, Copy)]
@@ -51,48 +88,60 @@ type Panels = Vec<(Place, Vec<Shown>)>;
 pub struct ScriptGame {
     level: Option<String>,
     limits: Limits,
-    /// The name and the text of the script, or why there is none.
-    file: Result<(String, Vec<u8>), String>,
+    /// Those that the script is from, or will be at the next start of the level.
+    files: Files,
+    /// Those that were saved after them, if they cannot take their place.
+    refused: Option<Refused>,
     /// Why the first level is not there.
     level_error: Option<String>,
     rows: Vec<Row>,
-    /// There while the script runs.
-    running: Option<(Machine, Script)>,
+    /// The script, once it was loaded. A stopped one is kept for what it remembers.
+    loaded: Option<(Machine, Script)>,
     /// Why it does not run.
     stopped: Option<String>,
-    /// Those of the step, until its `tick`.
+    /// Its `start` was done in this level. If not, a new file cannot go on where it is.
+    begun: bool,
+    /// The next start of the level comes while the game is paused, and it stays so.
+    stay_paused: bool,
+    pace: Pace,
+    /// Those of the step, until its `tick`; while the script is stopped only those of timers,
+    /// which it hears of when it goes on.
     events: Vec<Event>,
     timers: Timers,
     panels: Panels,
-    /// The names of the functions have been looked at.
-    looked_at: bool,
 }
 
 impl ScriptGame {
-    /// The game of the scripts in `folder`. A script that is not there or cannot be read is
-    /// reported when the game starts, as an error in it is.
+    /// The game of `main.luau` in `folder` and of what that requires there. A script that is
+    /// not there or cannot be read is reported when the game starts, as an error in it is.
+    ///
+    /// With `Program::watch` for the same folder a saved script is taken over while the game
+    /// runs.
     pub fn open(folder: &Path) -> Self {
-        Self::of(read(folder).map(|text| (MAIN.to_string(), text)))
+        Self::of(Files::of_folder(folder))
     }
 
     /// The game of a script that is not in a file; `name` is for its errors.
     pub fn with_text(name: &str, text: &str) -> Self {
-        Self::of(Ok((name.to_string(), text.into())))
+        Self::of(Files::of_text(name, text))
     }
 
-    fn of(file: Result<(String, Vec<u8>), String>) -> Self {
+    fn of(files: Files) -> Self {
         Self {
             level: None,
             limits: Limits::default(),
-            file,
+            files,
+            refused: None,
             level_error: None,
             rows: Vec::new(),
-            running: None,
+            loaded: None,
             stopped: None,
+            begun: false,
+            stay_paused: false,
+            pace: Pace::default(),
             events: Vec::new(),
             timers: Timers::new(),
             panels: Panels::new(),
-            looked_at: false,
         }
     }
 
@@ -113,6 +162,11 @@ impl ScriptGame {
         self.stopped.as_deref()
     }
 
+    /// Why the script is not the one that was saved last; `None` while it is.
+    pub fn refused(&self) -> Option<&str> {
+        self.refused.as_ref().map(|refused| refused.why.as_str())
+    }
+
     /// What the script shows, as it left it in the last step.
     pub fn panels(&self) -> &[(Place, Vec<Shown>)] {
         &self.panels
@@ -121,18 +175,13 @@ impl ScriptGame {
     fn stop(&mut self, why: String) {
         log::error(SOURCE, &why);
         self.stopped = Some(why);
-        // With the machine goes all that the script held.
-        self.running = None;
-        self.timers.clear();
         self.panels.clear();
     }
 
-    /// A machine that has loaded the script.
-    fn machine(&mut self) -> Result<(Machine, Script), String> {
-        if let Some(why) = &self.level_error {
-            return Err(why.clone());
-        }
-        let (name, text) = self.file.as_ref().map_err(String::clone)?;
+    /// A machine that has loaded the script of `files`.
+    fn machine(&mut self, files: &mut Files) -> Result<(Machine, Script), String> {
+        let name = files.main().to_string();
+        let text = files.text(&name)?;
         let mut names: [Vec<Function<'static>>; 2] = Default::default();
         let mut rows: [Vec<Row>; 2] = Default::default();
         let tables = ["game", "ui"];
@@ -159,9 +208,9 @@ impl ScriptGame {
         let mut machine =
             Machine::new(self.limits, &libraries, print).map_err(|why| why.to_string())?;
         let script = machine
-            .load(name, text)
+            .load_with(&name, &text, &mut |file| files.text(file))
             .map_err(|error| error.to_string())?;
-        if !std::mem::replace(&mut self.looked_at, true) {
+        if !std::mem::replace(&mut files.looked_at, true) {
             for (line, function) in script.functions() {
                 if let Some(meant) = meant(&function) {
                     let line = format!(
@@ -178,8 +227,9 @@ impl ScriptGame {
     /// Calls the handlers of the events, then `moment`, then `ui`. They share the time of a
     /// step.
     fn run(&mut self, cx: &mut Tick, moment: &str) {
-        let Some((machine, script)) = &mut self.running else {
-            self.events.clear();
+        let Some((machine, script)) = self.loaded.as_mut().filter(|_| self.stopped.is_none())
+        else {
+            self.keep_timer_events();
             return;
         };
         self.panels.clear();
@@ -190,10 +240,21 @@ impl ScriptGame {
             showing: Cell::new(false),
             open: Cell::new(false),
         };
-        let events = &mut self.events;
+        // A repaired script hears of its timers when the game goes on, not while it is paused.
+        let count = if moment == "tick" {
+            self.events.len()
+        } else {
+            0
+        };
+        let events = &self.events[..count];
+        let told_of = Cell::new(0);
         let mut host = |row: usize, args: &[CallValue]| desk.call(cx, row, args);
         let result = machine.lend(&mut host, |lent| {
-            for (handler, mut args) in events.drain(..).filter_map(|event| told(&event)) {
+            for event in events {
+                told_of.set(told_of.get() + 1);
+                let Some((handler, mut args)) = told(event) else {
+                    continue;
+                };
                 if let [name, CallValue::Id(Sort::Timer, number)] = &mut args[..] {
                     match desk.timers.borrow_mut().remove(number) {
                         Some(of) => *name = of.map_or(CallValue::Nothing, CallValue::Text),
@@ -207,34 +268,77 @@ impl ScriptGame {
             desk.showing.set(true);
             lent.call(script, "ui", &[])
         });
+        let slow = self.pace.add(machine.busy());
+        // The one that failed is over, too.
+        self.events.drain(..told_of.get());
         if let Err(error) = result.and_then(|called| called) {
-            self.events.clear();
+            self.keep_timer_events();
             self.stop(error.to_string());
+        } else if let Some(mean) = slow {
+            let (name, mean) = (self.files.main(), mean.as_secs_f32() * 1000.0);
+            let limit = SLOW.as_millis();
+            let line = format!(
+                "{name}: the scripts take {mean:.1} ms of a step; with more than {limit} ms the \
+                 game may stutter"
+            );
+            log::warning(SOURCE, line);
         }
     }
-}
 
-/// The text of the script in `folder`, or why there is none.
-fn read(folder: &Path) -> Result<Vec<u8>, String> {
-    let path = folder.join(MAIN);
-    let failed = |error: io::Error| match error.kind() {
-        io::ErrorKind::NotFound if folder.join("main.lua").exists() => format!(
-            "the script of the game has to be called {MAIN}, not main.lua ({})",
-            folder.display()
-        ),
-        io::ErrorKind::NotFound => format!("there is no script {}", path.display()),
-        _ => format!("cannot read {}: {error}", path.display()),
-    };
-    let mut text = Vec::new();
-    // One byte more than is allowed, for the machine to see that it is too much.
-    File::open(&path)
-        .and_then(|file| file.take(MAX_FILE_BYTES as u64 + 1).read_to_end(&mut text))
-        .map_err(failed)?;
-    // Editors on Windows may put a byte order mark first.
-    if text.starts_with(b"\xef\xbb\xbf") {
-        text.drain(..3);
+    /// A timer is the script's own and may be what keeps it going, so its end is not lost
+    /// while the script is stopped. All else that happens then is.
+    fn keep_timer_events(&mut self) {
+        let of_timer = |event: &Event| matches!(event, Event::TimerDone(_));
+        self.events.retain(of_timer);
     }
-    Ok(text)
+
+    /// Saved files that do not load. There is one line for them, however often the script that
+    /// goes on is asked.
+    fn refuse(&mut self, files: Files, why: String) {
+        if !self.begun {
+            // There is no better one.
+            self.files = files;
+            self.refused = None;
+            return self.stop(why);
+        }
+        match self.stopped {
+            None => log::error(
+                SOURCE,
+                format_args!("{why}; the script from before goes on"),
+            ),
+            Some(_) => log::error(SOURCE, &why),
+        }
+        self.refused = Some(Refused { files, why });
+    }
+
+    /// Gives the script that was loaded what the one before remembers; whether it can go on in
+    /// its place.
+    fn hand_over(&mut self, machine: Machine, script: Script) -> bool {
+        let Some((_, before)) = self.loaded.as_ref().filter(|_| self.begun) else {
+            return false;
+        };
+        let name = script.file();
+        match machine.carry(before, &script) {
+            Ok(left_behind) => {
+                if !left_behind.is_empty() {
+                    let line = format!(
+                        "{name}: the new script does not get {left_behind}; `self.state` keeps \
+                         only numbers, texts, booleans, vectors, ids and tables of them"
+                    );
+                    log::warning(SOURCE, one_line(&line));
+                }
+            }
+            Err(why) => {
+                let line = format!("{name}: the new script cannot get `self.state`: {why}");
+                log::warning(SOURCE, one_line(&line));
+                return false;
+            }
+        }
+        self.loaded = Some((machine, script));
+        self.stopped = None;
+        self.pace = Pace::default();
+        true
+    }
 }
 
 /// Answers the calls of a script in one step.
@@ -350,16 +454,58 @@ impl Game for ScriptGame {
 
     /// Every try gets a new machine, so that a restart is the same as a first run.
     fn start(&mut self, cx: &mut Tick) {
-        self.running = None;
+        self.loaded = None;
         self.stopped = None;
+        self.begun = false;
+        self.pace = Pace::default();
         self.events.clear();
         self.timers.clear();
         self.panels.clear();
-        match self.machine() {
-            Ok(running) => self.running = Some(running),
+        if std::mem::take(&mut self.stay_paused) {
+            cx.pause(true);
+        }
+        if let Some(why) = self.level_error.clone() {
+            return self.stop(why);
+        }
+        let mut files = std::mem::take(&mut self.files);
+        let loaded = self.machine(&mut files);
+        self.files = files;
+        match loaded {
+            Ok(loaded) => self.loaded = Some(loaded),
             Err(why) => return self.stop(why),
         }
         self.run(cx, "start");
+        self.begun = self.stopped.is_none();
+    }
+
+    /// Looks at all the files that the script is from, whatever their names are: what counts
+    /// is whether their texts are others. A stopped script is tried again after every save, as
+    /// what it lacked may have been something else than its file.
+    fn files_changed(&mut self, cx: &mut Tick, _files: &[PathBuf]) {
+        if self.level_error.is_some() {
+            return;
+        }
+        let newest = self.refused.as_ref().map_or(&self.files, |r| &r.files);
+        let Some(mut files) = newest.changed(self.stopped.is_some()) else {
+            return;
+        };
+        let (machine, script) = match self.machine(&mut files) {
+            Ok(loaded) => loaded,
+            Err(why) => return self.refuse(files, why),
+        };
+        let name = files.main().to_string();
+        self.files = files;
+        self.refused = None;
+        if self.hand_over(machine, script) {
+            log::info(SOURCE, format_args!("{name} was taken over"));
+        } else {
+            log::info(
+                SOURCE,
+                format_args!("{name} was taken over; the level begins again"),
+            );
+            self.stay_paused = cx.paused();
+            cx.restart_level();
+        }
     }
 
     /// They wait for `tick`, which comes right after them, so that the script is lent the
@@ -382,13 +528,35 @@ impl Game for ScriptGame {
                 items.iter().for_each(|item| item.show(panel));
             });
         }
-        if let Some(why) = &self.stopped {
-            cx.panel(Place::Bottom, |panel| {
-                panel.text("The script has stopped:");
-                lines(why, PANEL_WIDTH).for_each(|line| panel.text(line));
-                panel.text("Correct the file, save it and start the game again.");
-            });
-        }
+        let refused = self.refused();
+        let (what, why, now) = match (&self.stopped, refused) {
+            (None, None) => return,
+            (Some(why), None) if self.level_error.is_some() => (
+                "The script has stopped:",
+                why.as_str(),
+                "Correct this and start the program again.",
+            ),
+            (Some(why), None) => (
+                "The script has stopped:",
+                why.as_str(),
+                "Correct the file and save it, and the script goes on.",
+            ),
+            (Some(_), Some(why)) => (
+                "The script has stopped, and the saved file has a mistake:",
+                why,
+                "Correct the file and save it, and the script goes on.",
+            ),
+            (None, Some(why)) => (
+                "The saved file has a mistake. The game goes on with the script from before.",
+                why,
+                "Correct the file and save it again.",
+            ),
+        };
+        cx.panel(Place::Bottom, |panel| {
+            panel.text(what);
+            lines(why, PANEL_WIDTH).for_each(|line| panel.text(line));
+            panel.text(now);
+        });
     }
 }
 

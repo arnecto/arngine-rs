@@ -9,7 +9,8 @@ use crate::math;
 /// The globals that stay. What a newer Luau or `mlua` may add is not among them, so it is
 /// removed until somebody has looked at it.
 ///
-/// Gone are, by this: `require` of `mlua`, which reads any file; `loadstring`; `os`;
+/// Gone are, by this: `require` of `mlua`, which reads any file (the machine puts its own in
+/// its place); `loadstring`; `os`;
 /// `getfenv` and `setfenv`, which reach the variables of other functions and slow everything
 /// down; `newproxy`; `collectgarbage` and `gcinfo`, whose numbers differ from run to run.
 const GLOBALS: [&str; 30] = [

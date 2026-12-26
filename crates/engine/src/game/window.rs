@@ -10,6 +10,7 @@
 use std::any::Any;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use winit::window::Window;
 
@@ -20,7 +21,7 @@ use super::state::{Request, State};
 use super::ui::{Choice, Ui};
 use crate::app::{App, KeyPress};
 use crate::gpu::{Gpu, RenderOptions};
-use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
+use crate::hot_reload::{FileSet, FolderWatcher, ReadyChanges, WatchList};
 use crate::input::{Binding, Input, KeyCode};
 use crate::scene::SceneApp;
 use crate::ui_layer::UiLayer;
@@ -42,6 +43,8 @@ pub(super) struct GameApp<G> {
     quiet: bool,
     /// `Program::stats_overlay`.
     pub(super) stats_overlay: bool,
+    /// Of `Program::watch`.
+    pub(super) watcher: Option<FolderWatcher>,
 }
 
 impl<G: Game> GameApp<G> {
@@ -53,6 +56,7 @@ impl<G: Game> GameApp<G> {
             edited: false,
             quiet: false,
             stats_overlay: true,
+            watcher: None,
         }
     }
 
@@ -137,6 +141,10 @@ impl<G: Game> App for GameApp<G> {
     fn step(&mut self, input: &Input) {
         if self.editing() {
             return;
+        }
+        let watcher = self.watcher.as_mut();
+        if let Some(files) = watcher.and_then(|watcher| watcher.poll(Instant::now())) {
+            self.run.files_changed(&files);
         }
         let held = self.run.state.actions.held(input);
         let players = self.players(held);

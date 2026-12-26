@@ -17,7 +17,9 @@ mod tests;
 fn program(project: &Project) -> Program {
     let program = Program::new(&project.name)
         .levels(project.levels())
-        .content(project.assets());
+        .content(project.assets())
+        // A saved script is taken over while the game runs.
+        .watch(project.scripts());
     let actions = project.actions.iter();
     actions.fold(program, |program, (name, keys)| {
         let keys: Vec<_> = keys.iter().map(String::as_str).collect();

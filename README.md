@@ -105,7 +105,7 @@ A project with `scripts/main.luau` is a game that needs no Rust. `examples/goal`
 cargo run --release -p arngine -- --play examples/goal
 ```
 
-The script is Luau, a dialect of Lua. `docs/SCRIPT_API.md` says what it can do, and `"actions": {"jump": ["Space"]}` in `project.json` names its keys. A script with a mistake stops with the file and the line in the console, and the window stays open. For now a changed script needs a new start of the game, and the editor's own Play does not run scripts (`docs/PLAN_SCRIPTING.md`, steps L4 and L5).
+The script is Luau, a dialect of Lua. `docs/SCRIPT_API.md` says what it can do, and `"actions": {"jump": ["Space"]}` in `project.json` names its keys. A script that is saved while the game runs is taken over at once, and what it keeps in `self.state` goes on. A mistake is told with the file and the line, in the console and in the window, which stays open; a file that does not load leaves the script from before running. The editor's own Play does not run scripts yet (`docs/PLAN_SCRIPTING.md`, step L5).
 
 A script cannot reach files, the network or other programs. That protects well from mistakes and reasonably from a stranger's project, but it is no guarantee: Luau and its binding are large C++ and `unsafe` code.
 
@@ -213,7 +213,7 @@ Building `crates/script` compiles C++; on Windows it needs the C++ build tools o
 |---|---|
 | `crates/engine` | the engine library: window, input, assets, audio, cameras, world, renderer, levels, editor; it knows no cars |
 | `crates/cars` | the cars, a module on top of the engine: simulation, deformation, drawing, car data and the car scene |
-| `crates/script` | games in Luau, a dialect of Lua: so far the machine that runs scripts within limits, not yet a way to write a game |
+| `crates/script` | games in Luau, a dialect of Lua: the machine that runs scripts within limits, and the game whose rules are a script |
 | `crates/slice` | the program: arguments and the sphere demo (simulation, physics, renderer) |
 | `crates/arngine` | the standalone engine program: the editor on an empty level |
 | `assets` | meshes, shaders, the car list, car data and sounds, loaded at run time |

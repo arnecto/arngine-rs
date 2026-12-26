@@ -15,6 +15,7 @@ use crate::assets::{self, Folders};
 use crate::audio::{Audio, SOUNDS_DIR};
 use crate::effects::BuiltinEffect;
 use crate::gpu::RenderOptions;
+use crate::hot_reload::FolderWatcher;
 use crate::log;
 use crate::random::XorShift64Star;
 use crate::scene::{Contacts, SceneApp};
@@ -29,6 +30,7 @@ pub struct Program {
     content: Option<PathBuf>,
     levels: Option<PathBuf>,
     saves: Option<PathBuf>,
+    watched: Option<PathBuf>,
     actions: Actions,
     effects: bool,
     /// Whether F3 shows the statistics overlay.
@@ -53,6 +55,7 @@ impl Program {
             content: None,
             levels: None,
             saves: None,
+            watched: None,
             actions: Actions::default(),
             effects: true,
             stats_overlay: true,
@@ -114,6 +117,15 @@ impl Program {
     /// in memory only.
     pub fn saves(mut self, folder: impl Into<PathBuf>) -> Self {
         self.saves = Some(folder.into());
+        self
+    }
+
+    /// A folder of the game's own files, such as rules or numbers, that is watched with all
+    /// its folders while the game runs in a window: `Game::files_changed` tells what was
+    /// saved. It may be made later. While the editor is open a change waits. Assets need
+    /// none of this.
+    pub fn watch(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.watched = Some(folder.into());
         self
     }
 
@@ -250,6 +262,16 @@ pub fn into_app(program: Program, game: impl Game) -> Result<(WindowConfig, Box<
     let frame_limit = program.frames;
     let screenshot = program.screenshot.clone();
     let stats_overlay = program.stats_overlay;
+    // Before the game reads its files, so that no change falls between. A picture is taken of
+    // the game as it is.
+    let watched = program.watched.as_ref().filter(|_| screenshot.is_none());
+    let watcher = watched.and_then(|folder| {
+        let started = FolderWatcher::start(folder);
+        let failed = |why: &String| {
+            log::error("game", format_args!("{why}; its changes are not noticed"));
+        };
+        started.inspect_err(failed).ok()
+    });
     let (folders, run) = program.open(game, true)?;
     let config = WindowConfig {
         title,
@@ -263,5 +285,6 @@ pub fn into_app(program: Program, game: impl Game) -> Result<(WindowConfig, Box<
     };
     let mut app = GameApp::new(run);
     app.stats_overlay = stats_overlay;
+    app.watcher = watcher;
     Ok((config, Box::new(app)))
 }

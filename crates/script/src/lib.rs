@@ -13,11 +13,13 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod files;
 mod game;
 mod handlers;
 mod limits;
 mod machine;
 mod math;
+mod memory;
 mod reference;
 mod sandbox;
 mod value;
@@ -27,5 +29,5 @@ pub use engine::calls::{CallValue, Sort};
 pub use error::{CallSite, ErrorKind, ScriptError};
 pub use game::ScriptGame;
 pub use limits::Limits;
-pub use machine::{Function, Host, Lent, Library, Machine, Script};
+pub use machine::{Find, Function, Host, Lent, Library, Machine, Script};
 pub use reference::reference;

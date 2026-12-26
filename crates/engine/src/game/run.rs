@@ -1,5 +1,7 @@
 //! A game on its stage, step by step. There is no window or renderer here.
 
+use std::path::PathBuf;
+
 use glam::Vec3;
 
 use super::actions::Players;
@@ -50,6 +52,15 @@ impl<G: Game> Run<G> {
             app: &mut self.app,
             state: &mut self.state,
         });
+    }
+
+    /// Between two steps: files of the game's folder have changed.
+    pub(super) fn files_changed(&mut self, files: &[PathBuf]) {
+        let mut cx = Tick {
+            app: &mut self.app,
+            state: &mut self.state,
+        };
+        self.game.files_changed(&mut cx, files);
     }
 
     /// One step: the events of the last one and `Game::tick`, then the simulation. A paused

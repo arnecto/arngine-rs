@@ -107,6 +107,8 @@ pub(crate) struct Watchdog {
     thread: Option<JoinHandle<()>>,
     /// The waiting that is still not counted.
     excused: Cell<Duration>,
+    /// All waiting since the clock was started.
+    waited: Cell<Duration>,
 }
 
 impl Watchdog {
@@ -120,6 +122,7 @@ impl Watchdog {
             interrupt,
             thread: Some(thread),
             excused: Cell::new(Duration::ZERO),
+            waited: Cell::new(Duration::ZERO),
         })
     }
 
@@ -127,6 +130,7 @@ impl Watchdog {
     /// runs does not count.
     pub fn start(&self, limit: Duration, wait: Duration) {
         self.excused.set(wait);
+        self.waited.set(Duration::ZERO);
         self.set(Some(Instant::now() + limit));
     }
 
@@ -139,7 +143,9 @@ impl Watchdog {
         };
         let began = Instant::now();
         let result = work();
-        let credit = began.elapsed().min(self.excused.get());
+        let waited = began.elapsed();
+        self.waited.set(self.waited.get() + waited);
+        let credit = waited.min(self.excused.get());
         self.excused.set(self.excused.get() - credit);
         let deadline = deadline + credit;
         let mut times = self.time_up.0.times();
@@ -151,6 +157,11 @@ impl Watchdog {
             self.put(&mut times, Some(deadline));
         }
         result
+    }
+
+    /// How long the scripts have waited since the clock was started.
+    pub fn waited(&self) -> Duration {
+        self.waited.get()
     }
 
     /// No script runs.

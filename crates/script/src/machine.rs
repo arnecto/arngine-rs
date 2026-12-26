@@ -4,7 +4,7 @@ use std::any::Any;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engine::Error;
 use engine::calls::CallValue;
@@ -13,6 +13,7 @@ use mlua::{Function as LuaFunction, LightUserData, Lua, LuaOptions, MultiValue, 
 
 use crate::error::{ENGINE_CHUNK, ErrorKind, ScriptError, text_of};
 use crate::limits::{Limits, TimeUp, Watchdog};
+use crate::memory::{self, LeftBehind};
 use crate::sandbox;
 use crate::value::{from_lua, id_text, push_results, to_lua};
 
@@ -57,6 +58,10 @@ impl<'a> Function<'a> {
 /// What a machine lends its scripts for a while: it is called with the number of a function,
 /// counted through all libraries in their order, and what the script passes to it.
 pub type Host<'a> = dyn FnMut(usize, &[CallValue]) -> Result<CallValue, Error> + 'a;
+
+/// Where a file finds the others that it requires: the text of the one with this name, such as
+/// `parts/score.luau`, or why there is none.
+pub type Find<'a> = dyn FnMut(&str) -> Result<Vec<u8>, String> + 'a;
 
 /// What the machine knows of a number of `Host`.
 #[derive(Debug)]
@@ -126,8 +131,11 @@ pub struct Machine {
     rows: Vec<Row>,
     /// Bytes in use after the last time that all garbage was cleared away.
     held: Cell<usize>,
-    /// Holds at 1 the function that scripts reach `Host` with, while it is lent.
+    /// Holds at 1 the function that scripts reach `Host` with, while it is lent, and at 2 the
+    /// one that they reach `Find` with.
     lent: Table,
+    /// See `busy`.
+    busy: Cell<Duration>,
 }
 
 impl Machine {
@@ -162,7 +170,9 @@ impl Machine {
             .load(include_str!("engine.luau"))
             .set_name(ENGINE_CHUNK)
             .call((&lent, write))?;
-        globals.raw_set("print", own.raw_get::<LuaFunction>("print")?)?;
+        for name in ["print", "require"] {
+            globals.raw_set(name, own.raw_get::<LuaFunction>(name)?)?;
+        }
         let [reach, enclose, missing] =
             ["reach", "enclose", "missing"].map(|name| own.raw_get::<LuaFunction>(name));
         let (reach, enclose, missing) = (reach?, enclose?, missing?);
@@ -221,42 +231,47 @@ impl Machine {
             rows,
             held: Cell::new(0),
             lent,
+            busy: Cell::new(Duration::ZERO),
         })
     }
 
     /// Runs a file, which has to return the table of its handlers. `file` is its name in
-    /// errors.
+    /// errors. It can require no other.
     pub fn load(&mut self, file: &str, text: &[u8]) -> Result<Script, ScriptError> {
-        let refuse = |text: &str| Err(ScriptError::new(ErrorKind::Syntax, file, text));
-        if file.is_empty() || file.len() > MAX_NAME_BYTES || file.contains(char::is_control) {
-            return refuse("this name cannot be one of a script");
-        }
-        if text.len() > MAX_FILE_BYTES {
-            return refuse("the file is larger than 1 MB");
-        }
-        // Whatever is in the file is read as text: bytecode, which Luau does not check, only
-        // comes from this compiler.
-        let bytecode = compile(&self.compiler, file, text)?;
-        let chunk = self
-            .environment()
-            .and_then(|variables| {
-                self.lua
-                    .load(bytecode)
-                    .set_name(format!("@{file}"))
-                    .set_mode(ChunkMode::Binary)
-                    .set_environment(variables)
-                    .into_function()
-            })
-            .map_err(|error| ScriptError::new(ErrorKind::Run, file, text_of(&error)))?;
-        let mut files = self.shared.files.borrow_mut();
-        if !files.iter().any(|known| known == file) {
-            files.push(file.to_string());
-        }
-        drop(files);
-        self.start_clock(self.limits.load);
-        let returned = self.protected(file, &chunk, MultiValue::new());
-        self.clock.stop();
-        match returned? {
+        self.load_with(file, text, &mut |_| {
+            Err("there are no other files".to_string())
+        })
+    }
+
+    /// `load` for a file that can require others. `require("parts/score")` asks `find` for
+    /// `parts/score.luau`, once in the life of the machine, and gives what that file returns.
+    pub fn load_with(
+        &mut self,
+        file: &str,
+        text: &[u8],
+        find: &mut Find<'_>,
+    ) -> Result<Script, ScriptError> {
+        let chunk = self.chunk(file, text)?;
+        let failed = |error: mlua::Error| ScriptError::new(ErrorKind::Run, file, text_of(&error));
+        let result = self.lua.scope(|scope| {
+            let find = scope.create_function_mut(|lua, name: mlua::LuaString| {
+                // What the machine itself needs is not held to the limit.
+                let limit = lua.set_memory_limit(0)?;
+                let found = match self.required(file, &name.to_string_lossy(), find) {
+                    Ok(chunk) => (true, mlua::Value::Function(chunk)),
+                    Err(why) => (false, mlua::Value::String(lua.create_string(why)?)),
+                };
+                lua.set_memory_limit(limit)?;
+                Ok(found)
+            })?;
+            self.lent.raw_set(2, find)?;
+            self.start_clock(self.limits.load);
+            let returned = self.protected(file, &chunk, MultiValue::new());
+            self.clock.stop();
+            self.lent.raw_set(2, mlua::Nil)?;
+            Ok(returned)
+        });
+        match result.map_err(failed)?? {
             mlua::Value::Table(handlers) => {
                 if handlers.is_readonly() {
                     let text = "the table of handlers must not be frozen: the engine puts \
@@ -264,8 +279,7 @@ impl Machine {
                     return Err(ScriptError::new(ErrorKind::Run, file, text));
                 }
                 // The memory of the script, unless the file has made its own.
-                self.give_state(&handlers)
-                    .map_err(|error| ScriptError::new(ErrorKind::Run, file, text_of(&error)))?;
+                self.give_state(&handlers).map_err(failed)?;
                 Ok(Script {
                     file: file.to_string(),
                     handlers,
@@ -277,6 +291,68 @@ impl Machine {
                 Err(ScriptError::new(ErrorKind::Run, file, text))
             }
         }
+    }
+
+    /// The code of the file that is required as `name`, while `main` is loaded.
+    fn required(&self, main: &str, name: &str, find: &mut Find<'_>) -> Result<LuaFunction, String> {
+        let file = format!("{name}.luau");
+        if file == main {
+            return Err(format!("{main} is the script that is loaded"));
+        }
+        if file.len() > MAX_NAME_BYTES {
+            return Err("this name is too long for a script".to_string());
+        }
+        let text = self.clock.excuse(|| find(&file))?;
+        self.chunk(&file, &text).map_err(|error| error.to_string())
+    }
+
+    /// The code of a file, with variables of its own.
+    fn chunk(&self, file: &str, text: &[u8]) -> Result<LuaFunction, ScriptError> {
+        let refuse = |text: &str| Err(ScriptError::new(ErrorKind::Syntax, file, text));
+        if file.is_empty() || file.len() > MAX_NAME_BYTES || file.contains(char::is_control) {
+            return refuse("this name cannot be one of a script");
+        }
+        if text.len() > MAX_FILE_BYTES {
+            return refuse("the file is larger than 1 MB");
+        }
+        // Known from here on, so that an error of the compiler has its place too.
+        let mut files = self.shared.files.borrow_mut();
+        if !files.iter().any(|known| known == file) {
+            files.push(file.to_string());
+        }
+        drop(files);
+        // Whatever is in the file is read as text: bytecode, which Luau does not check, only
+        // comes from this compiler.
+        let bytecode = compile(&self.compiler, file, text)?;
+        self.environment()
+            .and_then(|variables| {
+                self.lua
+                    .load(bytecode)
+                    .set_name(format!("@{file}"))
+                    .set_mode(ChunkMode::Binary)
+                    .set_environment(variables)
+                    .into_function()
+            })
+            .map_err(|error| ScriptError::new(ErrorKind::Run, file, text_of(&error)))
+    }
+
+    /// Gives `to`, a script of this machine, what `from` of another machine has in its
+    /// `state`; what of it cannot be copied. After an error `to` is not to be used.
+    pub(crate) fn carry(&self, from: &Script, to: &Script) -> Result<LeftBehind, String> {
+        let left_behind = memory::carry(&self.lua, &from.handlers, &to.handlers)
+            .map_err(|error| text_of(&error))?;
+        // The other machine has kept to its limit, so this one cannot be far above it.
+        self.clear_garbage();
+        if self.lua.used_memory() > self.limits.memory {
+            return Err(memory_text(self.limits));
+        }
+        Ok(left_behind)
+    }
+
+    /// How long the scripts have run while the machine was last lent, without their waiting
+    /// for the disk.
+    pub(crate) fn busy(&self) -> Duration {
+        self.busy.get()
     }
 
     fn give_state(&self, handlers: &Table) -> mlua::Result<()> {
@@ -368,12 +444,15 @@ impl Machine {
                 }
             })?;
             self.lent.raw_set(1, call)?;
+            let began = Instant::now();
             self.start_clock(self.limits.step);
             let result = run(&Lent {
                 machine: self,
                 broken: &broken,
             });
             self.clock.stop();
+            let busy = began.elapsed().saturating_sub(self.clock.waited());
+            self.busy.set(busy);
             self.lent.raw_set(1, mlua::Nil)?;
             Ok(result)
         });

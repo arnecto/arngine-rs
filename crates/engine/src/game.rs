@@ -7,6 +7,7 @@
 //! context that it is given, with plain values in and out.
 
 use std::fmt;
+use std::path::PathBuf;
 
 mod actions;
 pub mod calls;
@@ -65,6 +66,12 @@ pub trait Game: 'static {
     /// or Esc in a window): nothing moves, the time and the timers stand, and `pressed`
     /// tells which buttons of a menu were clicked.
     fn paused_tick(&mut self, _cx: &mut Tick) {}
+
+    /// Files of the folder that the program watches (`Program::watch`) were saved, added or
+    /// removed; also while the game is paused. It comes between two steps, once the files are
+    /// quiet. The paths are relative to that folder; none at all means that any of its files
+    /// may have changed. A run that has to be the same as another watches nothing.
+    fn files_changed(&mut self, _cx: &mut Tick, _files: &[PathBuf]) {}
 
     /// Once in every drawn frame: what the game shows. It can change neither the game nor
     /// the simulation; a button of it is an action, which the next `tick` can ask for.

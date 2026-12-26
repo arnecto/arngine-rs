@@ -10,7 +10,6 @@ use script::ErrorKind;
 fn what_reaches_out_or_differs_from_run_to_run_is_gone() {
     let mut bench = Bench::new();
     for gone in [
-        "require",
         "loadstring",
         "load",
         "loadfile",
@@ -74,7 +73,8 @@ const KNOWN: &str = "\
     math.fmod math.frexp math.huge math.isfinite math.isinf math.isnan math.ldexp math.lerp \
     math.log math.log10 math.map math.max math.min math.modf math.nan math.noise math.phi \
     math.pi math.pow math.rad math.round math.sign math.sin math.sinh math.sqrt math.sqrt2 \
-    math.tan math.tanh math.tau next pairs pcall print rawequal rawget rawlen rawset select \
+    math.tan math.tanh math.tau next pairs pcall print rawequal rawget rawlen rawset \
+    require select \
     setmetatable string.byte string.char string.find string.format string.gmatch string.gsub \
     string.len string.lower string.match string.pack string.packsize string.rep string.reverse \
     string.split string.sub string.unpack string.upper table.clear table.clone table.concat \
