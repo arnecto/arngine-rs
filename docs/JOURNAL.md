@@ -2061,6 +2061,11 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - Characters that walk are among the models, so they play clips and hold things without new code; a test now says so.
 - fmt, clippy `-D warnings` with and without default features, `cargo test --release --workspace`: 992 passed, 1 failed, 1 ignored. The failure was `garbage_does_not_use_the_memory_up` of `script` (not changed by the animations): "not enough memory" once, while another session was building; alone it passed five times. The new test was added after that run and passes.
 
+## 2026-12-26 - Unstable memory test (main session)
+
+- `garbage_does_not_use_the_memory_up` failed now and then under load. Cause: Luau picks the start of a collection by the clock (`lgc.cpp`, `getheaptrigger`), and its goal of twice the live size leaves no room when a script holds half of the 64 MB. This could also have stopped a real script. Fix: goal 130, step multiplier 300 (`collect_early` in `machine.rs`).
+- 12 runs at once, 8 rounds: 4 of 96 failed before, 0 of 96 after. The `cost` example shows no change beyond noise (one run each).
+- It makes such a failure much less likely; a script that keeps more than about two thirds of the limit and makes much garbage in one step can still run out.
 ## 2026-12-26 - animations A5, the calls for Luau - delegated to an Opus agent
 - Done: scripts play clips and hold things (`PLAN_ANIMATION.md` 3.6): `play_animation`, `add_animation`, `stop_animation`, `animation`, `bone_pose`, `attach`, `detach` have their rows in `game/calls.rs`, and the event `AnimationDone` is the handler `animation_done(object, layer)`. `docs/SCRIPT_API.md` was written anew. New: `crates/script/tests/animation.rs` and the sample `crates/script/examples/scripts/soldier.luau`, a soldier who goes in a circle, shoots and reloads while he goes.
 - The Luau form: arguments beside each other as in every other call, no table of options, since no call takes one and `CallValue` has no named fields. `play_animation(object, clip, looped?, speed?, fade?, from_bone?, blend?, weight?)`; `add_animation` has the same first six and then `weight?`. Weighed against a call of its own for the mix, which would have been a name that Rust does not have. The price is `nil, nil` before a mix without a fade and a bone.
