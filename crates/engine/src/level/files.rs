@@ -139,6 +139,11 @@ impl<S: EditScene> LevelFiles<S> {
         self.report(text, false);
     }
 
+    /// Shows what is in the log already, as a file action would.
+    pub(crate) fn show(&mut self, text: String, error: bool) {
+        self.message = Some(Message { text, error });
+    }
+
     /// Gives a scene that is in no file yet, and that nobody has named, the name `name`.
     pub(crate) fn suggest_name(&mut self, name: &str) {
         if self.current.is_none()

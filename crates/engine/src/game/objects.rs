@@ -31,6 +31,43 @@ impl ModelSpawn {
     }
 }
 
+/// How a character is spawned (`Tick::spawn_character`): its place, its size and what it can
+/// do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CharacterSpawn {
+    /// Where its feet are.
+    pub position: Vec3,
+    /// How it is turned, in degrees, as `Tick::direction` counts them.
+    pub yaw: f32,
+    /// From the feet to the top of the head, from 0.5 to 3 m.
+    pub height: f32,
+    /// Half of its width, from 0.1 to 1 m, at most half of the height.
+    pub radius: f32,
+    /// The highest step that it walks up without a jump, from 0 to 1 m, at most half of the
+    /// height.
+    pub step: f32,
+    /// The steepest slope that it stands on and walks up, from 0 to 80 degrees.
+    pub slope: f32,
+    /// The force with which it pushes movable models out of its way, from 0 to 10,000 N. With
+    /// 1,000 a crate of 1 m goes along, one of 2 m stays.
+    pub push: f32,
+}
+
+impl CharacterSpawn {
+    /// A grown-up of 1.8 m who goes up steps of 35 cm and slopes of 45 degrees.
+    pub fn at(position: Vec3) -> Self {
+        Self {
+            position,
+            yaw: 0.0,
+            height: 1.8,
+            radius: 0.3,
+            step: 0.35,
+            slope: 45.0,
+            push: 1000.0,
+        }
+    }
+}
+
 /// The velocity of an object.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Velocity {

@@ -1,6 +1,6 @@
 # Plan: what the engine lacks to be an engine for making games
 
-Status: written 2026-12-23 from `main` at `f125542` (engine split steps 1 to 9, editor part A). No code was changed, built or run. Nothing here is approved yet; the decisions are in section 6. Since then **G1 is done** (2026-12-23) and **G2 is done** (2026-12-24, both in `PLAN_SCENE.md`), so what sections 2 and 4 say of them is history.
+Status: written 2026-12-23 from `main` at `f125542` (engine split steps 1 to 9, editor part A). No code was changed, built or run. Nothing here is approved yet; the decisions are in section 6. Since then **G1 is done** (2026-12-23) and **G2 is done** (2026-12-24, both in `PLAN_SCENE.md`), so what sections 2 and 4 say of them is history. **G5 is done** (2026-12-26): camera, field of view, mouse look and buttons; the position of a free cursor is left (section 4). **G6 is done** (2026-12-26): characters that walk.
 
 Question (owner, translated): "what functionality is the engine itself missing? I want it to be professional, like Unity, Unreal and Godot".
 
@@ -60,7 +60,7 @@ Paths are under `crates/engine/src/` unless noted. "Have" means it is in the cod
 | Spawn, remove, move, push objects; read velocity | have | `Tick::spawn`, `remove`, `place`, `apply_impulse`, `velocity` (`scene/runtime.rs`); models only are spawned |
 | Ray and shape queries | partly | `Tick::ray` (`scene/queries.rs`); no shape queries |
 | Collision events | have | `Event::ContactBegan`, `ContactEnded`, `Impact` and what a module reports; ground contacts are not told |
-| Camera | partly | follow an object only (`follow_camera.rs`); no position, look-at, field of view or first person (G5) |
+| Camera | have | follows an object, or stands where the game puts it, with a field of view: `follow`, `set_camera` (G5, done) |
 | Random numbers for games, game state in the hash | missing | open since split step 8 (`random.rs` is module level) |
 
 ### Assets
@@ -103,7 +103,7 @@ Paths are under `crates/engine/src/` unless noted. "Have" means it is in the cod
 | Dynamic bodies in levels and from games | missing | M2 (movable), C2, G4 |
 | Colliders from models (hull, mesh) | missing | M2 |
 | Trigger volumes with real shapes (body against zone) | partly | zones test a point |
-| Character controller | missing | G6; `rapier3d` 0.36.1 has `KinematicCharacterController` |
+| Character controller | have | `world/character.rs`, `Tick::spawn_character`, `walk`, `jump` (G6, done); no crouching, swimming, ladders or riding on what moves |
 | Joints for games | missing | used by car parts only (`crates/cars/src/parts.rs`); G7 |
 | Destruction of anything that is not a car | missing | G8 |
 
@@ -121,7 +121,7 @@ Paths are under `crates/engine/src/` unless noted. "Have" means it is in the cod
 |---|---|---|
 | Named actions bound to keys, up to 4 players in the data | have | `game/actions.rs` (a window has one player) |
 | Gamepad, analog values | missing | G10 |
-| Mouse position, buttons, look, cursor lock | missing for games | G5 |
+| Mouse position, buttons, look, cursor lock | partly | buttons, look and cursor lock are there (G5, done); the position of a free cursor is not |
 | Rebinding by the player | missing | G10 |
 
 ### Game UI and localisation
@@ -190,7 +190,7 @@ Sizes: S under half a session, M one session, L two or more. One subsystem per s
 | G1 | **The engine's own scene program**: a level with obstacles and zones, renderer, cameras, editor and game API, with no module to write. An empty game is under 20 lines | L | medium to high (new code that doubles parts of `car_app.rs`) | nothing | no | A test game without `cars` loads a level, gets a zone event, repeats its hash; it opens in a window with the editor |
 | G2 | **Modules add to that scene**: cars become a system, a render layer and catalog entries on top of it, so engine objects exist in a car game too. Includes several systems per step and a joined catalog | L, two or more | **high** (order of bodies, hashes, editor) | G1 | no | Every car hash and picture unchanged; a level holds cars and engine objects |
 | G4 | **Game API for objects** (objects done 2026-12-25; seeded random and game values in the hash open): spawn and remove, pose, velocity, impulse, ray query, contact events, seeded random, game values in the hash | L | medium; **high** for determinism of spawning | G1 (G2 for car games) | no | A headless test spawns, pushes and removes objects and gets the same hash twice and on both systems |
-| G5 | **Camera and mouse**: set eye, target and field of view; first-person and fixed cameras; mouse position, buttons, look, cursor lock | M | low to medium | G1 | no | Mouse input is part of the step's input, so a recorded run repeats |
+| G5 | **Camera and mouse** (done 2026-12-26 but for the position of a free cursor, which clicking in a scene seen from above would need): set eye, target and field of view; first-person and fixed cameras; mouse position, buttons, look, cursor lock | M | low to medium | G1 | no | Mouse input is part of the step's input, so a recorded run repeats |
 
 G1 before G2 is deliberate: G1 gives a car-free program to design against; G2 then moves the cars onto it. If G2 is wanted at once, do them as one design first.
 
@@ -202,7 +202,7 @@ G1 before G2 is deliberate: G1 gives a car-free program to design against; G2 th
 | M1 to M3 | Draw, place, collide, import own models; movable bodies | L, L, M | **high**, high, low | M1: G1 decides where it is drawn | no | as there |
 | G3 | **Object parts**: an object is a transform plus optional built-in parts (model, body, trigger, sound, light), edited in the inspector. Joins C2 and C4 | L | medium | G2, M2 | no | A crate that is movable and sounds on a hit is made in the editor without code; old levels load |
 | C1, C4, C3 | Zone editing; the game's kinds and values; play in the editor | M, M, M | low to medium | G1, G3 for C4 | no | as there |
-| G6 | **Character controller** (walk, jump, slopes, steps) on rapier's | M | medium | G4, G5, M2 | no | A walking test game; deterministic |
+| G6 | **Character controller** (walk, jump, slopes, steps; done 2026-12-26, on rapier's shape casts and not on its controller, see `EXPERIMENT.md`) | M | medium | G4, G5, M2 | no | A walking test game; deterministic |
 | G14 | **Debug drawing**: colliders, zones, rays, contact points | S | low | M1 | no | Toggled in the editor; off in release |
 | S3 | Higher limits, scale, folders, prefabs | M | medium | S1 | no | as there |
 
@@ -307,7 +307,7 @@ After that step 10 follows the editor being ready, as the owner asked.
 - The sizes and risks are estimates. The sum in section 5 is a count of steps, not of time.
 - Ukrainian text: only the font file's character map was read; input of Ukrainian text in egui and layout were not tried.
 - That a hand-copied release build runs on another machine.
-- `gilrs`: its version and behaviour were not looked up. `rapier3d`'s character controller exists in 0.36.1; its determinism was not checked, nor that of hull and mesh colliders.
+- `gilrs`: its version and behaviour were not looked up. `rapier3d`'s character controller exists in 0.36.1; its determinism was not checked, nor that of hull and mesh colliders. (G6 checked the runs of characters on mesh colliders: the same twice on Windows; Linux not.)
 - GPU picture tests in CI.
 - Godot: two public pages, partly as a summary; Unity and Unreal were not read again for this plan (see `PLAN_EDITOR_FULL.md` section 3).
 - The unmerged LOD branches were seen only as commit lists and changed files.

@@ -13,7 +13,7 @@ use winit::window::Window;
 
 use crate::gpu::{Gpu, RenderOptions};
 use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
-use crate::input::{Binding, Input, KeyCode};
+use crate::input::{Binding, Input, KeyCode, MouseButton};
 use crate::ui_layer::UiLayer;
 
 /// A press or release of a key.
@@ -140,6 +140,26 @@ pub trait App {
     fn key(&mut self, _press: KeyPress, _input: &mut Input) -> Option<String> {
         None
     }
+
+    /// A mouse button; a press that the UI took does not arrive, releases always do. The two
+    /// methods below, for picking and turning a camera, come besides, unless the mouse is
+    /// captured.
+    fn button(&mut self, _button: MouseButton, _pressed: bool) {}
+
+    /// Whether the program wants the mouse for itself: the cursor hidden and kept in the
+    /// window. The window asks in every frame and after Esc, and gives the mouse back when the
+    /// answer is no, when another window has the input and when the program ends. It takes
+    /// none for `--frames` and `--screenshot`.
+    fn captures_mouse(&self) -> bool {
+        false
+    }
+
+    /// The captured mouse moved, in its own counts: right and down. It is not told of as
+    /// `cursor_moved`.
+    fn mouse_moved(&mut self, _x: f64, _y: f64) {}
+
+    /// Another window has the input, and with it the mouse that was captured.
+    fn mouse_lost(&mut self) {}
 
     /// The right button was clicked at `cursor`: pressed and released in one place (a
     /// drag turns the camera).

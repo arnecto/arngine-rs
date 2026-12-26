@@ -5,6 +5,10 @@
 # Works with Windows PowerShell 5.1 and without a network: it reads `cargo tree`, `cargo metadata`
 # and the licence files of the crates in the cargo registry. Beside the output it puts the Rust
 # toolchain's notices of the standard library. It fails for a crate whose text it cannot give.
+#
+# Build dependencies are listed too: some bring code that ends up in the programs, such as
+# luau0-src with the C++ sources of Luau. Which ones do cannot be seen from the outside, so tools
+# that only help to build are in the list as well, and marked like the others.
 param(
     [string]$Output = (Join-Path $PSScriptRoot '..\target\package\THIRD-PARTY-LICENSES.txt'),
     [string[]]$Programs = @('arngine', 'slice', 'wreck-minute')
@@ -18,22 +22,29 @@ $platform = 'x86_64-pc-windows-msvc'
 $permissive = @('MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', '0BSD', 'ISC', 'Zlib', 'BSL-1.0',
     'CC0-1.0', 'Unlicense', 'Unicode-3.0')
 
-# Normal dependencies only, without procedural macros and what only they use: what is linked.
-$treeArguments = @('tree', '--offline', '--locked', '--manifest-path', $manifest, '--target', $platform,
-    '--edges', 'normal,no-proc-macro', '--prefix', 'none', '--format', '{p}')
-foreach ($program in $Programs) { $treeArguments += @('-p', $program) }
-$tree = & cargo $treeArguments
-if ($LASTEXITCODE -ne 0) { throw "cargo tree failed with exit code $LASTEXITCODE" }
-$linked = @{}
-foreach ($line in $tree) {
-    if ($line -match '^(\S+) v(\S+)') { $linked["$($Matches[1]) $($Matches[2])"] = $true }
+# The crates of a cargo tree with these edges, as "name version".
+function Get-Crates([string]$edges) {
+    $treeArguments = @('tree', '--offline', '--locked', '--manifest-path', $manifest, '--target', $platform,
+        '--edges', $edges, '--prefix', 'none', '--format', '{p}')
+    foreach ($program in $Programs) { $treeArguments += @('-p', $program) }
+    $tree = & cargo $treeArguments
+    if ($LASTEXITCODE -ne 0) { throw "cargo tree failed with exit code $LASTEXITCODE" }
+    $crates = @{}
+    foreach ($line in $tree) {
+        if ($line -match '^(\S+) v(\S+)') { $crates["$($Matches[1]) $($Matches[2])"] = $true }
+    }
+    return $crates
 }
+
+# Without procedural macros and what only they use: what is linked, and what is used to build it.
+$linked = Get-Crates 'normal,no-proc-macro'
+$used = Get-Crates 'normal,build,no-proc-macro'
 
 $json = & cargo metadata --format-version 1 --offline --locked --manifest-path $manifest --filter-platform $platform
 if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed with exit code $LASTEXITCODE" }
 # Workspace members have no source.
 $packages = @(($json -join "`n" | ConvertFrom-Json).packages |
-        Where-Object { $_.source -and $linked.ContainsKey("$($_.name) $($_.version)") } |
+        Where-Object { $_.source -and $used.ContainsKey("$($_.name) $($_.version)") } |
         Sort-Object name, version)
 if ($packages.Count -eq 0) { throw 'no third-party dependency found' }
 
@@ -64,6 +75,20 @@ function Get-StandardText([string]$expression) {
     return $null
 }
 
+# The licence file of another crate of the same repository under the same licence, for crates that
+# ship none, such as mlua-sys beside mlua.
+function Get-SiblingText($package) {
+    if (-not $package.repository) { return $null }
+    foreach ($other in $packages) {
+        if ($other.repository -ne $package.repository -or $other.license -ne $package.license) { continue }
+        $file = Join-Path (Split-Path $other.manifest_path) 'LICENSE'
+        if (Test-Path -LiteralPath $file) {
+            return @{ From = "$($other.name) $($other.version)"; Text = Read-Text $file }
+        }
+    }
+    return $null
+}
+
 # text -> number, in the order of first use.
 $texts = [ordered]@{}
 function Add-Text([string]$text) {
@@ -74,6 +99,7 @@ function Add-Text([string]$text) {
 $list = @()
 $without = @()
 $other = @()
+$building = @()
 foreach ($package in $packages) {
     $label = "$($package.name) $($package.version)"
     $folder = Split-Path $package.manifest_path
@@ -94,11 +120,19 @@ foreach ($package in $packages) {
     $own = @($found | Where-Object { $_.DirectoryName -eq $folder })
     if ($own.Count -eq 0) {
         $standard = Get-StandardText $package.license
-        if (-not $standard) { throw "$label ($($package.license)) has no licence file and no standard text is known" }
-        $references += "no licence file in the crate, standard $($standard.Id) text [$(Add-Text $standard.Text)]"
+        $sibling = if ($standard) { $null } else { Get-SiblingText $package }
+        if ($standard) {
+            $references += "no licence file in the crate, standard $($standard.Id) text [$(Add-Text $standard.Text)]"
+        }
+        elseif ($sibling) {
+            $references += "no licence file in the crate, that of $($sibling.From) of the same repository [$(Add-Text $sibling.Text)]"
+        }
+        else { throw "$label ($($package.license)) has no licence file and no standard text is known" }
         $without += "$label ($($package.license))"
     }
-    $entry = "$label - $($package.license)`n    $($references -join "`n    ")"
+    $mark = if ($linked.ContainsKey($label)) { '' } else { ' (used to build)' }
+    if ($mark) { $building += $label }
+    $entry = "$label - $($package.license)$mark`n    $($references -join "`n    ")"
     if (-not (Test-Permissive $package.license)) {
         $other += "$label ($($package.license))"
         if ($package.license -match 'MPL-2\.0') {
@@ -108,11 +142,19 @@ foreach ($package in $packages) {
     $list += $entry
 }
 
+# Scripts are run by Luau, whose notices come with the crate of its sources.
+if ($list -match '^mlua-sys ' -and -not ($texts.Keys | Where-Object { $_ -match 'Roblox Corporation' -and $_ -match 'Lua\.org' })) {
+    throw 'the programs contain Luau, but the notices of Luau and Lua are missing'
+}
+
 $rule = '=' * 78
 $out = New-Object Text.StringBuilder
 [void]$out.Append("Third-party software in arngine.exe, slice.exe and wreck-minute.exe (Windows x64)`n`n")
 [void]$out.Append("Each crate is listed with its licence expression and, in brackets, the numbers of the texts`n")
 [void]$out.Append("below. Where a crate offers a choice of licences, any one of them applies.`n`n")
+[void]$out.Append("`"Used to build`" marks a crate that is not linked itself. Its sources or what it made may still`n")
+[void]$out.Append("be in the programs: luau0-src holds the sources of Luau, which runs the scripts of games, and`n")
+[void]$out.Append("of Lua, on which Luau is based.`n`n")
 [void]$out.Append("The programs also contain the Rust standard library (MIT OR Apache-2.0); its notices are in`n")
 [void]$out.Append("RUST-STANDARD-LIBRARY-NOTICES.html.`n`n")
 [void]$out.Append("$($list -join "`n")`n")
@@ -132,5 +174,7 @@ Copy-Item -LiteralPath (Join-Path $sysroot 'share\doc\rust\COPYRIGHT-library.htm
 Write-Host "$($packages.Count) third-party crates, $($texts.Count) distinct texts"
 Write-Host "Without a licence file of their own ($($without.Count)):"
 $without | ForEach-Object { Write-Host "  $_" }
+Write-Host "Used to build ($($building.Count)):"
+$building | ForEach-Object { Write-Host "  $_" }
 Write-Host "Not (only) under a permissive licence ($($other.Count)):"
 $other | ForEach-Object { Write-Host "  $_" }

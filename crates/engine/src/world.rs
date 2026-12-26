@@ -26,8 +26,10 @@ use crate::level::{Passive, UnknownObjects};
 use crate::time::DT;
 use crate::zone::Zone;
 
+mod character;
 mod ground;
 
+pub use character::{Character, CharacterSpec};
 pub use ground::solved_at as solved_on_ground;
 
 /// Group of the ground and the props, beside `Group::GROUP_1`, for what is to touch them
@@ -346,6 +348,7 @@ pub struct World {
     solids: Vec<Solid>,
     /// The solids that have a mass, apart, as they are no still things.
     loose: Vec<Solid>,
+    characters: character::Characters,
     ticks: u64,
     physics_time: Duration,
 }
@@ -369,6 +372,7 @@ impl World {
             props: Vec::new(),
             solids: Vec::new(),
             loose: Vec::new(),
+            characters: Default::default(),
             ticks: 0,
             physics_time: Duration::ZERO,
         };
@@ -445,7 +449,7 @@ impl World {
         all.find(|solid| solid.id == id)
     }
 
-    /// Where the solid with this id is now.
+    /// Where the solid or the character with this id is now.
     pub fn solid_pose(&self, id: ObjectId) -> Option<Pose> {
         if let Some(solid) = self.loose.iter().find(|solid| solid.id == id) {
             let body = &self.physics.bodies[solid.body];
@@ -454,7 +458,8 @@ impl World {
                 rotation: Quat::from_array(body.rotation().to_array()),
             });
         }
-        self.solid(id).map(Solid::pose)
+        let solid = self.solid(id).map(Solid::pose);
+        solid.or_else(|| self.character_pose(id))
     }
 
     /// Adds a solid named `id` at `index` of `solids`, or of `loose` if it has a mass.
@@ -591,9 +596,11 @@ impl World {
         true
     }
 
-    /// Runs one fixed step of `time::DT` with `system` in it.
+    /// Runs one fixed step of `time::DT` with `system` in it. The characters move after
+    /// `System::before_step` and before the physics.
     pub fn step(&mut self, system: &mut dyn System) {
         system.before_step(self);
+        self.step_characters();
         let hooks = StepHooks {
             ground: ground::UprightGround::new(&self.props[0]),
             system: system.contact_hooks(),
@@ -606,7 +613,7 @@ impl World {
     }
 
     /// FNV-1a 64-bit hash of the state of `system`. The world itself adds nothing: its props
-    /// do not move by themselves.
+    /// do not move by themselves, and characters have `hash_characters`.
     pub fn state_hash<S>(&self, system: &S) -> u64
     where
         S: System + ?Sized,

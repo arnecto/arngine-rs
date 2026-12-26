@@ -4,7 +4,7 @@ members = ["crates/engine", "crates/cars", "crates/slice", "crates/arngine", "cr
 
 [workspace.package]
 edition = "2024"
-version = "0.1.2"
+version = "0.2.0"
 license = "MIT OR Apache-2.0"
 publish = false
 

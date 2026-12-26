@@ -5,6 +5,7 @@
 //! Ctrl is also tracked as a modifier: how long it has been down, unless it was used for a
 //! shortcut, so that a program can give a held Ctrl a meaning of its own.
 
+pub use winit::event::MouseButton;
 pub use winit::keyboard::KeyCode;
 
 /// A named action and the keys that hold it.
@@ -29,8 +30,18 @@ pub struct Input {
     ctrl_time: f32,
     /// Ctrl was used for a shortcut; it does not count as held alone until it is released.
     ctrl_chord: bool,
-    /// The mouse button that turns the camera is held.
-    looking: bool,
+    /// The mouse buttons that are held, by `button_bit`.
+    buttons: u8,
+}
+
+/// The place of a button in `Input::buttons`; 0 for one that nothing here uses.
+fn button_bit(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Right => 2,
+        MouseButton::Middle => 4,
+        _ => 0,
+    }
 }
 
 impl Input {
@@ -66,17 +77,26 @@ impl Input {
         self.held.clear();
         self.ctrl_time = 0.0;
         self.ctrl_chord = false;
-        self.looking = false;
+        self.buttons = 0;
     }
 
-    /// Records a press or release of the right mouse button.
-    pub(crate) fn set_looking(&mut self, looking: bool) {
-        self.looking = looking;
+    /// Records a press or release of a mouse button.
+    pub(crate) fn set_button(&mut self, button: MouseButton, pressed: bool) {
+        if pressed {
+            self.buttons |= button_bit(button);
+        } else {
+            self.buttons &= !button_bit(button);
+        }
+    }
+
+    /// Whether this mouse button is held.
+    pub(crate) fn button_held(&self, button: MouseButton) -> bool {
+        self.buttons & button_bit(button) != 0
     }
 
     /// Whether the mouse button that turns the camera (the right one) is held.
     pub fn looking(&self) -> bool {
-        self.looking
+        self.button_held(MouseButton::Right)
     }
 
     /// Counts the time of a frame towards the time Ctrl has been down.
@@ -156,6 +176,20 @@ mod tests {
         assert_eq!(input.axis("left", "right"), 1.0);
         input.clear();
         assert_eq!(input.axis("left", "right"), 0.0);
+    }
+
+    #[test]
+    fn mouse_buttons_are_held_until_they_are_let_go() {
+        let mut input = Input::new(&[]);
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Back] {
+            input.set_button(button, true);
+        }
+        assert!(input.button_held(MouseButton::Left) && input.looking());
+        assert!(!input.button_held(MouseButton::Middle) && !input.button_held(MouseButton::Back));
+        input.set_button(MouseButton::Right, false);
+        assert!(input.button_held(MouseButton::Left) && !input.looking());
+        input.clear();
+        assert!(!input.button_held(MouseButton::Left));
     }
 
     #[test]

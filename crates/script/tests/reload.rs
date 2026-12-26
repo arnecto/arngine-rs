@@ -542,3 +542,52 @@ fn each_error_is_one_line_of_the_console() {
     several(&mut game);
     game.steps(130);
 }
+
+#[test]
+fn a_script_is_checked_without_a_game() {
+    let scripts = Scripts::new("check");
+    let why = ScriptGame::check(&scripts.0).expect_err("nothing is there");
+    assert!(why.contains("main.luau"), "{why}");
+    scripts.write("rules.luau", "return { points = 3 }");
+    let required = "local rules = require('rules')\n";
+    let good = "local Main = {}\nfunction Main:start() end\nreturn Main";
+    scripts.write("main.luau", &format!("{required}{good}"));
+    assert_eq!(ScriptGame::check(&scripts.0), Ok(()));
+    scripts.write("rules.luau", "return { points = }");
+    let why = ScriptGame::check(&scripts.0).expect_err("it does not load");
+    assert!(why.contains("rules.luau"), "{why}");
+}
+
+/// Whoever repairs a script needs the mouse, which the repaired one gets back.
+#[test]
+fn a_stopped_script_lets_go_of_the_mouse_and_a_repaired_one_has_it_again() {
+    let scripts = Scripts::new("mouse");
+    let body = |tick: &str| {
+        format!(
+            "function Main:start() game.capture_mouse(true) end
+            function Main:tick() {tick} end
+            function Main:ui()
+                ui.panel('top', function() ui.text(`{{game.mouse_captured()}}`) end)
+            end"
+        )
+    };
+    scripts.main(&body(
+        "if game.pressed('again') then game.capture_mouse(false) end",
+    ));
+    let mut game = scripts.play();
+    game.steps(2);
+    assert_eq!(shown(&game), ["true"]);
+    scripts.main(&body("missing()"));
+    saved(&mut game);
+    assert!(game.game().stopped().is_some());
+    assert!(!game.mouse_captured());
+    // One mistake for another.
+    scripts.main(&body("missing_too()"));
+    saved(&mut game);
+    assert!(game.game().stopped().is_some() && !game.mouse_captured());
+    scripts.main(&body(""));
+    saved(&mut game);
+    assert_eq!(game.game().stopped(), None);
+    assert!(game.mouse_captured());
+    assert_eq!(shown(&game), ["true"]);
+}

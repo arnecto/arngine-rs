@@ -59,6 +59,7 @@ fn joined_files(assets_dir: &Path, module_files: &[&str]) -> Vec<PathBuf> {
     names.map(|name| dir.join(name)).collect()
 }
 
+/// The vertical field of view of every camera that sets no other.
 pub const FOV_Y_DEGREES: f32 = 60.0;
 const NEAR_PLANE: f32 = 0.1;
 const FAR_PLANE: f32 = 500.0;
@@ -151,6 +152,8 @@ pub struct SceneView<'a> {
     pub eye: Vec3,
     /// The point the camera looks at.
     pub target: Vec3,
+    /// How much is seen from the bottom to the top of the picture, in radians.
+    pub fov_y: f32,
     /// The point the scene is about: the shadow maps are centred on it, the wide one at
     /// height 0.
     pub focus: Vec3,
@@ -402,12 +405,8 @@ impl SceneRenderer {
     fn write_uniforms(&self, view: &SceneView<'_>, shades: &GroundShades, size: (u32, u32)) {
         let look = camera::rh::view::look_at_mat4(view.eye, view.target, Vec3::Y);
         let aspect = size.0 as f32 / size.1.max(1) as f32;
-        let projection = camera::rh::proj::directx::perspective(
-            FOV_Y_DEGREES.to_radians(),
-            aspect,
-            NEAR_PLANE,
-            FAR_PLANE,
-        );
+        let projection =
+            camera::rh::proj::directx::perspective(view.fov_y, aspect, NEAR_PLANE, FAR_PLANE);
         let light = self.sun.direction();
         let [near, far] = [ShadowMap::Near, ShadowMap::Far]
             .map(|map| shadow_view_proj(map, light, view.focus, self.shadow_size));

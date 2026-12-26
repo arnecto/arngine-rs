@@ -19,7 +19,7 @@ use crate::assets::Folders;
 use crate::base::Pose;
 use crate::effects::{BuiltinEffect, Effects, Impact};
 use crate::fly_camera::{self, FlyInput};
-use crate::game::ModuleEvent;
+use crate::game::{Camera as GameCamera, ModuleEvent};
 use crate::gpu::{Gpu, RenderOptions};
 use crate::hot_reload::{FileSet, ReadyChanges, WatchList};
 use crate::input::{Binding, Input, KeyCode};
@@ -32,7 +32,7 @@ use crate::render::{self, RenderLayer, SceneRenderer, SceneView, Stage as DrawSt
 use crate::stats::DrawCount;
 use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
-use crate::view_camera::ViewCamera;
+use crate::view_camera::{Placed, ViewCamera};
 use crate::world::{ObjectId, World};
 
 #[cfg(feature = "editor")]
@@ -42,6 +42,11 @@ use crate::{
     level::files::LevelFiles,
     level::message::Message,
 };
+
+#[cfg(feature = "editor")]
+mod play;
+#[cfg(feature = "editor")]
+pub(crate) use play::LevelMark;
 
 /// What a program does when an entry of one of its menus is chosen.
 #[cfg(feature = "editor")]
@@ -67,6 +72,10 @@ type OnUpdate = Box<dyn FnMut() -> Result<AfterUpdate, String>>;
 /// A program's `on_level_saved`.
 #[cfg(feature = "editor")]
 type OnSaved = Box<dyn FnMut(&str) -> Result<(), String>>;
+
+/// The sharp shadows are around a point so far before a camera that follows nothing, in
+/// metres: they then reach from its feet to twice as far.
+const FOCUS_AHEAD: f32 = 4.0;
 
 /// Fills the unused places of the array of layers.
 struct NoLayer;
@@ -116,6 +125,9 @@ pub struct SceneApp {
     /// `EditorUi::asset_revision` when the model files were last looked at.
     #[cfg(feature = "editor")]
     asset_revision: u64,
+    /// What the editor was at when a game began to play its level (`play`).
+    #[cfg(feature = "editor")]
+    desk: Option<Box<play::Desk>>,
 }
 
 impl SceneApp {
@@ -146,8 +158,12 @@ impl SceneApp {
         self.sun = level.sun;
         #[cfg(feature = "editor")]
         {
-            self.editor = Editor::default();
-            self.files = LevelFiles::new(self.levels.clone(), Some(path), &self.scene, level.sun);
+            // A level that a game in the editor changes to is not the one that is edited.
+            if self.desk.is_none() {
+                self.editor = self.editor.afresh();
+                self.files =
+                    LevelFiles::new(self.levels.clone(), Some(path), &self.scene, level.sun);
+            }
         }
         #[cfg(not(feature = "editor"))]
         let _ = path;
@@ -222,6 +238,10 @@ impl SceneApp {
     /// Tells the program of a saved level, then does what it wants of this frame.
     #[cfg(feature = "editor")]
     fn run_program(&mut self) {
+        // What it asks for is about the level in the editor, so it waits until a game is over.
+        if self.desk.is_some() {
+            return;
+        }
         self.tell_saved();
         let Some(update) = &mut self.on_update else {
             return;
@@ -273,6 +293,16 @@ impl SceneApp {
         (self.files.message().cloned(), self.files.name.clone())
     }
 
+    #[cfg(all(test, feature = "editor"))]
+    pub(crate) fn sun(&self) -> Sun {
+        self.sun
+    }
+
+    #[cfg(all(test, feature = "editor"))]
+    pub(crate) fn unsaved(&self) -> bool {
+        self.files.unsaved(&self.scene, self.sun)
+    }
+
     fn of(mut scene: Scene, folders: &Folders) -> Self {
         scene.set_assets(folders.content_assets().cloned());
         let sun = Sun::default();
@@ -308,6 +338,8 @@ impl SceneApp {
             levels: folders.scenes.clone(),
             #[cfg(feature = "editor")]
             asset_revision: 0,
+            #[cfg(feature = "editor")]
+            desk: None,
         }
     }
 
@@ -545,6 +577,13 @@ impl SceneApp {
     /// What the camera follows from the next frame on; `None` is the modules' own choice.
     pub(crate) fn follow(&mut self, id: Option<ObjectId>) {
         self.camera.set_follow(id);
+    }
+
+    /// Where a game has put the camera; `None` lets it follow.
+    pub(crate) fn place_camera(&mut self, camera: Option<GameCamera>) {
+        self.camera.place(
+            camera.map(|camera| Placed::new(camera.eye, camera.target, camera.fov.to_radians())),
+        );
     }
 
     /// Eye and target of the last drawn frame.
@@ -800,12 +839,18 @@ impl App for SceneApp {
         );
         let time = self.scene.world().time();
         let (eye, target) = self.camera.update(subject.map(|(id, _)| id), pose, time);
+        // A camera that was put somewhere with nothing followed is about what is before it.
+        let follows = self.camera.follow().and_then(|id| self.scene.pose(id));
+        let focus = match self.camera.placed() {
+            Some(placed) if follows.is_none() => placed.eye + placed.ahead * FOCUS_AHEAD,
+            _ => pose.position,
+        };
         renderer.sun = self.sun;
         let info = LayerFrame {
             gpu: renderer.gpu(),
             followed: subject.map(|(id, _)| id),
             highlight,
-            focus: pose.position,
+            focus,
         };
         for module in &mut self.scene.modules.0 {
             if !module.prepare(&self.scene.world, &info) {
@@ -815,7 +860,8 @@ impl App for SceneApp {
         let view = SceneView {
             eye,
             target,
-            focus: pose.position,
+            fov_y: self.camera.fov_y(),
+            focus,
             props: self.scene.world.props(),
             highlight,
         };

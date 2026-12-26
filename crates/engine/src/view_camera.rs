@@ -12,7 +12,6 @@ use crate::editor::{self, Ray};
 use crate::fly_camera::{FlyCamera, FlyInput};
 use crate::follow_camera::FollowCamera;
 use crate::orbit_camera::OrbitCamera;
-#[cfg(feature = "editor")]
 use crate::render::FOV_Y_DEGREES;
 use crate::world::ObjectId;
 
@@ -21,6 +20,29 @@ use crate::world::ObjectId;
 const CHASE_SIDE_DEGREES: f32 = -25.0;
 /// How fast the camera swings after the subject's heading, per second.
 const CHASE_TURN_RATE: f32 = 3.0;
+/// The least sideways part of the direction of a placed camera: 0.06 degrees off the vertical.
+const MIN_LEAN: f32 = 0.001;
+
+/// A camera that somebody else moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Placed {
+    pub(crate) eye: Vec3,
+    /// Where it looks, of length 1 and not straight up or down.
+    pub(crate) ahead: Vec3,
+    /// The vertical field of view, in radians.
+    pub(crate) fov_y: f32,
+}
+
+impl Placed {
+    pub(crate) fn new(eye: Vec3, target: Vec3, fov_y: f32) -> Self {
+        let mut ahead = (target - eye).normalize_or(Vec3::X);
+        if ahead.x.hypot(ahead.z) < MIN_LEAN {
+            // The picture would have no "up": it is as after a look along +x.
+            ahead = Vec3::new(MIN_LEAN, ahead.y, 0.0).normalize();
+        }
+        Self { eye, ahead, fov_y }
+    }
+}
 
 pub struct ViewCamera {
     camera: FollowCamera,
@@ -31,6 +53,8 @@ pub struct ViewCamera {
     orbit: OrbitCamera,
     /// Eye and target of the last frame, for picking; `None` before the first one.
     view: Option<(Vec3, Vec3)>,
+    /// Where the camera was put; it then follows nothing.
+    placed: Option<Placed>,
     /// Whether the editor is in edit mode.
     editing: bool,
     /// The free camera of edit mode, from its first frame on.
@@ -45,6 +69,7 @@ impl Default for ViewCamera {
             subject: None,
             orbit: OrbitCamera::default(),
             view: None,
+            placed: None,
             editing: false,
             fly: None,
         }
@@ -64,6 +89,23 @@ impl ViewCamera {
 
     pub fn follow(&self) -> Option<ObjectId> {
         self.follow
+    }
+
+    /// Where the camera is from the next frame on, whatever is followed; `None` lets it follow
+    /// again. In edit mode the free camera goes before.
+    pub(crate) fn place(&mut self, placed: Option<Placed>) {
+        self.placed = placed;
+    }
+
+    /// The camera that was put somewhere, while that is what is shown.
+    pub(crate) fn placed(&self) -> Option<Placed> {
+        self.placed.filter(|_| !self.editing)
+    }
+
+    /// The vertical field of view, in radians.
+    pub(crate) fn fov_y(&self) -> f32 {
+        self.placed()
+            .map_or(FOV_Y_DEGREES.to_radians(), |placed| placed.fov_y)
     }
 
     /// Whether the free camera takes over from the chase camera.
@@ -97,6 +139,9 @@ impl ViewCamera {
                 .view();
         }
         self.fly = None;
+        if let Some(placed) = self.placed {
+            return (placed.eye, placed.eye + placed.ahead);
+        }
         match self.subject {
             Some(_) => self.camera.update(pose, time, &self.orbit),
             None => (pose.position + self.orbit.eye_offset(0.0), pose.position),
@@ -112,6 +157,7 @@ impl ViewCamera {
     pub fn look(&mut self, dx: f32, dy: f32) {
         match &mut self.fly {
             Some(fly) => fly.look(dx, dy),
+            None if self.placed.is_some() => {}
             None => self.orbit.drag(dx, dy),
         }
     }
@@ -120,6 +166,7 @@ impl ViewCamera {
     pub fn scroll(&mut self, lines: f32) {
         match &mut self.fly {
             Some(fly) => fly.scroll(lines),
+            None if self.placed.is_some() => {}
             None => self.orbit.zoom(lines),
         }
     }
@@ -151,7 +198,7 @@ impl ViewCamera {
         Camera {
             eye,
             target,
-            fov_y: FOV_Y_DEGREES.to_radians(),
+            fov_y: self.fov_y(),
             size,
         }
     }
@@ -212,6 +259,43 @@ mod tests {
         let (free_eye, free_target) = camera.update(Some(first), pose(8.0, 2.0), 0.1);
         assert!(free_eye.distance(eye) < 1e-4);
         assert!((free_target - free_eye).dot((target - eye).normalize()) > 0.999);
+    }
+
+    #[test]
+    fn a_placed_camera_goes_before_what_is_followed_and_edit_mode_before_it() {
+        let (first, _) = ids();
+        let mut camera = ViewCamera::new();
+        let followed = camera.update(Some(first), pose(3.0, 0.5), 0.0);
+        let placed = Placed::new(Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 2.0, 9.0), 1.2);
+        camera.place(Some(placed));
+        let view = camera.update(Some(first), pose(3.0, 0.5), 0.1);
+        let wanted = (placed.eye, placed.eye + Vec3::Z);
+        assert_eq!((view, camera.fov_y()), (wanted, 1.2));
+        // The mouse and the wheel are not the orbit's meanwhile.
+        camera.look(50.0, 50.0);
+        camera.scroll(3.0);
+        camera.set_editing(true);
+        let (eye, target) = camera.update(Some(first), pose(3.0, 0.5), 0.2);
+        assert_eq!(eye, placed.eye);
+        assert!((target - eye).distance(Vec3::Z) < 1e-4);
+        assert_eq!(camera.fov_y(), FOV_Y_DEGREES.to_radians());
+        camera.look(50.0, 0.0);
+        camera.set_editing(false);
+        // Back in the game the camera is where the game has it.
+        assert_eq!(camera.update(Some(first), pose(3.0, 0.5), 0.3), view);
+        camera.place(None);
+        assert_eq!(camera.update(Some(first), pose(3.0, 0.5), 0.0), followed);
+    }
+
+    #[test]
+    fn a_camera_that_looks_straight_down_has_an_up() {
+        for (down, top) in [(-5.0, 1.0), (5.0, -1.0)] {
+            let placed = Placed::new(Vec3::Y, Vec3::Y * (1.0 + down), 1.0);
+            let right = placed.ahead.cross(Vec3::Y).normalize();
+            let up = right.cross(placed.ahead);
+            assert!((up.x - top).abs() < 1e-3, "{up}");
+            assert!(placed.ahead.y.abs() > 0.99999);
+        }
     }
 
     #[test]

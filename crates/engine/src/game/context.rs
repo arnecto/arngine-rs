@@ -1,13 +1,14 @@
 //! What a game is given to ask and to command with.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use super::Error;
 use super::actions::PlayerId;
 use super::animation::{AnimationAdd, AnimationLayer, AnimationPlay};
+use super::camera::{self, Camera};
 use super::event::TimerId;
 use super::module::{Context, ContextMut};
-use super::objects::ModelSpawn;
+use super::objects::{CharacterSpawn, ModelSpawn};
 use super::save::SaveValue;
 use super::state::{Request, State, level_error};
 use crate::audio::{LoopId, PlayParams, SoundId};
@@ -181,6 +182,12 @@ macro_rules! queries {
             /// character and a bone that its file has not.
             pub fn bone_pose(&self, object: ObjectId, bone: &str) -> Option<Pose> {
                 self.app.scene().bone_pose(object, bone)
+            }
+
+            /// Whether a character stood on something after the last step; false for anything
+            /// else.
+            pub fn on_ground(&self, id: ObjectId) -> bool {
+                self.app.scene().on_ground(id)
             }
 
             /// The first thing that a ray from `from` along `direction`, of any length but 0,
@@ -374,6 +381,43 @@ impl Tick<'_> {
         self.app.scene_mut().detach(object, bone)
     }
 
+    /// Puts a character into the running level: an upright body that goes where `walk` says,
+    /// stands on floors, falls, climbs small steps and slopes and does not go through things.
+    /// It is an object: rays hit it, zones notice its middle, things bounce off it, `pose` and
+    /// `place` are about its feet, and it is gone when a spawned model would be. Nothing pushes
+    /// it. `model`, a file as for `spawn`, is drawn with its origin at the feet and its +x
+    /// where the character faces; without one nothing is seen.
+    ///
+    /// An error for a value outside its limits, a model that is missing or broken, or when
+    /// there are 64 characters.
+    pub fn spawn_character(
+        &mut self,
+        model: Option<&str>,
+        spawn: CharacterSpawn,
+    ) -> Result<ObjectId, Error> {
+        Ok(self.app.scene_mut().spawn_character(model, &spawn)?)
+    }
+
+    /// Lets a character go with this velocity (m/s), of which only the horizontal part
+    /// counts, until it is called again. On the ground it has that velocity at once, in the
+    /// air little by little. `velocity` tells how it really moves. Returns whether it is a
+    /// character and the velocity is one, of at most 50 m/s.
+    pub fn walk(&mut self, character: ObjectId, velocity: Vec3) -> bool {
+        self.app.scene_mut().walk(character, velocity)
+    }
+
+    /// Lets a character jump so high in this step, up to 20 m. Returns whether it does: only
+    /// from the ground.
+    pub fn jump(&mut self, character: ObjectId, height: f32) -> bool {
+        self.app.scene_mut().jump(character, height)
+    }
+
+    /// Turns a character so that it faces `direction(yaw, 0)`, which its model shows. Where it
+    /// goes is a matter of `walk`. Returns whether it is a character and `yaw` a number.
+    pub fn turn(&mut self, character: ObjectId, yaw: f32) -> bool {
+        self.app.scene_mut().turn(character, yaw)
+    }
+
     /// Gives a movable model a push (N·s) at its centre of mass. Returns whether it did: not
     /// for anything else, such as a car or a still model, nor for values that are not finite
     /// or are over 10 million.
@@ -437,6 +481,26 @@ impl Tick<'_> {
         f32::from(down(positive) - down(negative))
     }
 
+    /// How far a player turned the view with the mouse since the last step, in degrees: `x` to
+    /// the right, `y` up. It counts only while the game has the mouse (`capture_mouse`). For a
+    /// mouse that turns faster or slower, multiply it.
+    pub fn look(&self, player: PlayerId) -> Vec2 {
+        self.state.held(player).turn()
+    }
+
+    /// Takes the mouse for the game, or gives it back: the cursor is hidden, stays in the
+    /// window, and its movement is `look`. The player has it back at once in the pause (Esc), in
+    /// the editor and in another window, which pauses the game; it is taken again when the game
+    /// goes on. A start of the level gives it back, so `Game::start` is a place for this.
+    pub fn capture_mouse(&mut self, captured: bool) {
+        self.state.captures_mouse = captured;
+    }
+
+    /// Whether the game has taken the mouse with `capture_mouse`, also while it is paused.
+    pub fn mouse_captured(&self) -> bool {
+        self.state.captures_mouse
+    }
+
     /// Starts a timer of so many seconds of the simulation; `Event::TimerDone` tells when
     /// they are over.
     pub fn start_timer(&mut self, seconds: f32) -> TimerId {
@@ -496,6 +560,33 @@ impl Tick<'_> {
     /// Lets the camera follow an object from behind.
     pub fn follow(&mut self, object: ObjectId) {
         self.state.followed = Some(object);
+        self.state.camera = None;
+    }
+
+    /// Puts the camera somewhere, where it stays until it is put elsewhere, `follow` is called
+    /// or the level starts again. For a view through somebody's eyes this is called in every
+    /// step. It only looks and changes no run. An object that was followed before remains the
+    /// one with the sharpest shadow.
+    ///
+    /// An error for places that are no numbers or are the same, and for a field of view that is
+    /// not from 5 to 120 degrees.
+    pub fn set_camera(&mut self, camera: Camera) -> Result<(), Error> {
+        camera.check()?;
+        self.state.camera = Some(camera);
+        Ok(())
+    }
+
+    /// The way one looks with these angles in degrees, of length 1, for `set_camera`, `ray` and
+    /// a push. They are the first two of a rotation in the editor: with `yaw` 0 one looks along
+    /// +x, and a larger one turns to the left; a larger `pitch` looks up, to 89 at most.
+    pub fn direction(&self, yaw: f32, pitch: f32) -> Vec3 {
+        camera::direction(yaw, pitch)
+    }
+
+    /// Shows a small cross in the middle of the picture, which is where the camera looks, or
+    /// hides it. It is hidden while the game is paused and after a start of the level.
+    pub fn show_crosshair(&mut self, on: bool) {
+        self.state.crosshair = on;
     }
 
     /// The sound of a file of the folder `sounds` in the assets, for example `horn.wav`.

@@ -5,8 +5,8 @@ use std::path::Path;
 
 use cars::game::{CarCommands, CarInput, CarQueries, CarSetup, Cars, PART_OFF};
 use engine::{
-    Error, Event, Game, Headless, ObjectId, Place, PlayerId, Pose, Program, Quat, Setup, Tick, Ui,
-    Vec3,
+    CharacterSpawn, Error, Event, Game, Headless, ObjectId, Place, PlayerId, Pose, Program, Quat,
+    Setup, Tick, Ui, Vec3,
 };
 
 /// Drive through the gate and lose as many parts as you can.
@@ -214,4 +214,57 @@ fn a_change_of_level_runs_like_a_fresh_load_of_that_level() {
     // And it is the new level that a restart puts back.
     press(&mut game, "again");
     assert_eq!(a_try(&mut game), fresh);
+}
+
+/// Somebody stands in the way of a car.
+#[derive(Default)]
+struct InTheWay {
+    me: Option<ObjectId>,
+    touched: bool,
+}
+
+impl Game for InTheWay {
+    fn load(&mut self, cx: &mut Setup) -> Result<(), Error> {
+        cx.level("one-wall")
+    }
+
+    fn start(&mut self, cx: &mut Tick) {
+        let car = cx.driven_car().expect("a car");
+        let pose = cx.pose(car).expect("it is there");
+        let before = pose.position + pose.rotation * Vec3::X * 8.0;
+        let at = Vec3::new(before.x, 0.0, before.z);
+        self.me = cx.spawn_character(None, CharacterSpawn::at(at)).ok();
+    }
+
+    fn event(&mut self, cx: &mut Tick, event: Event) {
+        if let Event::ContactBegan { object, other } = event {
+            let car = cx.driven_car();
+            self.touched |=
+                [Some(object), other].contains(&car) && [Some(object), other].contains(&self.me);
+        }
+    }
+
+    fn tick(&mut self, cx: &mut Tick) {
+        let me = self.me.expect("spawned");
+        let feet = cx.pose(me).expect("it is there").position;
+        assert!(feet.is_finite() && feet.y > -0.05, "{feet}");
+    }
+}
+
+/// A character is as solid as a pillar to a car, and neither of the two breaks the world.
+#[test]
+fn a_car_hits_a_character_and_the_world_goes_on() {
+    let run = || {
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut game = Program::new("In the way")
+            .module(Cars::new())
+            .assets(tests.join("../../assets"))
+            .levels(tests.join("tests/levels"))
+            .headless(InTheWay::default())
+            .expect("it loads");
+        game.steps(240);
+        assert!(game.game().touched);
+        game.state_hash()
+    };
+    assert_eq!(run(), run());
 }

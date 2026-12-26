@@ -63,6 +63,12 @@ impl UiLayer {
         self.state.on_window_event(window, event).consumed
     }
 
+    /// The pointer is not over the UI any more, though it has not left the window.
+    pub(crate) fn pointer_gone(&mut self, window: &Window) {
+        let device_id = winit::event::DeviceId::dummy();
+        self.on_event(window, &WindowEvent::CursorLeft { device_id });
+    }
+
     /// Builds the UI of one frame. New textures are uploaded here, so that they are not
     /// lost if the frame cannot be drawn.
     pub fn run(&mut self, window: &Window, gpu: &Gpu, mut build: impl FnMut(&mut egui::Ui)) {

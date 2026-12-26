@@ -32,7 +32,9 @@ return Main
 - A script that is saved while the game runs is taken over at once, also in the pause. The new one gets what is in `self.state`: numbers, texts, booleans, vectors, ids and tables of them. Everything else is as in the new file: `local` variables, other fields of `self`, and functions and metatables that were in `self.state`. `start` is not called again; to begin anew, restart the level.
 - A saved file that does not load leaves the script from before running.
 - `require("parts/score")` runs the file `scripts/parts/score.luau` and gives what it returns, for example a table of functions. A file runs once, however many require it. Write it at the top of a file: it works only while files are loaded, and only for files in `scripts`, in exactly the letters of their names.
-- The keys of an action such as `jump` are in `project.json`: `"actions": {"jump": ["Space"]}`. The keys are `A` to `Z`, `0` to `9`, `Up`, `Down`, `Left`, `Right`, `Space`, `Enter`, `Tab`, `Backspace`, `Shift` and `Ctrl`. An action with an empty list is for a button.
+- The keys of an action such as `jump` are in `project.json`: `"actions": {"jump": ["Space"]}`. The keys are `A` to `Z`, `0` to `9`, `Up`, `Down`, `Left`, `Right`, `Space`, `Enter`, `Tab`, `Backspace`, `Shift` and `Ctrl`, and the mouse buttons `MouseLeft`, `MouseRight` and `MouseMiddle`. An action with an empty list is for a button.
+- For a view through somebody's eyes, `start` calls `game.capture_mouse(true)`, and `tick` turns the view by `game.look()` and calls `game.set_camera`. Esc always gives the mouse back. `examples/first-person` is a small game of this sort.
+- For somebody who walks, `start` calls `game.spawn_character(position)`, and `tick` says with `game.walk(character, velocity)` where to go. Floors, walls, steps, slopes and falling are the engine's.
 - `print(...)` writes a line to the console.
 - An error stops the script until its file is saved again or the level restarts; the console has the file, the line and the reason. The game itself goes on. Of what happens meanwhile the script hears only that its timers are done.
 - All scripts together have 64 MB of memory, and one second for a step. The console warns, once in a level, if they take more than 4 ms of each step.
@@ -312,6 +314,62 @@ game.change_level(name: text)
 
 Command. Changes to the level of this name after this step. An error if there is no such file.
 
+## Characters that walk
+
+### `game.spawn_character`
+
+```
+game.spawn_character(position: vector, yaw?: number, model?: text, height?: number, radius?: number, step?: number, slope?: number, push?: number) -> object
+```
+
+Command. Puts a character into the running level, its feet at `position`: an upright body that goes where `walk` says, stands on floors, falls, climbs small steps and slopes and does not go through things. It is an object: `pose` and `place` are about its feet, rays hit it (leave it out with `ignore` when you aim through its eyes), zones notice its middle, and it is gone after a restart. `model` is a file as for `spawn`. `step` is the highest step (metres) and `slope` the steepest slope (degrees) that it walks up, `push` the force (newtons) with which it moves movable models out of its way. An error for a value outside its limits, a missing model, and when there are 64 characters.
+
+Left out:
+
+- `yaw`: 0: it faces +x
+- `model`: nothing is seen of it
+- `height`: 1.8; from 0.5 to 3
+- `radius`: 0.3; from 0.1 to 1
+- `step`: 0.35; from 0 to 1
+- `slope`: 45; from 0 to 80
+- `push`: 1000; from 0 to 10000
+
+### `game.walk`
+
+```
+game.walk(character: object, velocity: vector) -> boolean
+```
+
+Command. Lets a character go with this velocity (m/s, at most 50) until it is called again; only the horizontal part counts. On the ground it has that velocity at once, in the air little by little. `velocity` tells how it really moves. False for what is no character.
+
+### `game.jump`
+
+```
+game.jump(character: object, height?: number) -> boolean
+```
+
+Command. Lets a character jump so many metres high. False if it does not: it jumps only from the ground.
+
+Left out:
+
+- `height`: 1; at most 20
+
+### `game.turn`
+
+```
+game.turn(character: object, yaw: number) -> boolean
+```
+
+Command. Turns a character so that it, and its model, faces `game.direction(yaw, 0)`. Where it goes is a matter of `walk`. False for what is no character.
+
+### `game.on_ground`
+
+```
+game.on_ground(character: object) -> boolean
+```
+
+Question. Whether a character stood on something after the last step.
+
 ## Input
 
 ### `game.down`
@@ -349,6 +407,34 @@ Question. -1 while the action `negative` is held, 1 for `positive`, 0 for both o
 Left out:
 
 - `player`: the first player, 1
+
+### `game.look`
+
+```
+game.look(player?: number) -> number, number
+```
+
+Question. How far a player turned the view with the mouse since the last step, in degrees: to the right, and up. It counts only while the game has the mouse (`capture_mouse`). For a mouse that turns faster or slower, multiply it.
+
+Left out:
+
+- `player`: the first player, 1
+
+### `game.capture_mouse`
+
+```
+game.capture_mouse(captured: boolean)
+```
+
+Command. Takes the mouse for the game, or with false gives it back: the cursor is hidden and its movement is `look`. The player has it back at once in the pause (Esc), in the editor and in another window, which pauses the game; it is taken again when the game goes on. A start of the level gives it back, so `start` is a place for this.
+
+### `game.mouse_captured`
+
+```
+game.mouse_captured() -> boolean
+```
+
+Question. Whether the game has taken the mouse with `capture_mouse`, also while it is paused.
 
 ## Time, chance and the game
 
@@ -454,7 +540,27 @@ game.write_save()
 
 Command. Writes the saved progress to the disk now. It is written anyway when the game is paused, restarts, changes the level or ends, so this is for moments, not for every step.
 
-## Camera, sound and effects
+## Camera
+
+### `game.set_camera`
+
+```
+game.set_camera(eye: vector, target: vector, fov?: number)
+```
+
+Command. Puts the camera at `eye`, looking at `target`, where it stays until it is put elsewhere, `follow` is called or the level starts again. For a view through somebody's eyes call it in every step, with `eye + game.direction(yaw, pitch)` as the target. `fov` is how much is seen from the bottom to the top of the picture, from 5 to 120 degrees. It changes only what is seen.
+
+Left out:
+
+- `fov`: 60
+
+### `game.direction`
+
+```
+game.direction(yaw: number, pitch: number) -> vector
+```
+
+Question. The way one looks with these angles in degrees, of length 1: for `set_camera`, `ray` and a push. They are the first two of the rotation that `pose` gives: with `yaw` 0 one looks along +x, and a larger one turns to the left; a larger `pitch` looks up, to 89 at most.
 
 ### `game.follow`
 
@@ -463,6 +569,16 @@ game.follow(object: object)
 ```
 
 Command. Lets the camera follow an object from behind.
+
+### `game.show_crosshair`
+
+```
+game.show_crosshair(on: boolean)
+```
+
+Command. Shows a small cross in the middle of the picture, which is where the camera looks, or with false hides it. It is hidden while the game is paused and after a start of the level.
+
+## Sound and effects
 
 ### `game.sound`
 

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "First person",
+  "start_level": "yard",
+  "actions": {
+    "forward": ["W", "Up"],
+    "back": ["S", "Down"],
+    "left": ["A", "Left"],
+    "right": ["D", "Right"],
+    "jump": ["Space"],
+    "fast": ["Shift"],
+    "push": ["MouseLeft"],
+    "crate": ["MouseRight"],
+    "map": ["M"],
+    "restart": ["R"]
+  }
+}

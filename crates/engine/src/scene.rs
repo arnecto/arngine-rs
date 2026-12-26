@@ -19,6 +19,8 @@ use crate::game::{Context, ContextMut, ModuleEvent};
 use crate::hash::Fnv1a64;
 use crate::hierarchy::{Parents, zone_key};
 use crate::hot_reload::FileSet;
+#[cfg(feature = "editor")]
+use crate::level::Passive;
 use crate::level::{Level, LevelObject};
 use crate::model_library::ModelLibrary;
 use crate::model_object;
@@ -30,6 +32,7 @@ use crate::world::{ObjectId, PropLook, PropSpec, System, World};
 mod animation;
 mod app;
 mod attach;
+mod character;
 #[cfg(feature = "editor")]
 mod edit;
 mod modules;
@@ -39,6 +42,8 @@ mod runtime;
 
 #[cfg(feature = "editor")]
 pub use app::AfterUpdate;
+#[cfg(feature = "editor")]
+pub(crate) use app::LevelMark;
 pub use app::SceneApp;
 pub(crate) use attach::Attachments;
 use modules::Modules;
@@ -279,6 +284,17 @@ impl Scene {
         self.layout = self.start.clone();
         self.world.passive = Default::default();
         self.edits += 1;
+        self.reset();
+    }
+
+    /// Brings back a layout and what no step touches, as they were, in a new world. The ids
+    /// are those that they had.
+    #[cfg(feature = "editor")]
+    fn put_back(&mut self, layout: Layout, passive: Passive) {
+        self.layout = layout;
+        self.world.passive = passive;
+        self.edits += 1;
+        self.effects.forget_game();
         self.reset();
     }
 
@@ -627,6 +643,9 @@ impl Scene {
         }
         let object = &object.object;
         let pose = clamped(pose, (object.kind.bounds)(&object.values));
+        if self.world.character(id).is_some() {
+            return self.put_character(id, pose);
+        }
         if let Some(index) = self.layout.module_of(id) {
             let module = &mut self.modules.0[index];
             module.put(&mut self.world, id, pose);
@@ -757,7 +776,7 @@ impl Scene {
     }
 
     /// Gives `each` the objects that move, with the middle of each: those of the modules,
-    /// then those that were `put`, then the loose models.
+    /// then those that were `put`, then the loose models, then the characters.
     pub(crate) fn movers(&self, each: &mut dyn FnMut(ObjectId, Vec3)) {
         for module in &self.modules.0 {
             module.movers(&self.world, each);
@@ -768,6 +787,11 @@ impl Scene {
         for solid in self.world.loose() {
             if let Some(pose) = self.world.solid_pose(solid.id()) {
                 each(solid.id(), pose.position);
+            }
+        }
+        for character in self.world.characters() {
+            if let Some(pose) = self.world.solid_pose(character.id()) {
+                each(character.id(), pose.position + character.middle());
             }
         }
     }
@@ -882,8 +906,9 @@ impl Scene {
     /// The hash of the state: that of the modules, then of the engine's objects that were
     /// `put`, their place in the layout and their pose, in the order of the layout, then of
     /// the loose models, with their velocities. Ids are not in it: a reload gives new ones.
-    /// Spawned models come after those of the layout, in the order of their spawning. The
-    /// last are the characters that play something, with what they play.
+    /// Spawned models and characters come after those of the layout, in the order of their
+    /// spawning. Then the walking state of the characters, and last those that play
+    /// something, with what they play.
     pub fn state_hash(&self) -> u64 {
         let mut hasher = Fnv1a64::new();
         self.modules.hash(&self.world, &mut hasher);
@@ -913,6 +938,7 @@ impl Scene {
                 }
             }
         }
+        self.world.hash_characters(&mut hasher);
         let models = self.layout.models.iter().chain(self.runtime.spawned());
         for (index, object) in (first..).zip(models) {
             self.runtime.animations.hash(object.id, index, &mut hasher);

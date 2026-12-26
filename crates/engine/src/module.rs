@@ -16,6 +16,7 @@
 //! | lets the editor change them | [`editor::EditScene`] | [`editor::Editor`], [`editor_ui::EditorUi`] |
 //! | adds things of its own to the engine's scene | [`scene::SceneModule`] | [`scene::SceneApp::open`] |
 //! | has games played on it | [`scene::SceneModule`], [`game::Module`] | [`crate::Program::module`] |
+//! | is an editor that plays a game | [`game::EditorGame`] | [`game::in_editor`] |
 //! | measures itself | [`profile::Phases`] | [`profile::Profile`] |
 
 // Programs: the window, its input and the files.
@@ -35,7 +36,7 @@ pub mod hot_reload {
 }
 
 pub mod input {
-    pub use crate::input::{Binding, Input, KeyCode};
+    pub use crate::input::{Binding, Input, KeyCode, MouseButton};
 }
 
 pub mod log {
@@ -58,6 +59,8 @@ pub mod window {
 
 pub mod game {
     pub use crate::game::{Context, ContextMut, Module, into_app, raw_ui};
+    #[cfg(feature = "editor")]
+    pub use crate::game::{EditorGame, in_editor};
 }
 
 // The simulation.
@@ -89,8 +92,8 @@ pub mod time {
 
 pub mod world {
     pub use crate::world::{
-        Events, ObjectId, ObjectIds, Prop, PropLook, PropSpec, SCENE_GROUP, Solid, SolidSpec,
-        Still, System, World, solved_on_ground,
+        Character, CharacterSpec, Events, ObjectId, ObjectIds, Prop, PropLook, PropSpec,
+        SCENE_GROUP, Solid, SolidSpec, Still, System, World, solved_on_ground,
     };
 }
 

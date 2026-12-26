@@ -128,6 +128,13 @@ impl Log {
         self.number
     }
 
+    /// The most serious line logged after the line numbered `number`, the newest of several.
+    #[cfg(any(test, feature = "editor"))]
+    pub(crate) fn worst_since(&self, number: u64) -> Option<&Entry> {
+        let new = self.entries.iter().filter(|entry| entry.number > number);
+        new.max_by_key(|entry| entry.level as usize)
+    }
+
     #[cfg(any(test, feature = "editor"))]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
@@ -331,6 +338,23 @@ mod tests {
         log.push(Level::Info, "scene", "new".to_string());
         log.remove_through(mark);
         assert_eq!(texts(&log), [("again", 2), ("new", 1)]);
+    }
+
+    #[test]
+    fn the_worst_of_the_new_lines_is_found() {
+        let mut log = Log::new(10);
+        log.push(Level::Error, "scene", "old".to_string());
+        let mark = log.newest();
+        let worst = |log: &Log| log.worst_since(mark).map(|entry| entry.text.clone());
+        assert_eq!(worst(&log), None);
+        for (level, text) in [
+            (Level::Warning, "a"),
+            (Level::Warning, "b"),
+            (Level::Info, "c"),
+        ] {
+            log.push(level, "scene", text.to_string());
+        }
+        assert_eq!(worst(&log).as_deref(), Some("b"));
     }
 
     #[test]

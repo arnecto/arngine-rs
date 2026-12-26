@@ -149,7 +149,6 @@ pub fn press<S: EditScene>(target: Target<'_, S>, press: KeyPress, input: &mut I
         }
         KeyCode::Enter | KeyCode::NumpadEnter if !repeat => {
             editor.start(scene);
-            log::info("editor", format_args!("{}", editor.status(scene)));
         }
         KeyCode::Backspace if !repeat => editor.restore_default(scene),
         KeyCode::KeyC => return Pressed::Centre(editor.centre(scene)),

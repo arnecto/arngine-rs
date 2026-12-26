@@ -8,9 +8,11 @@ use glam::Vec3;
 
 use super::Error;
 use super::actions::{Actions, Held, PlayerId, Players};
+use super::camera::Camera;
 use super::event::{Event, TimerId};
 use super::save::Save;
-use crate::audio::{Audio, SoundId};
+use crate::assets::Folders;
+use crate::audio::{Audio, SOUNDS_DIR, SoundId};
 use crate::level;
 use crate::random::XorShift64Star;
 use crate::scene::Contacts;
@@ -29,6 +31,11 @@ pub(super) struct State {
     pub(super) contacts: Contacts,
     /// What the camera follows; `None` leaves it to the module.
     pub(super) followed: Option<ObjectId>,
+    /// Where the game has put the camera, which then follows nothing.
+    pub(super) camera: Option<Camera>,
+    /// The game wants the mouse for itself, while it is played and not paused.
+    pub(super) captures_mouse: bool,
+    pub(super) crosshair: bool,
     pub(super) audio: Audio,
     /// The sounds that have been read, by their file, over all levels.
     pub(super) sound_files: BTreeMap<String, SoundId>,
@@ -45,7 +52,7 @@ pub(super) struct State {
 }
 
 /// Seed of `Tick::random` at the start of every level.
-pub(super) const RANDOM_SEED: u64 = 0x6a09_e667_f3bc_c909;
+const RANDOM_SEED: u64 = 0x6a09_e667_f3bc_c909;
 
 pub(super) enum Request {
     Restart,
@@ -53,6 +60,31 @@ pub(super) enum Request {
 }
 
 impl State {
+    /// Of a game that has not begun, whose levels, sounds and models are in `folders`.
+    pub(super) fn new(actions: Actions, folders: &Folders, audio: Audio, save: Save) -> Self {
+        Self {
+            actions,
+            players: Players::default(),
+            steps: 0,
+            timers: Timers::default(),
+            presence: Presence::default(),
+            contacts: Contacts::default(),
+            followed: None,
+            camera: None,
+            captures_mouse: false,
+            crosshair: false,
+            audio,
+            sound_files: BTreeMap::new(),
+            random: XorShift64Star::new(RANDOM_SEED),
+            levels: folders.scenes.clone(),
+            sounds: folders.content_assets().map(|dir| dir.join(SOUNDS_DIR)),
+            paused: false,
+            quit: false,
+            request: None,
+            save,
+        }
+    }
+
     /// Everything that belongs to one try is as at the beginning.
     pub(super) fn begin(&mut self) {
         self.players = Players::default();
@@ -62,6 +94,9 @@ impl State {
         self.presence.inside.clear();
         self.contacts.clear();
         self.followed = None;
+        self.camera = None;
+        self.captures_mouse = false;
+        self.crosshair = false;
         self.paused = false;
         self.request = None;
         self.audio.stop_one_shots();

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use super::Game;
-use super::actions::{PlayerId, Players};
+use super::actions::{Held, PlayerId, Players};
 use super::run::Run;
 
 /// A game that runs without a window, picture or sound, as fast as it is told to
@@ -30,12 +30,22 @@ impl<G: Game> Headless<G> {
         true
     }
 
+    /// Turns a player's view with the mouse in the next step: so many degrees to the right and
+    /// up, rounded to what a mouse can tell (0.05). `Tick::look` gives them, whether or not the
+    /// game has captured the mouse. Returns whether there is such a player.
+    pub fn look(&mut self, player: PlayerId, right: f32, up: f32) -> bool {
+        let held = self.players.get_mut(player.index());
+        held.map(|held| held.look = Held::counts(right, up))
+            .is_some()
+    }
+
     /// Runs `count` steps of 1/60 s.
     pub fn steps(&mut self, count: u32) {
         for _ in 0..count {
             self.run.step(self.players);
             for held in &mut self.players {
                 held.pressed = 0;
+                held.look = [0; 2];
             }
         }
     }
@@ -49,6 +59,11 @@ impl<G: Game> Headless<G> {
     /// Whether the game is paused.
     pub fn paused(&self) -> bool {
         self.run.state.paused
+    }
+
+    /// Whether the game has taken the mouse (`Tick::capture_mouse`).
+    pub fn mouse_captured(&self) -> bool {
+        self.run.state.captures_mouse
     }
 
     /// Whether the game has asked for the program to end.

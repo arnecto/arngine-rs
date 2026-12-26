@@ -73,7 +73,7 @@ Rules, in the way of the loader today:
 
 Proposed limits: 128 joints, 64 clips, 10 minutes a clip, 2 million keys a file.
 
-The box of a rigged file is that of the pose it was modelled in. It serves picking and the box collider. A walking character will have the capsule of G6 instead.
+The box of a rigged file is that of the pose it was modelled in. It serves picking and the box collider. A walking character has the capsule of G6 instead: `spawn_character` with this file as its model makes an object that is drawn, turned and moved with its origin at the feet, so the calls of 3.6 take its id as that of a spawned model. `velocity` gives the speed for `walk` and `run`, and `on_ground` tells a jump or a fall.
 
 `bake` keeps joining by material for still models, with the same result as today. A skinned mesh stays in its own frame with its weights. Named nodes can be asked for alone (3.5).
 

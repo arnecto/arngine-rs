@@ -43,6 +43,7 @@ use crate::sun::Sun;
 use browser::{Asked, Browser};
 use console::Console;
 use icons::Icon;
+pub(crate) use play::stop_chip;
 use widgets::IconButton;
 
 /// Narrowest and widest the side panels can be made, in points.
@@ -253,16 +254,8 @@ impl EditorUi {
         self.browser.update();
         if model.editor.active() {
             self.edited_at = Some(log::lock(self.log).newest());
-        } else if let Some(mark) = self.edited_at.take()
-            && self.settings.clear_on_play
-        {
-            // What the start of play itself logged stays.
-            log::lock(self.log).remove_through(mark);
-        }
-        if !model.editor.active() {
-            self.stop_placing();
-            self.view_menu = None;
-            self.browser.preview.stop();
+        } else {
+            self.play_begins();
             // H hides this too: E still goes back.
             if !self.hidden {
                 play::show(root, model.editor, model.scene.catalog());
@@ -494,6 +487,20 @@ impl EditorUi {
             drag_hint(ui, at, what, path, picture);
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
+    }
+
+    /// Ends what belongs to edit mode only. The program calls it for a game of its own, which
+    /// these panels do not see.
+    pub(crate) fn play_begins(&mut self) {
+        if let Some(mark) = self.edited_at.take()
+            && self.settings.clear_on_play
+        {
+            // What the start of play itself logged stays.
+            log::lock(self.log).remove_through(mark);
+        }
+        self.stop_placing();
+        self.view_menu = None;
+        self.browser.preview.stop();
     }
 
     /// Writes the settings file when a setting changed.

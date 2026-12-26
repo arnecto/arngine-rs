@@ -21,7 +21,7 @@ const VERSION: u64 = 1;
 const MAX_BYTES: u64 = 64 * 1024;
 const LEVELS: &str = "levels";
 const ASSETS: &str = "assets";
-const SCRIPTS: &str = "scripts";
+pub(crate) const SCRIPTS: &str = "scripts";
 const ASSET_FOLDERS: [&str; 3] = ["models", "sounds", "effects"];
 
 #[derive(Debug)]

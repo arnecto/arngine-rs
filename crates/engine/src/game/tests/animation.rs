@@ -10,8 +10,8 @@ use crate::base::Pose;
 use crate::game::AnimationLayer::{Added, Lower, Upper};
 use crate::world::ObjectId;
 use crate::{
-    AnimationAdd, AnimationBlend, AnimationPlay, Event, Game, Headless, ModelSpawn, PlayerId,
-    Program, Tick,
+    AnimationAdd, AnimationBlend, AnimationPlay, CharacterSpawn, Event, Game, Headless, ModelSpawn,
+    PlayerId, Program, Tick,
 };
 
 const SOLDIER: &str = "models/soldier_rigged.glb";
@@ -1265,4 +1265,41 @@ fn attached_things_go_with_their_character_and_with_a_restart() {
     assert_eq!(game.run.app.scene().attached(before).len(), 2);
     game.run.app.restart();
     assert_eq!(game.run.app.scene().attached(before), []);
+}
+
+/// A walking character (step G6) is one of the models: it plays clips and holds things.
+struct Walker(Option<ObjectId>);
+
+impl Game for Walker {
+    fn start(&mut self, cx: &mut Tick) {
+        let spawn = CharacterSpawn::at(Vec3::ZERO);
+        let who = cx.spawn_character(Some(SOLDIER), spawn).expect("it is");
+        play(cx, who, "walk", LOOP);
+        arm(cx, who);
+        self.0 = Some(who);
+    }
+
+    fn tick(&mut self, cx: &mut Tick) {
+        assert!(cx.walk(self.0.expect("spawned"), Vec3::X));
+    }
+}
+
+#[test]
+fn a_walking_character_plays_clips_and_holds_things() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let program = Program::new("walker").assets(assets);
+    let mut game = program.headless(Walker(None)).expect("it loads");
+    let weapon = |game: &Headless<Walker>| {
+        let who = game.game().0.expect("spawned");
+        let scene = game.run.app.scene();
+        assert_eq!(scene.attached(who).len(), 2);
+        scene.bone_pose(who, "weapon").expect("a bone").position
+    };
+    game.steps(1);
+    let first = weapon(&game);
+    let hash = game.state_hash();
+    game.steps(60);
+    // It has walked about a metre, and its rifle with it.
+    assert!(weapon(&game).x - first.x > 0.8);
+    assert_ne!(game.state_hash(), hash);
 }
