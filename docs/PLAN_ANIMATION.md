@@ -1,6 +1,6 @@
 # Plan: skins, animations and things in the hand
 
-Status: proposal of 2026-12-26, waiting for the owner. Only a document: no engine code was changed, nothing was compiled or measured for it. It works out G17 and G18 of `PLAN_ENGINE_GAPS.md` for one use: a soldier and a raider that walk, aim, shoot, reload and die with a rifle in the hand.
+Status: accepted by the owner on 2026-12-26 with every recommendation of section 8; A1 starts after walking (G6). Only a document so far: no engine code was changed, nothing was compiled or measured for it. It works out G17 and G18 of `PLAN_ENGINE_GAPS.md` for one use: a soldier and a raider that walk, aim, shoot, reload and die with a rifle in the hand.
 
 Agreed order before it: Lua L5, a camera moved by the mouse (G5), walking (G6). Section 7 says which steps truly need them.
 
@@ -181,7 +181,7 @@ What is known: release 0.1.1 ran a car scene at 60 fps on the old PC (GT 640, Pe
 
 The arena adds 36,000. So two players are safe, ten are likely to be possible, and twenty are not likely without levels of detail. **These are comparisons by triangle count, not measurements**; bending makes each vertex dearer, by how much is what A2 measures. The CPU part (36 joints, up to four poses mixed) should stay in microseconds a character; A3 measures it.
 
-Proposed aim: **10 visible characters with rifles in the arena at 60 fps on the GT 640**, at the resolution the owner plays in there. If it is missed, in this order: no far shadow for characters, simpler models far away (G20), bending once in a compute shader.
+Aim (owner, 2026-12-26): **10 visible characters with rifles in the arena at 60 fps on the GT 640**, at the resolution the owner plays in there. If it is missed, in this order: no far shadow for characters, simpler models far away (G20), bending once in a compute shader.
 
 Only the owner can measure on that PC. A2 and A4 therefore come with one command to run there.
 
@@ -229,9 +229,11 @@ None of this holds up A1 to A6; `make_rig.py` can add it.
 | A5 | A3, A4 | Lua L5, which changes the same crate |
 | A6 | A3 | Lua L5, which brings Play and Stop to the editor |
 
-With the agreed order the row is: L5, camera, walking, A1 to A6. A1 touches only the loader and could run beside any of them, if a free session is wanted.
+With the agreed order the row is: L5, camera, walking, A1 to A6.
 
-## 8. Decisions for the owner
+## 8. Decisions of the owner
+
+All taken as recommended on 2026-12-26.
 
 | # | Question | Recommendation |
 |---|---|---|
@@ -240,7 +242,7 @@ With the agreed order the row is: L5, camera, walking, A1 to A6. A1 touches only
 | 3 | May the thing in the hand be a picture only: no collider, bullets pass through it? | Yes |
 | 4 | Where do shots begin: at the camera or at the muzzle? | At the camera, with the flash at the muzzle. Fair, and independent of the animation |
 | 5 | Hits by body part (head, leg) now or later? | Later, as a step of its own; one capsule at first |
-| 6 | Start A1 now beside the other work, or all of it after walking? | After walking, unless a session is free |
+| 6 | Start A1 now beside the other work, or all of it after walking? | After walking |
 
 ## 9. Not verified
 

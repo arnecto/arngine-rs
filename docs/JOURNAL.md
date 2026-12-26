@@ -1940,4 +1940,4 @@ Release 0.1.2, two different CPUs, no desync. The first try found no host for re
 - Done: `docs/PLAN_ANIMATION.md`, a proposal for G17 and G18: reading skins and clips, bending on the GPU, two layers with fades, rifle and magazine at bones, the calls for Rust and Luau, six steps A1 to A6, six decisions for the owner. No engine code changed.
 - AI-agent mistakes (metric 9): the entry above says that the model loader takes the first mesh of a file only. That is `assets::load_gltf` of the sphere demo. Models of a level are read whole (`model::load`), so by the code `rifle_parts.glb` shows both parts, joined and unable to move apart.
 - Not verified: nothing was compiled, run or measured; the rigged files were still not opened in the engine.
-- Open: the owner's decisions of section 8. Not delegated.
+- The owner accepted the plan with every recommendation the same day: 10 visible characters on the GT 640, third person first, start after walking. Not delegated.
