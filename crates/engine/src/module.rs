@@ -197,6 +197,7 @@ pub mod render {
         MESH_BUFFERS, RenderLayer, SHADER_FILE, ScenePipelines, SceneRenderer, SceneShader,
         SceneView, ShadowMap, Stage, in_far_shadow_map, in_near_shadow_map, shader_files,
     };
+    pub use crate::screen_look::ScreenLook;
 
     pub mod mesh {
         pub use crate::render::mesh::{

@@ -1112,7 +1112,8 @@ pub(crate) mod tests {
                 "skinned.wgsl",
                 "skinned_storage.wgsl",
                 "skinned_uniform.wgsl",
-                "particle.wgsl"
+                "particle.wgsl",
+                "post.wgsl",
             ]
         );
         let files = WatchedFiles::new(Path::new("assets"), &list);

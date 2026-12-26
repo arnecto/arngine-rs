@@ -16,6 +16,7 @@ use crate::audio::{Audio, SOUNDS_DIR, SoundId};
 use crate::level;
 use crate::random::XorShift64Star;
 use crate::scene::Contacts;
+use crate::screen_look::ScreenLook;
 use crate::time::DT;
 use crate::world::ObjectId;
 use crate::zone::Zones;
@@ -36,6 +37,8 @@ pub(super) struct State {
     /// The game wants the mouse for itself, while it is played and not paused.
     pub(super) captures_mouse: bool,
     pub(super) crosshair: bool,
+    /// The screen effects. They are no part of the simulation.
+    pub(super) look: ScreenLook,
     pub(super) audio: Audio,
     /// The sounds that have been read, by their file, over all levels.
     pub(super) sound_files: BTreeMap<String, SoundId>,
@@ -73,6 +76,7 @@ impl State {
             camera: None,
             captures_mouse: false,
             crosshair: false,
+            look: ScreenLook::default(),
             audio,
             sound_files: BTreeMap::new(),
             random: XorShift64Star::new(RANDOM_SEED),
@@ -97,6 +101,7 @@ impl State {
         self.camera = None;
         self.captures_mouse = false;
         self.crosshair = false;
+        self.look = ScreenLook::default();
         self.paused = false;
         self.request = None;
         self.audio.stop_one_shots();

@@ -11,7 +11,7 @@ use crate::game::AnimationLayer::{Added, Lower, Upper};
 use crate::world::ObjectId;
 use crate::{
     AnimationAdd, AnimationBlend, AnimationPlay, CharacterSpawn, Event, Game, Headless, ModelSpawn,
-    PlayerId, Program, Tick,
+    PlayerId, Program, SeenIn, Tick,
 };
 
 const SOLDIER: &str = "models/soldier_rigged.glb";
@@ -1302,4 +1302,68 @@ fn a_walking_character_plays_clips_and_holds_things() {
     // It has walked about a metre, and its rifle with it.
     assert!(weapon(&game).x - first.x > 0.8);
     assert_ne!(game.state_hash(), hash);
+}
+
+/// What `who` is seen in. The scene of a game without a window has no picture to look at.
+fn seen(game: &Headless<Stage>, who: ObjectId) -> SeenIn {
+    game.run.app.scene().seen_in(who)
+}
+
+#[test]
+fn what_a_character_is_seen_in_is_not_in_the_hash() {
+    let shown = |cx: &mut Tick, who: ObjectId, step: u32| {
+        if step == 0 {
+            play(cx, who, "walk", LOOP);
+        }
+        let kinds = [SeenIn::Picture, SeenIn::Shadow, SeenIn::Both];
+        assert!(cx.set_seen_in(who, kinds[step as usize % 3]));
+        // It is still hit.
+        let ray = cx.ray(Vec3::new(0.0, 1.0, 5.0), Vec3::NEG_Z, 10.0, None);
+        assert_eq!(ray.and_then(|hit| hit.object), Some(who));
+    };
+    let mut one = soldier(|cx, who, step| {
+        if step == 0 {
+            play(cx, who, "walk", LOOP);
+        }
+    });
+    let mut other = soldier(shown);
+    let mut found = Vec::new();
+    for _ in 0..6 {
+        one.steps(1);
+        other.steps(1);
+        assert_eq!(one.state_hash(), other.state_hash());
+        found.push(seen(&other, other.game().who.expect("spawned")));
+    }
+    for kind in [SeenIn::Picture, SeenIn::Shadow, SeenIn::Both] {
+        assert!(found.contains(&kind), "{found:?}");
+    }
+}
+
+#[test]
+fn what_a_character_is_seen_in_ends_with_it_and_with_a_restart() {
+    let mut game = soldier(|cx, who, step| match step {
+        0 => assert!(cx.set_seen_in(who, SeenIn::Shadow)),
+        2 => {
+            assert!(cx.remove(who));
+            assert!(!cx.set_seen_in(who, SeenIn::Picture));
+            assert!(!cx.set_seen_in(ObjectId::GROUND, SeenIn::Picture));
+        }
+        _ => {}
+    });
+    game.steps(2);
+    let who = game.game().who.expect("spawned");
+    assert_eq!(seen(&game, who), SeenIn::Shadow);
+    game.steps(2);
+    assert_eq!(seen(&game, who), SeenIn::Both);
+
+    let mut game = soldier(|cx, who, step| {
+        if step == 0 {
+            assert!(cx.set_seen_in(who, SeenIn::Picture));
+        }
+    });
+    game.steps(2);
+    let before = game.game().who.expect("spawned");
+    assert_eq!(seen(&game, before), SeenIn::Picture);
+    game.run.app.restart();
+    assert_eq!(seen(&game, before), SeenIn::Both);
 }

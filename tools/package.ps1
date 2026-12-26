@@ -21,7 +21,7 @@ $dest = Join-Path $root 'dist\arngine'
 # What the script put into the folder, one "<sha256><tab><path>" per line.
 $manifest = Join-Path $dest 'package-files.txt'
 # Folders whose files the user edits: a changed file there is not replaced.
-$edited = @('scenes\', 'examples\wreck-minute\levels\', 'examples\goal\', 'examples\first-person\')
+$edited = @('scenes\', 'examples\wreck-minute\levels\', 'examples\goal\', 'examples\first-person\', 'examples\shooter\')
 # What is loaded at run time, and the notes on where models and sounds come from.
 $assetTypes = @('.json', '.wgsl', '.gltf', '.glb', '.bin', '.png', '.wav')
 $programs = @('arngine', 'slice', 'wreck-minute')
@@ -82,6 +82,7 @@ Add-Folder 'examples\wreck-minute\levels' @('.json')
 # The sample games in Luau and the reference of what a script can call.
 Add-Folder 'examples\goal' ($assetTypes + @('.luau', '.md'))
 Add-Folder 'examples\first-person' ($assetTypes + @('.luau', '.md'))
+Add-Folder 'examples\shooter' ($assetTypes + @('.luau', '.md'))
 $files['docs\SCRIPT_API.md'] = Join-Path $root 'docs\SCRIPT_API.md'
 
 $before = @{}

@@ -28,7 +28,10 @@ use crate::log;
 use crate::obstacle::ObstacleKind;
 use crate::render::models::{self, ModelLayer};
 use crate::render::particles::{self, ParticleLayer};
-use crate::render::{self, RenderLayer, SceneRenderer, SceneView, Stage as DrawStage, skinning};
+use crate::render::{
+    self, RenderLayer, SceneRenderer, SceneView, Stage as DrawStage, post, skinning,
+};
+use crate::screen_look::ScreenLook;
 use crate::stats::DrawCount;
 use crate::sun::Sun;
 use crate::ui_layer::UiLayer;
@@ -103,6 +106,8 @@ pub struct SceneApp {
     particles: Option<Box<ParticleLayer>>,
     /// The light of the level. The renderer is given it for each frame.
     sun: Sun,
+    /// The screen effects of a game; edit mode shows none.
+    look: ScreenLook,
     #[cfg(feature = "editor")]
     editor: Editor<Scene>,
     #[cfg(feature = "editor")]
@@ -320,6 +325,7 @@ impl SceneApp {
             models: None,
             particles: None,
             sun,
+            look: ScreenLook::default(),
             #[cfg(feature = "editor")]
             editor: Editor::default(),
             #[cfg(feature = "editor")]
@@ -581,9 +587,15 @@ impl SceneApp {
 
     /// Where a game has put the camera; `None` lets it follow.
     pub(crate) fn place_camera(&mut self, camera: Option<GameCamera>) {
-        self.camera.place(
-            camera.map(|camera| Placed::new(camera.eye, camera.target, camera.fov.to_radians())),
-        );
+        self.camera.place(camera.map(|camera| {
+            let [fov, roll] = [camera.fov, camera.roll].map(f32::to_radians);
+            Placed::new(camera.eye, camera.target, fov, roll)
+        }));
+    }
+
+    /// The screen effects from the next frame on.
+    pub(crate) fn set_look(&mut self, look: ScreenLook) {
+        self.look = look;
     }
 
     /// Eye and target of the last drawn frame.
@@ -617,6 +629,35 @@ impl SceneApp {
         self.scene.impacts()
     }
 
+    /// Reads the shaders of the scene and of all that draws in it.
+    fn reload_scene_shaders(&mut self) -> Result<(), String> {
+        let Some(renderer) = &mut self.renderer else {
+            return Ok(());
+        };
+        // All or nothing: the engine's pipelines and those of the modules fit together.
+        let pipelines = renderer.build_pipelines()?;
+        if let Some(models) = &mut self.models {
+            models.load_shader(renderer)?;
+        }
+        if let Some(particles) = &mut self.particles {
+            particles.load_shader(renderer)?;
+        }
+        for module in &mut self.scene.modules.0 {
+            module.load_shader(renderer)?;
+        }
+        renderer.use_pipelines(pipelines);
+        if let Some(models) = &mut self.models {
+            models.use_shader();
+        }
+        if let Some(particles) = &mut self.particles {
+            particles.use_shader();
+        }
+        for module in &mut self.scene.modules.0 {
+            module.use_shader();
+        }
+        Ok(())
+    }
+
     /// The hash of the simulation's state.
     pub(crate) fn state_hash(&self) -> u64 {
         self.scene.state_hash()
@@ -633,6 +674,7 @@ impl App for SceneApp {
         list.shaders.push(models::SHADER_FILE);
         list.shaders.extend(skinning::SHADER_FILES);
         list.shaders.push(particles::SHADER_FILE);
+        list.shaders.push(post::SHADER_FILE);
         list
     }
 
@@ -864,10 +906,17 @@ impl App for SceneApp {
         let view = SceneView {
             eye,
             target,
+            roll: self.camera.roll(),
             fov_y: self.camera.fov_y(),
             focus,
             props: self.scene.world.props(),
             highlight,
+            look: if editing {
+                &ScreenLook::default()
+            } else {
+                &self.look
+            },
+            time,
         };
         // The engine's models and particles, then the modules.
         let mut layers: [&dyn RenderLayer; MAX_MODULES + 2] = [&NoLayer; MAX_MODULES + 2];
@@ -889,6 +938,7 @@ impl App for SceneApp {
                 highlight,
                 animations,
                 &self.scene.runtime.attachments,
+                &self.scene.runtime.seen,
             );
             layers[count] = &**models;
             count += 1;
@@ -1074,28 +1124,9 @@ impl App for SceneApp {
         let Some(renderer) = &mut self.renderer else {
             return Ok(());
         };
-        // All or nothing: the engine's pipelines and those of the modules fit together.
-        let pipelines = renderer.build_pipelines()?;
-        if let Some(models) = &mut self.models {
-            models.load_shader(renderer)?;
-        }
-        if let Some(particles) = &mut self.particles {
-            particles.load_shader(renderer)?;
-        }
-        for module in &mut self.scene.modules.0 {
-            module.load_shader(renderer)?;
-        }
-        renderer.use_pipelines(pipelines);
-        if let Some(models) = &mut self.models {
-            models.use_shader();
-        }
-        if let Some(particles) = &mut self.particles {
-            particles.use_shader();
-        }
-        for module in &mut self.scene.modules.0 {
-            module.use_shader();
-        }
-        Ok(())
+        // By itself: a mistake in it takes nothing else from the picture.
+        let effects = renderer.load_screen_effects();
+        self.reload_scene_shaders().and(effects)
     }
 
     fn effects_changed(&mut self) {

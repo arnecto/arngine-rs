@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use super::Game;
 use super::actions::{Held, PlayerId, Players};
+use super::camera::Camera;
 use super::run::Run;
+use crate::screen_look::ScreenEffect;
 
 /// A game that runs without a window, picture or sound, as fast as it is told to
 /// (`Program::headless`). The same input gives the same run as in a window.
@@ -64,6 +66,16 @@ impl<G: Game> Headless<G> {
     /// Whether the game has taken the mouse (`Tick::capture_mouse`).
     pub fn mouse_captured(&self) -> bool {
         self.run.state.captures_mouse
+    }
+
+    /// Where the game has put the camera (`Tick::set_camera`), if it has.
+    pub fn camera(&self) -> Option<Camera> {
+        self.run.state.camera
+    }
+
+    /// How strong a screen effect is (`Tick::set_screen_effect`); 0 is off.
+    pub fn screen_effect(&self, effect: ScreenEffect) -> f32 {
+        self.run.state.look.strength(effect)
     }
 
     /// Whether the game has asked for the program to end.

@@ -1,6 +1,7 @@
 //! The engine's scene renderer: camera, sun, two shadow maps, the ground and the props of a
 //! world, soft shades on the ground and the sky, with the UI on top. What moves is drawn by
-//! modules, each a `RenderLayer` that the renderer calls inside its passes.
+//! modules, each a `RenderLayer` that the renderer calls inside its passes. Screen effects go
+//! over the picture of the scene, below the UI (`post`).
 //!
 //! Who owns what: the renderer has the device, the uniform block, the shadow maps, the
 //! meshes of the props and the pipelines for them; a layer has its own buffers, bind groups
@@ -15,11 +16,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use glam::{Mat4, Vec3, camera};
+use glam::{Mat4, Quat, Vec3, camera};
 use winit::window::Window;
 
 use crate::environment;
 use crate::gpu::{self, CLEAR_COLOR, Frame, Gpu, RenderOptions};
+use crate::screen_look::ScreenLook;
 use crate::shader::ShaderSource;
 use crate::shadow;
 use crate::stats::DrawCount;
@@ -31,6 +33,7 @@ pub(crate) mod mesh;
 pub(crate) mod models;
 pub(crate) mod particles;
 mod pipeline;
+pub(crate) mod post;
 mod props;
 mod shade;
 pub(crate) mod skinning;
@@ -39,6 +42,7 @@ pub use pipeline::{LitPipeline, MESH_BUFFERS, SceneShader};
 pub use shade::{GroundShade, GroundShades, MAX_GROUND_SHADES};
 
 use pipeline::SceneLayouts;
+use post::PostPass;
 use props::PropMeshes;
 use shade::SHADES_FLOATS;
 
@@ -61,7 +65,11 @@ fn joined_files(assets_dir: &Path, module_files: &[&str]) -> Vec<PathBuf> {
 
 /// The vertical field of view of every camera that sets no other.
 pub const FOV_Y_DEGREES: f32 = 60.0;
-const NEAR_PLANE: f32 = 0.1;
+/// So near that the rifle in the hands of a player is whole, also at a wide view: what is
+/// 0.14 m beside the eye leaves a picture of 96 degrees at 0.065 m, and a wider one nearer.
+/// The depth is of 32 bits, so that this costs no fighting surfaces in a level: at 40 m it
+/// tells 3 mm apart.
+const NEAR_PLANE: f32 = 0.03;
 const FAR_PLANE: f32 = 500.0;
 
 /// Half width of the wide shadow map around the point the scene is about, across the light
@@ -152,6 +160,8 @@ pub struct SceneView<'a> {
     pub eye: Vec3,
     /// The point the camera looks at.
     pub target: Vec3,
+    /// How far the camera leans to its right about what it looks along, in radians.
+    pub roll: f32,
     /// How much is seen from the bottom to the top of the picture, in radians.
     pub fov_y: f32,
     /// The point the scene is about: the shadow maps are centred on it, the wide one at
@@ -161,6 +171,22 @@ pub struct SceneView<'a> {
     pub props: &'a [Prop],
     /// The props to show as selected.
     pub highlight: &'a [ObjectId],
+    /// The screen effects.
+    pub look: &'a ScreenLook,
+    /// The time of the simulation in seconds, for the screen effects that move.
+    pub time: f32,
+}
+
+impl SceneView<'_> {
+    /// What is up for the camera; not at right angles to where it looks.
+    fn up(&self) -> Vec3 {
+        // Exactly up for all that do not lean.
+        if self.roll == 0.0 {
+            return Vec3::Y;
+        }
+        let ahead = (self.target - self.eye).normalize_or(Vec3::X);
+        Quat::from_axis_angle(ahead, self.roll) * Vec3::Y
+    }
 }
 
 /// What a frame took, in CPU time, and drew (in all passes, without the UI).
@@ -201,6 +227,7 @@ pub struct SceneRenderer {
     /// `None` when a shader is missing or invalid; nothing of the scene is drawn then.
     pipelines: Option<ScenePipelines>,
     props: PropMeshes,
+    post: PostPass,
     /// `None` when no `assets` directory was found; there is no shader then.
     assets_dir: Option<PathBuf>,
 }
@@ -299,6 +326,7 @@ impl SceneRenderer {
             ],
         });
         let props = PropMeshes::new(&gpu);
+        let post = PostPass::new(&gpu.device);
         Ok(Self {
             gpu,
             sun: Sun::default(),
@@ -312,6 +340,7 @@ impl SceneRenderer {
             shadow_size,
             pipelines: None,
             props,
+            post,
             assets_dir,
         })
     }
@@ -402,8 +431,17 @@ impl SceneRenderer {
         self.pipelines = Some(pipelines);
     }
 
+    /// Reads the shader of the screen effects. It is not one of the scene's: with an error in it
+    /// the scene is drawn all the same, with the effects as they were before or without.
+    pub(crate) fn load_screen_effects(&mut self) -> Result<(), String> {
+        match &self.assets_dir {
+            Some(assets_dir) => self.post.load_shader(&self.gpu, assets_dir),
+            None => Ok(()),
+        }
+    }
+
     fn write_uniforms(&self, view: &SceneView<'_>, shades: &GroundShades, size: (u32, u32)) {
-        let look = camera::rh::view::look_at_mat4(view.eye, view.target, Vec3::Y);
+        let look = camera::rh::view::look_at_mat4(view.eye, view.target, view.up());
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let projection =
             camera::rh::proj::directx::perspective(view.fov_y, aspect, NEAR_PLANE, FAR_PLANE);
@@ -438,7 +476,7 @@ impl SceneRenderer {
     }
 
     /// Draws `view` and the layers, in their order, into `frame` (`Gpu::acquire`), with the
-    /// UI on top, and presents it. The layers must be up to date by then.
+    /// screen effects and the UI on top, and presents it. The layers must be up to date by then.
     pub fn render(
         &mut self,
         frame: Frame,
@@ -460,7 +498,10 @@ impl SceneRenderer {
 
         let start = Instant::now();
         let mut drawn = DrawCount::default();
-        let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let surface = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let before_effects = self.post.prepare(&self.gpu, view, size);
+        let effects = before_effects.is_some();
+        let target = before_effects.unwrap_or(&surface);
         let mut encoder = self
             .gpu
             .device
@@ -496,7 +537,7 @@ impl SceneRenderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target,
+                    view: target,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -538,8 +579,12 @@ impl SceneRenderer {
                 }
             }
         }
+        if effects {
+            self.post.draw(&mut encoder, &surface);
+            drawn.draw(1, 1);
+        }
         let buffers = ui.map_or_else(Vec::new, |ui| {
-            ui.paint(&self.gpu, &mut encoder, &target, size)
+            ui.paint(&self.gpu, &mut encoder, &surface, size)
         });
         let commands = encoder.finish();
         let encode = start.elapsed();

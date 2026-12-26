@@ -5,7 +5,7 @@ use super::objects::folder;
 use super::*;
 use crate::game::actions::Held;
 use crate::input::MouseButton;
-use crate::{Camera, Headless};
+use crate::{Camera, Headless, ScreenEffect};
 
 const EYE: Vec3 = Vec3::new(-4.0, 0.5, 0.0);
 
@@ -16,6 +16,8 @@ struct Shooter {
     pitch: f32,
     shots: u32,
     hits: u32,
+    /// How strong all screen effects are, and how far the camera leans.
+    look: f32,
 }
 
 impl Game for Shooter {
@@ -24,7 +26,10 @@ impl Game for Shooter {
     }
 
     fn start(&mut self, cx: &mut Tick) {
-        *self = Self::default();
+        *self = Self {
+            look: self.look,
+            ..Self::default()
+        };
         assert!(!cx.mouse_captured());
         cx.capture_mouse(true);
         cx.show_crosshair(true);
@@ -37,8 +42,12 @@ impl Game for Shooter {
         self.yaw -= turn.x;
         self.pitch = (self.pitch + turn.y).clamp(-80.0, 80.0);
         let ahead = cx.direction(self.yaw, self.pitch);
-        cx.set_camera(Camera::first_person(EYE, self.yaw, self.pitch).fov(75.0))
+        let camera = Camera::first_person(EYE, self.yaw, self.pitch).fov(75.0);
+        cx.set_camera(camera.roll(self.look * 20.0))
             .expect("a camera");
+        for effect in ScreenEffect::ALL {
+            cx.set_screen_effect(effect, self.look).expect("a strength");
+        }
         if cx.pressed(PlayerId::FIRST, "shoot") {
             self.shots += 1;
             let hit = cx.ray(EYE, ahead, 100.0, None);
@@ -294,4 +303,33 @@ fn a_camera_stays_until_something_is_followed_or_the_level_starts_again() {
 #[test]
 fn the_input_of_a_player_is_one_small_plain_value() {
     assert_eq!(size_of::<Held>(), 12);
+}
+
+/// The picture is another and the run the same: the hash of every step, and what is hit. A new
+/// start of the level has no effects until the game sets them again.
+#[test]
+fn screen_effects_and_a_leaning_camera_change_no_run() {
+    let run = |look: f32| {
+        let mut game = shooter();
+        game.run.game.look = look;
+        let mut hashes = Vec::new();
+        for step in 0..120 {
+            game.look(PlayerId::FIRST, if step < 60 { 0.3 } else { -0.3 }, 0.1);
+            game.hold(PlayerId::FIRST, "shoot", step % 20 == 0);
+            game.steps(1);
+            hashes.push(game.state_hash());
+        }
+        assert_eq!(game.screen_effect(ScreenEffect::Grain), look);
+        assert_eq!(game.camera().expect("it was put").roll, look * 20.0);
+        (hashes, game.game().shots, game.game().hits, game)
+    };
+    let (plain, shots, hits, _) = run(0.0);
+    let (looked, same_shots, same_hits, mut game) = run(1.0);
+    assert!(shots > 0 && hits > 0, "{shots} {hits}");
+    assert_eq!((same_shots, same_hits), (shots, hits));
+    assert_eq!(looked, plain);
+
+    game.run.game.look = 0.0;
+    game.run.restart();
+    assert!(game.run.state.look.is_plain());
 }

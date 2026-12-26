@@ -15,7 +15,8 @@ use crate::audio::{LoopId, PlayParams, SoundId};
 use crate::base::Pose;
 use crate::effects::{BuiltinEffect, Effect, Emission, Emitter, EmitterId};
 use crate::model_object::check_relative;
-use crate::scene::SceneApp;
+use crate::scene::{SceneApp, SeenIn};
+use crate::screen_look::ScreenEffect;
 use crate::world::ObjectId;
 
 /// What a game can do before anything runs. A module may add to it.
@@ -312,6 +313,16 @@ impl Tick<'_> {
         self.app.scene_mut().set_solid(object, solid)
     }
 
+    /// Shows a model, with what is at its bones, in the picture and with a shadow, as it is at
+    /// first, only in the picture or only as a shadow. A game that is seen through the eyes of
+    /// the player shows the hands so without a shadow, and lets a whole body cast one that is
+    /// not in the way of the eyes. It is only about how it looks: all else about the object
+    /// stays, and the state hash. It lasts until the object is gone, a restart, another level
+    /// or the editor. Returns whether it did: not for an object that shows no model.
+    pub fn set_seen_in(&mut self, object: ObjectId, seen: SeenIn) -> bool {
+        self.app.scene_mut().set_seen_in(object, seen)
+    }
+
     /// Plays a clip of its file on a character, a model with bones: over and over or once,
     /// with the whole body or from a bone on. The character goes over to it from the pose
     /// that it has now, also in the middle of such a change. The clip moves it in place:
@@ -595,6 +606,15 @@ impl Tick<'_> {
     /// hides it. It is hidden while the game is paused and after a start of the level.
     pub fn show_crosshair(&mut self, on: bool) {
         self.state.crosshair = on;
+    }
+
+    /// Changes the finished picture, below the panels and the crosshair: each effect with a
+    /// strength of its own, where 0 is off. All are off after a start of the level. They only
+    /// look and change no run, and the middle of the picture stays where it is.
+    ///
+    /// An error for a strength that the effect does not have (`ScreenEffect`).
+    pub fn set_screen_effect(&mut self, effect: ScreenEffect, strength: f32) -> Result<(), Error> {
+        Ok(self.state.look.set(effect, strength)?)
     }
 
     /// The sound of a file of the folder `sounds` in the assets, for example `horn.wav`.
